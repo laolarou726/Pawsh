@@ -1,8 +1,9 @@
 //! Surface containers, selectable cards, badges, status dots, callout banners, color swatches,
 //! empty states, dividers, section headers, and smooth progress bars.
 
-use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind};
+use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind, BackdropQualityTier};
 use crate::button::{Button, ButtonVariant, IconButton};
+use crate::density::DensityMetrics;
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
 use crate::tokens::{
@@ -20,8 +21,8 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, div, relative, rgba,
 };
 use pawsh_motion::{
-    MotionChannel, MotionExt, MotionPolicy, MotionTokens, SpringPreset, TransitionPreset, lerp_f32,
-    lerp_hsla, with_hover_motion, with_motion_value,
+    MotionChannel, MotionExt, MotionPolicy, MotionPreset, MotionTokens, SpringPreset,
+    TransitionPreset, lerp_f32, lerp_hsla, with_hover_motion, with_motion_value,
 };
 use std::f32::consts::TAU;
 use std::rc::Rc;
@@ -97,7 +98,7 @@ pub struct Card {
     theme: ComponentTheme,
     elevation: Elevation,
     tone: Tone,
-    padding: f32,
+    padding: Option<f32>,
     gap: Option<f32>,
     radius: f32,
     bordered: bool,
@@ -112,7 +113,7 @@ impl Card {
             theme: *theme,
             elevation: Elevation::Flat,
             tone: Tone::Neutral,
-            padding: 12.0,
+            padding: None,
             gap: None,
             radius: theme.radius_md,
             bordered: true,
@@ -133,7 +134,7 @@ impl Card {
     }
 
     pub fn padding(mut self, padding_px: f32) -> Self {
-        self.padding = padding_px;
+        self.padding = Some(padding_px);
         self
     }
 
@@ -195,20 +196,25 @@ impl RenderOnce for Card {
                 (tint, tone_border)
             }
         };
-        let shadows = self.theme.shadow_for(self.elevation, &policy);
+        let shadows = self.theme.elevation_shadow(self.elevation, &policy);
+        let quality_tier = BackdropQualityTier::from_policy(&policy, self.theme.high_contrast);
         let backdrop_kind = if self.theme.acrylic_blur {
             match (self.tone, self.elevation) {
                 (Tone::Neutral, Elevation::Modal) => Some(AcrylicSurfaceKind::FloatingModal),
                 (Tone::Neutral, Elevation::Popover) => Some(AcrylicSurfaceKind::FloatingPopover),
-                _ => Some(AcrylicSurfaceKind::CardSurface),
+                // Inline cards rely on crisp 1px borders instead of mounting per-card SDF shadow elements.
+                _ => None,
             }
         } else {
             None
         };
-        let use_backdrop_fill = matches!(
-            backdrop_kind,
-            Some(AcrylicSurfaceKind::FloatingModal | AcrylicSurfaceKind::FloatingPopover)
-        );
+        let use_backdrop_fill = backdrop_kind.is_some();
+
+        let m = self.theme.metrics;
+        let effective_padding = self
+            .padding
+            .map_or(m.card_pad, |p| m.scale_custom_pad(p, 4.0));
+        let effective_gap = self.gap.map(|g| m.scale_custom_gap(g, 3.0));
 
         div()
             .w_full()
@@ -216,15 +222,19 @@ impl RenderOnce for Card {
             .when(self.fill_height, Styled::h_full)
             .flex()
             .flex_col()
-            .when_some(self.gap, |d, g| d.gap(ui_rem(g)))
-            .p(ui_rem(self.padding))
+            .when_some(effective_gap, |d, g| d.gap(ui_rem(g)))
+            .p(ui_rem(effective_padding))
             .rounded(ui_rem(self.radius))
-            .when(self.theme.acrylic_blur, |d| d.relative().overflow_hidden())
+            .when(use_backdrop_fill, |d| d.relative().overflow_hidden())
             .when(!use_backdrop_fill, |d| d.bg(bg))
             .when(self.bordered, |d| d.border_1().border_color(border))
             .when(!shadows.is_empty(), |d| d.shadow(shadows))
             .when_some(backdrop_kind, |d, kind| {
-                d.child(AcrylicBackdrop::new(kind, bg, &self.theme).radius(self.radius))
+                d.child(
+                    AcrylicBackdrop::new(kind, bg, &self.theme)
+                        .quality_tier(quality_tier)
+                        .radius(self.radius),
+                )
             })
             .children(self.children)
     }
@@ -239,7 +249,7 @@ pub struct SelectableCard {
     selected: bool,
     disabled: bool,
     tone: Tone,
-    padding: f32,
+    padding: Option<f32>,
     radius: f32,
     min_height: Option<f32>,
     fill_height: bool,
@@ -258,7 +268,7 @@ impl SelectableCard {
             selected,
             disabled: false,
             tone: Tone::Accent,
-            padding: 12.0,
+            padding: None,
             radius: theme.radius_md,
             min_height: None,
             fill_height: false,
@@ -277,7 +287,7 @@ impl SelectableCard {
     }
 
     pub fn padding(mut self, padding_px: f32) -> Self {
-        self.padding = padding_px;
+        self.padding = Some(padding_px);
         self
     }
 
@@ -340,7 +350,10 @@ impl RenderOnce for SelectableCard {
         let disabled = self.disabled;
         let selected = self.selected;
         let tone = self.tone;
-        let padding = self.padding;
+        let m = theme.metrics;
+        let padding = self
+            .padding
+            .map_or(m.card_pad, |p| m.scale_custom_pad(p, 4.0));
         let radius = self.radius;
         let min_height = self.min_height;
         let fill_height = self.fill_height;
@@ -354,10 +367,21 @@ impl RenderOnce for SelectableCard {
         let rest_bg = theme.control_bg;
         let rest_border = theme.border_subtle;
         let sel_hover_bg = sel_fg.alpha(if theme.is_light { 0.16 } else { 0.21 });
-        let sel_hover_border = sel_fg.alpha(if theme.is_light { 0.60 } else { 0.64 });
+        let sel_hover_border = sel_fg.alpha(if theme.high_contrast {
+            1.0
+        } else if theme.is_light {
+            0.60
+        } else {
+            0.64
+        });
         let check_fg = theme.solid_tone_fg(tone);
-        let check_box_px = if compact_check { 16.0 } else { 18.0 };
-        let check_icon_px = if compact_check { 10.0 } else { 11.0 };
+        let check_m = if compact_check {
+            DensityMetrics::COMPACT
+        } else {
+            m
+        };
+        let check_box_px = check_m.card_check_box;
+        let check_icon_px = check_m.card_check_icon;
         let target = if selected && !disabled { 1.0 } else { 0.0 };
 
         with_motion_value(
@@ -399,7 +423,12 @@ impl RenderOnce for SelectableCard {
                             .border_color(border)
                             .when(disabled, |d| d.opacity(0.55))
                             .when(policy.allows_animated_shadows() && clamped > 0.05, |d| {
-                                d.shadow(theme.tone_focus_halo_shadow(tone, clamped * 0.55))
+                                d.shadow(
+                                    theme.focus_halo_shadow_color(
+                                        theme.tone_color(tone),
+                                        clamped * 0.55,
+                                    ),
+                                )
                             })
                             .children(children);
 
@@ -509,7 +538,11 @@ impl RenderOnce for SettingsGroup {
         } else {
             self.theme.surface
         };
-        let divider_inset = if self.padding_x > 0.0 { 0.0 } else { 12.0 };
+        let divider_inset = if self.padding_x > 0.0 {
+            0.0
+        } else {
+            self.theme.metrics.row_pad_x
+        };
         let child_count = self.children.len();
 
         let mut container = div()
@@ -521,15 +554,8 @@ impl RenderOnce for SettingsGroup {
             .border_1()
             .border_color(self.theme.border_subtle)
             .overflow_hidden()
-            .when(self.theme.acrylic_blur, Styled::relative)
             .flex()
-            .flex_col()
-            .when(self.theme.acrylic_blur, |d| {
-                d.child(
-                    AcrylicBackdrop::new(AcrylicSurfaceKind::CardSurface, bg, &self.theme)
-                        .radius(self.theme.radius_md),
-                )
-            });
+            .flex_col();
 
         for (idx, child) in self.children.into_iter().enumerate() {
             container = container.child(child);
@@ -699,10 +725,11 @@ impl RenderOnce for SettingRow {
             );
         }
 
+        let m = self.theme.metrics;
         let rail = self.indent.then(|| {
             div()
                 .absolute()
-                .left(ui_rem(12.0))
+                .left(ui_rem(m.row_pad_x))
                 .top(ui_rem(8.0))
                 .bottom(ui_rem(8.0))
                 .w(ui_rem(2.0))
@@ -716,12 +743,12 @@ impl RenderOnce for SettingRow {
                 .relative()
                 .w_full()
                 .min_w(ui_rem(0.0))
-                .px(ui_rem(12.0))
-                .when(self.indent, |d| d.pl(ui_rem(26.0)))
-                .py(ui_rem(9.0))
+                .px(ui_rem(m.row_pad_x))
+                .when(self.indent, |d| d.pl(ui_rem(m.row_indent_pl)))
+                .py(ui_rem(m.row_pad_y))
                 .flex()
                 .flex_col()
-                .gap(ui_rem(8.0))
+                .gap(ui_rem(m.row_gap_stacked))
                 .when_some(rail, ParentElement::child)
                 .child(text_col)
                 .when_some(self.control, |d, ctrl| {
@@ -733,13 +760,13 @@ impl RenderOnce for SettingRow {
                 .relative()
                 .w_full()
                 .min_w(ui_rem(0.0))
-                .px(ui_rem(12.0))
-                .when(self.indent, |d| d.pl(ui_rem(26.0)))
-                .py(ui_rem(9.0))
+                .px(ui_rem(m.row_pad_x))
+                .when(self.indent, |d| d.pl(ui_rem(m.row_indent_pl)))
+                .py(ui_rem(m.row_pad_y))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(ui_rem(14.0))
+                .gap(ui_rem(m.row_gap_h))
                 .when_some(rail, ParentElement::child)
                 .child(text_col)
                 .when_some(self.control, |d, ctrl| {
@@ -834,7 +861,7 @@ impl RenderOnce for SectionHeader {
         let mut row = div()
             .w_full()
             .min_w(ui_rem(0.0))
-            .pt(ui_rem(4.0))
+            .pt(ui_rem(self.theme.metrics.section_header_pt))
             .flex()
             .items_center()
             .justify_between()
@@ -1019,14 +1046,15 @@ impl RenderOnce for Badge {
             "monospace"
         };
 
-        gpui_kit::component::tag::Tag::custom(bg, fg, if self.bordered { border } else { bg })
+        let bordered = self.bordered || self.theme.high_contrast;
+        gpui_kit::component::tag::Tag::custom(bg, fg, if bordered { border } else { bg })
             .with_size(kit_size)
             .flex_shrink_0()
             .min_h(ui_rem(min_h))
             .px(ui_rem(px_pad))
             .py(ui_rem(py_pad))
             .rounded(ui_rem(self.theme.radius_xs))
-            .when(!self.bordered, Styled::border_0)
+            .when(!bordered, Styled::border_0)
             .flex()
             .items_center()
             .gap(ui_rem(3.5))
@@ -1120,7 +1148,14 @@ impl RenderOnce for StatusDot {
         let id = self
             .pulse_id
             .unwrap_or_else(|| ElementId::Name(SharedString::new_static("status-dot-pulse")));
-        let cap_fps = policy.max_fps().map_or(24.0, |fps| fps.min(24.0));
+        let preset_cap = match policy.preset {
+            MotionPreset::Ultra => 24.0_f32,
+            MotionPreset::Balanced => 12.0_f32,
+            MotionPreset::LowEnd | MotionPreset::Minimal | MotionPreset::Off => {
+                return dot.into_any_element();
+            }
+        };
+        let cap_fps = policy.max_fps().map_or(preset_cap, |fps| fps.min(preset_cap));
         let anim = Animation::new(Duration::from_millis(1400))
             .repeat_synced()
             .with_max_fps(cap_fps);
@@ -1647,13 +1682,17 @@ impl RenderOnce for SwatchPill {
     }
 }
 
-/// Smoothly damped horizontal progress bar driven by [`with_motion_value`].
+/// Smoothly damped horizontal progress bar optionally driven by [`with_motion_value`].
+///
+/// Call `.animated(false)` on high-frequency live meters (such as system telemetry bars) to render
+/// a static fill with zero spring registration and zero `request_animation_frame` wakeups.
 #[derive(IntoElement)]
 pub struct ProgressBar {
     id: ElementId,
     progress: f32,
     height_px: f32,
     tone: Tone,
+    animated: bool,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
 }
@@ -1665,6 +1704,7 @@ impl ProgressBar {
             progress,
             height_px: 5.0,
             tone: Tone::Accent,
+            animated: true,
             theme: *theme,
             motion: None,
         }
@@ -1680,6 +1720,15 @@ impl ProgressBar {
         self
     }
 
+    /// Enables or disables spring/tween fill animation (default `true`).
+    ///
+    /// When `false`, skips `with_motion_value` completely and paints the target fill directly
+    /// with zero animation-frame wakeups.
+    pub fn animated(mut self, enabled: bool) -> Self {
+        self.animated = enabled;
+        self
+    }
+
     pub fn motion(mut self, policy: MotionPolicy) -> Self {
         self.motion = Some(policy);
         self
@@ -1688,9 +1737,7 @@ impl ProgressBar {
 
 impl RenderOnce for ProgressBar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        crate::kit_theme::ensure_kit_theme_initialized(cx);
         let policy = resolve_motion(self.motion, cx);
-        crate::kit_theme::sync_kit_motion(policy, cx);
         let fill_color = match self.tone {
             Tone::Neutral => self.theme.text_muted,
             Tone::Accent => self.theme.accent,
@@ -1701,27 +1748,40 @@ impl RenderOnce for ProgressBar {
         let track_bg = self.theme.control_active;
         let height_px = self.height_px;
         let target = self.progress.clamp(0.0, 1.0);
-        let prog_id = self.id.clone();
+
+        let build_bar = move |frac: f32| {
+            let clamped = frac.clamp(0.0, 1.0);
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .h(ui_rem(height_px))
+                .rounded_full()
+                .bg(track_bg)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(clamped))
+                        .rounded_full()
+                        .bg(fill_color),
+                )
+        };
+
+        if !self.animated || !policy.should_animate_control() {
+            return build_bar(target).into_any_element();
+        }
 
         with_motion_value(
             self.id,
-            div(),
+            div().w_full().min_w(ui_rem(0.0)),
             target,
             &policy,
             SpringPreset::Smooth,
             MotionTokens::DEFAULT.normal,
-            move |root, t| {
-                let pct = (t.clamp(0.0, 1.0)) * 100.0;
-                root.w_full().min_w(ui_rem(0.0)).child(
-                    gpui_kit::component::progress::Progress::new(prog_id.clone())
-                        .value(pct)
-                        .color(fill_color)
-                        .bg(track_bg)
-                        .h(ui_rem(height_px)),
-                )
-            },
+            move |root, t| root.child(build_bar(t)),
         )
         .channel(MotionChannel::Control)
+        .into_any_element()
     }
 }
 
@@ -2046,5 +2106,116 @@ mod tests {
             (kh0 - kh1).abs() < 0.5,
             "CardRow+Card: shorter KPI card body must stretch to match taller sibling: {kh0} vs {kh1}"
         );
+    }
+
+    #[gpui_kit::test]
+    fn progress_bar_animated_false_schedules_zero_animation_frames_even_on_ultra(
+        cx: &mut TestAppContext,
+    ) {
+        struct ProgressProbeView {
+            progress: f32,
+            animated: bool,
+            policy: MotionPolicy,
+        }
+
+        impl Render for ProgressProbeView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                div().w(px(120.0)).h(px(20.0)).child(
+                    ProgressBar::new("probe-bar", self.progress, &theme)
+                        .animated(self.animated)
+                        .motion(self.policy),
+                )
+            }
+        }
+
+        // 1. animated(false) under Ultra: updating progress schedules ZERO RAF callbacks!
+        let static_win = cx.open_window(size(px(160.0), px(40.0)), |_, _| ProgressProbeView {
+            progress: 0.2,
+            animated: false,
+            policy: MotionPolicy::ultra(),
+        });
+        cx.run_until_parked();
+        static_win
+            .update(cx, |view, _, cx| {
+                view.progress = 0.85;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let static_rafs = static_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert_eq!(
+            static_rafs, 0,
+            "ProgressBar::animated(false) must schedule 0 RAF frames on value update"
+        );
+
+        // 2. Default animated(true) under Ultra: updating progress DOES animate via spring.
+        let anim_win = cx.open_window(size(px(160.0), px(40.0)), |_, _| ProgressProbeView {
+            progress: 0.2,
+            animated: true,
+            policy: MotionPolicy::ultra(),
+        });
+        cx.run_until_parked();
+        anim_win
+            .update(cx, |view, _, cx| {
+                view.progress = 0.85;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let anim_rafs = anim_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        assert!(
+            anim_rafs > 0,
+            "default animated ProgressBar should schedule spring frames under Ultra"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn status_dot_pulsing_is_static_on_low_end_and_off(cx: &mut TestAppContext) {
+        struct DotProbeView {
+            policy: MotionPolicy,
+        }
+
+        impl Render for DotProbeView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ComponentTheme::dark_default();
+                div().w(px(32.0)).h(px(32.0)).child(
+                    StatusDot::from_tone(Tone::Success, &theme)
+                        .pulsing("probe-dot", true)
+                        .motion(self.policy),
+                )
+            }
+        }
+
+        for policy in [
+            MotionPolicy::low_end(),
+            MotionPolicy::minimal(),
+            MotionPolicy::instant(),
+        ] {
+            let win = cx.open_window(size(px(64.0), px(64.0)), move |_, _| DotProbeView {
+                policy,
+            });
+            cx.run_until_parked();
+            let rafs = win
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            assert_eq!(
+                rafs, 0,
+                "StatusDot::pulsing must schedule 0 frames under {:?}",
+                policy.preset
+            );
+        }
     }
 }

@@ -12,9 +12,9 @@ pub mod i18n;
 pub mod icons;
 pub mod motion;
 pub mod system_accent;
+pub mod system_high_contrast;
 pub mod theme_runtime;
 pub mod ui_font;
-pub mod widgets;
 pub mod window_chrome;
 
 pub use gpui_kit::base as kit_base;
@@ -24,7 +24,7 @@ pub use pawsh_components as components;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LastSyncedKitTheme {
     theme_gen: u64,
-    motion_key: Option<(bool, bool, bool, u128, u128)>,
+    motion_key: Option<(bool, bool, bool, u128, u128, u128)>,
 }
 
 impl gpui_kit::Global for LastSyncedKitTheme {}
@@ -46,6 +46,7 @@ pub fn sync_gpui_kit_theme(
             p.allows_springs(),
             p.fast_duration.as_nanos(),
             p.normal_duration.as_nanos(),
+            p.panel_duration.as_nanos(),
         )
     });
     let key = LastSyncedKitTheme {
@@ -125,9 +126,9 @@ pub use a11y::{
 pub use assets::PawshAssets;
 pub use extension::{
     ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, HostActionSink,
-    ModifierCancelReason, PaneOverlayContext, SessionSummary, SidebarRenderOutput, TabSummary,
-    UiExtensionRegistry, UiPlugin, WorkspaceRenderView, host_action_sink,
-    spawn_notify_refresh_task, spawn_notify_window_refresh,
+    ModifierCancelReason, PaneOverlayContext, SessionSummary, SidebarRenderOutput,
+    SystemAppearance, TabSummary, UiExtensionRegistry, UiPlugin, WorkspaceRenderView,
+    host_action_sink, spawn_notify_refresh_task, spawn_notify_window_refresh,
 };
 pub use i18n::{I18nUiExt, LocalizedTextExt, looks_like_i18n_key};
 pub use icons::{
@@ -141,20 +142,23 @@ pub use motion::{
     TransitionPreset,
 };
 pub use pawsh_components::{
-    A11yProps, AcrylicBackdrop, AcrylicSurfaceKind, BASE_UI_REM_PX, BackdropBlurLayer, CardRow,
-    ComponentA11yRole, ComponentTheme, ControlSize, Elevation, FocusRingStyle, FocusableControl,
-    IconSource, KitInput, KitInputEvent, KitInputState, KitSlider, KitSliderEvent, KitSliderState,
-    KitTab, KitTabBar, MIN_FOCUS_RING_CONTRAST, RovingDirection, RovingKeyHandler,
-    RovingOrientation, SettingRow, SettingsGroup, TextEditOutcome, TextEditState,
-    TextSelectionHandler, Tone, WindowBackdropBlurMap, acrylic_noise_image, apply_focus_ring,
-    apply_focus_ring_on_surface, build_blurred_backdrop_image, build_blurred_backdrop_image_padded,
+    A11yProps, AcrylicBackdrop, AcrylicPaintPlan, AcrylicSurfaceKind, AnchoredOverlayRect,
+    BASE_UI_REM_PX, BackdropBlurLayer, BackdropQualityTier, CardRow, ComponentA11yRole,
+    ComponentTheme, ControlMetrics, ControlSize, DensityMetrics, DensityMode, Elevation,
+    FocusRingStyle, FocusableControl, FormField, FormKeyAction, FormKeyDispatch, IconSource,
+    KitInput, KitInputEvent, KitInputState, KitSlider, KitSliderEvent, KitSliderState, KitTab,
+    KitTabBar, MIN_FOCUS_RING_CONTRAST, RovingDirection, RovingKeyHandler, RovingOrientation,
+    SettingRow, SettingsGroup, SliderPickHandler, TextEditOutcome, TextEditState,
+    TextSelectionHandler, Tone, UiScale, ViewportScaleMetrics, WhenExt, WindowBackdropBlurMap,
+    acrylic_noise_image, apply_focus_ring, apply_focus_ring_on_surface,
+    build_blurred_backdrop_image, build_blurred_backdrop_image_padded,
     build_vibrant_backdrop_image_padded, contrast_fg_for, focus_ring_style, hsla_contrast_ratio,
-    hsla_relative_luminance, is_activation_key, is_escape_key, resolve_focus_ring_color,
-    roving_direction_for_key, step_roving_index, ui_rem, window_ui_scale,
+    hsla_relative_luminance, is_activation_key, is_escape_key, labeled_field, labeled_input,
+    resolve_focus_ring_color, roving_direction_for_key, step_roving_index, ui_rem,
 };
 pub use pawsh_config::{
     ActiveSessionsDisplay, QuakeLayoutPreset, QuakeLayoutSettings, QuakeStatusBarMode,
-    QuakeTabBarMode, TerminalSettings,
+    QuakeTabBarMode, TerminalSettings, UiDensity,
 };
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, cached_system_accent, detect_system_accent,
@@ -163,26 +167,93 @@ pub use system_accent::{
     parse_windows_argb_colorization, parse_xdg_portal_accent, refresh_system_accent_cache,
     spawn_system_accent_watcher,
 };
+pub use system_high_contrast::{
+    SystemHighContrastWatcher, WINDOWS_HCF_HIGHCONTRASTON, cached_system_high_contrast,
+    detect_system_high_contrast, detect_system_high_contrast_cached,
+    parse_gnome_gtk_theme_high_contrast, parse_gnome_high_contrast,
+    parse_kde_globals_high_contrast, parse_macos_increase_contrast, parse_windows_high_contrast,
+    parse_xdg_portal_contrast, refresh_system_high_contrast_cache,
+    spawn_system_high_contrast_watcher,
+};
 pub use theme_runtime::{
-    GlassTokens, ResolvedTheme, accent_foreground_rgb, resolve_color_tag, rgb_to_gpui, rgb_to_hsla,
-    status_dot_color, status_label, status_label_i18n, status_label_shared,
+    ResolvedTheme, accent_foreground_rgb, resolve_color_tag, rgb_to_hsla, status_dot_color,
+    status_label, status_label_shared, swatch_dot_border,
 };
 pub use ui_font::{
     CjkRegion, linux_variable_only_families, parse_cjk_region_from_locale_str,
     parse_fc_list_variable_only_families, resolve_ui_font, select_linux_ui_font_plan,
 };
-pub use widgets::{
-    SliderPickHandler, WhenExt, continuous_fill_slider, continuous_gradient_slider,
-    icon_action_button, overlay_shadow, quiet_chip, quiet_icon_button, section_divider,
-    section_header, segmented_option, thumb_shadow, toggle_row,
-};
 pub use window_chrome::{
-    ChromeLayoutState, LINUX_RIGHT_CONTROLS_WIDTH, MACOS_RIGHT_CONTROLS_WIDTH,
-    MACOS_TRAFFIC_LIGHT_INSET, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, NON_MACOS_LEFT_BRAND_INSET,
-    PANE_HEADER_HEIGHT, QUAKE_COMPACT_STATUSBAR_HEIGHT, QUAKE_COMPACT_TITLEBAR_HEIGHT,
-    SIDEBAR_DEFAULT_WIDTH, STATUSBAR_HEIGHT, TITLEBAR_HEIGHT, WINDOWS_RIGHT_CONTROLS_WIDTH,
-    appearance_is_light, appearance_tone, apply_opaque_surface, apply_surface_backdrop,
+    BackdropSurfaceKey, COMPACT_PANE_HEADER_HEIGHT, COMPACT_SIDEBAR_DEFAULT_WIDTH,
+    COMPACT_STATUSBAR_HEIGHT, COMPACT_TITLEBAR_HEIGHT, ChromeLayoutState, ChromeMetrics,
+    LINUX_RIGHT_CONTROLS_WIDTH, MACOS_RIGHT_CONTROLS_WIDTH, MACOS_TRAFFIC_LIGHT_INSET,
+    MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, NON_MACOS_LEFT_BRAND_INSET, PANE_HEADER_HEIGHT,
+    QUAKE_COMPACT_STATUSBAR_HEIGHT, QUAKE_COMPACT_TITLEBAR_HEIGHT, SIDEBAR_DEFAULT_WIDTH,
+    STATUSBAR_HEIGHT, TITLEBAR_HEIGHT, WINDOWS_RIGHT_CONTROLS_WIDTH, WindowControls,
+    WindowsBackdropPlan, appearance_is_light, appearance_tone, apply_opaque_surface,
+    apply_surface_backdrop, apply_surface_backdrop_with_tier, clear_window_backdrop_surface_state,
     gpui_background_appearance, handle_titlebar_drag_mouse_down, pawsh_window_options,
     platform_blur_backend_label, platform_left_titlebar_inset, platform_right_controls_width,
-    render_client_resize_handles, supports_os_blur,
+    render_client_resize_handles, resolve_windows_backdrop_plan, supports_os_blur,
+    toggle_window_maximize, windows_build_number,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_config::UiSettings;
+    use std::time::Duration;
+
+    #[test]
+    fn ui_settings_scale_constants_match_ui_scale() {
+        assert_eq!(UiSettings::MIN_UI_SCALE, UiScale::MIN);
+        assert_eq!(UiSettings::MAX_UI_SCALE, UiScale::MAX);
+        assert_eq!(UiSettings::DEFAULT_UI_SCALE, UiScale::DEFAULT);
+        assert_eq!(UiSettings::UI_SCALE_STEP, UiScale::STEP);
+        assert_eq!(UiSettings::UI_SCALE_PRESETS, UiScale::PRESETS);
+    }
+
+    #[test]
+    fn ui_density_maps_cleanly_to_density_mode_and_resolved_theme() {
+        assert_eq!(
+            DensityMode::from_compact(UiDensity::Comfortable.is_compact()),
+            DensityMode::Comfortable
+        );
+        assert_eq!(
+            DensityMode::from_compact(UiDensity::Compact.is_compact()),
+            DensityMode::Compact
+        );
+
+        let base = ResolvedTheme::core_default();
+        assert_eq!(base.components.metrics, DensityMetrics::COMFORTABLE);
+        assert_eq!(base.components.radius_sm, DensityMetrics::COMFORTABLE.radius_sm);
+
+        let dense = base.with_density(UiDensity::Compact);
+        assert!(dense.theme_gen > base.theme_gen);
+        assert_eq!(dense.components.metrics, DensityMetrics::COMPACT);
+        assert_eq!(dense.components.radius_sm, DensityMetrics::COMPACT.radius_sm);
+        assert!(dense.components.is_compact());
+    }
+
+    #[gpui_kit::test]
+    fn sync_gpui_kit_theme_tracks_panel_duration_only_changes(cx: &mut gpui_kit::TestAppContext) {
+        let resolved = ResolvedTheme::core_default();
+        let mut p1 = MotionPolicy::ultra();
+        p1.panel_duration = Duration::from_millis(180);
+        let mut p2 = p1;
+        p2.panel_duration = Duration::from_millis(320);
+
+        cx.update(|cx| {
+            sync_gpui_kit_theme(&resolved, Some(p1), cx);
+            assert_eq!(
+                gpui_kit::component::Theme::global(cx).motion.duration_slow,
+                Duration::from_millis(180)
+            );
+            sync_gpui_kit_theme(&resolved, Some(p2), cx);
+            assert_eq!(
+                gpui_kit::component::Theme::global(cx).motion.duration_slow,
+                Duration::from_millis(320)
+            );
+        });
+    }
+}

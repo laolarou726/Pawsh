@@ -3,7 +3,9 @@
 //! O(1) `[Hsla; 256]` xterm color lookup table tagged with a monotonic `theme_gen`.
 
 use crate::i18n::LocalizedTextExt;
-use gpui_kit::{BoxShadow, Hsla, Rgba, SharedString, point, px, rgba, transparent_black};
+use crate::motion::MotionPolicy;
+use gpui_kit::{BoxShadow, Hsla, SharedString, rgba, transparent_black};
+use pawsh_components::{DensityMetrics, DensityMode, Elevation, UiScale};
 use pawsh_core::{
     BackdropMode, ColorSpec, ConnectionState, CoreKey, I18nSnapshot, PackedColor, RgbColor,
     SurfaceStyle, ThemePalette, ThemeTone, relative_luminance, resolve_xterm_256,
@@ -13,16 +15,10 @@ use std::sync::{Arc, OnceLock};
 
 static NEXT_THEME_GEN: AtomicU64 = AtomicU64::new(1);
 
-/// Converts a [`pawsh_core::RgbColor`] with `alpha` (`0.0..=1.0`) into a GPUI [`Rgba`].
-#[inline]
-pub fn rgb_to_gpui(color: RgbColor, alpha: f32) -> Rgba {
-    rgba(color.to_rgba_u32(alpha))
-}
-
 /// Converts a [`pawsh_core::RgbColor`] with `alpha` (`0.0..=1.0`) into a GPUI [`Hsla`].
 #[inline]
 pub fn rgb_to_hsla(color: RgbColor, alpha: f32) -> Hsla {
-    rgb_to_gpui(color, alpha).into()
+    rgba(color.to_rgba_u32(alpha)).into()
 }
 
 /// Returns a WCAG AA (`>= 4.5:1`) foreground text/icon color for elements rendered directly over
@@ -41,14 +37,68 @@ pub fn accent_foreground_rgb(accent: RgbColor) -> RgbColor {
     }
 }
 
+/// Computes a deterministic non-zero 64-bit generation fingerprint covering ONLY the palette
+/// colors and terminal canvas opacity that affect cached terminal cell rows.
+///
+/// Chrome-only mutations (`chrome_opacity`, `blur_radius`, `terminal_padding`, `ui_scale`,
+/// `ui_density`, `focus_glow`, `dim_unfocused_panes`) leave this value unchanged so dragging
+/// chrome opacity or blur sliders causes zero terminal row-cache flushes.
+fn compute_terminal_theme_gen(
+    palette: &ThemePalette,
+    ansi_rgb: &[RgbColor; 16],
+    eff_window_opacity: f32,
+) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    #[inline]
+    fn mix_u32(h: &mut u64, v: u32) {
+        for b in v.to_le_bytes() {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(FNV_PRIME);
+        }
+    }
+    #[inline]
+    fn mix_rgb(h: &mut u64, c: RgbColor) {
+        mix_u32(
+            h,
+            u32::from(c.r) | (u32::from(c.g) << 8) | (u32::from(c.b) << 16),
+        );
+    }
+
+    let mut h = FNV_OFFSET;
+    mix_u32(
+        &mut h,
+        u32::from(palette.is_light) | (u32::from(palette.high_contrast) << 1),
+    );
+    mix_u32(&mut h, eff_window_opacity.to_bits());
+    let c = &palette.colors;
+    mix_rgb(&mut h, c.term_bg);
+    mix_rgb(&mut h, c.term_fg);
+    mix_rgb(&mut h, c.cursor);
+    mix_rgb(&mut h, c.cursor_text);
+    mix_rgb(&mut h, c.selection_bg);
+    mix_rgb(&mut h, c.selection_fg);
+    mix_rgb(&mut h, c.accent);
+    mix_rgb(&mut h, c.success);
+    mix_rgb(&mut h, c.warning);
+    mix_rgb(&mut h, c.danger);
+    for &rgb in ansi_rgb {
+        mix_rgb(&mut h, rgb);
+    }
+    h.max(1)
+}
+
 /// Cached GPUI color palette derived from the active [`ThemePalette`] and [`SurfaceStyle`].
 ///
 /// Wrapped in `Arc<ResolvedTheme>` on the workbench and pane views so per-frame terminal
 /// painting performs **zero** palette recomputation and **O(1)** 256-color lookups.
 #[derive(Clone, Debug)]
 pub struct ResolvedTheme {
-    /// Monotonically increasing generation counter for row render cache invalidation.
+    /// Monotonically increasing generation counter covering full chrome + kit + backdrop changes.
     pub theme_gen: u64,
+    /// Deterministic non-zero fingerprint covering ONLY terminal cell colors & canvas opacity
+    /// (unchanged across chrome opacity, blur radius, padding, scale, and density tweaks).
+    pub terminal_theme_gen: u64,
     pub palette: ThemePalette,
     pub surface_style: SurfaceStyle,
 
@@ -154,18 +204,109 @@ impl ResolvedTheme {
         }
     }
 
+    /// Returns a shared static Core high-contrast dark `Arc<ResolvedTheme>`.
+    pub fn core_high_contrast_dark_default() -> Arc<Self> {
+        static HC_DARK: OnceLock<Arc<ResolvedTheme>> = OnceLock::new();
+        Arc::clone(HC_DARK.get_or_init(|| {
+            Arc::new(Self::resolve(
+                &ThemePalette::core_high_contrast_dark(),
+                &SurfaceStyle::core_opaque(),
+            ))
+        }))
+    }
+
+    /// Returns a shared static Core high-contrast light `Arc<ResolvedTheme>`.
+    pub fn core_high_contrast_light_default() -> Arc<Self> {
+        static HC_LIGHT: OnceLock<Arc<ResolvedTheme>> = OnceLock::new();
+        Arc::clone(HC_LIGHT.get_or_init(|| {
+            Arc::new(Self::resolve(
+                &ThemePalette::core_high_contrast_light(),
+                &SurfaceStyle::core_opaque(),
+            ))
+        }))
+    }
+
+    /// Returns the shared static Core default `Arc<ResolvedTheme>` matching `(tone, high_contrast)`.
+    #[inline]
+    pub fn core_default_for(tone: ThemeTone, high_contrast: bool) -> Arc<Self> {
+        match (tone, high_contrast) {
+            (ThemeTone::Dark, false) => Self::core_default(),
+            (ThemeTone::Light, false) => Self::core_light_default(),
+            (ThemeTone::Dark, true) => Self::core_high_contrast_dark_default(),
+            (ThemeTone::Light, true) => Self::core_high_contrast_light_default(),
+        }
+    }
+
     /// Returns a cloned [`ResolvedTheme`] carrying the requested overall `ui_scale` factor
     /// (`0.75..=2.0`) and a fresh `theme_gen` so `sync_gpui_kit_theme` updates `KitTheme` sizing.
     #[must_use]
     pub fn with_ui_scale(&self, ui_scale: f32) -> Self {
-        let clamped = if ui_scale.is_finite() && ui_scale > 0.0 {
-            ui_scale.clamp(0.75, 2.0)
-        } else {
-            1.0
-        };
+        self.with_ui_preferences(ui_scale, self.components.compact)
+    }
+
+    /// Returns a cloned [`ResolvedTheme`] carrying the requested [`pawsh_config::UiDensity`].
+    #[must_use]
+    pub fn with_density(&self, density: pawsh_config::UiDensity) -> Self {
+        self.with_ui_preferences(self.components.ui_scale, density.is_compact())
+    }
+
+    /// Returns the sanitized overall UI scale factor wrapped in [`UiScale`].
+    #[inline]
+    #[must_use]
+    pub fn ui_scale(&self) -> UiScale {
+        self.components.scale()
+    }
+
+    /// Subtle semantic danger surface fill tint calibrated for light, dark, and high-contrast modes.
+    #[inline]
+    #[must_use]
+    pub fn danger_tint(&self) -> Hsla {
+        self.components.danger_tint()
+    }
+
+    /// Semantic danger border color calibrated for light, dark, and high-contrast modes.
+    #[inline]
+    #[must_use]
+    pub fn danger_border(&self) -> Hsla {
+        self.components.danger_border()
+    }
+
+    /// Subtle semantic warning surface fill tint calibrated for light, dark, and high-contrast modes.
+    #[inline]
+    #[must_use]
+    pub fn warning_tint(&self) -> Hsla {
+        self.components.warning_tint()
+    }
+
+    /// Semantic warning border color calibrated for light, dark, and high-contrast modes.
+    #[inline]
+    #[must_use]
+    pub fn warning_border(&self) -> Hsla {
+        self.components.warning_border()
+    }
+
+    /// Policy- and high-contrast-aware elevation shadow (returns empty `Vec` when `shadow_alpha <= 0.0`).
+    #[inline]
+    #[must_use]
+    pub fn elevation_shadow(&self, elevation: Elevation, policy: &MotionPolicy) -> Vec<BoxShadow> {
+        self.components.elevation_shadow(elevation, policy)
+    }
+
+    /// Returns a cloned [`ResolvedTheme`] carrying both `ui_scale` (`0.75..=2.0`) and `compact`
+    /// density settings, incrementing `theme_gen` whenever either changes.
+    #[must_use]
+    pub fn with_ui_preferences(&self, ui_scale: f32, compact: bool) -> Self {
+        let clamped = UiScale::new(ui_scale).factor();
         let mut next = self.clone();
-        if (next.components.ui_scale - clamped).abs() > 0.0005 {
+        let scale_changed = (next.components.ui_scale - clamped).abs() > 0.0005;
+        let density_changed = next.components.compact != compact;
+        if scale_changed || density_changed {
             next.components.ui_scale = clamped;
+            if density_changed {
+                next.components = next
+                    .components
+                    .with_density(DensityMode::from_compact(compact));
+            }
             next.theme_gen = NEXT_THEME_GEN.fetch_add(1, Ordering::Relaxed);
         }
         next
@@ -173,7 +314,14 @@ impl ResolvedTheme {
 
     /// Computes all Z0–Z5 surface tokens, quiet native chrome tokens, and the `[Hsla; 256]` LUT.
     pub fn resolve(palette: &ThemePalette, surface_style: &SurfaceStyle) -> Self {
-        let surface_style = surface_style.clamped();
+        let high_contrast = palette.high_contrast;
+        let mut surface_style = surface_style.clamped();
+        if high_contrast {
+            surface_style.backdrop_mode = BackdropMode::Opaque;
+            surface_style.window_opacity = 1.0;
+            surface_style.chrome_opacity = 1.0;
+            surface_style.blur_radius = 0.0;
+        }
         let (eff_window_opacity, eff_chrome_opacity) = match surface_style.backdrop_mode {
             BackdropMode::Opaque => (1.0, 1.0),
             BackdropMode::Acrylic => (surface_style.window_opacity, surface_style.chrome_opacity),
@@ -187,9 +335,13 @@ impl ResolvedTheme {
 
         let c = &palette.colors;
         let is_light = palette.is_light;
-        let opaque_mode = surface_style.backdrop_mode == BackdropMode::Opaque;
+        let opaque_mode = high_contrast || surface_style.backdrop_mode == BackdropMode::Opaque;
 
-        let harmonized_chrome_rgb = c.surface.lerp(c.bg, 0.28);
+        let harmonized_chrome_rgb = if high_contrast {
+            c.surface
+        } else {
+            c.surface.lerp(c.bg, 0.28)
+        };
         let z2_alpha = eff_chrome_opacity;
         let z3_alpha = if opaque_mode {
             1.0
@@ -208,35 +360,93 @@ impl ResolvedTheme {
         } else {
             RgbColor::WHITE
         };
-        let subtle_border = rgb_to_hsla(neutral_ink, if is_light { 0.11 } else { 0.10 });
-        let divider_hairline = rgb_to_hsla(neutral_ink, if is_light { 0.12 } else { 0.10 });
-        let control_bg = rgb_to_hsla(neutral_ink, if is_light { 0.045 } else { 0.055 });
-        let control_hover_bg = rgb_to_hsla(neutral_ink, if is_light { 0.085 } else { 0.10 });
-        let control_active_bg = rgb_to_hsla(neutral_ink, if is_light { 0.13 } else { 0.15 });
-        let pill_bg = rgb_to_hsla(neutral_ink, if is_light { 0.065 } else { 0.075 });
-        let accent_subtle_bg = rgb_to_hsla(c.accent, if is_light { 0.13 } else { 0.15 });
-        let accent_fg = rgb_to_hsla(accent_foreground_rgb(c.accent), 1.0);
-        let tab_inactive_text = rgb_to_hsla(c.text_muted, if is_light { 0.90 } else { 0.86 });
-        let elevation_shadow_alpha = if is_light { 0.12 } else { 0.38 };
-
-        let hairline_alpha = if is_light { 0.55 } else { 0.42 };
-        let specular_alpha = if is_light { 0.62 } else { 0.10 };
-        let focus_ring_alpha = if surface_style.focus_glow {
-            if is_light { 0.65 } else { 0.72 }
+        let (
+            subtle_border,
+            divider_hairline,
+            control_bg,
+            control_hover_bg,
+            control_active_bg,
+            pill_bg,
+            accent_subtle_bg,
+            tab_inactive_text,
+            elevation_shadow_alpha,
+            hairline_border,
+            elevated_border,
+            overlay_border,
+            specular_rim,
+            focus_ring,
+            selection_bg,
+            scrollbar_thumb,
+            scrollbar_thumb_hover,
+        ) = if high_contrast {
+            (
+                rgb_to_hsla(c.border, 0.85),
+                rgb_to_hsla(c.border, 0.90),
+                rgb_to_hsla(c.surface, 1.0),
+                rgb_to_hsla(c.elevated, 1.0),
+                rgb_to_hsla(c.accent, if is_light { 0.22 } else { 0.26 }),
+                rgb_to_hsla(c.elevated, 1.0),
+                rgb_to_hsla(c.accent, if is_light { 0.16 } else { 0.22 }),
+                rgb_to_hsla(c.text_muted, 1.0),
+                0.0,
+                rgb_to_hsla(c.border, 0.92),
+                rgb_to_hsla(c.border, 0.96),
+                rgb_to_hsla(c.border, 1.0),
+                rgb_to_hsla(c.border, 0.65),
+                rgb_to_hsla(c.accent, 1.0),
+                rgb_to_hsla(c.selection_bg, 0.92),
+                rgb_to_hsla(c.border, 0.78),
+                rgb_to_hsla(c.accent, 0.95),
+            )
         } else {
-            0.48
+            let hairline_alpha = if is_light { 0.55 } else { 0.42 };
+            let specular_alpha = if is_light { 0.62 } else { 0.10 };
+            let focus_ring_alpha = if surface_style.focus_glow {
+                if is_light { 0.65 } else { 0.72 }
+            } else {
+                0.48
+            };
+            let ov_border = if surface_style.backdrop_mode == BackdropMode::Acrylic {
+                if is_light {
+                    rgb_to_hsla(c.border.lerp(RgbColor::new(24, 28, 42), 0.14), 0.68)
+                } else {
+                    rgb_to_hsla(c.border.lerp(RgbColor::WHITE, 0.16), 0.62)
+                }
+            } else {
+                rgb_to_hsla(c.border, if is_light { 0.78 } else { 0.72 })
+            };
+            (
+                rgb_to_hsla(neutral_ink, if is_light { 0.11 } else { 0.10 }),
+                rgb_to_hsla(neutral_ink, if is_light { 0.12 } else { 0.10 }),
+                rgb_to_hsla(neutral_ink, if is_light { 0.045 } else { 0.055 }),
+                rgb_to_hsla(neutral_ink, if is_light { 0.085 } else { 0.10 }),
+                rgb_to_hsla(neutral_ink, if is_light { 0.13 } else { 0.15 }),
+                rgb_to_hsla(neutral_ink, if is_light { 0.065 } else { 0.075 }),
+                rgb_to_hsla(c.accent, if is_light { 0.13 } else { 0.15 }),
+                rgb_to_hsla(c.text_muted, if is_light { 0.90 } else { 0.86 }),
+                if is_light { 0.12 } else { 0.38 },
+                rgb_to_hsla(c.border, hairline_alpha),
+                rgb_to_hsla(c.border, if is_light { 0.65 } else { 0.55 }),
+                ov_border,
+                rgb_to_hsla(RgbColor::WHITE, specular_alpha),
+                rgb_to_hsla(c.accent, focus_ring_alpha),
+                rgb_to_hsla(c.selection_bg, 0.65),
+                rgb_to_hsla(c.text_muted, if is_light { 0.38 } else { 0.30 }),
+                rgb_to_hsla(c.text_muted, if is_light { 0.62 } else { 0.56 }),
+            )
         };
-        let focus_glow_color = if surface_style.focus_glow {
+        let accent_fg = rgb_to_hsla(accent_foreground_rgb(c.accent), 1.0);
+        let focus_glow_color = if surface_style.focus_glow && !high_contrast {
             rgb_to_hsla(c.accent, if is_light { 0.12 } else { 0.15 })
         } else {
             transparent_black()
         };
         let modal_scrim = if is_light {
-            rgb_to_hsla(RgbColor::new(24, 28, 42), 0.24)
+            rgb_to_hsla(RgbColor::new(24, 28, 42), if high_contrast { 0.40 } else { 0.24 })
         } else {
-            rgb_to_hsla(RgbColor::BLACK, 0.44)
+            rgb_to_hsla(RgbColor::BLACK, if high_contrast { 0.70 } else { 0.44 })
         };
-        let unfocused_pane_veil = if surface_style.dim_unfocused_panes {
+        let unfocused_pane_veil = if surface_style.dim_unfocused_panes && !high_contrast {
             if is_light {
                 rgb_to_hsla(neutral_ink, 0.045)
             } else {
@@ -258,7 +468,6 @@ impl ResolvedTheme {
         });
 
         let chrome_bg = rgb_to_hsla(harmonized_chrome_rgb, z2_alpha);
-        let hairline_border = rgb_to_hsla(c.border, hairline_alpha);
         let theme_gen = NEXT_THEME_GEN.fetch_add(1, Ordering::Relaxed);
 
         let window_bg = rgb_to_hsla(c.bg, eff_window_opacity);
@@ -272,17 +481,6 @@ impl ResolvedTheme {
         let danger = rgb_to_hsla(c.danger, 1.0);
         let popover_bg = rgb_to_hsla(c.surface, z4_alpha);
         let modal_bg = rgb_to_hsla(c.surface, z5_alpha);
-        let overlay_border = if surface_style.backdrop_mode == BackdropMode::Acrylic {
-            if is_light {
-                rgb_to_hsla(c.border.lerp(RgbColor::new(24, 28, 42), 0.14), 0.68)
-            } else {
-                rgb_to_hsla(c.border.lerp(RgbColor::WHITE, 0.16), 0.62)
-            }
-        } else {
-            rgb_to_hsla(c.border, if is_light { 0.78 } else { 0.72 })
-        };
-        let specular_rim = rgb_to_hsla(RgbColor::WHITE, specular_alpha);
-        let focus_ring = rgb_to_hsla(c.accent, focus_ring_alpha);
 
         let components = pawsh_components::ComponentTheme {
             is_light,
@@ -310,21 +508,28 @@ impl ResolvedTheme {
             control_active: control_active_bg,
             pill_bg,
             shadow_alpha: elevation_shadow_alpha,
-            radius_xs: 4.0,
-            radius_sm: 6.0,
-            radius_md: 8.0,
-            radius_lg: 12.0,
-            acrylic_blur: surface_style.backdrop_mode == BackdropMode::Acrylic,
-            blur_radius: if surface_style.backdrop_mode == BackdropMode::Acrylic {
+            radius_xs: DensityMetrics::COMFORTABLE.radius_xs,
+            radius_sm: DensityMetrics::COMFORTABLE.radius_sm,
+            radius_md: DensityMetrics::COMFORTABLE.radius_md,
+            radius_lg: DensityMetrics::COMFORTABLE.radius_lg,
+            acrylic_blur: !high_contrast && surface_style.backdrop_mode == BackdropMode::Acrylic,
+            blur_radius: if !high_contrast && surface_style.backdrop_mode == BackdropMode::Acrylic {
                 surface_style.blur_radius
             } else {
                 0.0
             },
             ui_scale: 1.0,
+            high_contrast,
+            compact: false,
+            metrics: DensityMetrics::COMFORTABLE,
         };
+
+        let terminal_theme_gen =
+            compute_terminal_theme_gen(palette, &ansi_rgb, eff_window_opacity);
 
         Self {
             theme_gen,
+            terminal_theme_gen,
             palette: palette.clone(),
             surface_style,
             eff_window_opacity,
@@ -346,11 +551,18 @@ impl ResolvedTheme {
             term_fg: rgb_to_hsla(c.term_fg, 1.0),
             cursor: rgb_to_hsla(c.cursor, 1.0),
             cursor_text: rgb_to_hsla(c.cursor_text, 1.0),
-            selection_bg: rgb_to_hsla(c.selection_bg, 0.65),
+            selection_bg,
             selection_fg: rgb_to_hsla(c.selection_fg, 1.0),
 
             titlebar_bg: chrome_bg,
-            sidebar_bg: rgb_to_hsla(harmonized_chrome_rgb, (z2_alpha - 0.02).max(0.40)),
+            sidebar_bg: rgb_to_hsla(
+                harmonized_chrome_rgb,
+                if opaque_mode {
+                    1.0
+                } else {
+                    (z2_alpha - 0.02).max(0.40)
+                },
+            ),
             tab_active_bg: if opaque_mode {
                 rgb_to_hsla(c.elevated, 1.0)
             } else {
@@ -364,14 +576,14 @@ impl ResolvedTheme {
             modal_scrim,
 
             hairline_border,
-            elevated_border: rgb_to_hsla(c.border, if is_light { 0.65 } else { 0.55 }),
+            elevated_border,
             overlay_border,
             specular_rim,
             focus_ring,
             focus_glow: focus_glow_color,
             unfocused_pane_veil,
-            scrollbar_thumb: rgb_to_hsla(c.text_muted, if is_light { 0.38 } else { 0.30 }),
-            scrollbar_thumb_hover: rgb_to_hsla(c.text_muted, if is_light { 0.62 } else { 0.56 }),
+            scrollbar_thumb,
+            scrollbar_thumb_hover,
 
             subtle_border,
             divider_hairline,
@@ -473,118 +685,21 @@ impl ResolvedTheme {
     }
 }
 
-/// Pre-computed quiet flagship glass tokens shared by Core chrome and UI plugins.
-#[derive(Clone, Copy, Debug)]
-pub struct GlassTokens {
-    pub titlebar_bg: Hsla,
-    pub sidebar_bg: Hsla,
-    pub status_bar_bg: Hsla,
-    pub pane_header_bg: Hsla,
-    pub tab_active_bg: Hsla,
-    pub control_bg: Hsla,
-    pub control_hover_bg: Hsla,
-    pub control_active_bg: Hsla,
-    pub pill_bg: Hsla,
-    pub tab_inactive_text: Hsla,
-    pub z5_modal: Hsla,
-    pub z5_scrim: Hsla,
-    pub divider: Hsla,
-    pub subtle_border: Hsla,
-    pub specular_top: Hsla,
-    pub accent_tint: Hsla,
-    pub danger_tint: Hsla,
-    pub danger_border: Hsla,
-    pub warning_tint: Hsla,
-    pub warning_border: Hsla,
-    pub shadow_alpha: f32,
-    pub is_light: bool,
-}
-
-impl GlassTokens {
-    pub fn from_theme(theme: &ResolvedTheme) -> Self {
-        let is_light = theme.palette.is_light;
-        let c = &theme.palette.colors;
-        Self {
-            titlebar_bg: theme.titlebar_bg,
-            sidebar_bg: theme.sidebar_bg,
-            status_bar_bg: theme.status_bar_bg,
-            pane_header_bg: theme.pane_header_bg,
-            tab_active_bg: theme.tab_active_bg,
-            control_bg: theme.control_bg,
-            control_hover_bg: theme.control_hover_bg,
-            control_active_bg: theme.control_active_bg,
-            pill_bg: theme.pill_bg,
-            tab_inactive_text: theme.tab_inactive_text,
-            z5_modal: theme.modal_bg,
-            z5_scrim: theme.modal_scrim,
-            divider: theme.divider_hairline,
-            subtle_border: theme.subtle_border,
-            specular_top: theme.specular_rim,
-            accent_tint: theme.accent_subtle_bg,
-            danger_tint: rgb_to_hsla(c.danger, if is_light { 0.12 } else { 0.15 }),
-            danger_border: rgb_to_hsla(c.danger, if is_light { 0.44 } else { 0.46 }),
-            warning_tint: rgb_to_hsla(c.warning, if is_light { 0.13 } else { 0.15 }),
-            warning_border: rgb_to_hsla(c.warning, if is_light { 0.48 } else { 0.50 }),
-            shadow_alpha: theme.elevation_shadow_alpha,
-            is_light,
-        }
+/// Computes a contrast-aware hairline border for circular color swatches so bright swatches
+/// stay visible on Light surfaces and deep dark swatches stay visible on Dark surfaces.
+#[inline]
+#[must_use]
+pub fn swatch_dot_border(swatch_rgb: RgbColor, theme: &ResolvedTheme) -> Hsla {
+    if theme.palette.high_contrast {
+        return theme.elevated_border;
     }
-
-    fn shadow_ink(&self, alpha: f32) -> Hsla {
-        let rgb = if self.is_light {
-            RgbColor::new(24, 28, 42)
-        } else {
-            RgbColor::BLACK
-        };
-        rgb_to_hsla(rgb, alpha.clamp(0.0, 0.85))
-    }
-
-    pub fn tab_shadow(&self) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color: self.shadow_ink(self.shadow_alpha * 0.32),
-            offset: point(px(0.0), px(1.0)),
-            blur_radius: px(2.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }]
-    }
-
-    pub fn z4_shadow(&self) -> Vec<BoxShadow> {
-        vec![
-            BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha * 1.15),
-                offset: point(px(0.0), px(18.0)),
-                blur_radius: px(44.0),
-                spread_radius: px(-4.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha * 0.45),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(8.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
-    }
-
-    pub fn z5_shadow(&self) -> Vec<BoxShadow> {
-        vec![
-            BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha * 1.35),
-                offset: point(px(0.0), px(24.0)),
-                blur_radius: px(56.0),
-                spread_radius: px(-6.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha * 0.50),
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(12.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
+    let lum = relative_luminance(swatch_rgb);
+    if theme.palette.is_light {
+        let alpha = if lum > 0.65 { 0.34 } else { 0.16 };
+        rgb_to_hsla(RgbColor::new(15, 23, 42), alpha)
+    } else {
+        let alpha = if lum < 0.08 { 0.34 } else { 0.16 };
+        rgb_to_hsla(RgbColor::WHITE, alpha)
     }
 }
 
@@ -620,11 +735,6 @@ pub fn status_label(state: &ConnectionState) -> String {
             }
         }
     }
-}
-
-/// Localized human-readable short status label for status bars and session lists.
-pub fn status_label_i18n(state: &ConnectionState, i18n: &I18nSnapshot) -> String {
-    status_label_shared(state, i18n).to_string()
 }
 
 /// Zero-allocation (for static connection states) localized status label as a GPUI [`SharedString`].
@@ -726,26 +836,26 @@ mod tests {
     }
 
     #[test]
-    fn status_label_i18n_formats_en_and_zh_cn() {
+    fn status_label_shared_formats_en_and_zh_cn() {
         let reg = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En);
         let en = reg.snapshot();
         assert_eq!(
-            status_label_i18n(&ConnectionState::Connected, &en),
+            status_label_shared(&ConnectionState::Connected, &en).as_ref(),
             "Connected"
         );
         assert_eq!(
-            status_label_i18n(&ConnectionState::Reconnecting { attempt: 3 }, &en),
+            status_label_shared(&ConnectionState::Reconnecting { attempt: 3 }, &en).as_ref(),
             "Reconnecting (#3)…"
         );
 
         reg.set_locale(pawsh_core::Locale::ZhCn);
         let zh = reg.snapshot();
         assert_eq!(
-            status_label_i18n(&ConnectionState::Connected, &zh),
+            status_label_shared(&ConnectionState::Connected, &zh).as_ref(),
             "已连接"
         );
         assert!(
-            status_label_i18n(&ConnectionState::Reconnecting { attempt: 2 }, &zh).contains('2')
+            status_label_shared(&ConnectionState::Reconnecting { attempt: 2 }, &zh).contains('2')
         );
     }
 
@@ -807,5 +917,107 @@ mod tests {
         assert_eq!(resolved_blue.components.accent, resolved_blue.accent);
         assert_eq!(resolved_blue.components.accent_fg, resolved_blue.accent_fg);
         assert!(resolved_blue.components.is_light);
+    }
+
+    #[test]
+    fn high_contrast_theme_forces_opaque_and_ui_preferences_updates_density() {
+        let hc_dark = ResolvedTheme::resolve(
+            &ThemePalette::core_high_contrast_dark(),
+            &SurfaceStyle::acrylic_default(),
+        );
+        assert_eq!(hc_dark.surface_style.backdrop_mode, BackdropMode::Opaque);
+        assert_eq!(hc_dark.eff_window_opacity, 1.0);
+        assert_eq!(hc_dark.eff_chrome_opacity, 1.0);
+        assert!(!hc_dark.components.acrylic_blur);
+        assert_eq!(hc_dark.components.blur_radius, 0.0);
+        assert!(hc_dark.components.high_contrast);
+        assert_eq!(hc_dark.elevation_shadow_alpha, 0.0);
+        assert!(hc_dark.subtle_border.a >= 0.85);
+        assert!(hc_dark.divider_hairline.a >= 0.90);
+
+        let compact = hc_dark.with_ui_preferences(1.25, true);
+        assert!(compact.theme_gen > hc_dark.theme_gen);
+        assert!((compact.components.ui_scale - 1.25).abs() < 1e-4);
+        assert!(compact.components.compact);
+        assert_eq!(compact.components.radius_sm, 5.0);
+
+        let comfortable = compact.with_ui_preferences(compact.components.ui_scale, false);
+        assert!(comfortable.theme_gen > compact.theme_gen);
+        assert!(!comfortable.components.compact);
+        assert_eq!(comfortable.components.radius_sm, 6.0);
+
+        // High-contrast mode allocates zero shadows through ResolvedTheme.
+        let ultra = MotionPolicy::ultra();
+        assert_eq!(hc_dark.elevation_shadow(Elevation::Modal, &ultra).len(), 0);
+        assert_eq!(
+            hc_dark.elevation_shadow(Elevation::Popover, &ultra).len(),
+            0
+        );
+        assert_eq!(
+            hc_dark.elevation_shadow(Elevation::Control, &ultra).len(),
+            0
+        );
+        assert_eq!(swatch_dot_border(RgbColor::WHITE, &hc_dark), hc_dark.elevated_border);
+
+        // Normal themes produce contrast-aware swatch borders and tier-capped elevation shadows
+        // (Full: 2 passes, BalancedLite [animated_shadows=false]: 1 pass, Flat [LowEnd]: 0 passes).
+        let dark = ResolvedTheme::core_default();
+        let light = ResolvedTheme::core_light_default();
+        let mut balanced_lite = MotionPolicy::balanced();
+        balanced_lite.animated_shadows = false;
+        assert_eq!(dark.elevation_shadow(Elevation::Modal, &ultra).len(), 2);
+        assert_eq!(
+            dark.elevation_shadow(Elevation::Modal, &balanced_lite)
+                .len(),
+            1
+        );
+        assert_eq!(
+            dark.elevation_shadow(Elevation::Modal, &MotionPolicy::low_end())
+                .len(),
+            0
+        );
+        assert!(swatch_dot_border(RgbColor::BLACK, &dark).a > swatch_dot_border(RgbColor::WHITE, &dark).a);
+        assert!(swatch_dot_border(RgbColor::WHITE, &light).a > swatch_dot_border(RgbColor::BLACK, &light).a);
+    }
+
+    #[test]
+    fn terminal_theme_gen_stays_stable_across_chrome_opacity_blur_and_ui_preferences() {
+        let palette = ThemePalette::core_default();
+        let base_style = SurfaceStyle::acrylic_default();
+        let base = ResolvedTheme::resolve(&palette, &base_style);
+        assert_ne!(base.terminal_theme_gen, 0);
+
+        // Chrome-only tweaks bump `theme_gen` (chrome/kit) while preserving `terminal_theme_gen`.
+        let chrome_tweaked = ResolvedTheme::resolve(
+            &palette,
+            &SurfaceStyle {
+                chrome_opacity: 0.65,
+                blur_radius: 12.0,
+                terminal_padding: 18.0,
+                focus_glow: false,
+                dim_unfocused_panes: false,
+                ..base_style
+            },
+        );
+        assert!(chrome_tweaked.theme_gen > base.theme_gen);
+        assert_eq!(chrome_tweaked.terminal_theme_gen, base.terminal_theme_gen);
+
+        // Scale and density preferences keep `terminal_theme_gen` invariant.
+        let scaled = base.with_ui_preferences(1.5, true);
+        assert!(scaled.theme_gen > base.theme_gen);
+        assert_eq!(scaled.terminal_theme_gen, base.terminal_theme_gen);
+
+        // Changing terminal window opacity or palette colors invalidates `terminal_theme_gen`.
+        let diff_win_opacity = ResolvedTheme::resolve(
+            &palette,
+            &SurfaceStyle {
+                window_opacity: 0.60,
+                ..base_style
+            },
+        );
+        assert_ne!(diff_win_opacity.terminal_theme_gen, base.terminal_theme_gen);
+
+        let diff_palette = ResolvedTheme::resolve(&ThemePalette::core_light_default(), &base_style);
+        assert_ne!(diff_palette.terminal_theme_gen, base.terminal_theme_gen);
     }
 }

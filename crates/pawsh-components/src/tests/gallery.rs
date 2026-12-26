@@ -1,0 +1,772 @@
+use crate::*;
+use gpui_kit::{
+    Context, Hsla, Render, TestAppContext, Window, div, prelude::*, px, rgba, size,
+};
+use pawsh_motion::{MotionPolicy, PopoverEdge, PresencePhase};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+#[test]
+fn component_theme_defaults_and_low_end_shadow_degradation() {
+    let dark = ComponentTheme::dark_default();
+    let light = ComponentTheme::light_default();
+    assert!(!dark.is_light);
+    assert!(light.is_light);
+    assert!(dark.shadow_alpha > light.shadow_alpha);
+
+    let ultra = MotionPolicy::ultra();
+    let mut reduced = MotionPolicy::balanced();
+    reduced.animated_shadows = false;
+    let low_end = MotionPolicy::low_end();
+    let off = MotionPolicy::instant();
+
+    let dark_pop = dark.popover_shadow(&ultra);
+    let dark_mod = dark.modal_shadow(&ultra);
+    assert_eq!(dark_pop.len(), 2);
+    assert_eq!(dark_mod.len(), 2);
+    assert!(dark_pop.iter().all(|s| f32::from(s.blur_radius) <= 28.0));
+    assert!(dark_mod.iter().all(|s| f32::from(s.blur_radius) <= 28.0));
+    assert_eq!(light.popover_shadow(&ultra).len(), 2);
+    assert_eq!(light.modal_shadow(&ultra).len(), 2);
+
+    let lite_pop = dark.popover_shadow(&reduced);
+    let lite_mod = dark.modal_shadow(&reduced);
+    assert_eq!(lite_pop.len(), 1);
+    assert_eq!(lite_mod.len(), 1);
+    assert!(f32::from(lite_pop[0].blur_radius) <= 16.0);
+    assert!(f32::from(lite_mod[0].blur_radius) <= 16.0);
+
+    // LowEnd / Minimal / Off emit 0 outer shadows to eliminate shadow_fragment GPU overdraw.
+    assert_eq!(dark.popover_shadow(&low_end).len(), 0);
+    assert_eq!(dark.modal_shadow(&low_end).len(), 0);
+    assert_eq!(dark.popover_shadow(&off).len(), 0);
+    assert_eq!(dark.modal_shadow(&off).len(), 0);
+    assert_eq!(dark.elevation_shadow(Elevation::Flat, &ultra).len(), 0);
+    assert_eq!(dark.elevation_shadow(Elevation::Control, &ultra).len(), 1);
+    assert_eq!(dark.focus_halo_shadow(0.0).len(), 0);
+    assert_eq!(dark.focus_halo_shadow(1.0).len(), 1);
+
+    for tone in [
+        Tone::Neutral,
+        Tone::Accent,
+        Tone::Success,
+        Tone::Warning,
+        Tone::Danger,
+    ] {
+        let (_bg, fg, _border) = dark.tone_colors(tone);
+        assert!(fg.a > 0.5);
+        assert!(dark.solid_tone_fg(tone).a > 0.9);
+    }
+}
+
+#[test]
+fn drawer_dock_slide_geometry_tracks_sliding_edge_for_left_and_right() {
+    let full_w = 240.0;
+
+    // Left dock: inner shifts left by -(full_w - visible_w) so right edge tracks outer edge.
+    assert_eq!(DrawerDock::Left.slide_geometry(full_w, 0.0), (0.0, -240.0));
+    assert_eq!(
+        DrawerDock::Left.slide_geometry(full_w, 0.5),
+        (120.0, -120.0)
+    );
+    assert_eq!(DrawerDock::Left.slide_geometry(full_w, 1.0), (240.0, 0.0));
+
+    // Right dock: outer container is right-aligned at (viewport - visible_w); inner stays at 0.0
+    // so its left border tracks the sliding outer edge without double-shifting right.
+    assert_eq!(DrawerDock::Right.slide_geometry(full_w, 0.0), (0.0, 0.0));
+    assert_eq!(DrawerDock::Right.slide_geometry(full_w, 0.5), (120.0, 0.0));
+    assert_eq!(DrawerDock::Right.slide_geometry(full_w, 1.0), (240.0, 0.0));
+}
+
+struct DrawerBoundsHarness {
+    dock: DrawerDock,
+    progress: f32,
+    inner_bounds: Rc<std::cell::RefCell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
+}
+
+impl Render for DrawerBoundsHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = ComponentTheme::dark_default();
+        let captured = Rc::clone(&self.inner_bounds);
+        let probe = gpui_kit::canvas(
+            move |bounds, _window, _cx| {
+                *captured.borrow_mut() = Some(bounds);
+            },
+            |_bounds, (), _window, _cx| {},
+        )
+        .size_full();
+
+        let drawer = DrawerContainer::new(self.dock, 200.0, self.progress, &theme)
+            .bordered(false)
+            .motion(MotionPolicy::instant())
+            .child(probe);
+
+        match self.dock {
+            DrawerDock::Left => div()
+                .size_full()
+                .flex()
+                .child(drawer)
+                .child(div().flex_1().h_full()),
+            DrawerDock::Right => div()
+                .size_full()
+                .flex()
+                .child(div().flex_1().h_full())
+                .child(drawer),
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn drawer_container_paints_inner_flush_with_sliding_edge_for_both_docks(
+    cx: &mut TestAppContext,
+) {
+    // Left dock in 600px viewport with 200px drawer:
+    // - progress 0.5 -> visible_w = 100, inner origin.x = -100, width = 200 (right edge at 100)
+    // - progress 1.0 -> visible_w = 200, inner origin.x = 0, width = 200
+    let left_bounds = Rc::new(std::cell::RefCell::new(None));
+    let left_win = cx.open_window(size(px(600.0), px(300.0)), {
+        let left_bounds = Rc::clone(&left_bounds);
+        move |_, _| DrawerBoundsHarness {
+            dock: DrawerDock::Left,
+            progress: 0.0,
+            inner_bounds: left_bounds,
+        }
+    });
+    cx.run_until_parked();
+    assert!(
+        left_bounds.borrow().is_none(),
+        "progress=0.0 must not mount inner"
+    );
+
+    left_win
+        .update(cx, |v, _, cx| {
+            v.progress = 0.5;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let b = left_bounds
+        .borrow()
+        .expect("left drawer should paint at 0.5");
+    assert_eq!(b.origin.x, px(-100.0));
+    assert_eq!(b.size.width, px(200.0));
+
+    left_win
+        .update(cx, |v, _, cx| {
+            v.progress = 1.0;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let b = left_bounds
+        .borrow()
+        .expect("left drawer should paint at 1.0");
+    assert_eq!(b.origin.x, px(0.0));
+    assert_eq!(b.size.width, px(200.0));
+
+    // Right dock in 600px viewport with 200px drawer:
+    // - progress 0.5 -> outer starts at x=500 (visible_w=100); inner origin.x = 500, width = 200
+    // - progress 1.0 -> outer starts at x=400 (visible_w=200); inner origin.x = 400, width = 200
+    let right_bounds = Rc::new(std::cell::RefCell::new(None));
+    let right_win = cx.open_window(size(px(600.0), px(300.0)), {
+        let right_bounds = Rc::clone(&right_bounds);
+        move |_, _| DrawerBoundsHarness {
+            dock: DrawerDock::Right,
+            progress: 0.0,
+            inner_bounds: right_bounds,
+        }
+    });
+    cx.run_until_parked();
+    assert!(
+        right_bounds.borrow().is_none(),
+        "progress=0.0 must not mount inner"
+    );
+
+    right_win
+        .update(cx, |v, _, cx| {
+            v.progress = 0.5;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let b = right_bounds
+        .borrow()
+        .expect("right drawer should paint at 0.5");
+    assert_eq!(b.origin.x, px(500.0));
+    assert_eq!(b.size.width, px(200.0));
+
+    right_win
+        .update(cx, |v, _, cx| {
+            v.progress = 1.0;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let b = right_bounds
+        .borrow()
+        .expect("right drawer should paint at 1.0");
+    assert_eq!(b.origin.x, px(400.0));
+    assert_eq!(b.size.width, px(200.0));
+}
+
+struct ControlsHarnessView {
+    theme: ComponentTheme,
+    policy: MotionPolicy,
+    switch_on: bool,
+    checkbox_on: bool,
+    segment_idx: usize,
+    slider_val: f32,
+    step_idx: usize,
+    collapsible_open: bool,
+    modal_presence: Option<(PresencePhase, f32)>,
+    drawer_progress: f32,
+}
+
+impl Render for ControlsHarnessView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let p = self.policy;
+        let pick: SliderPickHandler = Rc::new(|_, _, _| {});
+        let accent_swatch: Hsla = rgba(0x5B9CF6FF).into();
+
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(SectionHeader::new("General", t).trailing("3 items"))
+            .child(Divider::horizontal(t))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        Button::new("btn-primary", "Save", t)
+                            .variant(ButtonVariant::Primary)
+                            .icon("icons/check.svg")
+                            .tooltip_with_shortcut("Save settings", "Ctrl+S")
+                            .motion(p),
+                    )
+                    .child(
+                        IconButton::new("btn-icon", "icons/settings.svg", t)
+                            .rotate_deg(if self.collapsible_open { 90.0 } else { 0.0 })
+                            .animate_rotation(true)
+                            .motion(p),
+                    )
+                    .child(
+                        SplitButton::new("btn-split", "Connect", "icons/chevron-down.svg", t)
+                            .menu_open(self.collapsible_open)
+                            .motion(p),
+                    )
+                    .child(
+                        Chip::new("chip-1", "SSH", t)
+                            .active(self.switch_on)
+                            .bordered(true)
+                            .motion(p),
+                    ),
+            )
+            .child(Switch::new("sw-1", self.switch_on, t).motion(p))
+            .child(
+                ToggleRow::new("row-1", "Smooth scrolling", self.switch_on, t)
+                    .subtitle("Interpolate wheel increments")
+                    .badge("NEW")
+                    .motion(p),
+            )
+            .child(
+                Checkbox::new("chk-1", self.checkbox_on, "icons/check.svg", t)
+                    .label("Enable telemetry")
+                    .motion(p),
+            )
+            .child(
+                SegmentedControl::new(
+                    "seg-1",
+                    vec![
+                        SegmentedItem::new("Ultra"),
+                        SegmentedItem::new("Balanced"),
+                        SegmentedItem::new("Low-End"),
+                    ],
+                    self.segment_idx,
+                    t,
+                )
+                .motion(p),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(SegmentedOption::new("seg-opt-a", "A", self.switch_on, t).motion(p))
+                    .child(
+                        SegmentedOption::new("seg-opt-b", "B", !self.switch_on, t).motion(p),
+                    ),
+            )
+            .child(Slider::new("slider-1", self.slider_val, t, Rc::clone(&pick)).motion(p))
+            .child(
+                GradientSlider::from_sampler(
+                    "gslider-1",
+                    self.slider_val,
+                    accent_swatch,
+                    |x| gpui_kit::hsla(x, 0.8, 0.55, 1.0),
+                    t,
+                    pick,
+                )
+                .motion(p),
+            )
+            .child(
+                NumericStepper::new("num-1", "14px", "icons/minimize.svg", "icons/plus.svg", t)
+                    .motion(p),
+            )
+            .child(
+                TextInput::new("input-1", "hello", t)
+                    .focused(self.switch_on)
+                    .clear_icon("icons/close.svg")
+                    .motion(p),
+            )
+            .child(
+                SearchInput::new("search-1", "ssh", "icons/search.svg", t)
+                    .result_count("2/5")
+                    .motion(p),
+            )
+            .child(
+                SecretInput::new(
+                    "secret-1",
+                    "s3cr3t",
+                    self.switch_on,
+                    "icons/eye.svg",
+                    "icons/eye-off.svg",
+                    t,
+                )
+                .motion(p),
+            )
+            .child(
+                Card::new(t)
+                    .elevation(Elevation::Control)
+                    .motion(p)
+                    .child(Badge::new("Connected", t).tone(Tone::Success))
+                    .child(
+                        StatusDot::from_tone(Tone::Success, t)
+                            .pulsing("dot-1", true)
+                            .motion(p),
+                    ),
+            )
+            .child(
+                SelectableCard::new("scard-1", self.switch_on, t)
+                    .check_icon("icons/check.svg")
+                    .motion(p)
+                    .child(div().child("Dark Theme")),
+            )
+            .child(
+                SwatchPill::new("swatch-1", accent_swatch, self.switch_on, t)
+                    .label("Ocean")
+                    .check_icon("icons/check.svg")
+                    .motion(p),
+            )
+            .child(ProgressBar::new("prog-1", self.slider_val, t).motion(p))
+            .child(
+                Banner::new("banner-1", "Low-end profile enabled.", t)
+                    .title("Performance Mode")
+                    .tone(Tone::Accent)
+                    .motion(p),
+            )
+            .child(
+                EmptyState::new("No sessions", t)
+                    .description("Click + to start")
+                    .motion(p),
+            )
+            .child(
+                TabPill::new("tab-1", "prod-api", self.switch_on, t)
+                    .status_color(t.success)
+                    .close_icon("icons/close.svg")
+                    .motion(p),
+            )
+            .child(NavGroupHeader::new("APPEARANCE", t))
+            .child(
+                NavRailItem::new("nav-1", "Motion", self.switch_on, t)
+                    .badge("Low-End")
+                    .motion(p),
+            )
+            .child(
+                Stepper::new(
+                    "stepper-1",
+                    vec![
+                        StepItem::new("Welcome"),
+                        StepItem::new("Theme"),
+                        StepItem::new("Finish"),
+                    ],
+                    self.step_idx,
+                    "icons/check.svg",
+                    t,
+                )
+                .motion(p),
+            )
+            .child(StepDots::new("dots-1", 4, self.step_idx, t).motion(p))
+            .child(BreadcrumbBar::new(
+                "crumbs-1",
+                vec!["Settings".into(), "Motion".into()],
+                "icons/chevron-right.svg",
+                t,
+            ))
+            .child(
+                CollapsibleSection::new(
+                    "coll-1",
+                    "Advanced",
+                    self.collapsible_open,
+                    "icons/chevron-right.svg",
+                    t,
+                )
+                .motion(p)
+                .child(div().child("Hidden details")),
+            )
+            .child(
+                ListRow::new("lrow-1", "ubuntu@10.0.0.1", t)
+                    .subtitle("SSH 路 22")
+                    .selected(self.switch_on)
+                    .motion(p),
+            )
+            .child(
+                DrawerContainer::new(DrawerDock::Left, 220.0, self.drawer_progress, t)
+                    .motion(p)
+                    .child(div().child("Sidebar")),
+            )
+            .child(
+                Popover::new("pop-1", t)
+                    .edge(PopoverEdge::Top)
+                    .width(200.0)
+                    .motion(p)
+                    .child(div().child("Popover content")),
+            )
+            .child(
+                Toast::new("toast-1", "Saved profile", t)
+                    .tone(Tone::Success)
+                    .progress(0.6)
+                    .motion(p),
+            )
+            .child(
+                Tooltip::new("Copy selection", t)
+                    .shortcut("Ctrl+C")
+                    .motion(p),
+            );
+
+        if let Some((phase, prog)) = self.modal_presence {
+            root = root.child(
+                Modal::new("modal-1", t)
+                    .title("Confirm")
+                    .close_icon("icons/close.svg")
+                    .presence(phase, prog)
+                    .motion(p)
+                    .child(div().child("Are you sure?")),
+            );
+        }
+        root
+    }
+}
+
+#[gpui_kit::test]
+fn full_component_gallery_renders_cleanly_across_ultra_low_end_and_off(
+    cx: &mut TestAppContext,
+) {
+    for (policy, theme) in [
+        (MotionPolicy::ultra(), ComponentTheme::dark_default()),
+        (MotionPolicy::low_end(), ComponentTheme::light_default()),
+        (MotionPolicy::instant(), ComponentTheme::dark_default()),
+        (
+            MotionPolicy::balanced(),
+            ComponentTheme {
+                compact: true,
+                ..ComponentTheme::high_contrast_dark_default()
+            },
+        ),
+        (
+            MotionPolicy::instant(),
+            ComponentTheme {
+                compact: true,
+                ..ComponentTheme::high_contrast_light_default()
+            },
+        ),
+    ] {
+        let window = cx.open_window(size(px(800.0), px(900.0)), move |_, _| {
+            ControlsHarnessView {
+                theme,
+                policy,
+                switch_on: false,
+                checkbox_on: false,
+                segment_idx: 0,
+                slider_val: 0.25,
+                step_idx: 0,
+                collapsible_open: false,
+                modal_presence: Some((PresencePhase::Entered, 1.0)),
+                drawer_progress: 0.5,
+            }
+        });
+        cx.run_until_parked();
+
+        // Mutate control targets and verify clean re-render + settle under every policy.
+        window
+            .update(cx, |v, _, cx| {
+                v.switch_on = true;
+                v.checkbox_on = true;
+                v.segment_idx = 2;
+                v.slider_val = 0.85;
+                v.step_idx = 2;
+                v.collapsible_open = true;
+                v.modal_presence = Some((PresencePhase::Exiting, 0.4));
+                v.drawer_progress = 1.0;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        if !policy.enabled {
+            let raf = window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            assert_eq!(raf, 0, "Off policy must schedule zero animation frames");
+        } else if policy.allows_springs() {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let raf = window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            assert!(raf > 0, "Ultra policy should animate toggled controls");
+        }
+    }
+}
+
+struct SwitchAndSegmentPolicyView {
+    policy: MotionPolicy,
+    checked: bool,
+    segment: usize,
+    slider: f32,
+    clicked: Rc<Cell<usize>>,
+}
+
+impl Render for SwitchAndSegmentPolicyView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = ComponentTheme::dark_default();
+        let clicked = Rc::clone(&self.clicked);
+        let pick: SliderPickHandler = Rc::new(|_, _, _| {});
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(Switch::new("sw-policy", self.checked, &theme).motion(self.policy))
+            .child(
+                SegmentedControl::new(
+                    "seg-policy",
+                    vec![
+                        SegmentedItem::new("One"),
+                        SegmentedItem::new("Two"),
+                        SegmentedItem::new("Three"),
+                    ],
+                    self.segment,
+                    &theme,
+                )
+                .motion(self.policy)
+                .on_change(move |idx, _, _| clicked.set(idx)),
+            )
+            .child(Slider::new("sl-policy", self.slider, &theme, pick).motion(self.policy))
+    }
+}
+
+#[gpui_kit::test]
+fn controls_animate_on_ultra_and_schedule_zero_frames_on_low_end_and_off(
+    cx: &mut TestAppContext,
+) {
+    // Ultra: toggling Switch + SegmentedControl + Slider requests spring frames.
+    let clicked = Rc::new(Cell::new(0));
+    let ultra_win = cx.open_window(size(px(300.0), px(200.0)), {
+        let clicked = Rc::clone(&clicked);
+        move |_, _| SwitchAndSegmentPolicyView {
+            policy: MotionPolicy::ultra(),
+            checked: false,
+            segment: 0,
+            slider: 0.2,
+            clicked,
+        }
+    });
+    cx.run_until_parked();
+    ultra_win
+        .update(cx, |v, _, cx| {
+            v.checked = true;
+            v.segment = 2;
+            v.slider = 0.9;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(16));
+    let ultra_frames = ultra_win
+        .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+        .unwrap();
+    assert!(ultra_frames > 0, "expected spring frames under Ultra");
+
+    // Low-End: control_transitions == false => 0 animation frames when toggled!
+    let low_win = cx.open_window(size(px(300.0), px(200.0)), move |_, _| {
+        SwitchAndSegmentPolicyView {
+            policy: MotionPolicy::low_end(),
+            checked: false,
+            segment: 0,
+            slider: 0.2,
+            clicked: Rc::new(Cell::new(0)),
+        }
+    });
+    cx.run_until_parked();
+    low_win
+        .update(cx, |v, _, cx| {
+            v.checked = true;
+            v.segment = 2;
+            v.slider = 0.9;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let low_frames = low_win
+        .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+        .unwrap();
+    assert_eq!(
+        low_frames, 0,
+        "Low-End preset disables control transitions and must schedule 0 frames"
+    );
+}
+
+#[gpui_kit::test]
+fn acrylic_backdrop_renders_overlays_and_panels_cleanly_across_policies(
+    cx: &mut TestAppContext,
+) {
+    struct AcrylicOverlayGallery {
+        theme: ComponentTheme,
+        policy: MotionPolicy,
+    }
+
+    impl Render for AcrylicOverlayGallery {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut Context<Self>,
+        ) -> impl IntoElement {
+            let t = &self.theme;
+            let p = self.policy;
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    DrawerContainer::new(DrawerDock::Left, 200.0, 1.0, t)
+                        .motion(p)
+                        .child(div().child("Drawer")),
+                )
+                .child(
+                    Card::new(t)
+                        .elevation(Elevation::Popover)
+                        .motion(p)
+                        .child(div().child("Card")),
+                )
+                .child(
+                    Popover::new("acrylic-pop-test", t)
+                        .edge(PopoverEdge::Top)
+                        .width(220.0)
+                        .motion(p)
+                        .child(div().child("Popover")),
+                )
+                .child(
+                    Toast::new("acrylic-toast-test", "Saved", t)
+                        .tone(Tone::Success)
+                        .close_icon("icons/close.svg")
+                        .dismiss_tooltip("Dismiss")
+                        .motion(p)
+                        .on_dismiss(|_, _| {}),
+                )
+                .child(Tooltip::new("Hint", t).shortcut("Ctrl+K").motion(p))
+                .child(
+                    Modal::new("acrylic-modal-test", t)
+                        .title("Modal")
+                        .close_icon("icons/close.svg")
+                        .close_tooltip("Close")
+                        .motion(p)
+                        .on_dismiss(|_, _| {})
+                        .child(div().child("Body")),
+                )
+        }
+    }
+
+    let blur_img =
+        build_blurred_backdrop_image(16, 12, &[42u8; 16 * 12 * 3], 24.0, 6.0).unwrap();
+
+    for (mut theme, policy) in [
+        (ComponentTheme::dark_default(), MotionPolicy::ultra()),
+        (ComponentTheme::light_default(), MotionPolicy::balanced()),
+        (ComponentTheme::dark_default(), MotionPolicy::low_end()),
+        (ComponentTheme::dark_default(), MotionPolicy::instant()),
+    ] {
+        theme.acrylic_blur = true;
+        theme.blur_radius = 24.0;
+        let img_clone = std::sync::Arc::clone(&blur_img);
+        let win = cx.open_window(size(px(800.0), px(600.0)), move |window, cx| {
+            let mut map = WindowBackdropBlurMap::default();
+            map.set_window_layer(
+                window.window_handle().window_id(),
+                BackdropBlurLayer {
+                    image: Some(img_clone),
+                    viewport_bounds: gpui_kit::Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(800.0), px(600.0)),
+                    ),
+                    blur_radius: 24.0,
+                },
+            );
+            cx.set_global(map);
+            AcrylicOverlayGallery { theme, policy }
+        });
+        cx.run_until_parked();
+        let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    }
+}
+
+#[test]
+fn solid_tone_fg_meets_wcag_aa_on_bright_dark_theme_pastels() {
+    let mut theme = ComponentTheme::dark_default();
+    // Bright pastel semantic tones from Pawsh Obsidian / Catppuccin Mocha / Dracula.
+    theme.success = rgba(0xA6E3A1FF).into();
+    theme.warning = rgba(0xFBBF24FF).into();
+    theme.danger = rgba(0xF87171FF).into();
+
+    let ratio = |a: Hsla, b: Hsla| {
+        let la = hsla_relative_luminance(a);
+        let lb = hsla_relative_luminance(b);
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    };
+
+    for (tone, bg) in [
+        (Tone::Success, theme.success),
+        (Tone::Warning, theme.warning),
+        (Tone::Danger, theme.danger),
+    ] {
+        let fg = theme.solid_tone_fg(tone);
+        let r = ratio(fg, bg);
+        assert!(
+            r >= 4.5,
+            "tone {tone:?} solid fg contrast {r:.2} < 4.5 (WCAG AA)"
+        );
+    }
+
+    // Light theme deep semantic tones get crisp white ink with >= 4.5:1 contrast.
+    let light = ComponentTheme::light_default();
+    for (tone, bg) in [
+        (Tone::Success, light.success),
+        (Tone::Warning, light.warning),
+        (Tone::Danger, light.danger),
+    ] {
+        let fg = light.solid_tone_fg(tone);
+        let r = ratio(fg, bg);
+        assert!(
+            r >= 4.5,
+            "light tone {tone:?} solid fg contrast {r:.2} < 4.5"
+        );
+    }
+}
+

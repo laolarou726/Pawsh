@@ -66,13 +66,13 @@ pub fn apply_component_theme_to_kit(
     ct: &ComponentTheme,
     policy: Option<MotionPolicy>,
 ) {
-    let scale = ct.ui_scale_clamped();
-    theme.font_size = px(16.0 * scale);
-    theme.mono_font_size = px(13.0 * scale);
-    theme.radius = px(ct.radius_sm * scale);
-    theme.radius_lg = px(ct.radius_md * scale);
+    let scale = ct.scale();
+    theme.font_size = scale.rem_size();
+    theme.mono_font_size = scale.to_px(13.0);
+    theme.radius = scale.to_px(ct.radius_sm);
+    theme.radius_lg = scale.to_px(ct.radius_md);
     theme.window_radius = px(0.0);
-    theme.shadow = ct.shadow_alpha > 0.0;
+    theme.shadow = !ct.high_contrast && ct.shadow_alpha > 0.0;
     theme.focus_ring = true;
 
     let c = &mut theme.colors;
@@ -82,7 +82,11 @@ pub fn apply_component_theme_to_kit(
     c.muted_foreground = ct.text_muted;
     c.border = ct.border_subtle;
     c.ring = ct.focus_ring;
-    c.input = ct.border_subtle;
+    c.input = if ct.high_contrast {
+        ct.border_overlay
+    } else {
+        ct.border_subtle
+    };
     c.caret = ct.accent;
     c.selection = ct.accent_subtle;
 
@@ -161,7 +165,11 @@ pub fn apply_component_theme_to_kit(
     c.sidebar_primary_foreground = ct.accent_fg;
 
     c.switch = ct.track_off_bg();
-    c.switch_thumb = gpui_kit::rgba(0xFFFFFFFF).into();
+    c.switch_thumb = if ct.high_contrast {
+        ct.accent_fg
+    } else {
+        gpui_kit::rgba(0xFFFFFFFF).into()
+    };
 
     c.slider_bar = ct.accent;
     c.slider_thumb = gpui_kit::rgba(0xFFFFFFFF).into();

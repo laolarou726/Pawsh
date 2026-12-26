@@ -8,12 +8,13 @@
 //! - Floating surfaces sample a downsampled, edge-padded linear-light dual-scale Gaussian-blurred
 //!   and vibrancy-equalized snapshot of the live workspace stored per-window in
 //!   [`WindowBackdropBlurMap`], clipped to the surface's rounded corners via GPUI's SDF
-//!   `paint_image` path, then layer a calibrated Oklab frosted tint gradient, 1:1 high-pass
-//!   micro-grain texture, and rounded SDF inset glass bevels / volumetric edge scatter.
-//! - Docked panels skip the opaque workspace snapshot so OS DWM Acrylic / macOS Vibrancy
-//!   continues shining through cleanly, while receiving subtle 1:1 tiled frosted micro-grain and
-//!   a razor-clean top inner architectural catchlight.
-//! - Card surfaces receive subtle rounded SDF inset glass bevels.
+//!   `paint_image` path, then layer a pre-blended sRGB frosted tint gradient, compact `256×256`
+//!   high-pass micro-grain texture (in [`BackdropQualityTier::Full`]), and at most one crisp
+//!   non-blurred specular top catchlight.
+//! - Docked panels skip both the workspace snapshot and micro-grain texture so OS DWM Acrylic /
+//!   Mica / macOS Vibrancy shines through with minimal fragment overdraw, receiving only a
+//!   razor-clean 1px top architectural catchlight in [`BackdropQualityTier::Full`].
+//! - Card surfaces rely on crisp 1px container borders with zero inset SDF shadow passes.
 
 use crate::tokens::ComponentTheme;
 use gpui_kit::{
@@ -22,20 +23,73 @@ use gpui_kit::{
     Window, fill, linear_color_stop, linear_gradient, point, px, rgba, size,
 };
 use image::{Frame, RgbaImage};
+use pawsh_motion::{MotionPolicy, MotionPreset};
 use smallvec::smallvec;
 use std::collections::HashMap;
 use std::panic::Location;
 use std::sync::{Arc, OnceLock};
 
-const NOISE_TEXTURE_SIZE: u32 = 384;
+const NOISE_TEXTURE_SIZE: u32 = 256;
 
-// Dedicated-texture (> 512px) high-pass frosted micro-grain dimensions so DirectX, WGPU, and
-// Metal sprite atlases allocate dedicated textures with zero neighbor bleed or atlas fragmentation.
+// Compact 256×256 seamless high-pass frosted micro-grain texture (256 KiB total VRAM,
+// 2×2 exact periodic tiling of the 128×128 blue-noise kernel; ~43× less VRAM than legacy
+// 1024×768 / 1024×512 multi-variant bitmaps).
 const GRAIN_KERNEL_SIZE: usize = 128;
-const FLOATING_GRAIN_WIDTH: u32 = 1024;
-const FLOATING_GRAIN_HEIGHT: u32 = 768;
-const DOCKED_GRAIN_WIDTH: u32 = 1024;
-const DOCKED_GRAIN_HEIGHT: u32 = 512;
+const FROSTED_GRAIN_SIZE: u32 = 256;
+
+/// Hardware-aware quality tier governing OS backdrop effects, in-app CPU blur, micro-grain,
+/// and elevation shadow budgets across `Ultra`/`Balanced`, reduced, and low-end/HC profiles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BackdropQualityTier {
+    /// Full glass fidelity (`Ultra` / `Balanced` with animated shadows enabled and `!high_contrast`).
+    #[default]
+    Full,
+    /// Lightweight translucent tier for reduced-effects profiles (no grain, 0 inset shadows,
+    /// max 1 outer shadow `<= 16px` blur).
+    BalancedLite,
+    /// Flat solid/translucent tier with zero CPU blur, zero grain, and zero inset/outer shadows
+    /// (`LowEnd` / `Minimal` / `Off` / OS reduced motion / High Contrast).
+    Flat,
+}
+
+impl BackdropQualityTier {
+    /// Resolves the active backdrop quality tier from `policy` and `high_contrast`.
+    ///
+    /// - `high_contrast`, `!policy.enabled`, `policy.effective_reduced_motion`, or
+    ///   `LowEnd`/`Minimal`/`Off` presets => [`Self::Flat`].
+    /// - `Ultra`/`Balanced` with `animated_shadows == false` (custom reduced GPU profile) =>
+    ///   [`Self::BalancedLite`].
+    /// - `Ultra`/`Balanced` with full effects enabled => [`Self::Full`].
+    #[inline]
+    #[must_use]
+    pub fn from_policy(policy: &MotionPolicy, high_contrast: bool) -> Self {
+        if high_contrast || !policy.enabled || policy.effective_reduced_motion {
+            return Self::Flat;
+        }
+        match policy.preset {
+            MotionPreset::LowEnd | MotionPreset::Minimal | MotionPreset::Off => Self::Flat,
+            MotionPreset::Ultra | MotionPreset::Balanced => {
+                if policy.allows_animated_shadows() {
+                    Self::Full
+                } else {
+                    Self::BalancedLite
+                }
+            }
+        }
+    }
+}
+
+/// Inspectable per-surface draw budget produced by [`AcrylicBackdrop::paint_plan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcrylicPaintPlan {
+    pub paints_blur_image: bool,
+    pub paints_gradient: bool,
+    pub paints_solid_fill: bool,
+    pub uses_oklab: bool,
+    pub paints_grain: bool,
+    pub inset_shadow_count: usize,
+    pub paints_top_rim: bool,
+}
 
 /// Converts a finite non-negative `f32` channel value into `u8`, clamping to `0.0..=255.0`.
 #[inline]
@@ -141,10 +195,6 @@ fn box_blur_radii_for_sigma(sigma: f32) -> [usize; 3] {
     ]
 }
 
-const LINEAR_TO_SRGB_FINE_LEN: usize = 512;
-const LINEAR_TO_SRGB_COARSE_LEN: usize = 4096;
-const LINEAR_TO_SRGB_FINE_LIMIT: f32 = 1.0 / 256.0;
-
 /// Compile-time exact gamma-2.0 sRGB `u8` -> linear `[0.0, 1.0]` LUT (zero runtime init).
 const SRGB_TO_LINEAR_LUT: [f32; 256] = {
     let mut lut = [0.0f32; 256];
@@ -168,60 +218,15 @@ const SRGB_UNIT_LUT: [f32; 256] = {
     lut
 };
 
-const fn const_sqrt_f32(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let bits = x.to_bits().cast_signed();
-    let shifted = (bits - 0x3f80_0000_i32) >> 1;
-    let mut g = f32::from_bits((shifted + 0x3f80_0000_i32).cast_unsigned());
-    let mut iter = 0;
-    while iter < 5 {
-        g = f32::midpoint(g, x / g);
-        iter += 1;
-    }
-    g
-}
-
-/// High-resolution compile-time linear -> gamma-2.0 sRGB LUT for dark shadows `[0.0, 1/256]`.
-const LINEAR_TO_SRGB_FINE_LUT: [f32; LINEAR_TO_SRGB_FINE_LEN] = {
-    let mut lut = [0.0f32; LINEAR_TO_SRGB_FINE_LEN];
-    let denom = 256.0 * (LINEAR_TO_SRGB_FINE_LEN - 1) as f32;
-    let mut i = 0usize;
-    while i < LINEAR_TO_SRGB_FINE_LEN {
-        lut[i] = const_sqrt_f32(i as f32 / denom);
-        i += 1;
-    }
-    lut
-};
-
-/// Compile-time linear -> gamma-2.0 sRGB LUT across `[0.0, 1.0]` (`< 0.25` 8-bit LSB error above `1/256`).
-const LINEAR_TO_SRGB_COARSE_LUT: [f32; LINEAR_TO_SRGB_COARSE_LEN] = {
-    let mut lut = [0.0f32; LINEAR_TO_SRGB_COARSE_LEN];
-    let denom = (LINEAR_TO_SRGB_COARSE_LEN - 1) as f32;
-    let mut i = 0usize;
-    while i < LINEAR_TO_SRGB_COARSE_LEN {
-        lut[i] = const_sqrt_f32(i as f32 / denom);
-        i += 1;
-    }
-    lut
-};
-
-/// Fast two-tier LUT conversion from linear light `[0.0, 1.0]` to gamma-2.0 sRGB `[0.0, 1.0]`.
+/// Hardware-accelerated exact conversion from linear light `[0.0, 1.0]` to gamma-2.0 sRGB `[0.0, 1.0]`.
+///
+/// Compiles to branchless `maxss` + `minss` + `sqrtss` / SIMD `vsqrtps` without LUT cache gathers.
 #[inline]
 fn linear_to_srgb_unit(v: f32) -> f32 {
-    if v.is_nan() || v <= 0.0 {
-        return 0.0;
-    }
-    if v >= 1.0 {
-        return 1.0;
-    }
-    if v < LINEAR_TO_SRGB_FINE_LIMIT {
-        let idx = f32_to_usize_nonneg(v * (256.0 * (LINEAR_TO_SRGB_FINE_LEN - 1) as f32) + 0.5);
-        LINEAR_TO_SRGB_FINE_LUT[idx.min(LINEAR_TO_SRGB_FINE_LEN - 1)]
+    if v > 0.0 {
+        v.min(1.0).sqrt()
     } else {
-        let idx = f32_to_usize_nonneg(v * (LINEAR_TO_SRGB_COARSE_LEN - 1) as f32 + 0.5);
-        LINEAR_TO_SRGB_COARSE_LUT[idx.min(LINEAR_TO_SRGB_COARSE_LEN - 1)]
+        0.0
     }
 }
 
@@ -360,7 +365,7 @@ struct BlurWorkBuffers {
     linear_a: Vec<f32>,
     linear_b: Vec<f32>,
     halo: Vec<f32>,
-    vertical_sums: Vec<[f32; 3]>,
+    vertical_sums: Vec<f32>,
     halo_x_lut: Vec<(u32, u32, f32)>,
 }
 
@@ -393,14 +398,14 @@ impl BlurWorkBuffers {
             return None;
         }
 
-        // Convert sRGB u8 -> linear light via compile-time 256-entry LUT into reused buffer.
-        self.linear_a.clear();
-        self.linear_a.reserve(expected_len);
-        self.linear_a.extend(
-            rgb_pixels
-                .iter()
-                .map(|&ch| SRGB_TO_LINEAR_LUT[usize::from(ch)]),
-        );
+        // Convert sRGB u8 -> linear light via compile-time 256-entry LUT into reused buffer
+        // without per-element push/capacity checks.
+        if self.linear_a.len() != expected_len {
+            self.linear_a.resize(expected_len, 0.0);
+        }
+        for (dst, &ch) in self.linear_a[..expected_len].iter_mut().zip(rgb_pixels) {
+            *dst = SRGB_TO_LINEAR_LUT[usize::from(ch)];
+        }
 
         if self.linear_b.len() < expected_len {
             self.linear_b.resize(expected_len, 0.0);
@@ -807,20 +812,36 @@ fn downsample_2x_rgb_into(src: &[f32], w: usize, h: usize, dst: &mut Vec<f32>) -
         dst.resize(out_len, 0.0);
     }
     let row_stride = w * 3;
+    let out_stride = hw * 3;
+    let even_width = w >= 2 && w == hw * 2;
     for hy in 0..hh {
         let sy0 = (hy * 2).min(h - 1);
         let sy1 = (sy0 + 1).min(h - 1);
         let r0 = &src[sy0 * row_stride..(sy0 + 1) * row_stride];
         let r1 = &src[sy1 * row_stride..(sy1 + 1) * row_stride];
-        let out_row = &mut dst[hy * hw * 3..(hy + 1) * hw * 3];
-        for (hx, out_px) in out_row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let sx0 = (hx * 2).min(w - 1);
-            let sx1 = (sx0 + 1).min(w - 1);
-            let i0 = sx0 * 3;
-            let i1 = sx1 * 3;
-            out_px[0] = (r0[i0] + r0[i1] + r1[i0] + r1[i1]) * 0.25;
-            out_px[1] = (r0[i0 + 1] + r0[i1 + 1] + r1[i0 + 1] + r1[i1 + 1]) * 0.25;
-            out_px[2] = (r0[i0 + 2] + r0[i1 + 2] + r1[i0 + 2] + r1[i1 + 2]) * 0.25;
+        let out_row = &mut dst[hy * out_stride..(hy + 1) * out_stride];
+        if even_width {
+            for ((out_px, p0), p1) in out_row
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(r0.as_chunks::<6>().0)
+                .zip(r1.as_chunks::<6>().0)
+            {
+                out_px[0] = (p0[0] + p0[3] + p1[0] + p1[3]) * 0.25;
+                out_px[1] = (p0[1] + p0[4] + p1[1] + p1[4]) * 0.25;
+                out_px[2] = (p0[2] + p0[5] + p1[2] + p1[5]) * 0.25;
+            }
+        } else {
+            for (hx, out_px) in out_row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let sx0 = (hx * 2).min(w - 1);
+                let sx1 = (sx0 + 1).min(w - 1);
+                let i0 = sx0 * 3;
+                let i1 = sx1 * 3;
+                out_px[0] = (r0[i0] + r0[i1] + r1[i0] + r1[i1]) * 0.25;
+                out_px[1] = (r0[i0 + 1] + r0[i1 + 1] + r1[i0 + 1] + r1[i1 + 1]) * 0.25;
+                out_px[2] = (r0[i0 + 2] + r0[i1 + 2] + r1[i0 + 2] + r1[i1 + 2]) * 0.25;
+            }
         }
     }
     (hw, hh)
@@ -987,28 +1008,70 @@ fn fast_fract_nonneg(v: f32) -> f32 {
 }
 
 /// Fused vibrancy saturation boost, additive luminance equalization, and triangular anti-banding
-/// dither directly into a straight-BGRA8 pixel.
+/// dither directly into a straight-BGRA8 pixel (`SAT` / luminance bounds hoisted by const generic).
 #[inline]
-fn vibrant_srgb_to_bgra_pixel(r: f32, g: f32, b: f32, is_light: bool, dither: f32) -> [u8; 4] {
-    let sat = if is_light { 1.24 } else { 1.42 };
+fn vibrant_srgb_to_bgra_pixel<const LIGHT: bool>(r: f32, g: f32, b: f32, dither: f32) -> [u8; 4] {
+    let sat = if LIGHT { 1.24 } else { 1.42 };
     let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
     let r = (y + (r - y) * sat).clamp(0.0, 1.0);
     let g = (y + (g - y) * sat).clamp(0.0, 1.0);
     let b = (y + (b - y) * sat).clamp(0.0, 1.0);
 
-    let target_y = if is_light {
+    let target_y = if LIGHT {
         (0.14 + 0.86 * y).clamp(0.14, 1.0)
     } else {
         (0.032 + 0.84 * y).clamp(0.0, 0.88)
     };
     let delta = target_y - y;
-    let out_r =
-        f32_to_u8_clamped(((r + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5);
-    let out_g =
-        f32_to_u8_clamped(((g + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5);
-    let out_b =
-        f32_to_u8_clamped(((b + delta).clamp(0.0, 1.0) * 255.0 + dither).clamp(0.0, 255.0) + 0.5);
+    let bias = dither + 0.5;
+    let out_r = f32_to_u8_clamped((r + delta).clamp(0.0, 1.0) * 255.0 + bias);
+    let out_g = f32_to_u8_clamped((g + delta).clamp(0.0, 1.0) * 255.0 + bias);
+    let out_b = f32_to_u8_clamped((b + delta).clamp(0.0, 1.0) * 255.0 + bias);
     [out_b, out_g, out_r, 255]
+}
+
+fn pack_linear_vibrant_to_bgra_padded_inner<const LIGHT: bool>(
+    linear: &[f32],
+    w: usize,
+    h: usize,
+    bgra: &mut [u8],
+) {
+    const STEP1: f32 = 0.754_877_7;
+    const STEP2: f32 = 0.569_840_3;
+    let padded_w = w + 2;
+    let src_stride = w * 3;
+    let dst_stride = padded_w * 4;
+    for y in 0..h {
+        let src_row = &linear[y * src_stride..(y + 1) * src_stride];
+        let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
+        let dst_pixels = dst_row.as_chunks_mut::<4>().0;
+        let mut h1 = fast_fract_nonneg(y as f32 * STEP2);
+        let mut h2 = fast_fract_nonneg((y.wrapping_add(31)) as f32 * STEP1 + 17.0 * STEP2);
+
+        for (src_px, dst_px) in src_row
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(dst_pixels[1..=w].iter_mut())
+        {
+            let dither = (h1 + h2 - 1.0) * 0.5;
+            h1 += STEP1;
+            if h1 >= 1.0 {
+                h1 -= 1.0;
+            }
+            h2 += STEP2;
+            if h2 >= 1.0 {
+                h2 -= 1.0;
+            }
+            let r = linear_to_srgb_unit(src_px[0]);
+            let g = linear_to_srgb_unit(src_px[1]);
+            let b = linear_to_srgb_unit(src_px[2]);
+            *dst_px = vibrant_srgb_to_bgra_pixel::<LIGHT>(r, g, b, dither);
+        }
+        dst_pixels[0] = dst_pixels[1];
+        dst_pixels[w + 1] = dst_pixels[w];
+    }
+    replicate_padded_row_borders(bgra, padded_w, h);
 }
 
 fn pack_linear_vibrant_to_bgra_padded(
@@ -1018,30 +1081,50 @@ fn pack_linear_vibrant_to_bgra_padded(
     is_light: bool,
     bgra: &mut [u8],
 ) {
+    if is_light {
+        pack_linear_vibrant_to_bgra_padded_inner::<true>(linear, w, h, bgra);
+    } else {
+        pack_linear_vibrant_to_bgra_padded_inner::<false>(linear, w, h, bgra);
+    }
+}
+
+fn pack_rgb_vibrant_passthrough_to_bgra_padded_inner<const LIGHT: bool>(
+    rgb: &[u8],
+    w: usize,
+    h: usize,
+    bgra: &mut [u8],
+) {
+    const STEP1: f32 = 0.754_877_7;
+    const STEP2: f32 = 0.569_840_3;
     let padded_w = w + 2;
     let src_stride = w * 3;
     let dst_stride = padded_w * 4;
     for y in 0..h {
-        let src_row = &linear[y * src_stride..(y + 1) * src_stride];
+        let src_row = &rgb[y * src_stride..(y + 1) * src_stride];
         let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
         let dst_pixels = dst_row.as_chunks_mut::<4>().0;
-        let y_term1 = y as f32 * 0.569_840_3;
-        let y_term2 = (y.wrapping_add(31)) as f32 * 0.754_877_7;
+        let mut h1 = fast_fract_nonneg(y as f32 * STEP2);
+        let mut h2 = fast_fract_nonneg((y.wrapping_add(31)) as f32 * STEP1 + 17.0 * STEP2);
 
-        for (x, (src_px, dst_px)) in src_row
+        for (src_px, dst_px) in src_row
             .as_chunks::<3>()
             .0
             .iter()
             .zip(dst_pixels[1..=w].iter_mut())
-            .enumerate()
         {
-            let h1 = fast_fract_nonneg(x as f32 * 0.754_877_7 + y_term1);
-            let h2 = fast_fract_nonneg((x.wrapping_add(17)) as f32 * 0.569_840_3 + y_term2);
             let dither = (h1 + h2 - 1.0) * 0.5;
-            let r = linear_to_srgb_unit(src_px[0]);
-            let g = linear_to_srgb_unit(src_px[1]);
-            let b = linear_to_srgb_unit(src_px[2]);
-            *dst_px = vibrant_srgb_to_bgra_pixel(r, g, b, is_light, dither);
+            h1 += STEP1;
+            if h1 >= 1.0 {
+                h1 -= 1.0;
+            }
+            h2 += STEP2;
+            if h2 >= 1.0 {
+                h2 -= 1.0;
+            }
+            let r = SRGB_UNIT_LUT[usize::from(src_px[0])];
+            let g = SRGB_UNIT_LUT[usize::from(src_px[1])];
+            let b = SRGB_UNIT_LUT[usize::from(src_px[2])];
+            *dst_px = vibrant_srgb_to_bgra_pixel::<LIGHT>(r, g, b, dither);
         }
         dst_pixels[0] = dst_pixels[1];
         dst_pixels[w + 1] = dst_pixels[w];
@@ -1056,35 +1139,11 @@ fn pack_rgb_vibrant_passthrough_to_bgra_padded(
     is_light: bool,
     bgra: &mut [u8],
 ) {
-    let padded_w = w + 2;
-    let src_stride = w * 3;
-    let dst_stride = padded_w * 4;
-    for y in 0..h {
-        let src_row = &rgb[y * src_stride..(y + 1) * src_stride];
-        let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
-        let dst_pixels = dst_row.as_chunks_mut::<4>().0;
-        let y_term1 = y as f32 * 0.569_840_3;
-        let y_term2 = (y.wrapping_add(31)) as f32 * 0.754_877_7;
-
-        for (x, (src_px, dst_px)) in src_row
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip(dst_pixels[1..=w].iter_mut())
-            .enumerate()
-        {
-            let h1 = fast_fract_nonneg(x as f32 * 0.754_877_7 + y_term1);
-            let h2 = fast_fract_nonneg((x.wrapping_add(17)) as f32 * 0.569_840_3 + y_term2);
-            let dither = (h1 + h2 - 1.0) * 0.5;
-            let r = SRGB_UNIT_LUT[usize::from(src_px[0])];
-            let g = SRGB_UNIT_LUT[usize::from(src_px[1])];
-            let b = SRGB_UNIT_LUT[usize::from(src_px[2])];
-            *dst_px = vibrant_srgb_to_bgra_pixel(r, g, b, is_light, dither);
-        }
-        dst_pixels[0] = dst_pixels[1];
-        dst_pixels[w + 1] = dst_pixels[w];
+    if is_light {
+        pack_rgb_vibrant_passthrough_to_bgra_padded_inner::<true>(rgb, w, h, bgra);
+    } else {
+        pack_rgb_vibrant_passthrough_to_bgra_padded_inner::<false>(rgb, w, h, bgra);
     }
-    replicate_padded_row_borders(bgra, padded_w, h);
 }
 
 /// Builds a straight-alpha BGRA8 [`RenderImage`] by running a 3-pass mixed-width separable
@@ -1238,34 +1297,30 @@ fn box_blur_vertical(
     w: usize,
     h: usize,
     radius: usize,
-    sums_buf: &mut Vec<[f32; 3]>,
+    sums_buf: &mut Vec<f32>,
 ) {
     let window_len = (radius * 2 + 1) as f32;
     let inv = 1.0 / window_len;
     let stride = w * 3;
     let last_y = h - 1;
 
-    // Row-major sliding-window accumulation keeps every read/write contiguous in L1 cache and
-    // reuses `sums_buf` with zero heap allocation across passes.
-    if sums_buf.len() < w {
-        sums_buf.resize(w, [0.0; 3]);
+    // Flat contiguous `stride`-wide sliding-window accumulator keeps every read/write sequential
+    // in L1 cache and enables direct LLVM SIMD vectorization across all RGB channels.
+    if sums_buf.len() < stride {
+        sums_buf.resize(stride, 0.0);
     }
-    let sums = &mut sums_buf[..w];
+    let sums = &mut sums_buf[..stride];
 
     let first_scale = radius as f32 + 1.0;
-    let row0 = src[..stride].as_chunks::<3>().0;
-    for (sum, p) in sums.iter_mut().zip(row0) {
-        sum[0] = p[0] * first_scale;
-        sum[1] = p[1] * first_scale;
-        sum[2] = p[2] * first_scale;
+    let row0 = &src[..stride];
+    for (sum, &p) in sums.iter_mut().zip(row0) {
+        *sum = p * first_scale;
     }
     for dy in 1..=radius {
         let base = dy.min(last_y) * stride;
-        let row = src[base..base + stride].as_chunks::<3>().0;
-        for (sum, p) in sums.iter_mut().zip(row) {
-            sum[0] += p[0];
-            sum[1] += p[1];
-            sum[2] += p[2];
+        let row = &src[base..base + stride];
+        for (sum, &p) in sums.iter_mut().zip(row) {
+            *sum += p;
         }
     }
 
@@ -1274,23 +1329,18 @@ fn box_blur_vertical(
         let add_base = (y + radius + 1).min(last_y) * stride;
         let sub_base = y.saturating_sub(radius) * stride;
 
-        let out_row = dst[out_base..out_base + stride].as_chunks_mut::<3>().0;
-        let add_row = src[add_base..add_base + stride].as_chunks::<3>().0;
-        let sub_row = src[sub_base..sub_base + stride].as_chunks::<3>().0;
+        let out_row = &mut dst[out_base..out_base + stride];
+        let add_row = &src[add_base..add_base + stride];
+        let sub_row = &src[sub_base..sub_base + stride];
 
-        for (((out, sum), add), sub) in out_row
+        for (((out, sum), &add), &sub) in out_row
             .iter_mut()
             .zip(sums.iter_mut())
             .zip(add_row)
             .zip(sub_row)
         {
-            out[0] = sum[0] * inv;
-            out[1] = sum[1] * inv;
-            out[2] = sum[2] * inv;
-
-            sum[0] += add[0] - sub[0];
-            sum[1] += add[1] - sub[1];
-            sum[2] += add[2] - sub[2];
+            *out = *sum * inv;
+            *sum += add - sub;
         }
     }
 }
@@ -1374,72 +1424,59 @@ fn build_high_pass_grain_kernel() -> Vec<f32> {
     hp
 }
 
-fn build_frosted_grain_image(
-    width: u32,
-    height: u32,
-    is_light: bool,
-    docked: bool,
-) -> Arc<RenderImage> {
+fn build_frosted_grain_image(size_px: u32) -> Arc<RenderImage> {
     let kernel = build_high_pass_grain_kernel();
     let mask = GRAIN_KERNEL_SIZE - 1;
-    let w = width as usize;
-    let h = height as usize;
-    let (pos_gain, pos_max, neg_gain, neg_max, neg_bgra): (f32, f32, f32, f32, [u8; 3]) =
-        match (is_light, docked) {
-            (false, false) => (7.5, 8.0, 5.5, 6.0, [0, 0, 0]),
-            (true, false) => (9.0, 10.0, 6.5, 7.0, [120, 110, 105]),
-            (false, true) => (5.0, 5.0, 3.8, 4.0, [0, 0, 0]),
-            (true, true) => (6.0, 6.0, 4.5, 5.0, [120, 110, 105]),
-        };
-
-    let mut bgra = Vec::with_capacity(w * h * 4);
-    for y in 0..h {
+    let dim = size_px as usize;
+    let mut bgra = Vec::with_capacity(dim * dim * 4);
+    for y in 0..dim {
         let ky = (y & mask) * GRAIN_KERNEL_SIZE;
-        for x in 0..w {
+        for x in 0..dim {
             let v = kernel[ky + (x & mask)];
             if v >= 0.0 {
-                let a = f32_to_u8_clamped((v * pos_gain).round().clamp(0.0, pos_max));
+                let a = f32_to_u8_clamped((v * 7.5).round().clamp(0.0, 8.0));
                 bgra.extend_from_slice(&[255, 255, 255, a]);
             } else {
-                let a = f32_to_u8_clamped((-v * neg_gain).round().clamp(0.0, neg_max));
-                bgra.extend_from_slice(&[neg_bgra[0], neg_bgra[1], neg_bgra[2], a]);
+                let a = f32_to_u8_clamped((-v * 5.5).round().clamp(0.0, 6.0));
+                bgra.extend_from_slice(&[0, 0, 0, a]);
             }
         }
     }
-    let rgba_buf = RgbaImage::from_raw(width, height, bgra)
+    let rgba_buf = RgbaImage::from_raw(size_px, size_px, bgra)
         .expect("frosted grain dimensions match buffer size");
     Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)]))
 }
 
-fn frosted_grain_image(is_light: bool, docked: bool) -> Arc<RenderImage> {
-    static DARK_FLOATING: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    static LIGHT_FLOATING: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    static DARK_DOCKED: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    static LIGHT_DOCKED: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    match (is_light, docked) {
-        (false, false) => Arc::clone(DARK_FLOATING.get_or_init(|| {
-            build_frosted_grain_image(FLOATING_GRAIN_WIDTH, FLOATING_GRAIN_HEIGHT, false, false)
-        })),
-        (true, false) => Arc::clone(LIGHT_FLOATING.get_or_init(|| {
-            build_frosted_grain_image(FLOATING_GRAIN_WIDTH, FLOATING_GRAIN_HEIGHT, true, false)
-        })),
-        (false, true) => Arc::clone(DARK_DOCKED.get_or_init(|| {
-            build_frosted_grain_image(DOCKED_GRAIN_WIDTH, DOCKED_GRAIN_HEIGHT, false, true)
-        })),
-        (true, true) => Arc::clone(LIGHT_DOCKED.get_or_init(|| {
-            build_frosted_grain_image(DOCKED_GRAIN_WIDTH, DOCKED_GRAIN_HEIGHT, true, true)
-        })),
+/// Returns the single process-wide `256×256` (256 KiB) seamless high-pass frosted micro-grain
+/// texture shared by floating acrylic surfaces in [`BackdropQualityTier::Full`].
+fn frosted_grain_image() -> Arc<RenderImage> {
+    static SHARED_GRAIN: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    Arc::clone(SHARED_GRAIN.get_or_init(|| build_frosted_grain_image(FROSTED_GRAIN_SIZE)))
+}
+
+/// Non-interactive GPUI element painting frosted acrylic blur, pre-blended sRGB tint gradient,
+/// compact `256×256` frosted micro-grain (only on floating surfaces in `Full` tier), and crisp
+/// non-blurred specular top catchlight inside its parent bounds.
+///
+/// Early-returns with zero draw calls when `theme.acrylic_blur` is `false`.
+#[derive(Clone, Copy, Debug)]
+enum AcrylicRadii {
+    Design(Corners<f32>),
+    RawPixels(Corners<Pixels>),
+}
+
+impl Default for AcrylicRadii {
+    #[inline]
+    fn default() -> Self {
+        Self::Design(Corners::all(0.0))
     }
 }
 
-/// Non-interactive GPUI element painting frosted acrylic blur, Oklab luminosity tint gradient,
-/// 1:1 high-pass frosted micro-grain, and rounded SDF inset glass bevels inside its parent bounds.
-///
-/// Early-returns with zero draw calls when `theme.acrylic_blur` is `false`.
 pub struct AcrylicBackdrop {
     kind: AcrylicSurfaceKind,
     base_color: Hsla,
-    corner_radii: Corners<Pixels>,
+    corner_radii: AcrylicRadii,
+    quality_tier: Option<BackdropQualityTier>,
     theme: ComponentTheme,
 }
 
@@ -1449,25 +1486,125 @@ impl AcrylicBackdrop {
         Self {
             kind,
             base_color,
-            corner_radii: Corners::default(),
+            corner_radii: AcrylicRadii::default(),
+            quality_tier: None,
             theme: *theme,
         }
     }
 
-    pub fn radius(mut self, radius_px: f32) -> Self {
-        let r = px(radius_px.max(0.0));
-        self.corner_radii = Corners {
-            top_left: r,
-            top_right: r,
-            bottom_right: r,
-            bottom_left: r,
-        };
+    /// Sets an explicit [`BackdropQualityTier`] (defaults to resolving from `MotionPolicy::from_cx`
+    /// and `theme.high_contrast` during `paint`).
+    pub fn quality_tier(mut self, tier: BackdropQualityTier) -> Self {
+        self.quality_tier = Some(tier);
         self
     }
 
-    pub fn corner_radii(mut self, radii: Corners<Pixels>) -> Self {
-        self.corner_radii = radii;
+    /// Sets a uniform `100%`-authored corner radius in design pixels that scales automatically
+    /// with `window.rem_size()` during paint to match parent `.rounded(ui_rem(...))` containers.
+    pub fn radius(mut self, radius_px: f32) -> Self {
+        self.corner_radii = AcrylicRadii::Design(Corners::all(radius_px.max(0.0)));
         self
+    }
+
+    /// Sets per-corner `100%`-authored corner radii scaled automatically with `window.rem_size()`.
+    pub fn corner_radii_design(mut self, radii: Corners<f32>) -> Self {
+        self.corner_radii = AcrylicRadii::Design(radii);
+        self
+    }
+
+    /// Sets pre-scaled corner radii directly in logical viewport [`Pixels`].
+    pub fn corner_radii(mut self, radii: Corners<Pixels>) -> Self {
+        self.corner_radii = AcrylicRadii::RawPixels(radii);
+        self
+    }
+
+    /// Resolves the effective [`BackdropQualityTier`] for `self` given `policy`.
+    #[inline]
+    #[must_use]
+    pub fn resolved_quality_tier(&self, policy: &MotionPolicy) -> BackdropQualityTier {
+        if self.theme.high_contrast || !self.theme.acrylic_blur {
+            return BackdropQualityTier::Flat;
+        }
+        self.quality_tier
+            .unwrap_or_else(|| BackdropQualityTier::from_policy(policy, self.theme.high_contrast))
+    }
+
+    /// Computes the exact draw-pass plan for this backdrop at `tier`.
+    #[must_use]
+    pub const fn paint_plan(
+        &self,
+        tier: BackdropQualityTier,
+        has_blur_image: bool,
+    ) -> AcrylicPaintPlan {
+        if !self.theme.acrylic_blur {
+            return AcrylicPaintPlan {
+                paints_blur_image: false,
+                paints_gradient: false,
+                paints_solid_fill: false,
+                uses_oklab: false,
+                paints_grain: false,
+                inset_shadow_count: 0,
+                paints_top_rim: false,
+            };
+        }
+        match (self.kind, tier) {
+            (
+                AcrylicSurfaceKind::FloatingModal | AcrylicSurfaceKind::FloatingPopover,
+                BackdropQualityTier::Full,
+            ) => AcrylicPaintPlan {
+                paints_blur_image: has_blur_image,
+                paints_gradient: true,
+                paints_solid_fill: false,
+                uses_oklab: false,
+                paints_grain: true,
+                inset_shadow_count: 1,
+                paints_top_rim: false,
+            },
+            (
+                AcrylicSurfaceKind::FloatingModal | AcrylicSurfaceKind::FloatingPopover,
+                BackdropQualityTier::BalancedLite,
+            ) => AcrylicPaintPlan {
+                paints_blur_image: has_blur_image,
+                paints_gradient: true,
+                paints_solid_fill: false,
+                uses_oklab: false,
+                paints_grain: false,
+                inset_shadow_count: 0,
+                paints_top_rim: false,
+            },
+            (
+                AcrylicSurfaceKind::FloatingModal | AcrylicSurfaceKind::FloatingPopover,
+                BackdropQualityTier::Flat,
+            ) => AcrylicPaintPlan {
+                paints_blur_image: false,
+                paints_gradient: false,
+                paints_solid_fill: true,
+                uses_oklab: false,
+                paints_grain: false,
+                inset_shadow_count: 0,
+                paints_top_rim: false,
+            },
+            (AcrylicSurfaceKind::DockedPanel, BackdropQualityTier::Full) => AcrylicPaintPlan {
+                paints_blur_image: false,
+                paints_gradient: false,
+                paints_solid_fill: false,
+                uses_oklab: false,
+                paints_grain: false,
+                inset_shadow_count: 0,
+                paints_top_rim: true,
+            },
+            (AcrylicSurfaceKind::DockedPanel | AcrylicSurfaceKind::CardSurface, _) => {
+                AcrylicPaintPlan {
+                    paints_blur_image: false,
+                    paints_gradient: false,
+                    paints_solid_fill: false,
+                    uses_oklab: false,
+                    paints_grain: false,
+                    inset_shadow_count: 0,
+                    paints_top_rim: false,
+                }
+            }
+        }
     }
 }
 
@@ -1524,101 +1661,114 @@ impl Element for AcrylicBackdrop {
             return;
         }
 
-        let radii = self.corner_radii.clamp_radii_for_quad_size(bounds.size);
-        let white_ink: Hsla = rgba(0xFFFF_FFFF).into();
-        let dark_ink: Hsla = if self.theme.is_light {
-            rgba(0x181C_2AFF).into()
-        } else {
-            rgba(0x0000_00FF).into()
+        let raw_radii = match self.corner_radii {
+            AcrylicRadii::Design(design) => {
+                crate::scale::UiScale::from_window(window).scale_corner_radii(design)
+            }
+            AcrylicRadii::RawPixels(raw) => raw,
         };
+        let radii = raw_radii.clamp_radii_for_quad_size(bounds.size);
+        let policy = MotionPolicy::from_cx(cx);
+        let tier = self.resolved_quality_tier(&policy);
+        let white_ink: Hsla = rgba(0xFFFF_FFFF).into();
 
         match self.kind {
             AcrylicSurfaceKind::FloatingModal | AcrylicSurfaceKind::FloatingPopover => {
                 let is_modal = self.kind == AcrylicSurfaceKind::FloatingModal;
-                let window_id = window.window_handle().window_id();
-                let cached = cx.try_global::<WindowBackdropBlurMap>().and_then(|map| {
-                    let layer = map.get_window_layer(window_id)?;
-                    let img = layer.image.as_ref()?;
-                    Some((Arc::clone(img), layer.viewport_bounds))
-                });
-                let has_blur_image = cached.is_some();
+                let cached = if tier == BackdropQualityTier::Flat {
+                    None
+                } else {
+                    let window_id = window.window_handle().window_id();
+                    cx.try_global::<WindowBackdropBlurMap>().and_then(|map| {
+                        let layer = map.get_window_layer(window_id)?;
+                        let img = layer.image.as_ref()?;
+                        Some((Arc::clone(img), layer.viewport_bounds))
+                    })
+                };
+                let plan = self.paint_plan(tier, cached.is_some());
+
+                // Flat tier (LowEnd / Minimal / Off / High Contrast): single fast solid quad fill,
+                // zero image sampling, zero gradient shader, zero grain, zero inset shadows.
+                if plan.paints_solid_fill {
+                    window.paint_quad(fill(bounds, self.base_color).corner_radii(radii));
+                    return;
+                }
 
                 // 1) Cropped real-time blurred & vibrancy-equalized workspace snapshot.
-                if let Some((img, viewport_bounds)) = cached {
+                if plan.paints_blur_image
+                    && let Some((img, viewport_bounds)) = cached
+                {
                     let _ = window.paint_image(bounds, viewport_bounds, radii, img, 0, false);
                 }
 
-                // 2) Calibrated Oklab frosted luminosity tint gradient (lets real blur breathe).
-                let base_a = self.base_color.a.clamp(0.40, 1.0);
-                let chrome_a = self.theme.surface.a.clamp(0.40, 1.0);
-                let (top_a, bot_a) = if has_blur_image {
-                    match (self.theme.is_light, is_modal) {
-                        (false, true) => (
-                            (chrome_a * 0.72).clamp(0.54, 0.80),
-                            (chrome_a * 0.82).clamp(0.64, 0.88),
-                        ),
-                        (false, false) => (
-                            (chrome_a * 0.64).clamp(0.46, 0.74),
-                            (chrome_a * 0.76).clamp(0.56, 0.82),
-                        ),
-                        (true, true) => (
-                            (chrome_a * 0.78).clamp(0.64, 0.84),
-                            (chrome_a * 0.85).clamp(0.72, 0.90),
-                        ),
-                        (true, false) => (
-                            (chrome_a * 0.72).clamp(0.58, 0.80),
-                            (chrome_a * 0.80).clamp(0.66, 0.86),
-                        ),
-                    }
-                } else {
-                    (base_a, base_a)
-                };
-                let (lift, settle) = if self.theme.is_light {
-                    (0.015, 0.006)
-                } else {
-                    (0.022, 0.008)
-                };
-                let top_tint = Hsla {
-                    l: (self.base_color.l + lift).min(1.0),
-                    a: top_a,
-                    ..self.base_color
-                };
-                let bot_tint = Hsla {
-                    l: (self.base_color.l - settle).max(0.0),
-                    a: bot_a,
-                    ..self.base_color
-                };
-                window.paint_quad(
-                    fill(
-                        bounds,
-                        linear_gradient(
-                            180.0,
-                            linear_color_stop(top_tint, 0.0),
-                            linear_color_stop(bot_tint, 1.0),
+                // 2) Pre-blended sRGB frosted luminosity tint gradient (avoids per-pixel Oklab pow()).
+                if plan.paints_gradient {
+                    let base_a = self.base_color.a.clamp(0.40, 1.0);
+                    let chrome_a = self.theme.surface.a.clamp(0.40, 1.0);
+                    let (top_a, bot_a) = if plan.paints_blur_image {
+                        match (self.theme.is_light, is_modal) {
+                            (false, true) => (
+                                (chrome_a * 0.72).clamp(0.54, 0.80),
+                                (chrome_a * 0.82).clamp(0.64, 0.88),
+                            ),
+                            (false, false) => (
+                                (chrome_a * 0.64).clamp(0.46, 0.74),
+                                (chrome_a * 0.76).clamp(0.56, 0.82),
+                            ),
+                            (true, true) => (
+                                (chrome_a * 0.78).clamp(0.64, 0.84),
+                                (chrome_a * 0.85).clamp(0.72, 0.90),
+                            ),
+                            (true, false) => (
+                                (chrome_a * 0.72).clamp(0.58, 0.80),
+                                (chrome_a * 0.80).clamp(0.66, 0.86),
+                            ),
+                        }
+                    } else {
+                        (base_a, base_a)
+                    };
+                    let (lift, settle) = if self.theme.is_light {
+                        (0.015, 0.006)
+                    } else {
+                        (0.022, 0.008)
+                    };
+                    let top_tint = Hsla {
+                        l: (self.base_color.l + lift).min(1.0),
+                        a: top_a,
+                        ..self.base_color
+                    };
+                    let bot_tint = Hsla {
+                        l: (self.base_color.l - settle).max(0.0),
+                        a: bot_a,
+                        ..self.base_color
+                    };
+                    window.paint_quad(
+                        fill(
+                            bounds,
+                            linear_gradient(
+                                180.0,
+                                linear_color_stop(top_tint, 0.0),
+                                linear_color_stop(bot_tint, 1.0),
+                            )
+                            .color_space(ColorSpace::Srgb),
                         )
-                        .color_space(ColorSpace::Oklab),
-                    )
-                    .corner_radii(radii),
-                );
+                        .corner_radii(radii),
+                    );
+                }
 
-                // 3) Single dedicated 1:1 high-pass frosted micro-grain pass (avoids seam rounding).
-                let grain = frosted_grain_image(self.theme.is_light, false);
-                let grain_bounds = Bounds::new(
-                    bounds.origin,
-                    size(
-                        px(FLOATING_GRAIN_WIDTH as f32).max(bounds.size.width),
-                        px(FLOATING_GRAIN_HEIGHT as f32).max(bounds.size.height),
-                    ),
-                );
-                let _ = window.paint_image(bounds, grain_bounds, radii, grain, 0, false);
+                // 3) Compact single 256×256 seamless frosted micro-grain (Full tier only).
+                if plan.paints_grain {
+                    let grain = frosted_grain_image();
+                    let _ = window.paint_image(bounds, bounds, radii, grain, 0, false);
+                }
 
-                // 4) Physical 3D rounded SDF glass bevels & volumetric edge scatter.
-                if bounds.size.width > px(4.0) && bounds.size.height > px(4.0) {
-                    let min_dim = f32::from(bounds.size.width).min(f32::from(bounds.size.height));
-                    let mut inset_shadows = Vec::with_capacity(5);
-
-                    // Top curved specular catchlight wrapping cleanly around rounded corners.
-                    inset_shadows.push(BoxShadow {
+                // 4) Single crisp non-blurred top specular catchlight (Full tier only; 0 blurred
+                //    inset shadows — outer container border supplies perimeter definition).
+                if plan.inset_shadow_count > 0
+                    && bounds.size.width > px(4.0)
+                    && bounds.size.height > px(4.0)
+                {
+                    let top_catchlight = [BoxShadow {
                         color: white_ink.alpha(match (self.theme.is_light, is_modal) {
                             (false, true) => 0.16,
                             (false, false) => 0.18,
@@ -1629,85 +1779,15 @@ impl Element for AcrylicBackdrop {
                         blur_radius: px(0.0),
                         spread_radius: px(0.0),
                         inset: true,
-                    });
-
-                    // All-around 1px luminous inner glass thickness rim.
-                    inset_shadows.push(BoxShadow {
-                        color: white_ink.alpha(if self.theme.is_light { 0.45 } else { 0.065 }),
-                        offset: point(px(0.0), px(0.0)),
-                        blur_radius: px(0.0),
-                        spread_radius: px(1.0),
-                        inset: true,
-                    });
-
-                    // Bottom curved subtle recessed chamfer.
-                    inset_shadows.push(BoxShadow {
-                        color: dark_ink.alpha(if self.theme.is_light { 0.07 } else { 0.22 }),
-                        offset: point(px(0.0), px(-1.0)),
-                        blur_radius: px(0.0),
-                        spread_radius: px(0.0),
-                        inset: true,
-                    });
-
-                    // Volumetric perimeter subsurface frosted scatter (skip on tiny tooltips).
-                    if min_dim >= 36.0 {
-                        let glow_blur = (min_dim * 0.14).clamp(6.0, 16.0);
-                        inset_shadows.push(BoxShadow {
-                            color: white_ink.alpha(if self.theme.is_light { 0.44 } else { 0.075 }),
-                            offset: point(px(0.0), px(3.0)),
-                            blur_radius: px(glow_blur),
-                            spread_radius: px(-3.0),
-                            inset: true,
-                        });
-                    }
-
-                    // Soft bottom interior grounding weight.
-                    if min_dim >= 56.0 {
-                        let ground_blur = (min_dim * 0.10).clamp(6.0, 12.0);
-                        inset_shadows.push(BoxShadow {
-                            color: dark_ink.alpha(if self.theme.is_light { 0.05 } else { 0.14 }),
-                            offset: point(px(0.0), px(-2.0)),
-                            blur_radius: px(ground_blur),
-                            spread_radius: px(-2.0),
-                            inset: true,
-                        });
-                    }
-
-                    window.paint_inset_shadows(bounds, radii, &inset_shadows);
+                    }];
+                    window.paint_inset_shadows(bounds, radii, &top_catchlight);
                 }
             }
             AcrylicSurfaceKind::DockedPanel => {
-                // Keep OS DWM Acrylic / macOS Vibrancy visible through docked chrome; add subtle
-                // 1:1 tiled frosted micro-grain (square corners so tile seams never round) and a
-                // crisp 1px top architectural catchlight.
-                let grain = frosted_grain_image(self.theme.is_light, true);
-                let tile_w = px(DOCKED_GRAIN_WIDTH as f32);
-                let tile_h = px(DOCKED_GRAIN_HEIGHT as f32);
-                let max_x = bounds.origin.x + bounds.size.width;
-                let max_y = bounds.origin.y + bounds.size.height;
-
-                let mut ty = bounds.origin.y;
-                while ty < max_y {
-                    let h = (max_y - ty).min(tile_h);
-                    let mut tx = bounds.origin.x;
-                    while tx < max_x {
-                        let w = (max_x - tx).min(tile_w);
-                        let tile_bounds = Bounds::new(point(tx, ty), size(w, h));
-                        let tile_img_bounds = Bounds::new(point(tx, ty), size(tile_w, tile_h));
-                        let _ = window.paint_image(
-                            tile_bounds,
-                            tile_img_bounds,
-                            Corners::default(),
-                            Arc::clone(&grain),
-                            0,
-                            false,
-                        );
-                        tx += tile_w;
-                    }
-                    ty += tile_h;
-                }
-
-                if bounds.size.height > px(2.0) {
+                // Zero grain overdraw on docked chrome; crisp 1px architectural top catchlight
+                // in Full tier only so OS DWM Acrylic / Mica shines through cleanly.
+                let plan = self.paint_plan(tier, false);
+                if plan.paints_top_rim && bounds.size.height > px(2.0) {
                     let rim = white_ink.alpha(if self.theme.is_light { 0.55 } else { 0.065 });
                     window.paint_quad(fill(
                         Bounds::new(bounds.origin, size(bounds.size.width, px(1.0))),
@@ -1716,25 +1796,8 @@ impl Element for AcrylicBackdrop {
                 }
             }
             AcrylicSurfaceKind::CardSurface => {
-                if bounds.size.width > px(4.0) && bounds.size.height > px(4.0) {
-                    let card_bevels = [
-                        BoxShadow {
-                            color: white_ink.alpha(if self.theme.is_light { 0.65 } else { 0.10 }),
-                            offset: point(px(0.0), px(1.0)),
-                            blur_radius: px(0.0),
-                            spread_radius: px(0.0),
-                            inset: true,
-                        },
-                        BoxShadow {
-                            color: white_ink.alpha(if self.theme.is_light { 0.30 } else { 0.04 }),
-                            offset: point(px(0.0), px(0.0)),
-                            blur_radius: px(0.0),
-                            spread_radius: px(1.0),
-                            inset: true,
-                        },
-                    ];
-                    window.paint_inset_shadows(bounds, radii, &card_bevels);
-                }
+                // Card/SettingsGroup borders already provide crisp 1px separation; avoid issuing
+                // 20–50 extra inset SDF shadow shader passes per frame inside settings panels.
             }
         }
     }
@@ -2070,54 +2133,131 @@ mod tests {
     }
 
     #[test]
-    fn frosted_grain_image_is_cached_dedicated_size_and_low_alpha() {
-        let df_a = frosted_grain_image(false, false);
-        let df_b = frosted_grain_image(false, false);
-        assert_eq!(df_a.id, df_b.id);
+    fn frosted_grain_image_is_cached_compact_vram_and_low_alpha() {
+        let a = frosted_grain_image();
+        let b = frosted_grain_image();
+        assert_eq!(a.id, b.id);
         assert_eq!(
-            df_a.size(0),
+            a.size(0),
             size(
-                FLOATING_GRAIN_WIDTH.cast_signed().into(),
-                FLOATING_GRAIN_HEIGHT.cast_signed().into()
+                FROSTED_GRAIN_SIZE.cast_signed().into(),
+                FROSTED_GRAIN_SIZE.cast_signed().into()
             )
         );
 
-        let dd = frosted_grain_image(false, true);
-        let ld = frosted_grain_image(true, true);
-        let lf = frosted_grain_image(true, false);
-        assert_eq!(
-            dd.size(0),
-            size(
-                DOCKED_GRAIN_WIDTH.cast_signed().into(),
-                DOCKED_GRAIN_HEIGHT.cast_signed().into()
-            )
+        let bytes = a.as_bytes(0).unwrap();
+        // VRAM budget: single compact texture <= 256 KiB.
+        assert!(
+            bytes.len() <= 256 * 1024,
+            "frosted grain VRAM {} B exceeded 256 KiB cap",
+            bytes.len()
         );
-        assert_eq!(ld.size(0), dd.size(0));
-        assert_eq!(lf.size(0), df_a.size(0));
-
-        // Verify subtle alpha bounds and balanced positive/negative frosted micro-grain.
-        for (img, max_alpha) in [(df_a, 8u8), (lf, 10u8), (dd, 5u8), (ld, 6u8)] {
-            let bytes = img.as_bytes(0).unwrap();
-            let mut pos_count = 0usize;
-            let mut neg_count = 0usize;
-            for px_bgra in bytes.as_chunks::<4>().0 {
-                assert!(
-                    px_bgra[3] <= max_alpha,
-                    "alpha {} exceeded cap {max_alpha}",
-                    px_bgra[3]
-                );
-                if px_bgra[2] == 255 {
-                    pos_count += 1;
-                } else {
-                    neg_count += 1;
-                }
+        let mut pos_count = 0usize;
+        let mut neg_count = 0usize;
+        for px_bgra in bytes.as_chunks::<4>().0 {
+            assert!(px_bgra[3] <= 8, "alpha {} exceeded cap 8", px_bgra[3]);
+            if px_bgra[2] == 255 {
+                pos_count += 1;
+            } else {
+                neg_count += 1;
             }
-            assert!(pos_count > 0 && neg_count > 0);
+        }
+        assert!(pos_count > 0 && neg_count > 0);
+    }
+
+    #[test]
+    fn backdrop_quality_tier_and_paint_plan_invariants() {
+        let ultra = MotionPolicy::ultra();
+        let balanced = MotionPolicy::balanced();
+        let mut reduced = MotionPolicy::balanced();
+        reduced.animated_shadows = false;
+        let low_end = MotionPolicy::low_end();
+        let minimal = MotionPolicy::minimal();
+        let off = MotionPolicy::instant();
+
+        assert_eq!(
+            BackdropQualityTier::from_policy(&ultra, false),
+            BackdropQualityTier::Full
+        );
+        assert_eq!(
+            BackdropQualityTier::from_policy(&balanced, false),
+            BackdropQualityTier::Full
+        );
+        assert_eq!(
+            BackdropQualityTier::from_policy(&reduced, false),
+            BackdropQualityTier::BalancedLite
+        );
+        assert_eq!(
+            BackdropQualityTier::from_policy(&low_end, false),
+            BackdropQualityTier::Flat
+        );
+        assert_eq!(
+            BackdropQualityTier::from_policy(&minimal, false),
+            BackdropQualityTier::Flat
+        );
+        assert_eq!(
+            BackdropQualityTier::from_policy(&off, false),
+            BackdropQualityTier::Flat
+        );
+        assert_eq!(
+            BackdropQualityTier::from_policy(&ultra, true),
+            BackdropQualityTier::Flat
+        );
+
+        let theme = ComponentTheme {
+            acrylic_blur: true,
+            ..ComponentTheme::dark_default()
+        };
+        let modal = AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingModal, theme.modal_bg, &theme);
+
+        let full_plan = modal.paint_plan(BackdropQualityTier::Full, true);
+        assert!(full_plan.paints_blur_image);
+        assert!(full_plan.paints_gradient);
+        assert!(!full_plan.uses_oklab);
+        assert!(full_plan.paints_grain);
+        assert_eq!(full_plan.inset_shadow_count, 1);
+
+        let lite_plan = modal.paint_plan(BackdropQualityTier::BalancedLite, true);
+        assert!(lite_plan.paints_blur_image);
+        assert!(!lite_plan.uses_oklab);
+        assert!(!lite_plan.paints_grain);
+        assert_eq!(lite_plan.inset_shadow_count, 0);
+
+        let flat_plan = modal.paint_plan(BackdropQualityTier::Flat, true);
+        assert!(!flat_plan.paints_blur_image);
+        assert!(!flat_plan.paints_gradient);
+        assert!(flat_plan.paints_solid_fill);
+        assert!(!flat_plan.uses_oklab);
+        assert!(!flat_plan.paints_grain);
+        assert_eq!(flat_plan.inset_shadow_count, 0);
+
+        let docked = AcrylicBackdrop::new(AcrylicSurfaceKind::DockedPanel, theme.surface, &theme);
+        for tier in [
+            BackdropQualityTier::Full,
+            BackdropQualityTier::BalancedLite,
+            BackdropQualityTier::Flat,
+        ] {
+            let plan = docked.paint_plan(tier, true);
+            assert!(!plan.paints_grain, "DockedPanel must never paint grain");
+            assert_eq!(plan.inset_shadow_count, 0);
+        }
+
+        let card = AcrylicBackdrop::new(AcrylicSurfaceKind::CardSurface, theme.surface, &theme);
+        for tier in [
+            BackdropQualityTier::Full,
+            BackdropQualityTier::BalancedLite,
+            BackdropQualityTier::Flat,
+        ] {
+            let plan = card.paint_plan(tier, true);
+            assert!(!plan.paints_blur_image);
+            assert!(!plan.paints_grain);
+            assert_eq!(plan.inset_shadow_count, 0);
         }
     }
 
     #[test]
     fn linear_and_srgb_luts_match_exact_math_within_half_lsb() {
+        const FINE_LIMIT: f32 = 1.0 / 256.0;
         for i in 0..=255u8 {
             let norm = f32::from(i) / 255.0;
             assert!(
@@ -2138,7 +2278,7 @@ mod tests {
 
         // Dense verification across both fine shadow region and full [0, 1] range.
         for step in 0..=2000usize {
-            let v_fine = (step as f32 / 2000.0) * LINEAR_TO_SRGB_FINE_LIMIT;
+            let v_fine = (step as f32 / 2000.0) * FINE_LIMIT;
             let err_fine = (linear_to_srgb_unit(v_fine) - v_fine.sqrt()).abs() * 255.0;
             assert!(
                 err_fine <= 0.55,

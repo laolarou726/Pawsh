@@ -9,15 +9,14 @@ use crate::a11y::{
 };
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
-use crate::tokens::{
-    ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion, ui_rem,
-};
+use crate::scale::{UiScale, ui_rem};
+use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
     App, AppContext, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px, relative, transparent_black,
+    Styled, Window, div, relative, transparent_black,
 };
 use pawsh_motion::{
     MotionChannel, MotionPolicy, MotionTokens, SpringPreset, lerp_hsla, with_hover_motion,
@@ -101,18 +100,34 @@ fn resolve_button_palette(
             bg: theme.accent,
             hover_bg: theme.accent_hover(),
             active_bg: theme.accent_pressed(),
-            border: transparent_black(),
-            hover_border: transparent_black(),
+            border: if theme.high_contrast {
+                theme.border_overlay
+            } else {
+                transparent_black()
+            },
+            hover_border: if theme.high_contrast {
+                theme.border_overlay
+            } else {
+                transparent_black()
+            },
             fg: theme.accent_fg,
             hover_fg: theme.accent_fg,
-            has_border: false,
+            has_border: theme.high_contrast,
         },
         ButtonVariant::Secondary => ButtonPalette {
             bg: theme.control_bg,
             hover_bg: theme.control_hover,
             active_bg: theme.control_active,
-            border: theme.border_subtle,
-            hover_border: theme.border_overlay,
+            border: if theme.high_contrast {
+                theme.border_overlay
+            } else {
+                theme.border_subtle
+            },
+            hover_border: if theme.high_contrast {
+                theme.accent
+            } else {
+                theme.border_overlay
+            },
             fg: theme.text,
             hover_fg: theme.text,
             has_border: true,
@@ -121,8 +136,20 @@ fn resolve_button_palette(
             bg: theme.accent_subtle,
             hover_bg: theme.accent_subtle_hover(),
             active_bg: theme.accent_subtle_pressed(),
-            border: theme.accent.alpha(if theme.is_light { 0.22 } else { 0.24 }),
-            hover_border: theme.accent.alpha(if theme.is_light { 0.36 } else { 0.40 }),
+            border: theme.accent.alpha(if theme.high_contrast {
+                0.95
+            } else if theme.is_light {
+                0.22
+            } else {
+                0.24
+            }),
+            hover_border: theme.accent.alpha(if theme.high_contrast {
+                1.0
+            } else if theme.is_light {
+                0.36
+            } else {
+                0.40
+            }),
             fg: theme.accent,
             hover_fg: theme.accent,
             has_border: true,
@@ -132,10 +159,18 @@ fn resolve_button_palette(
             hover_bg: theme.control_hover,
             active_bg: theme.control_active,
             border: transparent_black(),
-            hover_border: transparent_black(),
-            fg: theme.text_muted,
+            hover_border: if theme.high_contrast {
+                theme.border_subtle
+            } else {
+                transparent_black()
+            },
+            fg: if theme.high_contrast {
+                theme.text
+            } else {
+                theme.text_muted
+            },
             hover_fg: theme.text,
-            has_border: false,
+            has_border: theme.high_contrast,
         },
         ButtonVariant::Danger => {
             let fg = theme.solid_tone_fg(Tone::Danger);
@@ -151,11 +186,19 @@ fn resolve_button_palette(
                     l: (theme.danger.l + press_delta).clamp(0.04, 0.92),
                     ..theme.danger
                 },
-                border: transparent_black(),
-                hover_border: transparent_black(),
+                border: if theme.high_contrast {
+                    theme.border_overlay
+                } else {
+                    transparent_black()
+                },
+                hover_border: if theme.high_contrast {
+                    theme.border_overlay
+                } else {
+                    transparent_black()
+                },
                 fg,
                 hover_fg: fg,
-                has_border: false,
+                has_border: theme.high_contrast,
             }
         }
         ButtonVariant::DangerOutline => {
@@ -165,7 +208,13 @@ fn resolve_button_palette(
                 hover_bg: theme.danger.alpha(if theme.is_light { 0.18 } else { 0.22 }),
                 active_bg: theme.danger.alpha(if theme.is_light { 0.24 } else { 0.28 }),
                 border,
-                hover_border: theme.danger.alpha(if theme.is_light { 0.65 } else { 0.70 }),
+                hover_border: theme.danger.alpha(if theme.high_contrast {
+                    1.0
+                } else if theme.is_light {
+                    0.65
+                } else {
+                    0.70
+                }),
                 fg,
                 hover_fg: fg,
                 has_border: true,
@@ -380,7 +429,7 @@ impl RenderOnce for Button {
             ControlSize::Md => gpui_kit::component::Size::Medium,
             ControlSize::Lg => gpui_kit::component::Size::Large,
         };
-        let ui_scale = crate::tokens::window_ui_scale(window);
+        let ui_scale = UiScale::from_window(window);
         let base_custom = gpui_kit::component::button::ButtonCustomVariant::new(cx);
 
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
@@ -427,15 +476,16 @@ impl RenderOnce for Button {
                     d.child(render_svg_icon(ic, icon_px, fg))
                 });
 
+            let ctrl = theme.metrics.control(size);
             let mut btn = gpui_kit::component::button::Button::new("btn-body")
                 .with_variant(gpui_kit::component::button::ButtonVariant::Custom(
                     variant_style,
                 ))
                 .with_size(kit_size)
                 .accessibility_label(a11y_label)
-                .h(ui_rem(size.height_px()))
-                .px(ui_rem(size.padding_x_px()))
-                .rounded(px(size.radius_px() * ui_scale))
+                .h(ui_rem(ctrl.height))
+                .px(ui_rem(ctrl.padding_x))
+                .rounded(ui_scale.to_px(ctrl.radius))
                 .bg(bg)
                 .text_color(fg)
                 .text_size(ui_rem(font_px))
@@ -514,9 +564,10 @@ pub struct IconButton {
     icon: IconSource,
     theme: ComponentTheme,
     variant: ButtonVariant,
-    box_size: f32,
-    icon_size: f32,
-    radius: f32,
+    size: ControlSize,
+    box_size_override: Option<f32>,
+    icon_size_override: Option<f32>,
+    radius_override: Option<f32>,
     active: bool,
     disabled: bool,
     danger_hover: bool,
@@ -530,7 +581,8 @@ pub struct IconButton {
 }
 
 impl IconButton {
-    /// Creates a compact `26×26px` ghost icon button with a `14px` SVG icon.
+    /// Creates a compact ghost icon button sized from `ControlSize::Sm` under `theme.metrics`
+    /// (`26×26px` Comfortable / `22×22px` Compact) with a `14px` SVG icon.
     pub fn new(
         id: impl Into<ElementId>,
         icon: impl Into<IconSource>,
@@ -541,9 +593,10 @@ impl IconButton {
             icon: icon.into(),
             theme: *theme,
             variant: ButtonVariant::Ghost,
-            box_size: ControlSize::Sm.height_px(),
-            icon_size: ControlSize::Sm.icon_size_px(),
-            radius: ControlSize::Sm.radius_px(),
+            size: ControlSize::Sm,
+            box_size_override: None,
+            icon_size_override: None,
+            radius_override: None,
             active: false,
             disabled: false,
             danger_hover: false,
@@ -562,25 +615,28 @@ impl IconButton {
         self
     }
 
+    /// Sizes the icon button from `size` using `theme.metrics.control(size)` so it aligns cleanly
+    /// with sibling [`Button`] / [`TextInput`] controls across both Comfortable and Compact modes.
     pub fn size(mut self, size: ControlSize) -> Self {
-        self.box_size = size.height_px();
-        self.icon_size = size.icon_size_px();
-        self.radius = size.radius_px();
+        self.size = size;
+        self.box_size_override = None;
+        self.icon_size_override = None;
+        self.radius_override = None;
         self
     }
 
     pub fn box_size(mut self, box_size: f32) -> Self {
-        self.box_size = box_size;
+        self.box_size_override = Some(box_size);
         self
     }
 
     pub fn icon_size(mut self, icon_size: f32) -> Self {
-        self.icon_size = icon_size;
+        self.icon_size_override = Some(icon_size);
         self
     }
 
     pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = radius;
+        self.radius_override = Some(radius);
         self
     }
 
@@ -691,7 +747,12 @@ impl RenderOnce for IconButton {
         let palette = resolve_button_palette(self.variant, self.active, self.disabled, &self.theme);
         let allow_detent = !self.disabled && !policy.effective_reduced_motion();
         let icon = self.icon;
-        let icon_size = self.icon_size;
+        let ctrl = self.theme.metrics.control(self.size);
+        let box_size = self.box_size_override.unwrap_or(ctrl.height);
+        let icon_size = self
+            .icon_size_override
+            .unwrap_or_else(|| self.size.icon_size_px());
+        let radius = self.radius_override.unwrap_or(ctrl.radius);
 
         let hover_bg = if self.danger_hover {
             self.theme
@@ -714,8 +775,6 @@ impl RenderOnce for IconButton {
         };
         let fg = palette.fg;
         let disabled = self.disabled;
-        let box_size = self.box_size;
-        let radius = self.radius;
         let animate_rotation = self.animate_rotation;
         let rotate_deg = self.rotate_deg;
         let tooltip = self.tooltip;
@@ -734,7 +793,7 @@ impl RenderOnce for IconButton {
                     .as_ref()
                     .is_some_and(|fh| fh.is_focused(window)));
 
-        let ui_scale = crate::tokens::window_ui_scale(window);
+        let ui_scale = UiScale::from_window(window);
         let base_custom = gpui_kit::component::button::ButtonCustomVariant::new(cx);
 
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
@@ -760,7 +819,7 @@ impl RenderOnce for IconButton {
                 .h(ui_rem(box_size))
                 .p_0()
                 .flex_shrink_0()
-                .rounded(px(radius * ui_scale))
+                .rounded(ui_scale.to_px(radius))
                 .bg(bg)
                 .text_color(cur_fg)
                 .disabled(disabled)
@@ -933,7 +992,8 @@ impl RenderOnce for SplitButton {
         let policy = resolve_motion(self.motion, cx);
         let palette = resolve_button_palette(self.variant, false, self.disabled, &self.theme);
         let allow_detent = !self.disabled && !policy.effective_reduced_motion();
-        let height = self.size.height_px();
+        let ctrl = self.theme.metrics.control(self.size);
+        let height = ctrl.height;
         let icon_px = self.size.icon_size_px();
         let divider_color = match self.variant {
             ButtonVariant::Primary | ButtonVariant::Danger => palette.fg.alpha(0.24),
@@ -941,7 +1001,7 @@ impl RenderOnce for SplitButton {
         };
 
         let disabled = self.disabled;
-        let padding_x = self.size.padding_x_px();
+        let padding_x = ctrl.padding_x;
         let font_size = self.size.font_size_px();
         let kit_size = match self.size {
             ControlSize::Xs => gpui_kit::component::Size::XSmall,
@@ -1092,7 +1152,7 @@ impl RenderOnce for SplitButton {
             .id(self.id)
             .h(ui_rem(height))
             .flex_shrink_0()
-            .rounded(ui_rem(self.size.radius_px()))
+            .rounded(ui_rem(ctrl.radius))
             .overflow_hidden()
             .flex()
             .items_center()
@@ -1271,12 +1331,12 @@ impl FocusableControl for Chip {
 impl RenderOnce for Chip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         crate::kit_theme::ensure_kit_theme_initialized(cx);
-        let ui_scale = crate::tokens::window_ui_scale(window);
+        let ui_scale = UiScale::from_window(window);
         let policy = resolve_motion(self.motion, cx);
         let theme = self.theme;
         let active = self.active;
         let disabled = self.disabled;
-        let bordered = self.bordered;
+        let bordered = self.bordered || theme.high_contrast;
         let label = self.label;
         let icon = self.icon;
         let max_width = self.max_width;
@@ -1303,19 +1363,22 @@ impl RenderOnce for Chip {
             theme.control_active
         };
 
-        let height_px = self.size.height_px();
+        let ctrl = theme.metrics.control(self.size);
+        let height_px = ctrl.height;
         let kit_size = match self.size {
             ControlSize::Xs => gpui_kit::component::Size::XSmall,
             ControlSize::Sm => gpui_kit::component::Size::Small,
             ControlSize::Md => gpui_kit::component::Size::Medium,
             ControlSize::Lg => gpui_kit::component::Size::Large,
         };
-        let (px_pad, font_px, icon_px, gap_px, radius_px) = match self.size {
-            ControlSize::Xs => (6.5, 10.5, 11.0, 4.0, 5.0),
-            ControlSize::Sm => (8.0, 11.5, 13.0, 4.5, 6.0),
-            ControlSize::Md => (10.0, 12.0, 14.0, 5.0, 7.0),
-            ControlSize::Lg => (12.0, 12.5, 15.0, 5.5, 8.0),
+        let (font_px, icon_px, gap_px) = match self.size {
+            ControlSize::Xs => (10.5, 11.0, 4.0),
+            ControlSize::Sm => (11.5, 13.0, 4.5),
+            ControlSize::Md => (12.0, 14.0, 5.0),
+            ControlSize::Lg => (12.5, 15.0, 5.5),
         };
+        let px_pad = ctrl.chip_padding_x;
+        let radius_px = ctrl.radius;
         let has_max_w = max_width.is_some();
         let active_hover_border = active_fg.alpha(if theme.is_light { 0.56 } else { 0.60 });
 
@@ -1400,7 +1463,7 @@ impl RenderOnce for Chip {
                                 .h(ui_rem(height_px))
                                 .flex_shrink_0()
                                 .px(ui_rem(px_pad))
-                                .rounded(px(radius_px * ui_scale))
+                                .rounded(ui_rem(radius_px))
                                 .bg(final_bg)
                                 .text_color(final_fg)
                                 .text_size(ui_rem(font_px))
@@ -1422,7 +1485,7 @@ impl RenderOnce for Chip {
                                 .h(ui_rem(height_px))
                                 .flex_shrink_0()
                                 .px(ui_rem(px_pad))
-                                .rounded(px(radius_px * ui_scale))
+                                .rounded(ui_scale.to_px(radius_px))
                                 .bg(final_bg)
                                 .text_color(final_fg)
                                 .text_size(ui_rem(font_px))

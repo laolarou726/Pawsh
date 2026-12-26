@@ -15,13 +15,14 @@ use crate::a11y::{
     RovingOrientation, apply_focus_ring, focus_ring_style, is_activation_key, is_escape_key,
     roving_direction_for_key,
 };
-use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind};
+use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind, BackdropQualityTier};
 use crate::button::{Button, ButtonVariant, IconButton};
+use crate::density::DensityMetrics;
 use crate::icon::{Icon, IconSource, render_svg_icon};
+use crate::scale::{BASE_UI_REM_PX, ViewportScaleMetrics, ui_rem};
 use crate::surface::ProgressBar;
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, element_group_name, resolve_motion,
-    ui_rem,
 };
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, ElementId, FocusHandle, FontWeight, Hsla,
@@ -240,19 +241,12 @@ impl RenderOnce for Modal {
             card_shadows.extend(focus_ring_style(&self.theme, self.theme.modal_bg).shadows);
         }
 
-        let scale = crate::tokens::window_ui_scale(window);
-        let avail_h = (f32::from(window.viewport_size().height) - 40.0 * scale).max(0.0);
+        let metrics = ViewportScaleMetrics::from_window(window);
         let card_max_h = match self.max_height {
-            Some(h) => {
-                let scaled = h * scale;
-                let clamped = if avail_h > 0.0 {
-                    scaled.min(avail_h)
-                } else {
-                    scaled
-                };
-                Some(clamped / scale)
+            Some(h) => Some(metrics.clamp_height_rems(h, 0.0, h, 40.0, 0.0)),
+            None if metrics.has_valid_height() => {
+                Some(metrics.clamp_height_rems(f32::MAX, 0.0, f32::MAX, 40.0, 0.0))
             }
-            None if avail_h > 0.0 => Some(avail_h / scale),
             None => None,
         };
 
@@ -263,7 +257,7 @@ impl RenderOnce for Modal {
             .w_full()
             .min_w(ui_rem(0.0))
             .max_w(ui_rem(self.width.unwrap_or(self.max_width)))
-            .when_some(card_max_h, |d, h| d.max_h(ui_rem(h)))
+            .when_some(card_max_h, Styled::max_h)
             .when(card_max_h.is_none(), Styled::max_h_full)
             .rounded(ui_rem(self.theme.radius_lg))
             .overflow_hidden()
@@ -298,6 +292,10 @@ impl RenderOnce for Modal {
                     self.theme.modal_bg,
                     &self.theme,
                 )
+                .quality_tier(BackdropQualityTier::from_policy(
+                    &policy,
+                    self.theme.high_contrast,
+                ))
                 .radius(self.theme.radius_lg),
             );
 
@@ -356,11 +354,12 @@ impl RenderOnce for Modal {
             }
             header_left = header_left.child(title_col);
 
+            let m = self.theme.metrics;
             let mut header = div()
                 .w_full()
                 .flex_shrink_0()
-                .px(ui_rem(16.0))
-                .py(ui_rem(12.0))
+                .px(ui_rem(m.modal_header_px))
+                .py(ui_rem(m.modal_header_py))
                 .border_b_1()
                 .border_color(self.theme.border_divider)
                 .flex()
@@ -373,7 +372,7 @@ impl RenderOnce for Modal {
                 let close_btn_id = element_group_name("modal-close", &self.id);
                 let mut close_btn = IconButton::new(close_btn_id, close_ic, &self.theme)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(24.0)
+                    .box_size(m.modal_close_box)
                     .icon_size(14.0)
                     .disabled(!interactive)
                     .motion(policy);
@@ -390,17 +389,19 @@ impl RenderOnce for Modal {
             card = card.child(header);
         }
 
+        let m = self.theme.metrics;
+
         // Body
         let body = div()
             .id("modal-body")
             .flex_1()
             .min_h(ui_rem(0.0))
             .min_w(ui_rem(0.0))
-            .px(ui_rem(16.0))
-            .py(ui_rem(14.0))
+            .px(ui_rem(m.modal_body_px))
+            .py(ui_rem(m.modal_body_py))
             .flex()
             .flex_col()
-            .gap(ui_rem(10.0))
+            .gap(ui_rem(m.modal_body_gap))
             .children(self.children);
         let body_el: AnyElement = if self.scrollable {
             body.overflow_y_scroll().smooth_scroll().into_any_element()
@@ -415,8 +416,8 @@ impl RenderOnce for Modal {
                 div()
                     .w_full()
                     .flex_shrink_0()
-                    .px(ui_rem(16.0))
-                    .py(ui_rem(12.0))
+                    .px(ui_rem(m.modal_footer_px))
+                    .py(ui_rem(m.modal_footer_py))
                     .border_t_1()
                     .border_color(self.theme.border_divider)
                     .flex()
@@ -500,7 +501,7 @@ pub struct Popover {
     edge: PopoverEdge,
     width: Option<f32>,
     max_height: Option<f32>,
-    padding: f32,
+    padding: Option<f32>,
     presence: Option<(PresencePhase, f32)>,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
@@ -515,7 +516,7 @@ impl Popover {
             edge: PopoverEdge::Bottom,
             width: None,
             max_height: None,
-            padding: 10.0,
+            padding: None,
             presence: None,
             theme: *theme,
             motion: None,
@@ -540,7 +541,7 @@ impl Popover {
     }
 
     pub fn padding(mut self, padding_px: f32) -> Self {
-        self.padding = padding_px;
+        self.padding = Some(padding_px);
         self
     }
 
@@ -577,30 +578,22 @@ impl RenderOnce for Popover {
         let policy = resolve_motion(self.motion, cx);
         let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
         let interactive = self.interactive && !exiting;
-        let scale = crate::tokens::window_ui_scale(window);
-        let vp_w = f32::from(window.viewport_size().width);
-        let vp_h = f32::from(window.viewport_size().height);
-        let clamped_w = self.width.map(|w| {
-            if vp_w > 1.0 {
-                w.min(((vp_w - 16.0).max(160.0)) / scale)
-            } else {
-                w
-            }
-        });
-        let clamped_max_h = self.max_height.map(|h| {
-            if vp_h > 1.0 {
-                h.min(((vp_h - 16.0).max(120.0)) / scale)
-            } else {
-                h
-            }
-        });
+        let metrics = ViewportScaleMetrics::from_window(window);
+        let clamped_w = self.width.map(|w| metrics.clamp_width_rems(w, 0.0, w, 16.0));
+        let clamped_max_h = self
+            .max_height
+            .map(|h| metrics.clamp_height_rems(h, 0.0, h, 0.0, 16.0));
+        let m = self.theme.metrics;
+        let effective_pad = self
+            .padding
+            .map_or(m.popover_pad, |p| m.scale_custom_pad(p, 5.0));
         let panel = div()
             .id("popover-surface")
             .debug_selector(|| "pawsh-popover-card".to_string())
             .relative()
-            .when_some(clamped_w, |d, w| d.w(ui_rem(w)).max_w_full())
-            .when_some(clamped_max_h, |d, h| d.max_h(ui_rem(h)))
-            .p(ui_rem(self.padding))
+            .when_some(clamped_w, |d, w| d.w(w).max_w_full())
+            .when_some(clamped_max_h, Styled::max_h)
+            .p(ui_rem(effective_pad))
             .rounded(ui_rem(self.theme.radius_md))
             .overflow_hidden()
             .when(!self.theme.acrylic_blur, |d| d.bg(self.theme.popover_bg))
@@ -609,7 +602,7 @@ impl RenderOnce for Popover {
             .shadow(self.theme.popover_shadow(&policy))
             .flex()
             .flex_col()
-            .gap(ui_rem(6.0))
+            .gap(ui_rem(m.popover_gap))
             .when(interactive, |d| {
                 d.occlude()
                     .cursor_default()
@@ -623,6 +616,10 @@ impl RenderOnce for Popover {
                     self.theme.popover_bg,
                     &self.theme,
                 )
+                .quality_tier(BackdropQualityTier::from_policy(
+                    &policy,
+                    self.theme.high_contrast,
+                ))
                 .radius(self.theme.radius_md),
             )
             .children(self.children);
@@ -701,6 +698,10 @@ impl RenderOnce for Tooltip {
                     self.theme.popover_bg,
                     &self.theme,
                 )
+                .quality_tier(BackdropQualityTier::from_policy(
+                    &policy,
+                    self.theme.high_contrast,
+                ))
                 .radius(self.theme.radius_sm),
             )
             .child(
@@ -1023,6 +1024,10 @@ impl RenderOnce for Toast {
                     self.theme.popover_bg,
                     &self.theme,
                 )
+                .quality_tier(BackdropQualityTier::from_policy(
+                    &policy,
+                    self.theme.high_contrast,
+                ))
                 .radius(self.theme.radius_md),
             )
             .child(body_row);
@@ -1141,13 +1146,8 @@ impl RenderOnce for DrawerContainer {
             return div().w(ui_rem(0.0)).h_full().into_any_element();
         }
         let policy = resolve_motion(self.motion, cx);
-        let scale = crate::tokens::window_ui_scale(window);
-        let vp_w = f32::from(window.viewport_size().width);
-        let full_w = if vp_w > 1.0 {
-            self.width_px.max(0.0).min((vp_w * 0.55 / scale).max(120.0))
-        } else {
-            self.width_px.max(0.0)
-        };
+        let metrics = ViewportScaleMetrics::from_window(window);
+        let full_w = metrics.clamp_drawer_width_rems(self.width_px, 0.55, 120.0).0 * BASE_UI_REM_PX;
         let (visible_w, offset_x) = self.dock.slide_geometry(full_w, p);
 
         let inner = div()
@@ -1165,14 +1165,24 @@ impl RenderOnce for DrawerContainer {
             .when(self.bordered && self.dock == DrawerDock::Right, |d| {
                 d.border_l_1().border_color(self.theme.border_divider)
             })
-            .child(AcrylicBackdrop::new(
-                AcrylicSurfaceKind::DockedPanel,
-                self.theme.surface,
-                &self.theme,
-            ))
+            .child(
+                AcrylicBackdrop::new(
+                    AcrylicSurfaceKind::DockedPanel,
+                    self.theme.surface,
+                    &self.theme,
+                )
+                .quality_tier(BackdropQualityTier::from_policy(
+                    &policy,
+                    self.theme.high_contrast,
+                )),
+            )
             .children(self.children);
 
-        let clipped = PrepaintMotionElement::new(inner, point(px(offset_x * scale), px(0.0)), true);
+        let clipped = PrepaintMotionElement::new(
+            inner,
+            point(metrics.scale.to_px(offset_x), px(0.0)),
+            true,
+        );
 
         div()
             .w(ui_rem(visible_w))
@@ -1505,7 +1515,11 @@ impl RenderOnce for ListRow {
         let theme = self.theme;
         let selected = self.selected;
         let disabled = self.disabled;
-        let compact = self.compact;
+        let row_metrics = if self.compact {
+            DensityMetrics::COMPACT
+        } else {
+            theme.metrics
+        };
         let title = self.title;
         let subtitle = self.subtitle;
         let icon = self.icon;
@@ -1541,7 +1555,7 @@ impl RenderOnce for ListRow {
                     theme.disabled_text()
                 } else {
                     lerp_hsla(
-                        theme.text_muted.alpha(if compact { 0.82 } else { 1.0 }),
+                        theme.text_muted.alpha(row_metrics.list_row_icon_alpha),
                         theme.accent,
                         clamped,
                     )
@@ -1568,10 +1582,10 @@ impl RenderOnce for ListRow {
                         .min_w(ui_rem(0.0))
                         .flex()
                         .flex_col()
-                        .gap(ui_rem(if compact { 1.0 } else { 1.5 }));
+                        .gap(ui_rem(row_metrics.list_row_text_gap));
                     text_col = text_col.child(
                         div()
-                            .text_size(ui_rem(if compact { 12.0 } else { 12.5 }))
+                            .text_size(ui_rem(row_metrics.list_row_title_font))
                             .font_weight(if selected {
                                 FontWeight::SEMIBOLD
                             } else {
@@ -1588,10 +1602,8 @@ impl RenderOnce for ListRow {
                                 .text_size(ui_rem(10.5))
                                 .text_color(if disabled {
                                     theme.disabled_text()
-                                } else if compact {
-                                    theme.text_muted.alpha(0.76)
                                 } else {
-                                    theme.text_muted
+                                    theme.text_muted.alpha(row_metrics.list_row_sub_alpha)
                                 })
                                 .whitespace_nowrap()
                                 .truncate()
@@ -1603,10 +1615,17 @@ impl RenderOnce for ListRow {
                         .id("list-row-body")
                         .w_full()
                         .min_w(ui_rem(0.0))
-                        .px(ui_rem(if compact { 8.0 } else { 9.0 }))
-                        .py(ui_rem(if compact { 4.5 } else { 7.0 }))
+                        .px(ui_rem(row_metrics.list_row_px))
+                        .py(ui_rem(row_metrics.list_row_py))
                         .rounded(ui_rem(theme.radius_sm))
                         .bg(bg)
+                        .when(theme.high_contrast, |d| {
+                            d.border_1().border_color(if selected {
+                                theme.accent
+                            } else {
+                                transparent_black()
+                            })
+                        })
                         .flex()
                         .items_center()
                         .gap(ui_rem(8.0))
@@ -1622,11 +1641,7 @@ impl RenderOnce for ListRow {
                             )
                         })
                         .when_some(icon, |d, ic| {
-                            d.child(render_svg_icon(
-                                ic,
-                                if compact { 13.5 } else { 14.0 },
-                                icon_fg,
-                            ))
+                            d.child(render_svg_icon(ic, row_metrics.list_row_icon, icon_fg))
                         })
                         .child(text_col)
                         .when_some(trailing, |d, extra| {

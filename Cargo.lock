@@ -6562,6 +6562,7 @@ dependencies = [
 name = "pawsh-components"
 version = "1.7.12"
 dependencies = [
+ "criterion",
  "gpui-kit",
  "image",
  "pawsh-motion",
@@ -6610,6 +6611,7 @@ dependencies = [
 name = "pawsh-motion"
 version = "1.7.12"
 dependencies = [
+ "criterion",
  "gpui-kit",
  "serde",
  "toml 1.2.3+spec-1.1.0",
@@ -7355,6 +7357,7 @@ dependencies = [
 name = "pawsh-ui"
 version = "1.7.12"
 dependencies = [
+ "criterion",
  "gpui-kit",
  "parking_lot 0.13.0",
  "pawsh-components",

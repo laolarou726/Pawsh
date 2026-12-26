@@ -4,32 +4,12 @@
 //! Zero coupling to `pawsh-core`, `pawsh-config`, or `pawsh-plugin-api` — depends strictly
 //! on GPUI color/geometry primitives and [`pawsh_motion::MotionPolicy`].
 
-use gpui_kit::{BoxShadow, Global, Hsla, Rems, Rgba, Window, point, px, rems, rgba};
+pub use crate::acrylic::BackdropQualityTier;
+use crate::density::{DensityMetrics, DensityMode};
+pub use crate::scale::{BASE_UI_REM_PX, UiScale, ui_rem};
+use gpui_kit::{BoxShadow, Global, Hsla, Rgba, Window, point, px, rgba};
 use pawsh_motion::MotionPolicy;
 use std::rc::Rc;
-
-/// Base CSS/GPUI root `rem` size in logical pixels at `100%` UI scale.
-pub const BASE_UI_REM_PX: f32 = 16.0;
-
-/// Converts a logical pixel measurement authored at `100%` UI scale into a [`Rems`] length
-/// that scales automatically with `window.set_rem_size(px(BASE_UI_REM_PX * ui_scale))`.
-#[inline]
-#[must_use]
-pub const fn ui_rem(px_at_100: f32) -> Rems {
-    rems(px_at_100 / BASE_UI_REM_PX)
-}
-
-/// Reads the effective overall UI scale factor (`0.75..=2.0`) currently active on `window`.
-#[inline]
-#[must_use]
-pub fn window_ui_scale(window: &Window) -> f32 {
-    let raw = f32::from(window.rem_size()) / BASE_UI_REM_PX;
-    if raw.is_finite() && raw > 0.0 {
-        raw.clamp(0.75, 2.0)
-    } else {
-        1.0
-    }
-}
 
 /// Computes WCAG 2.1 relative luminance (`0.0..=1.0`) for an [`Hsla`] color by converting to sRGB.
 #[inline]
@@ -238,6 +218,12 @@ pub struct ComponentTheme {
 
     /// Overall UI scale factor (`0.75..=2.0`, default `1.0`) synchronized with `window.rem_size()`.
     pub ui_scale: f32,
+    /// High-contrast accessibility mode (solid borders, no shadows, opaque fills, crisp focus rings).
+    pub high_contrast: bool,
+    /// Compact high-density spacing mode (`UiDensity::Compact`).
+    pub compact: bool,
+    /// Precomputed density geometry tokens synced with [`Self::compact`] via [`Self::with_density`].
+    pub metrics: DensityMetrics,
 }
 
 impl Global for ComponentTheme {}
@@ -280,13 +266,16 @@ impl ComponentTheme {
             control_active: white_ink.alpha(0.15),
             pill_bg: white_ink.alpha(0.075),
             shadow_alpha: 0.38,
-            radius_xs: 4.0,
-            radius_sm: 6.0,
-            radius_md: 8.0,
-            radius_lg: 12.0,
+            radius_xs: DensityMetrics::COMFORTABLE.radius_xs,
+            radius_sm: DensityMetrics::COMFORTABLE.radius_sm,
+            radius_md: DensityMetrics::COMFORTABLE.radius_md,
+            radius_lg: DensityMetrics::COMFORTABLE.radius_lg,
             acrylic_blur: false,
             blur_radius: 0.0,
             ui_scale: 1.0,
+            high_contrast: false,
+            compact: false,
+            metrics: DensityMetrics::COMFORTABLE,
         }
     }
 
@@ -321,25 +310,176 @@ impl ComponentTheme {
             control_active: dark_ink.alpha(0.13),
             pill_bg: dark_ink.alpha(0.065),
             shadow_alpha: 0.12,
-            radius_xs: 4.0,
-            radius_sm: 6.0,
-            radius_md: 8.0,
-            radius_lg: 12.0,
+            radius_xs: DensityMetrics::COMFORTABLE.radius_xs,
+            radius_sm: DensityMetrics::COMFORTABLE.radius_sm,
+            radius_md: DensityMetrics::COMFORTABLE.radius_md,
+            radius_lg: DensityMetrics::COMFORTABLE.radius_lg,
             acrylic_blur: false,
             blur_radius: 0.0,
             ui_scale: 1.0,
+            high_contrast: false,
+            compact: false,
+            metrics: DensityMetrics::COMFORTABLE,
         }
     }
 
-    /// Returns the sanitized overall UI scale factor (`0.75..=2.0`).
+    /// Clean standalone high-contrast dark theme (WCAG AAA, opaque surfaces, zero shadows).
+    #[must_use]
+    pub fn high_contrast_dark_default() -> Self {
+        let accent: Hsla = rgba(0x5CE1FFFF).into();
+        let border: Hsla = rgba(0xA3BDD9FF).into();
+        Self {
+            is_light: false,
+            bg: rgba(0x000000FF).into(),
+            surface: rgba(0x0A0A0AFF).into(),
+            elevated: rgba(0x161616FF).into(),
+            modal_bg: rgba(0x0A0A0AFF).into(),
+            popover_bg: rgba(0x0A0A0AFF).into(),
+            scrim: rgba(0x000000B3).into(),
+            text: rgba(0xFFFFFFFF).into(),
+            text_muted: rgba(0xD8E2F0FF).into(),
+            accent,
+            accent_fg: rgba(0x000000FF).into(),
+            accent_subtle: accent.alpha(0.22),
+            success: rgba(0x4ADE80FF).into(),
+            warning: rgba(0xFFE042FF).into(),
+            danger: rgba(0xFF7070FF).into(),
+            border_subtle: border.alpha(0.85),
+            border_divider: border.alpha(0.90),
+            border_overlay: border,
+            specular_rim: border.alpha(0.65),
+            focus_ring: accent,
+            control_bg: rgba(0x0A0A0AFF).into(),
+            control_hover: rgba(0x161616FF).into(),
+            control_active: accent.alpha(0.26),
+            pill_bg: rgba(0x161616FF).into(),
+            shadow_alpha: 0.0,
+            radius_xs: DensityMetrics::COMFORTABLE.radius_xs,
+            radius_sm: DensityMetrics::COMFORTABLE.radius_sm,
+            radius_md: DensityMetrics::COMFORTABLE.radius_md,
+            radius_lg: DensityMetrics::COMFORTABLE.radius_lg,
+            acrylic_blur: false,
+            blur_radius: 0.0,
+            ui_scale: 1.0,
+            high_contrast: true,
+            compact: false,
+            metrics: DensityMetrics::COMFORTABLE,
+        }
+    }
+
+    /// Clean standalone high-contrast light theme (WCAG AAA, opaque surfaces, zero shadows).
+    #[must_use]
+    pub fn high_contrast_light_default() -> Self {
+        let accent: Hsla = rgba(0x0044CCFF).into();
+        let border: Hsla = rgba(0x1F2328FF).into();
+        Self {
+            is_light: true,
+            bg: rgba(0xFFFFFFFF).into(),
+            surface: rgba(0xF4F5F7FF).into(),
+            elevated: rgba(0xE5E7EBFF).into(),
+            modal_bg: rgba(0xF4F5F7FF).into(),
+            popover_bg: rgba(0xF4F5F7FF).into(),
+            scrim: rgba(0x00000066).into(),
+            text: rgba(0x000000FF).into(),
+            text_muted: rgba(0x24292FFF).into(),
+            accent,
+            accent_fg: rgba(0xFFFFFFFF).into(),
+            accent_subtle: accent.alpha(0.16),
+            success: rgba(0x006122FF).into(),
+            warning: rgba(0x784400FF).into(),
+            danger: rgba(0xB30000FF).into(),
+            border_subtle: border.alpha(0.85),
+            border_divider: border.alpha(0.90),
+            border_overlay: border,
+            specular_rim: border.alpha(0.65),
+            focus_ring: accent,
+            control_bg: rgba(0xF4F5F7FF).into(),
+            control_hover: rgba(0xE5E7EBFF).into(),
+            control_active: accent.alpha(0.22),
+            pill_bg: rgba(0xE5E7EBFF).into(),
+            shadow_alpha: 0.0,
+            radius_xs: DensityMetrics::COMFORTABLE.radius_xs,
+            radius_sm: DensityMetrics::COMFORTABLE.radius_sm,
+            radius_md: DensityMetrics::COMFORTABLE.radius_md,
+            radius_lg: DensityMetrics::COMFORTABLE.radius_lg,
+            acrylic_blur: false,
+            blur_radius: 0.0,
+            ui_scale: 1.0,
+            high_contrast: true,
+            compact: false,
+            metrics: DensityMetrics::COMFORTABLE,
+        }
+    }
+
+    /// Returns a copy of this theme configured for `mode`, atomically updating [`Self::metrics`],
+    /// [`Self::compact`], and `radius_{xs,sm,md,lg}` in one place.
     #[inline]
     #[must_use]
-    pub fn ui_scale_clamped(&self) -> f32 {
-        if self.ui_scale.is_finite() && self.ui_scale > 0.0 {
-            self.ui_scale.clamp(0.75, 2.0)
-        } else {
-            1.0
-        }
+    pub const fn with_density(mut self, mode: DensityMode) -> Self {
+        let metrics = DensityMetrics::for_mode(mode);
+        self.compact = mode.is_compact();
+        self.metrics = metrics;
+        self.radius_xs = metrics.radius_xs;
+        self.radius_sm = metrics.radius_sm;
+        self.radius_md = metrics.radius_md;
+        self.radius_lg = metrics.radius_lg;
+        self
+    }
+
+    /// Returns the active typed [`DensityMode`].
+    #[inline]
+    #[must_use]
+    pub const fn density(&self) -> DensityMode {
+        self.metrics.mode
+    }
+
+    /// Returns `true` when compact high-density spacing is active.
+    #[inline]
+    #[must_use]
+    pub const fn is_compact(&self) -> bool {
+        self.compact
+    }
+
+    /// Returns `true` when high-contrast accessibility styling is active.
+    #[inline]
+    #[must_use]
+    pub const fn is_high_contrast(&self) -> bool {
+        self.high_contrast
+    }
+
+    /// Returns the sanitized overall UI scale as a typed [`UiScale`] (`0.75..=2.0`).
+    #[inline]
+    #[must_use]
+    pub fn scale(&self) -> UiScale {
+        UiScale::new(self.ui_scale)
+    }
+
+    /// Subtle semantic danger surface fill tint calibrated for light, dark, and high-contrast modes.
+    #[inline]
+    #[must_use]
+    pub fn danger_tint(&self) -> Hsla {
+        self.tone_colors(Tone::Danger).0
+    }
+
+    /// Semantic danger border color calibrated for light, dark, and high-contrast modes.
+    #[inline]
+    #[must_use]
+    pub fn danger_border(&self) -> Hsla {
+        self.tone_colors(Tone::Danger).2
+    }
+
+    /// Subtle semantic warning surface fill tint calibrated for light, dark, and high-contrast modes.
+    #[inline]
+    #[must_use]
+    pub fn warning_tint(&self) -> Hsla {
+        self.tone_colors(Tone::Warning).0
+    }
+
+    /// Semantic warning border color calibrated for light, dark, and high-contrast modes.
+    #[inline]
+    #[must_use]
+    pub fn warning_border(&self) -> Hsla {
+        self.tone_colors(Tone::Warning).2
     }
 
     /// Returns a subtle hover tint for solid [`Self::accent`] primary buttons without leaking
@@ -383,14 +523,22 @@ impl ComponentTheme {
     #[inline]
     #[must_use]
     pub fn disabled_text(&self) -> Hsla {
-        self.text_muted
-            .alpha(if self.is_light { 0.52 } else { 0.56 })
+        self.text_muted.alpha(if self.high_contrast {
+            0.74
+        } else if self.is_light {
+            0.52
+        } else {
+            0.56
+        })
     }
 
     /// Off-state track background for switches and sliders with reliable light/dark contrast.
     #[inline]
     #[must_use]
     pub fn track_off_bg(&self) -> Hsla {
+        if self.high_contrast {
+            return self.control_bg;
+        }
         if self.is_light {
             let ink: Hsla = rgba(0x181C2AFF).into();
             ink.alpha(0.20)
@@ -403,10 +551,30 @@ impl ComponentTheme {
     #[inline]
     #[must_use]
     pub fn tone_colors(&self, tone: Tone) -> (Hsla, Hsla, Hsla) {
-        let tint_a = if self.is_light { 0.12 } else { 0.15 };
-        let border_a = if self.is_light { 0.44 } else { 0.48 };
+        let tint_a = if self.high_contrast {
+            if self.is_light { 0.16 } else { 0.22 }
+        } else if self.is_light {
+            0.12
+        } else {
+            0.15
+        };
+        let border_a = if self.high_contrast {
+            0.95
+        } else if self.is_light {
+            0.44
+        } else {
+            0.48
+        };
         match tone {
-            Tone::Neutral => (self.pill_bg, self.text_muted, self.border_subtle),
+            Tone::Neutral => (
+                self.pill_bg,
+                if self.high_contrast {
+                    self.text
+                } else {
+                    self.text_muted
+                },
+                self.border_subtle,
+            ),
             Tone::Accent => (self.accent_subtle, self.accent, self.accent.alpha(border_a)),
             Tone::Success => (
                 self.success.alpha(tint_a),
@@ -464,9 +632,12 @@ impl ComponentTheme {
         base.alpha(alpha.clamp(0.0, 0.85))
     }
 
-    /// Subtle control/tab elevation shadow.
+    /// Subtle control/tab elevation shadow (empty when high-contrast or `shadow_alpha <= 0.0`).
     #[must_use]
     pub fn control_shadow(&self) -> Vec<BoxShadow> {
+        if self.high_contrast || self.shadow_alpha <= 0.0 {
+            return Vec::new();
+        }
         vec![BoxShadow {
             color: self.shadow_ink(self.shadow_alpha * 0.32),
             offset: point(px(0.0), px(1.0)),
@@ -476,9 +647,12 @@ impl ComponentTheme {
         }]
     }
 
-    /// Soft shadow under floating slider thumbs and toggle knobs.
+    /// Soft shadow under floating slider thumbs and toggle knobs (empty in high-contrast mode).
     #[must_use]
     pub fn thumb_shadow(&self) -> Vec<BoxShadow> {
+        if self.high_contrast || self.shadow_alpha <= 0.0 {
+            return Vec::new();
+        }
         let alpha = if self.is_light { 0.20 } else { 0.45 };
         vec![BoxShadow {
             color: Hsla::black().alpha(alpha),
@@ -511,98 +685,87 @@ impl ComponentTheme {
         self.focus_halo_shadow_color(self.accent, intensity)
     }
 
-    /// Semantic tone-aware focus/selection halo for cards and status controls.
-    #[must_use]
-    pub fn tone_focus_halo_shadow(&self, tone: Tone, intensity: f32) -> Vec<BoxShadow> {
-        self.focus_halo_shadow_color(self.tone_color(tone), intensity)
-    }
-
     /// Policy-aware elevation shadow for popovers, tooltips, and floating panels.
     ///
-    /// Degrades to a crisp single-pass shadow when `policy.allows_animated_shadows()` is `false`
-    /// (Low-End / Minimal / Off presets) to reduce GPU blur fill-rate cost.
+    /// - `Flat` (`LowEnd` / `Minimal` / `Off` / OS reduced motion / High Contrast) or
+    ///   `shadow_alpha <= 0.0`: empty `Vec` (zero allocations, zero `shadow_fragment` GPU work).
+    /// - `BalancedLite`: 1 crisp shadow (`blur_radius <= 16px`).
+    /// - `Full`: 2 layered shadows (`blur_radius <= 20px`).
     #[must_use]
     pub fn popover_shadow(&self, policy: &MotionPolicy) -> Vec<BoxShadow> {
-        if !policy.allows_animated_shadows() {
-            return vec![BoxShadow {
+        if self.high_contrast || self.shadow_alpha <= 0.0 {
+            return Vec::new();
+        }
+        match BackdropQualityTier::from_policy(policy, self.high_contrast) {
+            BackdropQualityTier::Flat => Vec::new(),
+            BackdropQualityTier::BalancedLite => vec![BoxShadow {
                 color: self.shadow_ink(self.shadow_alpha * 0.65),
                 offset: point(px(0.0), px(4.0)),
                 blur_radius: px(12.0),
                 spread_radius: px(0.0),
                 inset: false,
-            }];
+            }],
+            BackdropQualityTier::Full => vec![
+                BoxShadow {
+                    color: self.shadow_ink(self.shadow_alpha),
+                    offset: point(px(0.0), px(8.0)),
+                    blur_radius: px(20.0),
+                    spread_radius: px(-2.0),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: self.shadow_ink(self.shadow_alpha * 0.45),
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(6.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ],
         }
-        let mut shadows = vec![
-            BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha),
-                offset: point(px(0.0), px(12.0)),
-                blur_radius: px(30.0),
-                spread_radius: px(-3.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha * 0.45),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(6.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ];
-        if !self.is_light {
-            shadows.push(BoxShadow {
-                color: self.shadow_ink(0.55),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(1.0),
-                spread_radius: px(0.5),
-                inset: false,
-            });
-        }
-        shadows
     }
 
     /// Policy-aware deep elevation shadow for Z5 blocking modals.
+    ///
+    /// - `Flat` (`LowEnd` / `Minimal` / `Off` / OS reduced motion / High Contrast) or
+    ///   `shadow_alpha <= 0.0`: empty `Vec` (zero GPU shadow cost).
+    /// - `BalancedLite`: 1 shadow (`blur_radius <= 16px`).
+    /// - `Full`: 2 shadows capped at `28px` blur (cuts shaded quad area ~3.4× vs legacy 52px).
     #[must_use]
     pub fn modal_shadow(&self, policy: &MotionPolicy) -> Vec<BoxShadow> {
-        if !policy.allows_animated_shadows() {
-            return vec![BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha * 0.85),
-                offset: point(px(0.0), px(8.0)),
-                blur_radius: px(20.0),
+        if self.high_contrast || self.shadow_alpha <= 0.0 {
+            return Vec::new();
+        }
+        match BackdropQualityTier::from_policy(policy, self.high_contrast) {
+            BackdropQualityTier::Flat => Vec::new(),
+            BackdropQualityTier::BalancedLite => vec![BoxShadow {
+                color: self.shadow_ink(self.shadow_alpha * 0.80),
+                offset: point(px(0.0), px(6.0)),
+                blur_radius: px(16.0),
                 spread_radius: px(0.0),
                 inset: false,
-            }];
+            }],
+            BackdropQualityTier::Full => vec![
+                BoxShadow {
+                    color: self.shadow_ink(self.shadow_alpha * 1.25),
+                    offset: point(px(0.0), px(14.0)),
+                    blur_radius: px(28.0),
+                    spread_radius: px(-4.0),
+                    inset: false,
+                },
+                BoxShadow {
+                    color: self.shadow_ink(self.shadow_alpha * 0.50),
+                    offset: point(px(0.0), px(4.0)),
+                    blur_radius: px(10.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                },
+            ],
         }
-        let mut shadows = vec![
-            BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha * 1.35),
-                offset: point(px(0.0), px(22.0)),
-                blur_radius: px(52.0),
-                spread_radius: px(-6.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: self.shadow_ink(self.shadow_alpha * 0.50),
-                offset: point(px(0.0), px(4.0)),
-                blur_radius: px(12.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ];
-        if !self.is_light {
-            shadows.push(BoxShadow {
-                color: self.shadow_ink(0.55),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(1.0),
-                spread_radius: px(0.5),
-                inset: false,
-            });
-        }
-        shadows
     }
 
-    /// Resolves elevation shadow for `elevation` respecting `policy`.
+    /// Resolves policy- and high-contrast-aware elevation shadow for `elevation`.
     #[must_use]
-    pub fn shadow_for(&self, elevation: Elevation, policy: &MotionPolicy) -> Vec<BoxShadow> {
+    pub fn elevation_shadow(&self, elevation: Elevation, policy: &MotionPolicy) -> Vec<BoxShadow> {
         match elevation {
             Elevation::Flat => Vec::new(),
             Elevation::Control => self.control_shadow(),
@@ -643,6 +806,9 @@ pub(crate) fn resolve_motion(
 /// Standalone helper mirroring `pawsh_ui::overlay_shadow` for full-depth popovers/panels.
 #[must_use]
 pub fn overlay_shadow(theme: &ComponentTheme) -> Vec<BoxShadow> {
+    if theme.high_contrast || theme.shadow_alpha <= 0.0 {
+        return Vec::new();
+    }
     vec![
         BoxShadow {
             color: theme.shadow_ink(theme.shadow_alpha),
@@ -659,10 +825,4 @@ pub fn overlay_shadow(theme: &ComponentTheme) -> Vec<BoxShadow> {
             inset: false,
         },
     ]
-}
-
-/// Standalone helper mirroring `pawsh_ui::thumb_shadow`.
-#[must_use]
-pub fn thumb_shadow(theme: &ComponentTheme) -> Vec<BoxShadow> {
-    theme.thumb_shadow()
 }

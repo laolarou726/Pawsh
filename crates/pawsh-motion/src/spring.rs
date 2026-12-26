@@ -169,6 +169,32 @@ impl SpringPreset {
         }
     }
 
+    /// Lightweight eased duration in seconds (avoids `Duration` <-> `f64` round-trips in hot loops).
+    #[inline]
+    pub(crate) const fn fallback_duration_secs(self) -> f32 {
+        match self {
+            Self::Snappy => 0.130,
+            Self::Smooth | Self::Bouncy => 0.200,
+            Self::Gentle => 0.240,
+        }
+    }
+
+    /// Fast analytic spring step for pre-validated constant presets (skips redundant `sanitized()`).
+    #[inline]
+    pub(crate) fn step_preset(self, state: SpringState, target: f32, dt_secs: f32) -> SpringState {
+        let dt = dt_secs.clamp(0.0, MAX_SPRING_DT_SECS);
+        if dt <= 0.0 {
+            return state;
+        }
+        self.to_gpui().step(state, target, dt)
+    }
+
+    /// Fast settling check for pre-validated constant presets (skips redundant `sanitized()`).
+    #[inline]
+    pub(crate) fn is_settled_preset(self, state: SpringState, target: f32, epsilon: f32) -> bool {
+        self.to_gpui().is_settled(state, target, epsilon)
+    }
+
     /// Lightweight analytic easing curve used when `springs_enabled == false`.
     #[inline]
     pub const fn fallback_easing(self) -> EasingCurve {

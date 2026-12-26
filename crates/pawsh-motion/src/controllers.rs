@@ -53,6 +53,7 @@ pub struct PresenceController {
     started_at: Option<Instant>,
     last_step_at: Option<Instant>,
     duration: Duration,
+    duration_secs: f32,
     easing: EasingCurve,
     spring: SpringPreset,
     use_spring: bool,
@@ -70,6 +71,7 @@ impl Clone for PresenceController {
             started_at: self.started_at,
             last_step_at: self.last_step_at,
             duration: self.duration,
+            duration_secs: self.duration_secs,
             easing: self.easing,
             spring: self.spring,
             use_spring: self.use_spring,
@@ -92,6 +94,7 @@ impl PresenceController {
             started_at: None,
             last_step_at: None,
             duration: policy.panel_duration,
+            duration_secs: policy.panel_duration.as_secs_f32(),
             easing: policy.panel_easing,
             spring: SpringPreset::Smooth,
             use_spring: policy.allows_springs() && policy.should_animate_panel(),
@@ -129,10 +132,11 @@ impl PresenceController {
     /// Synchronizes duration, easing, and spring mode against a panel [`MotionPolicy`].
     pub fn sync_policy(&mut self, policy: &MotionPolicy) {
         self.duration = policy.panel_duration;
+        self.duration_secs = policy.panel_duration.as_secs_f32();
         self.easing = policy.panel_easing;
         self.enabled = policy.should_animate_panel();
         self.use_spring = self.enabled && policy.allows_springs();
-        if !self.enabled || (!self.use_spring && self.duration.is_zero()) {
+        if !self.enabled || (!self.use_spring && self.duration_secs <= 0.0) {
             self.set_immediate(self.target_open);
         }
     }
@@ -140,10 +144,11 @@ impl PresenceController {
     /// Synchronizes duration, easing, and spring mode against an overlay [`MotionPolicy`].
     pub fn sync_overlay_policy(&mut self, policy: &MotionPolicy) {
         self.duration = policy.modal_duration;
+        self.duration_secs = policy.modal_duration.as_secs_f32();
         self.easing = policy.modal_easing;
         self.enabled = policy.should_animate_overlay();
         self.use_spring = self.enabled && policy.allows_springs();
-        if !self.enabled || (!self.use_spring && self.duration.is_zero()) {
+        if !self.enabled || (!self.use_spring && self.duration_secs <= 0.0) {
             self.set_immediate(self.target_open);
         }
     }
@@ -151,10 +156,11 @@ impl PresenceController {
     /// Synchronizes duration, easing, and spring mode against a popover/context-menu [`MotionPolicy`].
     pub fn sync_popover_policy(&mut self, policy: &MotionPolicy) {
         self.duration = policy.popover_duration;
+        self.duration_secs = policy.popover_duration.as_secs_f32();
         self.easing = policy.panel_easing;
         self.enabled = policy.should_animate_overlay();
         self.use_spring = self.enabled && policy.allows_springs();
-        if !self.enabled || (!self.use_spring && self.duration.is_zero()) {
+        if !self.enabled || (!self.use_spring && self.duration_secs <= 0.0) {
             self.set_immediate(self.target_open);
         }
     }
@@ -169,11 +175,13 @@ impl PresenceController {
         if self.target_open == open {
             return;
         }
-        if !self.enabled || (!self.use_spring && self.duration.is_zero()) {
+        if !self.enabled || (!self.use_spring && self.duration_secs <= 0.0) {
             self.set_immediate(open);
             return;
         }
-        self.advance_to(now);
+        if self.started_at.is_some() && self.last_step_at != Some(now) {
+            self.advance_to(now);
+        }
         self.target_open = open;
         self.start_value = self.progress;
         self.started_at = Some(now);
@@ -198,16 +206,18 @@ impl PresenceController {
         };
         let target = if self.target_open { 1.0 } else { 0.0 };
 
-        if !self.enabled || (!self.use_spring && self.duration.is_zero()) {
+        if !self.enabled || (!self.use_spring && self.duration_secs <= 0.0) {
             self.set_immediate(self.target_open);
+            return;
+        }
+        if self.last_step_at == Some(now) {
             return;
         }
 
         if self.use_spring {
             let prev = self.last_step_at.unwrap_or(started);
             let dt = now.saturating_duration_since(prev).as_secs_f32();
-            let spec = self.spring.spec();
-            let next = spec.step(
+            let next = self.spring.step_preset(
                 SpringState {
                     position: self.progress,
                     velocity: self.velocity,
@@ -220,7 +230,7 @@ impl PresenceController {
             self.last_step_at = Some(now);
 
             let reached_closed = !self.target_open && next.position <= 0.0;
-            if reached_closed || spec.is_settled(next, target, PRESENCE_EPSILON) {
+            if reached_closed || self.spring.is_settled_preset(next, target, PRESENCE_EPSILON) {
                 self.progress = target;
                 self.velocity = 0.0;
                 self.started_at = None;
@@ -229,18 +239,19 @@ impl PresenceController {
             }
         } else {
             let elapsed = now.saturating_duration_since(started).as_secs_f32();
-            let total = self.duration.as_secs_f32().max(0.001);
-            let raw_t = (elapsed / total).clamp(0.0, 1.0);
-            let eased = self.easing.evaluate(raw_t);
-            self.progress = lerp_f32(self.start_value, target, eased);
-            self.last_step_at = Some(now);
-            if raw_t >= 1.0 {
+            let total = self.duration_secs.max(0.001);
+            if elapsed >= total {
                 self.progress = target;
                 self.velocity = 0.0;
                 self.started_at = None;
                 self.last_step_at = None;
                 self.wake = None;
+                return;
             }
+            let raw_t = (elapsed / total).clamp(0.0, 1.0);
+            let eased = self.easing.evaluate(raw_t);
+            self.progress = lerp_f32(self.start_value, target, eased);
+            self.last_step_at = Some(now);
         }
     }
 
@@ -525,6 +536,7 @@ pub struct PageTransitionController<K> {
     started_at: Option<Instant>,
     last_step_at: Option<Instant>,
     duration: Duration,
+    duration_secs: f32,
     easing: EasingCurve,
     spring: SpringPreset,
     use_spring: bool,
@@ -545,6 +557,7 @@ impl<K: Clone + PartialEq> PageTransitionController<K> {
             started_at: None,
             last_step_at: None,
             duration: Duration::ZERO,
+            duration_secs: 0.0,
             easing: EasingCurve::STANDARD_DECELERATE,
             spring: SpringPreset::Smooth,
             use_spring: false,
@@ -582,6 +595,7 @@ impl<K: Clone + PartialEq> PageTransitionController<K> {
         self.progress = 0.0;
         self.velocity = 0.0;
         self.duration = policy.page_duration;
+        self.duration_secs = policy.page_duration.as_secs_f32();
         self.easing = EasingCurve::STANDARD_DECELERATE;
         self.use_spring = policy.allows_springs();
         self.started_at = Some(now);
@@ -605,11 +619,13 @@ impl<K: Clone + PartialEq> PageTransitionController<K> {
         let Some(started) = self.started_at else {
             return 1.0;
         };
+        if self.last_step_at == Some(now) {
+            return self.progress.clamp(0.0, 1.0);
+        }
         if self.use_spring {
             let prev = self.last_step_at.unwrap_or(started);
             let dt = now.saturating_duration_since(prev).as_secs_f32();
-            let spec = self.spring.spec();
-            let next = spec.step(
+            let next = self.spring.step_preset(
                 SpringState {
                     position: self.progress,
                     velocity: self.velocity,
@@ -621,18 +637,19 @@ impl<K: Clone + PartialEq> PageTransitionController<K> {
             self.velocity = next.velocity;
             self.last_step_at = Some(now);
 
-            if spec.is_settled(next, 1.0, PRESENCE_EPSILON) {
+            if self.spring.is_settled_preset(next, 1.0, PRESENCE_EPSILON) {
                 self.finish_transition();
             }
         } else {
             let elapsed = now.saturating_duration_since(started).as_secs_f32();
-            let total = self.duration.as_secs_f32().max(0.001);
+            let total = self.duration_secs.max(0.001);
+            if elapsed >= total {
+                self.finish_transition();
+                return 1.0;
+            }
             let raw_t = (elapsed / total).clamp(0.0, 1.0);
             self.progress = self.easing.evaluate(raw_t);
             self.last_step_at = Some(now);
-            if raw_t >= 1.0 {
-                self.finish_transition();
-            }
         }
         self.progress.clamp(0.0, 1.0)
     }
@@ -775,7 +792,9 @@ impl SpringValue {
             self.snap(target);
             return;
         }
-        self.advance_to(now, policy);
+        if self.started_at.is_some() && self.last_step_at != Some(now) {
+            self.advance_to(now, policy);
+        }
         self.tween_start = self.current;
         self.target = target;
         self.started_at = Some(now);
@@ -802,11 +821,13 @@ impl SpringValue {
             self.snap(self.target);
             return self.current;
         }
+        if self.last_step_at == Some(now) {
+            return self.current;
+        }
         if policy.allows_springs() {
             let prev = self.last_step_at.unwrap_or(started);
             let dt = now.saturating_duration_since(prev).as_secs_f32();
-            let spec = self.spring.spec();
-            let next = spec.step(
+            let next = self.spring.step_preset(
                 SpringState {
                     position: self.current,
                     velocity: self.velocity,
@@ -817,23 +838,28 @@ impl SpringValue {
             self.current = next.position;
             self.velocity = next.velocity;
             self.last_step_at = Some(now);
-            if spec.is_settled(next, self.target, self.epsilon) {
+            if self
+                .spring
+                .is_settled_preset(next, self.target, self.epsilon)
+            {
                 self.snap(self.target);
             }
         } else {
-            let dur = policy.scale_duration(self.spring.fallback_duration());
-            if dur.is_zero() {
+            let total_secs = self.spring.fallback_duration_secs() * policy.duration_scale;
+            if !total_secs.is_finite() || total_secs <= 0.0 {
                 self.snap(self.target);
                 return self.current;
             }
             let elapsed = now.saturating_duration_since(started).as_secs_f32();
-            let raw_t = (elapsed / dur.as_secs_f32().max(0.001)).clamp(0.0, 1.0);
+            let total = total_secs.max(0.001);
+            if elapsed >= total {
+                self.snap(self.target);
+                return self.current;
+            }
+            let raw_t = (elapsed / total).clamp(0.0, 1.0);
             let eased = self.spring.fallback_easing().evaluate(raw_t);
             self.current = lerp_f32(self.tween_start, self.target, eased);
             self.last_step_at = Some(now);
-            if raw_t >= 1.0 {
-                self.snap(self.target);
-            }
         }
         self.current
     }
@@ -1158,5 +1184,42 @@ mod tests {
         assert!(sampler.suggests_low_end_preset());
         let fps = sampler.estimated_fps().unwrap();
         assert!((fps - 25.0).abs() < 1.0, "unexpected fps {fps}");
+    }
+
+    #[test]
+    fn spring_value_advances_cleanly_across_ultra_low_end_and_off_and_is_idempotent_at_same_ts() {
+        let t0 = Instant::now();
+        let ultra = MotionPolicy::ultra();
+        let low = MotionPolicy::low_end();
+        let off = MotionPolicy::instant();
+
+        // LowEnd uses eased fallback without Duration round-trip and settles cleanly.
+        let mut v_low = SpringValue::new(0.0, SpringPreset::Smooth);
+        v_low.set_target(1.0, &low, t0);
+        assert!(v_low.is_animating());
+        let mid = v_low.advance_to(t0 + Duration::from_millis(50), &low);
+        assert!(mid > 0.1 && mid < 1.0, "unexpected low_end mid {mid}");
+        // Same-timestamp advance is a zero-work idempotent no-op.
+        assert_eq!(v_low.advance_to(t0 + Duration::from_millis(50), &low), mid);
+        let done = v_low.advance_to(t0 + Duration::from_millis(300), &low);
+        assert_eq!(done, 1.0);
+        assert!(!v_low.is_animating());
+
+        // Ultra uses analytic spring preset and settles cleanly.
+        let mut v_ultra = SpringValue::new(0.0, SpringPreset::Snappy);
+        v_ultra.set_target(1.0, &ultra, t0);
+        let mut cur = t0;
+        for _ in 0..80 {
+            cur += Duration::from_millis(16);
+            v_ultra.advance_to(cur, &ultra);
+        }
+        assert_eq!(v_ultra.value(), 1.0);
+        assert!(!v_ultra.is_animating());
+
+        // Off snaps immediately with zero active animation.
+        let mut v_off = SpringValue::new(0.0, SpringPreset::Smooth);
+        v_off.set_target(1.0, &off, t0);
+        assert_eq!(v_off.value(), 1.0);
+        assert!(!v_off.is_animating());
     }
 }

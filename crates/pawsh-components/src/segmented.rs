@@ -380,11 +380,12 @@ impl RenderOnce for SegmentedControl {
         let on_change_for_keys = on_change.clone();
         let motion_override = self.motion;
 
-        // Exact ControlSize outer height parity with sibling Button / Chip / TextInput.
-        let outer_h = size.height_px();
+        // Exact ControlSize outer height & radius parity with sibling Button / Chip / TextInput.
+        let ctrl = theme.metrics.control(size);
+        let outer_h = ctrl.height;
         let font_px = size.font_size_px();
         let icon_px = (size.icon_size_px() - 1.0).max(11.0);
-        let outer_radius = size.radius_px();
+        let outer_radius = ctrl.radius;
         let inner_radius = (outer_radius - 2.0).max(3.0);
 
         let (pill_bg, pill_border, active_text, active_icon) = if all_disabled {
@@ -397,7 +398,9 @@ impl RenderOnce for SegmentedControl {
         } else {
             match pill_style {
                 SegmentedPillStyle::Elevated => {
-                    if theme.is_light {
+                    if theme.high_contrast {
+                        (theme.elevated, theme.accent, theme.text, theme.accent)
+                    } else if theme.is_light {
                         (theme.surface, theme.border_subtle, theme.text, theme.accent)
                     } else {
                         (theme.elevated, theme.specular_rim, theme.text, theme.accent)
@@ -405,7 +408,13 @@ impl RenderOnce for SegmentedControl {
                 }
                 SegmentedPillStyle::Accent => (
                     theme.accent_subtle,
-                    theme.accent.alpha(if theme.is_light { 0.42 } else { 0.46 }),
+                    theme.accent.alpha(if theme.high_contrast {
+                        1.0
+                    } else if theme.is_light {
+                        0.42
+                    } else {
+                        0.46
+                    }),
                     theme.accent,
                     theme.accent,
                 ),
@@ -418,14 +427,9 @@ impl RenderOnce for SegmentedControl {
         };
         let hover_bg = theme.control_hover.alpha(0.85);
         let seg_pad_x = if full_width {
-            8.0
+            theme.metrics.segmented_full_pad_x
         } else {
-            match size {
-                ControlSize::Xs => 8.0,
-                ControlSize::Sm => 10.0,
-                ControlSize::Md => 12.0,
-                ControlSize::Lg => 14.0,
-            }
+            ctrl.segmented_padding_x
         };
         #[cfg(test)]
         let test_pill_bounds = self.test_pill_bounds;
@@ -756,10 +760,11 @@ impl RenderOnce for SegmentedOption {
         let hover_bg = theme.control_hover;
         let active_bg = theme.control_active;
         let size = self.size;
-        let height_px = size.height_px();
+        let ctrl = theme.metrics.control(size);
+        let height_px = ctrl.height;
         let font_px = size.font_size_px();
         let icon_px = size.icon_size_px();
-        let radius_px = size.radius_px();
+        let radius_px = ctrl.radius;
         let target = if active && !disabled { 1.0 } else { 0.0 };
 
         with_motion_value(

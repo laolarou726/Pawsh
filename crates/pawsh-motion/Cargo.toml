@@ -11,8 +11,13 @@ gpui-kit.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 toml.workspace = true
+
+[[bench]]
+name = "motion_bench"
+harness = false
 
 [lints]
 workspace = true

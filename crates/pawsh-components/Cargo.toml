@@ -14,7 +14,12 @@ smallvec.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[[bench]]
+name = "acrylic_bench"
+harness = false
 
 [lints]
 workspace = true

@@ -359,6 +359,9 @@ opt-level = 3
 [profile.release.package.pawsh-motion]
 opt-level = 3
 
+[profile.release.package.pawsh-components]
+opt-level = 3
+
 [profile.release.package.pawsh-ui]
 opt-level = 3
 

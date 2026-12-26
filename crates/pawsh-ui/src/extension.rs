@@ -43,6 +43,70 @@ pub struct DispatchPluginCommand {
     pub command_id: String,
 }
 
+/// Bundled OS visual and accessibility appearance signals passed to theme and motion providers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SystemAppearance {
+    pub tone: ThemeTone,
+    pub accent: Option<RgbColor>,
+    pub high_contrast: pawsh_core::SystemHighContrast,
+    pub reduce_motion: bool,
+}
+
+impl Default for SystemAppearance {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            tone: ThemeTone::Dark,
+            accent: None,
+            high_contrast: pawsh_core::SystemHighContrast::inactive(),
+            reduce_motion: false,
+        }
+    }
+}
+
+impl SystemAppearance {
+    /// Creates a [`SystemAppearance`] snapshot from all OS visual/accessibility signals.
+    #[inline]
+    #[must_use]
+    pub const fn new(
+        tone: ThemeTone,
+        accent: Option<RgbColor>,
+        high_contrast: pawsh_core::SystemHighContrast,
+        reduce_motion: bool,
+    ) -> Self {
+        Self {
+            tone,
+            accent,
+            high_contrast,
+            reduce_motion,
+        }
+    }
+
+    /// Standard dark OS appearance with no accent override, no high-contrast, and normal motion.
+    #[inline]
+    #[must_use]
+    pub const fn dark() -> Self {
+        Self {
+            tone: ThemeTone::Dark,
+            accent: None,
+            high_contrast: pawsh_core::SystemHighContrast::inactive(),
+            reduce_motion: false,
+        }
+    }
+
+    /// Standard light OS appearance with no accent override, no high-contrast, and normal motion.
+    #[inline]
+    #[must_use]
+    pub const fn light() -> Self {
+        Self {
+            tone: ThemeTone::Light,
+            accent: None,
+            high_contrast: pawsh_core::SystemHighContrast::inactive(),
+            reduce_motion: false,
+        }
+    }
+}
+
 /// Reason a pending hold-modifier gesture should be cancelled on the active window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModifierCancelReason {
@@ -255,11 +319,49 @@ impl WorkspaceRenderView<'_> {
         self.i18n.t_args(key, args)
     }
 
-    /// Returns the active overall UI scale factor (`0.75..=2.0`, default `1.0`).
+    /// Returns the active overall UI scale wrapped in [`pawsh_components::UiScale`] (`0.75..=2.0`).
     #[inline]
     #[must_use]
-    pub fn ui_scale(&self) -> f32 {
-        self.theme.components.ui_scale_clamped()
+    pub fn scale(&self) -> pawsh_components::UiScale {
+        self.theme.components.scale()
+    }
+
+    /// Returns scale-aware viewport metrics for clamping overlays, drawers, and breakpoints
+    /// without manual `* scale` / `/ scale` arithmetic.
+    #[inline]
+    #[must_use]
+    pub fn viewport_metrics(&self) -> pawsh_components::ViewportScaleMetrics {
+        pawsh_components::ViewportScaleMetrics::new(self.viewport_size, self.scale())
+    }
+
+    /// Returns `true` when compact high-density UI styling is active.
+    #[inline]
+    #[must_use]
+    pub fn is_compact(&self) -> bool {
+        self.theme.components.compact
+    }
+
+    /// Returns the precomputed UI [`pawsh_components::DensityMetrics`] token table for dialogs,
+    /// settings, controls, sidebars, and accessory bars.
+    #[inline]
+    #[must_use]
+    pub fn density(&self) -> &pawsh_components::DensityMetrics {
+        &self.theme.components.metrics
+    }
+
+    /// Returns the precomputed [`crate::ChromeMetrics`] token table for titlebars, tabs, status
+    /// bars, and pane headers (honoring both `UiDensity::Compact` and Quake `compact_bars`).
+    #[inline]
+    #[must_use]
+    pub const fn chrome_metrics(&self) -> &'static crate::ChromeMetrics {
+        self.chrome_layout.metrics()
+    }
+
+    /// Returns `true` when a high-contrast theme palette is active.
+    #[inline]
+    #[must_use]
+    pub fn is_high_contrast(&self) -> bool {
+        self.theme.palette.high_contrast
     }
 
     /// Returns the effective [`MotionPolicy`] respecting OS/app `reduce_motion` overrides.
@@ -705,9 +807,43 @@ pub trait UiPlugin: 'static {
         self.provide_theme_palette_for_tone(system_tone)
     }
 
+    /// Full system-appearance-aware theme palette hook including OS high-contrast state.
+    /// Defaults to [`Self::provide_theme_palette_for_appearance`].
+    fn provide_theme_palette_for_system(
+        &self,
+        system_tone: ThemeTone,
+        system_accent: Option<RgbColor>,
+        _system_high_contrast: pawsh_core::SystemHighContrast,
+    ) -> Option<ThemePalette> {
+        self.provide_theme_palette_for_appearance(system_tone, system_accent)
+    }
+
+    /// Unified [`SystemAppearance`]-aware theme palette hook replacing the telescoping legacy
+    /// `provide_theme_palette*` variants. Defaults to [`Self::provide_theme_palette_for_system`].
+    fn provide_theme_palette_for_system_appearance(
+        &self,
+        appearance: SystemAppearance,
+    ) -> Option<ThemePalette> {
+        self.provide_theme_palette_for_system(
+            appearance.tone,
+            appearance.accent,
+            appearance.high_contrast,
+        )
+    }
+
     fn decorate_surface(&self, _style: &mut SurfaceStyle) {}
 
     fn apply_window_surface(&self, _window: &mut Window, _is_light: bool) {}
+
+    /// Hardware-tier-aware window surface backdrop hook. Defaults to [`Self::apply_window_surface`].
+    fn apply_window_surface_with_tier(
+        &self,
+        window: &mut Window,
+        is_light: bool,
+        _tier: pawsh_components::BackdropQualityTier,
+    ) {
+        self.apply_window_surface(window, is_light);
+    }
 
     fn provide_motion_policy(&self) -> Option<MotionPolicy> {
         None
@@ -717,6 +853,15 @@ pub trait UiPlugin: 'static {
     /// Defaults to [`Self::provide_motion_policy`].
     fn provide_motion_policy_for(&self, _os_reduce_motion: bool) -> Option<MotionPolicy> {
         self.provide_motion_policy()
+    }
+
+    /// Unified [`SystemAppearance`]-aware motion policy provider hook.
+    /// Defaults to [`Self::provide_motion_policy_for`].
+    fn provide_motion_policy_for_appearance(
+        &self,
+        appearance: SystemAppearance,
+    ) -> Option<MotionPolicy> {
+        self.provide_motion_policy_for(appearance.reduce_motion)
     }
 
     // --- Wave 2 Extended Visual & Render-Pipeline Contribution Points ---
@@ -1827,9 +1972,44 @@ impl UiExtensionRegistry {
         system_tone: ThemeTone,
         system_accent: Option<RgbColor>,
     ) -> Arc<ResolvedTheme> {
-        if self.active_theme.is_empty() && self.active_surface.is_empty() && system_accent.is_none()
+        self.resolve_appearance_for_system(
+            system_tone,
+            system_accent,
+            pawsh_core::SystemHighContrast::inactive(),
+        )
+    }
+
+    /// Computes the active [`ResolvedTheme`] honoring OS `system_tone`, optional `system_accent`,
+    /// and OS `system_high_contrast` state.
+    pub fn resolve_appearance_for_system(
+        &self,
+        system_tone: ThemeTone,
+        system_accent: Option<RgbColor>,
+        system_high_contrast: pawsh_core::SystemHighContrast,
+    ) -> Arc<ResolvedTheme> {
+        self.resolve_appearance_for_system_appearance(SystemAppearance::new(
+            system_tone,
+            system_accent,
+            system_high_contrast,
+            false,
+        ))
+    }
+
+    /// Computes the active [`ResolvedTheme`] from a unified [`SystemAppearance`] snapshot.
+    pub fn resolve_appearance_for_system_appearance(
+        &self,
+        appearance: SystemAppearance,
+    ) -> Arc<ResolvedTheme> {
+        let effective_tone = if appearance.high_contrast.active {
+            appearance.high_contrast.effective_tone(appearance.tone)
+        } else {
+            appearance.tone
+        };
+        if self.active_theme.is_empty()
+            && self.active_surface.is_empty()
+            && (appearance.high_contrast.active || appearance.accent.is_none())
         {
-            return ResolvedTheme::core_default_for_tone(system_tone);
+            return ResolvedTheme::core_default_for(effective_tone, appearance.high_contrast.active);
         }
         let palette = self
             .active_theme
@@ -1837,16 +2017,20 @@ impl UiExtensionRegistry {
             .find_map(|&idx| {
                 self.slots[idx]
                     .plugin
-                    .provide_theme_palette_for_appearance(system_tone, system_accent)
+                    .provide_theme_palette_for_system_appearance(appearance)
             })
             .unwrap_or_else(|| {
-                let base = match system_tone {
-                    ThemeTone::Dark => ThemePalette::core_default(),
-                    ThemeTone::Light => ThemePalette::core_light_default(),
-                };
-                match system_accent {
-                    Some(accent) => base.with_accent(accent),
-                    None => base,
+                let base = ThemePalette::core_default_for(
+                    effective_tone,
+                    appearance.high_contrast.active,
+                );
+                if base.high_contrast {
+                    base
+                } else {
+                    match appearance.accent {
+                        Some(accent) => base.with_accent(accent),
+                        None => base,
+                    }
                 }
             });
         let mut surface = SurfaceStyle::core_opaque();
@@ -1858,6 +2042,17 @@ impl UiExtensionRegistry {
 
     /// Applies OS window backdrop via active surface decorator plugins, or resets to Core opaque.
     pub fn apply_window_surface(&self, window: &mut Window, is_light: bool) {
+        self.apply_window_surface_with_tier(window, is_light, pawsh_components::BackdropQualityTier::Full);
+    }
+
+    /// Applies hardware-tier-aware OS window backdrop via active surface decorator plugins,
+    /// or resets to Core opaque when none are active or `tier == BackdropQualityTier::Flat`.
+    pub fn apply_window_surface_with_tier(
+        &self,
+        window: &mut Window,
+        is_light: bool,
+        tier: pawsh_components::BackdropQualityTier,
+    ) {
         if self.active_surface.is_empty() {
             crate::window_chrome::apply_opaque_surface(window);
             return;
@@ -1865,7 +2060,7 @@ impl UiExtensionRegistry {
         for &idx in &self.active_surface {
             self.slots[idx]
                 .plugin
-                .apply_window_surface(window, is_light);
+                .apply_window_surface_with_tier(window, is_light, tier);
         }
     }
 
@@ -1877,12 +2072,23 @@ impl UiExtensionRegistry {
     /// Resolves active [`MotionPolicy`] accounting for OS `os_reduce_motion` preference
     /// (returns [`MotionPolicy::instant()`] when `pawsh.motion` is disabled).
     pub fn resolve_motion_policy_for(&self, os_reduce_motion: bool) -> MotionPolicy {
+        self.resolve_motion_policy_for_appearance(SystemAppearance {
+            reduce_motion: os_reduce_motion,
+            ..SystemAppearance::default()
+        })
+    }
+
+    /// Resolves active [`MotionPolicy`] from a unified [`SystemAppearance`] snapshot.
+    pub fn resolve_motion_policy_for_appearance(
+        &self,
+        appearance: SystemAppearance,
+    ) -> MotionPolicy {
         self.active_motion
             .iter()
             .find_map(|&idx| {
                 self.slots[idx]
                     .plugin
-                    .provide_motion_policy_for(os_reduce_motion)
+                    .provide_motion_policy_for_appearance(appearance)
             })
             .unwrap_or_else(MotionPolicy::instant)
     }
@@ -2011,7 +2217,9 @@ const fn ui_event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
         HostEvent::AppearanceChanged => Some(HookFlags::ON_APPEARANCE_CHANGED),
         HostEvent::TerminalConfigChanged => Some(HookFlags::ON_TERMINAL_CONFIG),
         HostEvent::LocaleChanged(_) => Some(HookFlags::ON_LOCALE_CHANGED),
-        HostEvent::SystemAppearanceChanged { .. } | HostEvent::SystemAccentChanged { .. } => {
+        HostEvent::SystemAppearanceChanged { .. }
+        | HostEvent::SystemAccentChanged { .. }
+        | HostEvent::SystemHighContrastChanged { .. } => {
             Some(HookFlags::ON_SYSTEM_APPEARANCE_CHANGED)
         }
         HostEvent::CwdChanged { .. } | HostEvent::SessionCwdUpdated(_) => {
@@ -2342,6 +2550,28 @@ mod tests {
         let dark_resolved = reg.resolve_appearance_for(ThemeTone::Dark, Some(accent));
         assert!(!dark_resolved.palette.is_light);
         assert_eq!(dark_resolved.palette.colors.accent, accent);
+    }
+
+    #[test]
+    fn resolve_appearance_for_system_applies_high_contrast_core_fallback_and_plugin() {
+        let reg = UiExtensionRegistry::new();
+        let hc_dark = reg.resolve_appearance_for_system(
+            ThemeTone::Light,
+            Some(RgbColor::from_u32(0xFF0000)),
+            pawsh_core::SystemHighContrast::active_with_tone(Some(ThemeTone::Dark)),
+        );
+        assert!(hc_dark.palette.high_contrast);
+        assert!(!hc_dark.palette.is_light);
+        assert_eq!(hc_dark.palette.id, "pawsh-core-hc-dark");
+
+        let hc_light = reg.resolve_appearance_for_system(
+            ThemeTone::Dark,
+            None,
+            pawsh_core::SystemHighContrast::active_with_tone(Some(ThemeTone::Light)),
+        );
+        assert!(hc_light.palette.high_contrast);
+        assert!(hc_light.palette.is_light);
+        assert_eq!(hc_light.palette.id, "pawsh-core-hc-light");
     }
 
     #[test]
@@ -2828,5 +3058,123 @@ mod tests {
         assert!(view_fallback.is_plugin_active("pawsh.split_panes"));
         assert!(!view_fallback.is_plugin_active("pawsh.ssh_tunnels"));
         assert!(!view_fallback.is_plugin_active("pawsh.sftp"));
+    }
+
+    #[test]
+    fn system_appearance_unified_hooks_and_workspace_viewport_metrics() {
+        struct UnifiedAppearancePlugin;
+
+        impl UiPlugin for UnifiedAppearancePlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from("test.unified_appearance")
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::THEME_PROVIDER | PluginCapabilities::MOTION_EFFECTS
+            }
+
+            fn provide_theme_palette_for_system_appearance(
+                &self,
+                appearance: SystemAppearance,
+            ) -> Option<ThemePalette> {
+                let base = ThemePalette::core_default_for(
+                    appearance.high_contrast.effective_tone(appearance.tone),
+                    appearance.high_contrast.active,
+                );
+                Some(match appearance.accent {
+                    Some(accent) if !base.high_contrast => base.with_accent(accent),
+                    _ => base,
+                })
+            }
+
+            fn provide_motion_policy_for_appearance(
+                &self,
+                appearance: SystemAppearance,
+            ) -> Option<MotionPolicy> {
+                Some(if appearance.reduce_motion {
+                    MotionPolicy::instant()
+                } else {
+                    MotionPolicy::ultra()
+                })
+            }
+        }
+
+        let mut reg = UiExtensionRegistry::new();
+        reg.register(Box::new(UnifiedAppearancePlugin));
+        activate_slot_for_test(&mut reg, "test.unified_appearance");
+
+        let accent = RgbColor::from_u32(0x10B981);
+        let appearance = SystemAppearance::new(
+            ThemeTone::Light,
+            Some(accent),
+            pawsh_core::SystemHighContrast::inactive(),
+            true,
+        );
+        let resolved = reg.resolve_appearance_for_system_appearance(appearance);
+        assert!(resolved.palette.is_light);
+        assert_eq!(resolved.palette.colors.accent, accent);
+        let motion = reg.resolve_motion_policy_for_appearance(appearance);
+        assert!(!motion.enabled);
+
+        let normal_motion = reg.resolve_motion_policy_for_appearance(SystemAppearance::dark());
+        assert!(normal_motion.allows_springs());
+
+        // WorkspaceRenderView scale + viewport_metrics
+        let scaled_theme = Arc::new(resolved.with_ui_scale(1.5));
+        let i18n = Arc::new(pawsh_core::I18nRegistry::new().snapshot());
+        let term = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &scaled_theme,
+            motion: &normal_motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Light,
+            system_accent: Some(accent),
+            terminal_settings: &term,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: crate::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(600.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        assert_eq!(view.scale(), pawsh_components::UiScale::new(1.5));
+        assert_eq!(view.density(), &pawsh_components::DensityMetrics::COMFORTABLE);
+        assert_eq!(view.chrome_metrics(), &crate::ChromeMetrics::COMFORTABLE);
+        let metrics = view.viewport_metrics();
+        assert!((metrics.design_width() - 600.0).abs() < 0.05);
+        assert!((metrics.design_height() - 400.0).abs() < 0.05);
+        assert!(metrics.is_at_least_design_width(600.0));
+        assert!(!metrics.is_at_least_design_width(640.0));
+
+        // Quake compact_bars compacts chrome_metrics independently of theme density()
+        let quake_view = WorkspaceRenderView {
+            chrome_layout: crate::ChromeLayoutState {
+                quake_active: true,
+                compact_bars: true,
+                ..crate::ChromeLayoutState::default()
+            },
+            ..view
+        };
+        assert_eq!(quake_view.density(), &pawsh_components::DensityMetrics::COMFORTABLE);
+        assert_eq!(quake_view.chrome_metrics(), &crate::ChromeMetrics::COMPACT);
     }
 }

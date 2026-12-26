@@ -173,14 +173,22 @@ impl RenderOnce for Switch {
         } else {
             theme.accent
         };
-        let off_border = theme.border_subtle;
-        let on_border = if disabled {
+        let off_border = if theme.high_contrast {
+            theme.border_overlay
+        } else {
+            theme.border_subtle
+        };
+        let on_border = if theme.high_contrast {
+            theme.border_overlay
+        } else if disabled {
             theme.accent.alpha(if theme.is_light { 0.24 } else { 0.22 })
         } else {
             theme.accent.alpha(0.0)
         };
         let knob_bg: Hsla = if disabled {
             rgba(0xFFFFFFB8).into()
+        } else if theme.high_contrast {
+            if checked { theme.accent_fg } else { theme.text }
         } else {
             rgba(0xFFFFFFFA).into()
         };
@@ -519,6 +527,7 @@ impl RenderOnce for ToggleRow {
         let indent = self.indent;
         let radius_sm = self.theme.radius_sm;
         let on_toggle = self.on_toggle;
+        let m = theme.metrics;
 
         with_hover_motion(self.id, !disabled, &policy, move |hover_t| {
             let bg = lerp_hsla(transparent_black(), hover_bg, hover_t);
@@ -534,22 +543,22 @@ impl RenderOnce for ToggleRow {
                 .relative()
                 .w_full()
                 .min_w(ui_rem(0.0))
-                .px(ui_rem(12.0))
-                .when(indent, |d| d.pl(ui_rem(26.0)))
-                .py(ui_rem(9.0))
+                .px(ui_rem(m.row_pad_x))
+                .when(indent, |d| d.pl(ui_rem(m.row_indent_pl)))
+                .py(ui_rem(m.row_pad_y))
                 .rounded(ui_rem(radius_sm))
                 .bg(bg)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(ui_rem(14.0))
+                .gap(ui_rem(m.row_gap_h))
                 .when(disabled, Styled::cursor_default)
                 .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                 .when(indent, |d| {
                     d.child(
                         div()
                             .absolute()
-                            .left(ui_rem(12.0))
+                            .left(ui_rem(m.row_pad_x))
                             .top(ui_rem(8.0))
                             .bottom(ui_rem(8.0))
                             .w(ui_rem(2.0))

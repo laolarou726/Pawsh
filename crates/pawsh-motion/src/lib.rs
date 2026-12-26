@@ -576,11 +576,17 @@ mod gpui_tests {
     }
 
     #[gpui_kit::test]
-    fn hover_motion_snaps_with_zero_frames_on_low_end_off_and_reduce_motion_and_throttles_max_fps(
+    fn hover_motion_skips_capture_listeners_on_low_end_off_and_reduce_motion_and_throttles_max_fps(
         cx: &mut TestAppContext,
     ) {
-        // LowEnd disables control_transitions -> snaps to 1.0 immediately with 0 RAFs.
-        for policy in [MotionPolicy::low_end(), MotionPolicy::instant()] {
+        // LowEnd, Minimal, and Off disable control_transitions -> zero global capture mouse
+        // listeners installed, zero view re-renders on MouseMove, and zero RAF frames.
+        for policy in [
+            MotionPolicy::low_end(),
+            MotionPolicy::minimal(),
+            MotionPolicy::instant(),
+        ] {
+            elements::reset_hover_capture_listener_installs();
             let recorded = Rc::new(RefCell::new(Vec::new()));
             let window = cx.open_window(size(px(200.0), px(120.0)), {
                 let recorded = Rc::clone(&recorded);
@@ -591,20 +597,35 @@ mod gpui_tests {
                 }
             });
             cx.run_until_parked();
+            assert_eq!(
+                elements::hover_capture_listener_installs(),
+                0,
+                "{:?} must install 0 global hover capture listeners",
+                policy.preset
+            );
+            let initial_renders = recorded.borrow().len();
+            assert_eq!(*recorded.borrow().last().unwrap(), 0.0);
+
             window
                 .update(cx, |_, window, cx| {
                     window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
                 })
                 .unwrap();
             cx.run_until_parked();
-            assert_eq!(*recorded.borrow().last().unwrap(), 1.0);
+            assert_eq!(
+                recorded.borrow().len(),
+                initial_renders,
+                "{:?} must not trigger full-view re-render on hover sweep",
+                policy.preset
+            );
             let raf = window
                 .update(cx, |_, window, cx| window.simulate_next_frame(cx))
                 .unwrap();
             assert_eq!(raf, 0);
         }
 
-        // Disabled hover stays at 0.0 even when pointer is inside bounds.
+        // Disabled hover installs 0 listeners and stays at 0.0 even when pointer is inside bounds.
+        elements::reset_hover_capture_listener_installs();
         let disabled_rec = Rc::new(RefCell::new(Vec::new()));
         let disabled_win = cx.open_window(size(px(200.0), px(120.0)), {
             let disabled_rec = Rc::clone(&disabled_rec);
@@ -615,6 +636,7 @@ mod gpui_tests {
             }
         });
         cx.run_until_parked();
+        assert_eq!(elements::hover_capture_listener_installs(), 0);
         disabled_win
             .update(cx, |_, window, cx| {
                 window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
@@ -657,8 +679,9 @@ mod gpui_tests {
             "expected timer-driven hover mid value {capped_mid}"
         );
 
-        // Global reduce_motion forces instant snap with 0 frames.
+        // Global reduce_motion also takes the zero-listener fast path with 0 frames.
         cx.update(|cx| cx.set_reduce_motion(true));
+        elements::reset_hover_capture_listener_installs();
         let rm_rec = Rc::new(RefCell::new(Vec::new()));
         let rm_win = cx.open_window(size(px(200.0), px(120.0)), {
             let rm_rec = Rc::clone(&rm_rec);
@@ -669,13 +692,13 @@ mod gpui_tests {
             }
         });
         cx.run_until_parked();
+        assert_eq!(elements::hover_capture_listener_installs(), 0);
         rm_win
             .update(cx, |_, window, cx| {
                 window.simulate_mouse_move(point(px(40.0), px(30.0)), cx);
             })
             .unwrap();
         cx.run_until_parked();
-        assert_eq!(*rm_rec.borrow().last().unwrap(), 1.0);
         let rm_raf = rm_win
             .update(cx, |_, window, cx| window.simulate_next_frame(cx))
             .unwrap();

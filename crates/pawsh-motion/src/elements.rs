@@ -25,6 +25,21 @@ use std::time::{Duration, Instant};
 const DEFAULT_EPSILON: f32 = 0.002;
 const HOVER_EPSILON: f32 = 0.002;
 
+#[cfg(test)]
+thread_local! {
+    static HOVER_CAPTURE_LISTENER_INSTALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_hover_capture_listener_installs() {
+    HOVER_CAPTURE_LISTENER_INSTALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn hover_capture_listener_installs() -> usize {
+    HOVER_CAPTURE_LISTENER_INSTALLS.with(Cell::get)
+}
+
 /// Semantic motion channel used to optionally gate a [`MotionValueElement`] against
 /// granular [`MotionPolicy`] feature toggles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -379,8 +394,7 @@ impl<E: IntoElement + 'static> Element for MotionValueElement<E> {
                     let dt = now
                         .saturating_duration_since(state.updated_at)
                         .as_secs_f32();
-                    let spec = self.spring.spec();
-                    let stepped = spec.step(
+                    let stepped = self.spring.step_preset(
                         SpringState {
                             position: state.current,
                             velocity: state.velocity,
@@ -395,7 +409,7 @@ impl<E: IntoElement + 'static> Element for MotionValueElement<E> {
                     }
                     state.updated_at = now;
 
-                    let settled = spec.is_settled(
+                    let settled = self.spring.is_settled_preset(
                         SpringState {
                             position: state.current,
                             velocity: state.velocity,
@@ -495,12 +509,16 @@ struct HoverMotionState {
     wake: Option<(Instant, Task<()>)>,
 }
 
-#[doc(hidden)]
-pub struct HoverLayoutState {
-    child: AnyElement,
+struct HoverTrackingState {
     hovered: Rc<Cell<bool>>,
     pointer_outside: Rc<Cell<bool>>,
     hovered_changed_at: Rc<Cell<Option<Instant>>>,
+}
+
+#[doc(hidden)]
+pub struct HoverLayoutState {
+    child: AnyElement,
+    tracking: Option<HoverTrackingState>,
 }
 
 #[doc(hidden)]
@@ -575,6 +593,19 @@ impl HoverMotionElement {
         self.channel = channel;
         self
     }
+
+    /// Returns `true` when hover animation is active under `policy` and requires window mouse
+    /// capture listeners. Returns `false` on `LowEnd`/`Minimal`/`Off`, OS `reduce_motion`,
+    /// disabled controls, or zero enter/exit durations so zero global capture listeners are
+    /// installed on the fast path.
+    #[inline]
+    fn should_install_listeners(&self, policy: &MotionPolicy, reduce_motion: bool) -> bool {
+        self.enabled
+            && !reduce_motion
+            && self.channel.is_enabled(policy)
+            && (!policy.scale_duration(self.enter_duration).is_zero()
+                || !policy.scale_duration(self.exit_duration).is_zero())
+    }
 }
 
 /// Wraps an element built from `hover_t in 0.0..=1.0` with smooth policy-aware hover transitions.
@@ -639,14 +670,31 @@ impl Element for HoverMotionElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let global_id = global_id.expect("HoverMotionElement always has an ElementId");
         let policy = self.policy.unwrap_or_else(|| MotionPolicy::from_cx(cx));
-        let enabled = self.enabled;
+
+        // Zero-listener fast path for `LowEnd`, `Minimal`, `Off`, OS `reduce_motion`, disabled
+        // controls, or zero-duration hovers: skip element-state lookup, hitbox insertion, and
+        // global window `MouseMoveEvent`/`MouseExitEvent` capture listeners completely.
+        if !self.should_install_listeners(&policy, cx.reduce_motion()) {
+            let mut child = (self
+                .render_fn
+                .take()
+                .expect("HoverMotionElement::request_layout called once"))(0.0);
+            let layout_id = child.request_layout(window, cx);
+            return (
+                layout_id,
+                HoverLayoutState {
+                    child,
+                    tracking: None,
+                },
+            );
+        }
+
         let enter_duration = self.enter_duration;
         let exit_duration = self.exit_duration;
         let enter_easing = self.enter_easing;
         let exit_easing = self.exit_easing;
-        let channel = self.channel;
 
-        let (current, hovered, pointer_outside, hovered_changed_at) =
+        let (current, tracking) =
             window.with_element_state(global_id, |state: Option<HoverMotionState>, window| {
                 let now = cx.background_executor().now();
                 let mut state = state.unwrap_or_else(|| HoverMotionState {
@@ -660,94 +708,77 @@ impl Element for HoverMotionElement {
                     wake: None,
                 });
 
-                if enabled {
-                    let desired_target = if state.hovered.get() { 1.0 } else { 0.0 };
-                    let base_dur = if desired_target > 0.5 {
-                        enter_duration
-                    } else {
-                        exit_duration
-                    };
-                    let scaled_duration = policy.scale_duration(base_dur);
-                    let channel_active = channel.is_enabled(&policy) && !cx.reduce_motion();
-                    let instant = !channel_active || scaled_duration.is_zero();
-
-                    let done = if instant {
-                        state.hovered_changed_at.set(None);
-                        state.current = desired_target;
-                        state.target = desired_target;
-                        state.tween_start = desired_target;
-                        state.tween_started_at = now;
-                        state.wake = None;
-                        true
-                    } else {
-                        if (state.target - desired_target).abs() > f32::EPSILON {
-                            state.tween_start = state.current;
-                            let changed_at = state.hovered_changed_at.take().unwrap_or(now);
-                            state.tween_started_at =
-                                if changed_at <= now { changed_at } else { now };
-                            state.target = desired_target;
-                        }
-                        // Proportional duration scaling for crisp mid-flight retargeting.
-                        let dist = (state.target - state.tween_start).abs().clamp(0.25, 1.0);
-                        let total = (scaled_duration.as_secs_f32() * dist).max(1e-4);
-                        let elapsed = now
-                            .saturating_duration_since(state.tween_started_at)
-                            .as_secs_f32();
-                        let raw_t = (elapsed / total).clamp(0.0, 1.0);
-                        let curve = if state.target > 0.5 {
-                            enter_easing
-                        } else {
-                            exit_easing
-                        };
-                        state.current =
-                            lerp_f32(state.tween_start, state.target, curve.evaluate(raw_t))
-                                .clamp(0.0, 1.0);
-
-                        let settled =
-                            raw_t >= 1.0 || (state.current - state.target).abs() <= HOVER_EPSILON;
-                        if settled {
-                            state.current = state.target;
-                            state.tween_start = state.target;
-                            state.wake = None;
-                        }
-                        settled
-                    };
-
-                    if !done {
-                        schedule_frame_wake(&mut state.wake, &policy, now, window, cx);
-                    }
+                let desired_target = if state.hovered.get() { 1.0 } else { 0.0 };
+                let base_dur = if desired_target > 0.5 {
+                    enter_duration
                 } else {
-                    state.hovered.set(false);
+                    exit_duration
+                };
+                let scaled_duration = policy.scale_duration(base_dur);
+
+                let done = if scaled_duration.is_zero() {
                     state.hovered_changed_at.set(None);
-                    state.current = 0.0;
-                    state.target = 0.0;
-                    state.tween_start = 0.0;
+                    state.current = desired_target;
+                    state.target = desired_target;
+                    state.tween_start = desired_target;
                     state.tween_started_at = now;
                     state.wake = None;
+                    true
+                } else {
+                    if (state.target - desired_target).abs() > f32::EPSILON {
+                        state.tween_start = state.current;
+                        let changed_at = state.hovered_changed_at.take().unwrap_or(now);
+                        state.tween_started_at = if changed_at <= now { changed_at } else { now };
+                        state.target = desired_target;
+                    }
+                    // Proportional duration scaling for crisp mid-flight retargeting.
+                    let dist = (state.target - state.tween_start).abs().clamp(0.25, 1.0);
+                    let total = (scaled_duration.as_secs_f32() * dist).max(1e-4);
+                    let elapsed = now
+                        .saturating_duration_since(state.tween_started_at)
+                        .as_secs_f32();
+                    let raw_t = (elapsed / total).clamp(0.0, 1.0);
+                    let curve = if state.target > 0.5 {
+                        enter_easing
+                    } else {
+                        exit_easing
+                    };
+                    state.current =
+                        lerp_f32(state.tween_start, state.target, curve.evaluate(raw_t))
+                            .clamp(0.0, 1.0);
+
+                    let settled =
+                        raw_t >= 1.0 || (state.current - state.target).abs() <= HOVER_EPSILON;
+                    if settled {
+                        state.current = state.target;
+                        state.tween_start = state.target;
+                        state.wake = None;
+                    }
+                    settled
+                };
+
+                if !done {
+                    schedule_frame_wake(&mut state.wake, &policy, now, window, cx);
                 }
 
-                let out = (
-                    state.current,
-                    Rc::clone(&state.hovered),
-                    Rc::clone(&state.pointer_outside),
-                    Rc::clone(&state.hovered_changed_at),
-                );
-                (out, state)
+                let tracking = HoverTrackingState {
+                    hovered: Rc::clone(&state.hovered),
+                    pointer_outside: Rc::clone(&state.pointer_outside),
+                    hovered_changed_at: Rc::clone(&state.hovered_changed_at),
+                };
+                ((state.current, tracking), state)
             });
 
-        let mut child =
-            (self
-                .render_fn
-                .take()
-                .expect("HoverMotionElement::request_layout called once"))(current);
+        let mut child = (self
+            .render_fn
+            .take()
+            .expect("HoverMotionElement::request_layout called once"))(current);
         let layout_id = child.request_layout(window, cx);
         (
             layout_id,
             HoverLayoutState {
                 child,
-                hovered,
-                pointer_outside,
-                hovered_changed_at,
+                tracking: Some(tracking),
             },
         )
     }
@@ -761,10 +792,12 @@ impl Element for HoverMotionElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        // Insert hitbox before prepainting children to match Div parent-before-children order.
-        let hitbox = self
-            .enabled
-            .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal));
+        // Insert hitbox before prepainting children to match Div parent-before-children order;
+        // skipped entirely on the zero-listener fast path.
+        let hitbox = state
+            .tracking
+            .as_ref()
+            .map(|_| window.insert_hitbox(bounds, HitboxBehavior::Normal));
         state.child.prepaint(window, cx);
         HoverPrepaintState { hitbox }
     }
@@ -781,10 +814,7 @@ impl Element for HoverMotionElement {
     ) {
         state.child.paint(window, cx);
 
-        if !self.enabled {
-            return;
-        }
-        let Some(hitbox) = prepaint.hitbox.clone() else {
+        let (Some(tracking), Some(hitbox)) = (&state.tracking, prepaint.hitbox.clone()) else {
             return;
         };
 
@@ -794,22 +824,24 @@ impl Element for HoverMotionElement {
         // keyboard modality changes, and drag start/end without waiting for a mouse move event.
         // Guard with `pointer_outside` because `MouseExitEvent` can fire while `window.mouse_position()`
         // is still inside the element's bounds near a window edge.
-        let live_hovered = !state.pointer_outside.get()
+        let live_hovered = !tracking.pointer_outside.get()
             && !window.last_input_was_touch()
             && !cx.has_active_drag()
             && hitbox.is_hovered(window);
-        if live_hovered != state.hovered.get() {
-            state.hovered.set(live_hovered);
-            state
+        if live_hovered != tracking.hovered.get() {
+            tracking.hovered.set(live_hovered);
+            tracking
                 .hovered_changed_at
                 .set(Some(cx.background_executor().now()));
             window.defer(cx, move |_, cx| cx.notify(current_view));
         }
 
         let move_hitbox = hitbox;
-        let move_hovered = Rc::clone(&state.hovered);
-        let move_outside = Rc::clone(&state.pointer_outside);
-        let move_changed_at = Rc::clone(&state.hovered_changed_at);
+        let move_hovered = Rc::clone(&tracking.hovered);
+        let move_outside = Rc::clone(&tracking.pointer_outside);
+        let move_changed_at = Rc::clone(&tracking.hovered_changed_at);
+        #[cfg(test)]
+        HOVER_CAPTURE_LISTENER_INSTALLS.with(|c| c.set(c.get() + 1));
         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture {
                 return;
@@ -825,18 +857,25 @@ impl Element for HoverMotionElement {
             }
         });
 
-        let exit_hovered = Rc::clone(&state.hovered);
-        let exit_outside = Rc::clone(&state.pointer_outside);
-        let exit_changed_at = Rc::clone(&state.hovered_changed_at);
-        window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
-            if phase == DispatchPhase::Capture {
-                exit_outside.set(true);
-                if exit_hovered.get() {
-                    exit_hovered.set(false);
-                    exit_changed_at.set(Some(cx.background_executor().now()));
-                    cx.notify(current_view);
+        // Only attach a window-exit capture listener for controls that are currently hovered:
+        // unhovered controls are a no-op on `MouseExitEvent`, halving global capture closures
+        // on `Ultra`/`Balanced` chrome bars.
+        if tracking.hovered.get() {
+            let exit_hovered = Rc::clone(&tracking.hovered);
+            let exit_outside = Rc::clone(&tracking.pointer_outside);
+            let exit_changed_at = Rc::clone(&tracking.hovered_changed_at);
+            #[cfg(test)]
+            HOVER_CAPTURE_LISTENER_INSTALLS.with(|c| c.set(c.get() + 1));
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, _window, cx| {
+                if phase == DispatchPhase::Capture {
+                    exit_outside.set(true);
+                    if exit_hovered.get() {
+                        exit_hovered.set(false);
+                        exit_changed_at.set(Some(cx.background_executor().now()));
+                        cx.notify(current_view);
+                    }
                 }
-            }
-        });
+            });
+        }
     }
 }

@@ -5,6 +5,7 @@
 //! Higher layers (`pawsh-ui::a11y`) map [`ComponentA11yRole`] and [`A11yProps`] directly
 //! into the platform accessibility tree (`A11yTree`).
 
+use crate::scale::ui_rem;
 use crate::tokens::{ComponentTheme, contrast_fg_for, hsla_relative_luminance};
 use gpui_kit::{
     App, BoxShadow, Div, Hsla, Keystroke, ParentElement, Styled, Window, div, point, px,
@@ -374,8 +375,14 @@ pub fn resolve_focus_ring_color(theme: &ComponentTheme, surface_bg: Hsla) -> Hsl
 #[must_use]
 pub fn focus_ring_style(theme: &ComponentTheme, surface_bg: Hsla) -> FocusRingStyle {
     let ring_color = resolve_focus_ring_color(theme, surface_bg);
-    let separator_color = surface_bg.alpha(0.95);
-    let outer_halo = ring_color.alpha(if theme.is_light { 0.24 } else { 0.30 });
+    let separator_color = surface_bg.alpha(if theme.high_contrast { 1.0 } else { 0.95 });
+    let outer_halo = ring_color.alpha(if theme.high_contrast {
+        1.0
+    } else if theme.is_light {
+        0.24
+    } else {
+        0.30
+    });
     let shadows = vec![
         // 1px contrast separator ensures the focus ring stands out even on solid-accent buttons.
         BoxShadow {
@@ -445,7 +452,13 @@ pub fn focus_ring_overlay(
     surface_bg: Hsla,
 ) -> Div {
     let ring_color = resolve_focus_ring_color(theme, surface_bg);
-    let halo_color = ring_color.alpha(if theme.is_light { 0.36 } else { 0.44 });
+    let halo_color = ring_color.alpha(if theme.high_contrast {
+        1.0
+    } else if theme.is_light {
+        0.36
+    } else {
+        0.44
+    });
     // Draw a tight 2px translucent outer ring flush outside the parent's border edge.
     // Because GPUI positions `.absolute()` children relative to the padding box, include
     // `parent_border_px` in the negative offset.
@@ -455,11 +468,11 @@ pub fn focus_ring_overlay(
 
     div()
         .absolute()
-        .top(px(offset))
-        .left(px(offset))
-        .right(px(offset))
-        .bottom(px(offset))
-        .rounded(px(radius))
+        .top(ui_rem(offset))
+        .left(ui_rem(offset))
+        .right(ui_rem(offset))
+        .bottom(ui_rem(offset))
+        .rounded(ui_rem(radius))
         .border_2()
         .border_color(halo_color)
 }

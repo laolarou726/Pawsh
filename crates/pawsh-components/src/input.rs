@@ -18,8 +18,8 @@ use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion, ui_rem,
 };
 use gpui_kit::{
-    AnyElement, App, Bounds, ClipboardItem, ContentMask, Corners, CursorStyle, DispatchPhase,
-    Element, ElementId, FocusHandle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
+    AnyElement, App, Bounds, ClipboardItem, ContentMask, CursorStyle, DispatchPhase, Element,
+    ElementId, FocusHandle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, InteractiveElement, IntoElement, Keystroke, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, ShapedLine,
     SharedString, Style, Styled, Task, TextAlign, TextRun, Window, div, fill, point, px, relative,
@@ -41,7 +41,7 @@ pub type TextSelectionHandler = Rc<dyn Fn(Option<usize>, usize, &mut Window, &mu
 
 /// Outcome returned by [`TextEditState::handle_keystroke`] and
 /// [`TextEditState::handle_keystroke_with_filter`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextEditOutcome {
     /// Keystroke was not handled by single-line text editing (e.g. `Escape`, `Enter`, `Tab`, `Up`/`Down`).
     Ignored,
@@ -836,6 +836,8 @@ struct TextInputDisplayElement {
 struct TextDisplayLayout {
     shaped_text: Option<ShapedLine>,
     shaped_placeholder: Option<ShapedLine>,
+    ui_scale: crate::scale::UiScale,
+    scaled_font_px: f32,
     line_height: Pixels,
     cursor_byte: usize,
     selection_range: Option<Range<usize>>,
@@ -993,8 +995,10 @@ impl Element for TextInputDisplayElement {
         } else {
             self.theme.text
         };
-        let font_size = px(self.font_px);
-        let line_height = px((self.font_px * 1.35).ceil());
+        let ui_scale = crate::scale::UiScale::from_window(window);
+        let scaled_font_px = ui_scale.to_px_f32(self.font_px);
+        let font_size = px(scaled_font_px);
+        let line_height = px((scaled_font_px * 1.35).ceil());
 
         let shaped_text = (!self.display_text.is_empty()).then(|| {
             let run = TextRun {
@@ -1044,6 +1048,8 @@ impl Element for TextInputDisplayElement {
             TextDisplayLayout {
                 shaped_text,
                 shaped_placeholder,
+                ui_scale,
+                scaled_font_px,
                 line_height,
                 cursor_byte: cursor,
                 selection_range,
@@ -1077,11 +1083,11 @@ impl Element for TextInputDisplayElement {
             .as_ref()
             .map_or(0.0, |line| f32::from(line.x_for_index(state.cursor_byte)));
 
-        let max_scroll = (line_w - viewport_w + 4.0).max(0.0);
+        let max_scroll = (line_w - viewport_w + state.ui_scale.to_px_f32(4.0)).max(0.0);
         let mut sx = state.scroll_x.get().clamp(0.0, max_scroll);
         if self.focused && !self.disabled {
             // Keep active caret comfortably inside the visible viewport.
-            let right_margin = 3.0;
+            let right_margin = state.ui_scale.to_px_f32(3.0);
             if cursor_x < sx {
                 sx = cursor_x.max(0.0);
             } else if cursor_x > sx + viewport_w - right_margin {
@@ -1123,9 +1129,10 @@ impl Element for TextInputDisplayElement {
                 let x0 = f32::from(line.x_for_index(range.start));
                 let x1 = f32::from(line.x_for_index(range.end));
                 let sel_w = (x1 - x0).max(2.0);
-                let sel_h = (self.font_px * 1.35)
-                    .min((bounds_h - 4.0).max(self.font_px))
-                    .max(self.font_px);
+                let pad_y = state.ui_scale.to_px_f32(4.0);
+                let sel_h = (state.scaled_font_px * 1.35)
+                    .min((bounds_h - pad_y).max(state.scaled_font_px))
+                    .max(state.scaled_font_px);
                 let sel_y = f32::from(bounds.origin.y) + ((bounds_h - sel_h) * 0.5).max(0.0);
                 let sel_bg = self
                     .theme
@@ -1135,7 +1142,9 @@ impl Element for TextInputDisplayElement {
                     point(bounds.origin.x + px(x0 - scroll_x), px(sel_y)),
                     size(px(sel_w), px(sel_h)),
                 );
-                window.paint_quad(fill(sel_bounds, sel_bg).corner_radii(Corners::all(px(2.5))));
+                window.paint_quad(
+                    fill(sel_bounds, sel_bg).corner_radii(state.ui_scale.scale_corners(2.5)),
+                );
             }
 
             // 2. Shaped text or placeholder.
@@ -1165,15 +1174,20 @@ impl Element for TextInputDisplayElement {
                     .shaped_text
                     .as_ref()
                     .map_or(0.0, |line| f32::from(line.x_for_index(state.cursor_byte)));
-                let caret_h = (self.font_px + 2.5).min((bounds_h - 6.0).max(10.0));
+                let caret_pad = state.ui_scale.to_px_f32(6.0);
+                let caret_min = state.ui_scale.to_px_f32(10.0);
+                let caret_extra = state.ui_scale.to_px_f32(2.5);
+                let caret_h = (state.scaled_font_px + caret_extra)
+                    .min((bounds_h - caret_pad).max(caret_min));
+                let caret_w = state.ui_scale.to_px_f32(1.5).max(1.0);
                 let caret_y = f32::from(bounds.origin.y) + ((bounds_h - caret_h) * 0.5).max(0.0);
                 let caret_x = (f32::from(bounds.origin.x) + cursor_x - scroll_x)
                     .max(f32::from(bounds.origin.x));
                 let caret_bounds =
-                    Bounds::new(point(px(caret_x), px(caret_y)), size(px(1.5), px(caret_h)));
+                    Bounds::new(point(px(caret_x), px(caret_y)), size(px(caret_w), px(caret_h)));
                 window.paint_quad(
                     fill(caret_bounds, self.theme.accent.alpha(state.caret_alpha))
-                        .corner_radii(Corners::all(px(1.0))),
+                        .corner_radii(state.ui_scale.scale_corners(1.0)),
                 );
             }
         });
@@ -1595,10 +1609,13 @@ impl RenderOnce for TextInput {
         let on_clear = self.on_clear;
         let on_selection_change = self.on_selection_change;
         let size = self.size;
-        let height = size.height_px();
+        let ctrl = theme.metrics.control(size);
+        let height = ctrl.height;
         let font_px = size.font_size_px();
         let icon_px = size.icon_size_px();
-        let radius = size.radius_px();
+        let radius = ctrl.radius;
+        let pad_x = ctrl.input_padding_x;
+        let input_gap = theme.metrics.input_gap;
         let target = if focused { 1.0 } else { 0.0 };
 
         let (display_text, controlled_selection) = if let Some(sel) = self.selection {
@@ -1615,12 +1632,14 @@ impl RenderOnce for TextInput {
         let is_empty = display_text.is_empty();
 
         let rest_border = if invalid {
-            theme.danger.alpha(0.75)
+            theme.danger.alpha(if theme.high_contrast { 1.0 } else { 0.75 })
         } else {
             theme.border_subtle
         };
         let focus_border = if invalid {
             theme.danger
+        } else if theme.high_contrast {
+            theme.accent
         } else {
             theme.focus_ring
         };
@@ -1637,11 +1656,7 @@ impl RenderOnce for TextInput {
         };
         let halo_color = if invalid { theme.danger } else { theme.accent };
         let clear_btn_id = element_group_name("input-clear", &self.id);
-        let clear_box = match size {
-            ControlSize::Xs => 16.0,
-            ControlSize::Sm | ControlSize::Md => 18.0,
-            ControlSize::Lg => 20.0,
-        };
+        let clear_box = ctrl.clear_box;
 
         with_motion_value(
             self.id,
@@ -1693,14 +1708,14 @@ impl RenderOnce for TextInput {
                             .w_full()
                             .min_w(ui_rem(0.0))
                             .h(ui_rem(height))
-                            .px(ui_rem(9.0))
+                            .px(ui_rem(pad_x))
                             .rounded(ui_rem(radius))
                             .bg(bg)
                             .border_1()
                             .border_color(cur_border)
                             .flex()
                             .items_center()
-                            .gap(ui_rem(7.0))
+                            .gap(ui_rem(input_gap))
                             .when(show_high_contrast_ring, |d| {
                                 d.shadow(focus_ring_style(&theme, theme.surface).shadows)
                             })

@@ -15,7 +15,7 @@ use crate::a11y::{
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::tokens::{
-    ClickHandler, ComponentTheme, WhenExt, element_group_name, resolve_motion, ui_rem,
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion, ui_rem,
 };
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::{
@@ -47,7 +47,7 @@ pub struct TabPill {
     animate_enter: bool,
     min_width: Option<f32>,
     max_width: f32,
-    height: f32,
+    height: Option<f32>,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_select: Option<ClickHandler>,
@@ -76,7 +76,7 @@ impl TabPill {
             animate_enter: false,
             min_width: None,
             max_width: 210.0,
-            height: 28.0,
+            height: None,
             theme: *theme,
             motion: None,
             on_select: None,
@@ -137,9 +137,9 @@ impl TabPill {
         self
     }
 
-    /// Overrides the default `28px` tab height (e.g. `26.0` inside compact titlebar strips).
+    /// Overrides the default density-aware tab height (`26.0` Comfortable / `22.0` Compact).
     pub fn height(mut self, height_px: f32) -> Self {
-        self.height = height_px;
+        self.height = Some(height_px);
         self
     }
 
@@ -222,7 +222,9 @@ impl RenderOnce for TabPill {
         let close_tooltip = self.close_tooltip;
         let min_width = self.min_width;
         let max_width = self.max_width;
-        let height = self.height;
+        let height = self
+            .height
+            .unwrap_or_else(|| theme.metrics.control(ControlSize::Sm).height);
         let on_select = self.on_select;
         let on_close = self.on_close;
         let focus_handle = self.focus_handle;
@@ -248,7 +250,15 @@ impl RenderOnce for TabPill {
                 let base_bg = lerp_hsla(transparent_black(), theme.elevated, clamped);
                 let base_fg = lerp_hsla(theme.text_muted, theme.text, clamped);
                 let base_icon_fg = lerp_hsla(theme.text_muted, theme.accent, clamped);
-                let border = lerp_hsla(transparent_black(), theme.border_subtle, clamped);
+                let border = lerp_hsla(
+                    transparent_black(),
+                    if theme.high_contrast {
+                        theme.border_overlay
+                    } else {
+                        theme.border_subtle
+                    },
+                    clamped,
+                );
                 let hover_bg_target = lerp_hsla(theme.control_hover, theme.elevated, clamped);
                 let hover_icon_target = lerp_hsla(theme.text, theme.accent, clamped);
 
@@ -263,7 +273,7 @@ impl RenderOnce for TabPill {
                         .h(ui_rem(height))
                         .when_some(min_width, |d, w| d.min_w(ui_rem(w)))
                         .max_w(ui_rem(max_width))
-                        .px(ui_rem(9.0))
+                        .px(ui_rem(theme.metrics.tab_pill_px))
                         .rounded(ui_rem(theme.radius_sm))
                         .bg(bg)
                         .text_color(fg)
@@ -271,7 +281,7 @@ impl RenderOnce for TabPill {
                         .border_color(border)
                         .flex()
                         .items_center()
-                        .gap(ui_rem(6.0))
+                        .gap(ui_rem(theme.metrics.tab_pill_gap))
                         .cursor_pointer()
                         .when(show_focus_ring, |d| {
                             let mut shadows = if active {
@@ -445,13 +455,14 @@ impl NavGroupHeader {
 
 impl RenderOnce for NavGroupHeader {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let m = self.theme.metrics;
         div()
             .w_full()
             .min_w(ui_rem(0.0))
             .flex_shrink_0()
-            .px(ui_rem(10.0))
-            .pt(ui_rem(8.0))
-            .pb(ui_rem(3.0))
+            .px(ui_rem(m.nav_header_px))
+            .pt(ui_rem(m.nav_header_pt))
+            .pb(ui_rem(m.nav_header_pb))
             .text_size(ui_rem(10.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(self.theme.text_muted.alpha(0.85))
@@ -617,7 +628,9 @@ impl RenderOnce for NavRailItem {
                 } else {
                     lerp_hsla(theme.text_muted, theme.accent, clamped)
                 };
-                let bar_h = lerp_f32(0.0, 16.0, clamped);
+                let m = theme.metrics;
+                let row_h = m.nav_item_h;
+                let bar_h = lerp_f32(0.0, m.nav_item_bar_h, clamped);
                 let hover_bg_target =
                     lerp_hsla(theme.control_hover, theme.accent_subtle_hover(), clamped);
                 let hover_icon_target = lerp_hsla(theme.text, theme.accent, clamped);
@@ -642,15 +655,15 @@ impl RenderOnce for NavRailItem {
                             .w_full()
                             .min_w(ui_rem(0.0))
                             .flex_shrink_0()
-                            .h(ui_rem(30.0))
-                            .pl(ui_rem(11.0))
-                            .pr(ui_rem(8.0))
+                            .h(ui_rem(row_h))
+                            .pl(ui_rem(m.nav_item_pl))
+                            .pr(ui_rem(m.nav_item_pr))
                             .rounded(ui_rem(theme.radius_sm))
                             .bg(bg)
                             .text_color(fg)
                             .flex()
                             .items_center()
-                            .gap(ui_rem(8.0))
+                            .gap(ui_rem(m.nav_item_gap))
                             .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
 
                         // Animated left active accent bar
@@ -659,7 +672,7 @@ impl RenderOnce for NavRailItem {
                                 div()
                                     .absolute()
                                     .left(ui_rem(2.0))
-                                    .top(ui_rem((30.0 - bar_h) * 0.5))
+                                    .top(ui_rem((row_h - bar_h) * 0.5))
                                     .w(ui_rem(3.0))
                                     .h(ui_rem(bar_h))
                                     .rounded_full()
