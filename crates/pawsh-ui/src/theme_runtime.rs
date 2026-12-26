@@ -250,6 +250,66 @@ impl ResolvedTheme {
         self.with_ui_preferences(self.components.ui_scale, density.is_compact())
     }
 
+    /// Returns a cloned [`ResolvedTheme`] applying a per-pane terminal canvas opacity
+    /// (`0.0..=1.0`; forced to `1.0` on High Contrast themes) and recomputing `term_bg`
+    /// and `terminal_theme_gen` without disturbing global chrome tokens.
+    #[must_use]
+    pub fn with_pane_terminal_opacity(&self, opacity: f32) -> Self {
+        if self.palette.high_contrast {
+            return self.clone();
+        }
+        let clamped = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            self.eff_window_opacity
+        };
+        if (self.eff_window_opacity - clamped).abs() < 0.0005 {
+            return self.clone();
+        }
+        let mut next = self.clone();
+        next.eff_window_opacity = clamped;
+        next.term_bg = rgb_to_hsla(next.palette.colors.term_bg, clamped);
+        next.terminal_theme_gen =
+            compute_terminal_theme_gen(&next.palette, &next.ansi_rgb, next.eff_window_opacity);
+        next.theme_gen = NEXT_THEME_GEN.fetch_add(1, Ordering::Relaxed);
+        next
+    }
+
+    /// Returns a cloned [`ResolvedTheme`] blending a subtle RGB tint onto the terminal
+    /// viewport background (`term_bg`), strictly suppressed on High Contrast themes and
+    /// automatically attenuated if needed so `term_fg` vs `term_bg` contrast stays legible.
+    #[must_use]
+    pub fn with_pane_bg_tint(&self, tint_rgb: RgbColor, alpha: f32) -> Self {
+        if self.palette.high_contrast || !alpha.is_finite() || alpha <= 0.001 {
+            return self.clone();
+        }
+        let base_bg = self.palette.colors.term_bg;
+        let base_fg = self.palette.colors.term_fg;
+        let base_ratio = pawsh_core::contrast_ratio(base_fg, base_bg);
+        let min_ratio = base_ratio.min(4.5);
+
+        let mut eff_alpha = alpha.clamp(
+            0.0,
+            pawsh_core::EnvironmentVisualStyle::MAX_TERMINAL_BG_TINT_ALPHA,
+        );
+        let mut tinted = base_bg.lerp(tint_rgb, eff_alpha);
+        while eff_alpha > 0.005 && pawsh_core::contrast_ratio(base_fg, tinted) < min_ratio {
+            eff_alpha *= 0.7;
+            tinted = base_bg.lerp(tint_rgb, eff_alpha);
+        }
+        if tinted == base_bg {
+            return self.clone();
+        }
+
+        let mut next = self.clone();
+        next.palette.colors.term_bg = tinted;
+        next.term_bg = rgb_to_hsla(tinted, next.eff_window_opacity);
+        next.terminal_theme_gen =
+            compute_terminal_theme_gen(&next.palette, &next.ansi_rgb, next.eff_window_opacity);
+        next.theme_gen = NEXT_THEME_GEN.fetch_add(1, Ordering::Relaxed);
+        next
+    }
+
     /// Returns the sanitized overall UI scale factor wrapped in [`UiScale`].
     #[inline]
     #[must_use]
@@ -1030,5 +1090,37 @@ mod tests {
 
         let diff_palette = ResolvedTheme::resolve(&ThemePalette::core_light_default(), &base_style);
         assert_ne!(diff_palette.terminal_theme_gen, base.terminal_theme_gen);
+    }
+
+    #[test]
+    fn pane_opacity_and_bg_tint_honor_high_contrast_and_update_terminal_theme_gen() {
+        let dark = ResolvedTheme::core_default();
+        let translucent = dark.with_pane_terminal_opacity(0.72);
+        assert!((translucent.eff_window_opacity - 0.72).abs() < 0.001);
+        assert!((translucent.term_bg.a - 0.72).abs() < 0.01);
+        assert_ne!(translucent.terminal_theme_gen, dark.terminal_theme_gen);
+
+        let tinted = dark.with_pane_bg_tint(RgbColor::from_u32(0xDC2626), 0.10);
+        assert_ne!(tinted.palette.colors.term_bg, dark.palette.colors.term_bg);
+        assert!(
+            pawsh_core::contrast_ratio(
+                tinted.palette.colors.term_fg,
+                tinted.palette.colors.term_bg
+            ) >= 4.5
+        );
+        assert_ne!(tinted.terminal_theme_gen, dark.terminal_theme_gen);
+
+        // High Contrast themes MUST ignore both translucency and background tint washes.
+        let hc_dark = ResolvedTheme::core_high_contrast_dark_default();
+        let hc_op = hc_dark.with_pane_terminal_opacity(0.60);
+        assert!((hc_op.eff_window_opacity - 1.0).abs() < 0.001);
+        assert_eq!(hc_op.terminal_theme_gen, hc_dark.terminal_theme_gen);
+
+        let hc_tinted = hc_dark.with_pane_bg_tint(RgbColor::from_u32(0xDC2626), 0.15);
+        assert_eq!(
+            hc_tinted.palette.colors.term_bg,
+            hc_dark.palette.colors.term_bg
+        );
+        assert_eq!(hc_tinted.terminal_theme_gen, hc_dark.terminal_theme_gen);
     }
 }

@@ -10,6 +10,8 @@
 
 ### 新增
 
+- **按终端配置与按 SSH 主机独立外观覆盖（含实时预览）（`pawsh-core`、`pawsh-config`、`pawsh-ssh`、`pawsh-ui`、`pawsh-app`、`pawsh.ssh`、`pawsh.themes`）**：本地终端配置（`[profile_appearances."<id>"]`）与 SSH 主机配置（`SshProfile.appearance`）现已支持按窗格独立覆盖配色主题、字体家族、字号、行高、光标样式与闪烁、窗格不透明度以及背景图片（支持 `~` 路径展开、填充模式与图片不透明度）。未覆盖字段会实时继承全局设置；不同标签页与分屏窗格可同时呈现各自外观，保存或重置为继承时已打开的窗格会即时生效。本地配置外观编辑弹窗（「偏好设置 → 终端」）与 SSH 主机编辑弹窗均内置可折叠外观配置区、嵌入式实时迷你终端预览卡与非阻塞图片选择器（完整版与核心版均可用）。
+- **环境隔离自动切换主题与柔和背景着色（`pawsh.env_isolation`）**：在环境隔离插件中新增可选的按环境层级自动切换终端主题与柔和背景着色（支持强度调节与对比度保护），在高对比度主题下自动停用以保障 WCAG AAA 可读性，并在热停用插件时即时恢复原外观。
 - **OSC 133 命令提示符导航与命令快捷操作（`pawsh-core`、`pawsh-term`、`pawsh-plugin-api`、`pawsh-app`、`pawsh.command_blocks`）**：新增核心命令 `core.prev_prompt`、`core.next_prompt`、`core.select_last_output`、`core.copy_last_output`、`core.copy_last_command` 与 `core.rerun_last_command`（完整版与核心版均可用，已注册到命令面板并配备无冲突默认快捷键：macOS 为 `Cmd+Up`/`Cmd+Down`/`Cmd+Alt+A`，Windows/Linux 为 `Ctrl+Alt+Up`/`Ctrl+Alt+Down`/`Ctrl+Alt+A`）。通过 `core.rerun_last_command` 或命令块浮层新增的「重新运行」按钮重新执行命令时，均会经过环境隔离命令拦截守卫（自动触发 PROD/STAGING 确认与拦截），并避免向全屏终端应用误注入。
 - **滚动条与缩略图提示符标记刻度（`pawsh-app`、`pawsh.minimap`）**：在终端滚动条及缩略图插件中新增按退出状态着色的 OSC 133 提示符刻度标记（支持高对比度主题、增量缓存复用以及缩略图设置开关）。
 

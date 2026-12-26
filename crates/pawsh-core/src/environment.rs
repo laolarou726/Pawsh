@@ -29,6 +29,15 @@ pub struct EnvironmentVisualStyle {
     pub tab_accent: Option<RgbColor>,
     /// Safety guard: prompts before broadcasting commands into sessions tagged with this environment.
     pub require_broadcast_confirm: bool,
+    /// Optional automatic terminal theme ID applied when env-isolation auto-theming is enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_theme_id: Option<String>,
+    /// Optional subtle terminal background wash RGB blended onto `term_bg` (disabled under High Contrast).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_bg_tint: Option<RgbColor>,
+    /// Opacity of `terminal_bg_tint` (`0.0..=0.20`, kept subtle to preserve terminal contrast).
+    #[serde(default)]
+    pub terminal_bg_tint_alpha: f32,
 }
 
 impl Default for EnvironmentVisualStyle {
@@ -41,6 +50,7 @@ impl EnvironmentVisualStyle {
     pub const MAX_TITLEBAR_TINT_ALPHA: f32 = 0.65;
     pub const MAX_BORDER_WIDTH_PX: f32 = 6.0;
     pub const MAX_WATERMARK_OPACITY: f32 = 0.20;
+    pub const MAX_TERMINAL_BG_TINT_ALPHA: f32 = 0.20;
 
     /// High-visibility red Production isolation preset with broadcast confirmation guard.
     pub fn prod() -> Self {
@@ -55,6 +65,9 @@ impl EnvironmentVisualStyle {
             watermark_opacity: 0.055,
             tab_accent: Some(RgbColor::from_u32(0xF87171)),
             require_broadcast_confirm: true,
+            terminal_theme_id: None,
+            terminal_bg_tint: Some(RgbColor::from_u32(0xDC2626)),
+            terminal_bg_tint_alpha: 0.08,
         }
     }
 
@@ -71,6 +84,9 @@ impl EnvironmentVisualStyle {
             watermark_opacity: 0.045,
             tab_accent: Some(RgbColor::from_u32(0xFBBF24)),
             require_broadcast_confirm: false,
+            terminal_theme_id: None,
+            terminal_bg_tint: Some(RgbColor::from_u32(0xD97706)),
+            terminal_bg_tint_alpha: 0.06,
         }
     }
 
@@ -87,6 +103,9 @@ impl EnvironmentVisualStyle {
             watermark_opacity: 0.035,
             tab_accent: Some(RgbColor::from_u32(0x34D399)),
             require_broadcast_confirm: false,
+            terminal_theme_id: None,
+            terminal_bg_tint: Some(RgbColor::from_u32(0x059669)),
+            terminal_bg_tint_alpha: 0.04,
         }
     }
 
@@ -103,6 +122,9 @@ impl EnvironmentVisualStyle {
             watermark_opacity: 0.04,
             tab_accent: Some(RgbColor::from_u32(0xA78BFA)),
             require_broadcast_confirm: false,
+            terminal_theme_id: None,
+            terminal_bg_tint: Some(RgbColor::from_u32(0x7C3AED)),
+            terminal_bg_tint_alpha: 0.04,
         }
     }
 
@@ -119,6 +141,9 @@ impl EnvironmentVisualStyle {
             watermark_opacity: 0.035,
             tab_accent: Some(RgbColor::from_u32(0x22D3EE)),
             require_broadcast_confirm: false,
+            terminal_theme_id: None,
+            terminal_bg_tint: Some(RgbColor::from_u32(0x0891B2)),
+            terminal_bg_tint_alpha: 0.04,
         }
     }
 
@@ -161,6 +186,18 @@ impl EnvironmentVisualStyle {
             0.04,
             0.0,
             Self::MAX_WATERMARK_OPACITY,
+        );
+        next.terminal_theme_id = self
+            .terminal_theme_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        next.terminal_bg_tint_alpha = clamp_finite(
+            self.terminal_bg_tint_alpha,
+            0.0,
+            0.0,
+            Self::MAX_TERMINAL_BG_TINT_ALPHA,
         );
         next
     }

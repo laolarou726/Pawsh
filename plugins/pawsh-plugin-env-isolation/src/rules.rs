@@ -1024,6 +1024,9 @@ impl EnvironmentRule {
                 watermark_opacity: 0.04,
                 tab_accent: Some(swatch.tab_accent),
                 require_broadcast_confirm: false,
+                terminal_theme_id: None,
+                terminal_bg_tint: Some(swatch.titlebar_tint),
+                terminal_bg_tint_alpha: 0.05,
             },
         }
     }
@@ -1041,6 +1044,9 @@ impl EnvironmentRule {
             watermark_opacity: 0.04,
             tab_accent: Some(RgbColor::from_u32(0x7DD3FC)),
             require_broadcast_confirm: false,
+            terminal_theme_id: None,
+            terminal_bg_tint: Some(RgbColor::from_u32(0x0284C7)),
+            terminal_bg_tint_alpha: 0.04,
         };
         let sandbox_style = EnvironmentVisualStyle {
             id: "sandbox".to_string(),
@@ -1053,6 +1059,9 @@ impl EnvironmentRule {
             watermark_opacity: 0.04,
             tab_accent: Some(RgbColor::from_u32(0xA78BFA)),
             require_broadcast_confirm: false,
+            terminal_theme_id: None,
+            terminal_bg_tint: Some(RgbColor::from_u32(0x7C3AED)),
+            terminal_bg_tint_alpha: 0.04,
         };
 
         vec![
@@ -1160,6 +1169,10 @@ impl EnvironmentRule {
         self.style.titlebar_tint = Some(swatch.titlebar_tint);
         self.style.border_color = Some(swatch.border_color);
         self.style.tab_accent = Some(swatch.tab_accent);
+        self.style.terminal_bg_tint = Some(swatch.titlebar_tint);
+        if self.style.terminal_bg_tint_alpha <= 0.001 {
+            self.style.terminal_bg_tint_alpha = 0.06;
+        }
     }
 
     pub fn matches_explicit_tag(&self, tag: &str) -> bool {
@@ -1275,6 +1288,15 @@ pub struct EnvIsolationConfig {
     pub enable_pane_badge: bool,
     #[serde(default = "default_true")]
     pub detect_nested_remote_sessions: bool,
+    /// Opt-in subtle terminal canvas background color tint per environment tier (suppressed under High Contrast).
+    #[serde(default)]
+    pub enable_terminal_bg_tint: bool,
+    /// Intensity multiplier for each environment tier's `terminal_bg_tint_alpha` (`0.25..=2.0`, default `1.0`).
+    #[serde(default = "default_opacity_scale")]
+    pub bg_tint_intensity: f32,
+    /// Opt-in automatic per-environment terminal theme switching (suppressed under High Contrast).
+    #[serde(default)]
+    pub enable_auto_theme: bool,
     #[serde(default = "EnvironmentRule::builtin_defaults")]
     pub rules: Vec<EnvironmentRule>,
     #[serde(default)]
@@ -1292,6 +1314,9 @@ impl Default for EnvIsolationConfig {
             enable_tab_accent: true,
             enable_pane_badge: true,
             detect_nested_remote_sessions: true,
+            enable_terminal_bg_tint: false,
+            bg_tint_intensity: 1.0,
+            enable_auto_theme: false,
             rules: EnvironmentRule::builtin_defaults(),
             command_guard: DangerousCommandGuardConfig::default(),
         }
@@ -1301,12 +1326,20 @@ impl Default for EnvIsolationConfig {
 impl EnvIsolationConfig {
     pub const MIN_WATERMARK_SCALE: f32 = 0.25;
     pub const MAX_WATERMARK_SCALE: f32 = 2.0;
+    pub const MIN_BG_TINT_INTENSITY: f32 = 0.25;
+    pub const MAX_BG_TINT_INTENSITY: f32 = 2.0;
 
     pub fn clamped(&self) -> Self {
         let mut next = self.clone();
         next.watermark_opacity_scale = if self.watermark_opacity_scale.is_finite() {
             self.watermark_opacity_scale
                 .clamp(Self::MIN_WATERMARK_SCALE, Self::MAX_WATERMARK_SCALE)
+        } else {
+            1.0
+        };
+        next.bg_tint_intensity = if self.bg_tint_intensity.is_finite() {
+            self.bg_tint_intensity
+                .clamp(Self::MIN_BG_TINT_INTENSITY, Self::MAX_BG_TINT_INTENSITY)
         } else {
             1.0
         };
@@ -1458,6 +1491,9 @@ impl EnvIsolationConfig {
             watermark_opacity: 0.045,
             tab_accent: Some(RgbColor::from_u32(0x60A5FA)),
             require_broadcast_confirm: false,
+            terminal_theme_id: None,
+            terminal_bg_tint: Some(RgbColor::from_u32(0x2563EB)),
+            terminal_bg_tint_alpha: 0.05,
         };
         Some(self.apply_layer_toggles(&custom))
     }
@@ -1575,6 +1611,25 @@ impl EnvIsolationConfig {
         }
         if !self.enable_tab_accent {
             style.tab_accent = None;
+        }
+        if self.enable_terminal_bg_tint {
+            if style.terminal_bg_tint.is_none() {
+                style.terminal_bg_tint = raw.titlebar_tint.or(raw.border_color);
+            }
+            if style.terminal_bg_tint.is_some() {
+                let base_alpha = if style.terminal_bg_tint_alpha > 0.001 {
+                    style.terminal_bg_tint_alpha
+                } else {
+                    0.06
+                };
+                style.terminal_bg_tint_alpha = base_alpha * self.bg_tint_intensity;
+            }
+        } else {
+            style.terminal_bg_tint = None;
+            style.terminal_bg_tint_alpha = 0.0;
+        }
+        if !self.enable_auto_theme {
+            style.terminal_theme_id = None;
         }
         style.clamped()
     }
@@ -1788,6 +1843,13 @@ pub enum EnvIsolationMessage {
     SetTabAccent(bool),
     SetPaneBadge(bool),
     SetDetectNestedRemote(bool),
+    SetTerminalBgTint(bool),
+    SetBgTintIntensity(f32),
+    SetAutoTheme(bool),
+    SetRuleThemeId {
+        rule_id: String,
+        theme_id: Option<String>,
+    },
     ToggleRuleEnabled(String),
     ToggleRuleBroadcastGuard(String),
     ApplyRuleSwatch {

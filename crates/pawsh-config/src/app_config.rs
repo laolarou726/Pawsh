@@ -1,3 +1,4 @@
+use crate::appearance::ProfileAppearancesConfig;
 use crate::keybindings::KeybindingsConfig;
 use crate::logging::LogConfig;
 use crate::plugins::PluginsConfig;
@@ -29,6 +30,8 @@ pub struct AppConfig {
     pub update: UpdateSettings,
     #[serde(default, skip_serializing_if = "KeybindingsConfig::is_empty")]
     pub keybindings: KeybindingsConfig,
+    #[serde(default, skip_serializing_if = "ProfileAppearancesConfig::is_empty")]
+    pub profile_appearances: ProfileAppearancesConfig,
     pub plugins: PluginsConfig,
 }
 
@@ -43,6 +46,7 @@ impl AppConfig {
             logging: self.logging.clamped(),
             update: self.update.clamped(),
             keybindings: self.keybindings.sanitized(),
+            profile_appearances: self.profile_appearances.clamped(),
             plugins: self.plugins.clone(),
         }
     }

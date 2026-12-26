@@ -647,6 +647,10 @@ pub fn render_host_editor_modal(
         .child(openssh_section)
         .child(Divider::horizontal(ct))
         .child(env_section)
+        .child(Divider::horizontal(ct))
+        .child(crate::host_appearance::render_ssh_host_appearance_section(
+            ui_state, view, sink,
+        ))
         .child(tag_fav_row);
 
     if sync_enabled {
@@ -1860,7 +1864,17 @@ mod gpui_tests {
                     draft.custom_agent_path = r"D:\工具\代理\agent.sock".to_string();
                     draft.env_choice = HostEnvironmentChoice::Production;
                     draft.env_custom_color = "红色".to_string();
+                    draft.appearance.expanded = true;
+                    draft.appearance.theme = Some("pawsh-core-light".to_string());
+                    draft.appearance.font_family.set_text("Fira Code");
+                    draft.appearance.font_size_tenths = Some(150);
+                    draft.appearance.cursor_shape = Some(pawsh_core::CursorShape::Beam);
+                    draft.appearance.opacity_pct = Some(86);
                     draft.sync_with_ssh_config = true;
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                harness.update(cx, |h, cx| {
                     h.process_actions(
                         vec![HostAction::plugin_message(
                             PLUGIN_ID,
@@ -1886,10 +1900,24 @@ mod gpui_tests {
                 visual_cx.run_until_parked();
             }
 
-            // Verify at least 1 saved host exists and was rendered cleanly
-            let saved_count =
-                harness.read_with(visual_cx, |h, _| h.shared.read().saved_profiles.len());
+            // Verify saved host exists, persisted appearance overrides, and rendered cleanly
+            let (saved_count, saved_appearance) = harness.read_with(visual_cx, |h, _| {
+                let profiles = &h.shared.read().saved_profiles;
+                (
+                    profiles.len(),
+                    profiles
+                        .iter()
+                        .find(|p| p.name == "测试服务器")
+                        .and_then(|p| p.appearance.clone()),
+                )
+            });
             assert!(saved_count >= 1);
+            let app_ov = saved_appearance.expect("saved host should persist appearance overrides");
+            assert_eq!(app_ov.theme.as_deref(), Some("pawsh-core-light"));
+            assert_eq!(app_ov.font_family.as_deref(), Some("Fira Code"));
+            assert_eq!(app_ov.font_size, Some(15.0));
+            assert_eq!(app_ov.cursor_shape, Some(pawsh_core::CursorShape::Beam));
+            assert_eq!(app_ov.opacity, Some(0.86));
             let renders = harness.read_with(visual_cx, |h, _| h.renders);
             assert!(renders > 30, "expected many rendered frames, got {renders}");
         }

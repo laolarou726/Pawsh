@@ -93,6 +93,10 @@ impl PawshWorkbench {
                     .filter(|s| !s.is_empty());
                 persist = true;
             }
+            CoreTerminalAction::OpenProfileAppearanceEditor(profile_id) => {
+                self.open_profile_appearance_editor(&profile_id, cx);
+                return;
+            }
             CoreTerminalAction::RefreshLocalProfiles => {
                 self.refresh_local_profiles_async(cx);
                 return;

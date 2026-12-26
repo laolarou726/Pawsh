@@ -784,6 +784,10 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         "zsh".to_string(),
         "cmd".to_string(),
         "wsl".to_string(),
+        AppSettingsKey::ProfileAppearanceCustomize.key().to_string(),
+        "profile appearance".to_string(),
+        "per-profile".to_string(),
+        "background image".to_string(),
     ];
     for prof in &ctx.local_profiles.profiles {
         profile_kws.push(prof.name.clone());

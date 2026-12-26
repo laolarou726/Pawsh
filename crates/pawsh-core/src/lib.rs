@@ -9,6 +9,7 @@
 #[doc(hidden)]
 pub use tracing as __tracing;
 
+pub mod appearance;
 pub mod color;
 pub mod desktop;
 pub mod environment;
@@ -30,6 +31,9 @@ pub mod terminal;
 pub mod time;
 pub mod transport;
 
+pub use appearance::{
+    AppearanceOverrides, BackgroundImageFit, GlobalAppearanceBaseline, ResolvedAppearance,
+};
 pub use color::{
     ColorParseError, ColorSpec, RgbColor, WcagLevel, best_contrast_text, contrast_ratio,
     format_hex_color, hsl_to_rgb, meets_wcag_aa, meets_wcag_aaa, parse_hex_color,

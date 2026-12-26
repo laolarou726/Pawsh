@@ -54,7 +54,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign,
+    SettingsTabDescriptor, StatusAlign, ThemeCatalogEntry, ThemeCatalogProvider,
 };
 use pawsh_ui::components::{StatusDot, TooltipView};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -114,6 +114,42 @@ fn plugin_capabilities() -> PluginCapabilities {
         | PluginCapabilities::CONFIG_STORAGE
         | PluginCapabilities::CLI_FLAGS
         | PluginCapabilities::FILESYSTEM_READ
+        | PluginCapabilities::SERVICES
+}
+
+struct ThemesCatalogService(Arc<RwLock<ThemesSharedState>>);
+
+impl ThemeCatalogProvider for ThemesCatalogService {
+    fn list_themes(&self) -> Vec<ThemeCatalogEntry> {
+        let Ok(guard) = self.0.read() else {
+            return Vec::new();
+        };
+        if !guard.active {
+            return Vec::new();
+        }
+        guard
+            .registry
+            .list()
+            .into_iter()
+            .map(|p| ThemeCatalogEntry {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                is_light: p.is_light,
+                high_contrast: p.high_contrast,
+                bg: p.colors.term_bg,
+                fg: p.colors.term_fg,
+                accent: p.colors.accent,
+            })
+            .collect()
+    }
+
+    fn resolve_theme(&self, id_or_name: &str) -> Option<ThemePalette> {
+        let guard = self.0.read().ok()?;
+        if !guard.active {
+            return None;
+        }
+        guard.registry.find_flexible(id_or_name).cloned()
+    }
 }
 
 /// Creates a paired `(Box<dyn PawshPlugin>, Box<dyn UiPlugin>)` for `pawsh.themes`
@@ -169,6 +205,9 @@ impl PawshPlugin for ThemesPlugin {
         if let Ok(mut guard) = self.shared.write() {
             guard.activate_with(ctx.raw_config(), Some(ctx.config_root()));
         }
+        let catalog_svc: Arc<dyn ThemeCatalogProvider> =
+            Arc::new(ThemesCatalogService(Arc::clone(&self.shared)));
+        ctx.register_service::<Arc<dyn ThemeCatalogProvider>>(Arc::new(catalog_svc))?;
         ctx.subscribe_hooks(
             HookFlags::ON_SYSTEM_APPEARANCE_CHANGED | HookFlags::ON_LOCALE_CHANGED,
         )?;

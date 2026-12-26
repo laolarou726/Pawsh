@@ -413,7 +413,11 @@ impl CoreState {
         settings_tab: Option<String>,
         initial_cwd: Option<&Path>,
     ) -> (Self, PaneId, SessionId) {
-        let local_profiles = cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
+        let mut local_profiles =
+            cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
+        for profile in &mut local_profiles.profiles {
+            profile.appearance = config.profile_appearances.get(&profile.id).cloned();
+        }
         let mut target = local_profiles.resolve_default(
             config.terminal.default_profile.as_deref(),
             config.terminal.default_shell.as_deref(),
@@ -444,7 +448,11 @@ impl CoreState {
         settings_tab: Option<String>,
         initial_target: SessionTarget,
     ) -> (Self, PaneId, SessionId) {
-        let local_profiles = cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
+        let mut local_profiles =
+            cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
+        for profile in &mut local_profiles.profiles {
+            profile.appearance = config.profile_appearances.get(&profile.id).cloned();
+        }
         Self::new_with_target_and_profiles(
             config_store,
             config,
@@ -529,7 +537,11 @@ impl CoreState {
         open_settings: bool,
         settings_tab: Option<String>,
     ) -> Self {
-        let local_profiles = cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
+        let mut local_profiles =
+            cached_local_profiles().unwrap_or_else(discover_local_profiles_fast);
+        for profile in &mut local_profiles.profiles {
+            profile.appearance = config.profile_appearances.get(&profile.id).cloned();
+        }
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
         let always_on_top = config.window.always_on_top;

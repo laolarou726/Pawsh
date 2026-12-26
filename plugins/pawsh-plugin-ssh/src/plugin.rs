@@ -13,7 +13,8 @@ use pawsh_core::{PluginId, SessionId, SessionTarget, SessionTransport, Transport
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandSpec, HookFlags, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, RemoteCommandRunner, TransportProvider,
+    PluginInitContext, PluginManifest, PluginResult, ProfileAppearanceLookup,
+    ProfileAppearanceProvider, RemoteCommandRunner, TransportProvider,
 };
 use pawsh_ssh::{
     AgentDiscovery, CredentialPolicy, CredentialStore, DiscoveredAgent, ProfileId,
@@ -49,6 +50,44 @@ pub const fn ssh_capabilities() -> PluginCapabilities {
         .union(PluginCapabilities::SERVICES)
         .union(PluginCapabilities::NETWORK_IO)
         .union(PluginCapabilities::FILESYSTEM_READ)
+}
+
+/// [`ProfileAppearanceProvider`] exposing live saved SSH host appearance overrides so editing
+/// a host updates already-open SSH panes immediately without restarting sessions.
+struct SshProfileAppearanceProvider {
+    shared: Arc<RwLock<SshSharedState>>,
+}
+
+impl ProfileAppearanceProvider for SshProfileAppearanceProvider {
+    fn appearance_for_profile(
+        &self,
+        transport_id: &str,
+        profile_id: &str,
+    ) -> ProfileAppearanceLookup {
+        if transport_id != SSH_TRANSPORT_ID {
+            return ProfileAppearanceLookup::Unknown;
+        }
+        let st = self.shared.read();
+        if !st.active {
+            return ProfileAppearanceLookup::Unknown;
+        }
+        let Some(profile) = st
+            .saved_profiles
+            .iter()
+            .chain(st.imported_profiles.iter())
+            .find(|p| p.id.as_str() == profile_id)
+        else {
+            return ProfileAppearanceLookup::Unknown;
+        };
+        match profile
+            .appearance
+            .as_ref()
+            .and_then(pawsh_core::AppearanceOverrides::normalized)
+        {
+            Some(ov) => ProfileAppearanceLookup::Overrides(ov),
+            None => ProfileAppearanceLookup::Inherit,
+        }
+    }
 }
 
 /// [`RemoteCommandRunner`] implementation backed by [`SshSessionRegistry`] so peer plugins
@@ -1148,6 +1187,11 @@ impl PawshPlugin for SshPlugin {
         let runner: Arc<dyn RemoteCommandRunner> =
             Arc::new(SshRemoteCommandRunner::new(Arc::clone(&registry)));
         ctx.register_service::<Arc<dyn RemoteCommandRunner>>(Arc::new(runner))?;
+        let appearance_svc: Arc<dyn ProfileAppearanceProvider> =
+            Arc::new(SshProfileAppearanceProvider {
+                shared: Arc::clone(&self.shared),
+            });
+        ctx.register_service::<Arc<dyn ProfileAppearanceProvider>>(Arc::new(appearance_svc))?;
         ctx.register_service::<SshSessionRegistry>(registry)?;
         ctx.register_service::<RwLock<Vec<SshProfile>>>(shared_profiles)?;
 

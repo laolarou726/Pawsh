@@ -16,7 +16,9 @@ use pawsh_ssh::{
     SshAgentPreference, SshAuthMethod, SshEnvironmentTag, SshProfile, SshProfileSource,
     SshSessionWarning, TunnelConfig,
 };
-use pawsh_ui::{TextEditOutcome, TextEditState};
+use pawsh_ui::{
+    AppearanceEditorAction, AppearanceEditorDraft, TerminalSettings, TextEditOutcome, TextEditState,
+};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -58,6 +60,8 @@ pub enum HostDraftField {
     CertificateFiles = 18,
     SetEnv = 19,
     SendEnv = 20,
+    AppearanceFontFamily = 21,
+    AppearanceBackgroundImage = 22,
 }
 
 /// Pending encrypted credential mutation produced alongside saving a host draft.
@@ -205,6 +209,12 @@ pub enum SshUiMessage {
     DismissHardwareTouch,
     // Feature 15: Environment isolation tag selector
     SetHostDraftEnvironment(HostEnvironmentChoice),
+    // P2.3 Per-host appearance overrides with live preview
+    AppearanceAction {
+        action: AppearanceEditorAction,
+        global_terminal: Box<TerminalSettings>,
+    },
+    SetHostDraftBackgroundImage(String),
     // Feature 13: Seamless reconnect settings & quick controls
     SetReconnectEnabled(bool),
     SetReconnectOnWake(bool),
@@ -288,6 +298,7 @@ pub struct HostEditorDraft {
     pub env_custom_label: String,
     pub env_custom_color: String,
     pub env_watermark: String,
+    pub appearance: AppearanceEditorDraft,
     pub favorite: bool,
     pub color_tag: Option<String>,
     pub jump_host: String,
@@ -354,6 +365,7 @@ impl HostEditorDraft {
             env_custom_label: String::new(),
             env_custom_color: String::new(),
             env_watermark: String::new(),
+            appearance: AppearanceEditorDraft::default(),
             favorite: false,
             color_tag: None,
             jump_host: String::new(),
@@ -514,6 +526,10 @@ impl HostEditorDraft {
             env_custom_label,
             env_custom_color,
             env_watermark,
+            appearance: AppearanceEditorDraft::from_overrides(
+                profile.appearance.as_ref(),
+                profile.appearance.as_ref().is_some_and(|ov| !ov.is_empty()),
+            ),
             favorite: profile.favorite,
             color_tag: profile.color_tag.clone(),
             jump_host: profile.jump_host.clone().unwrap_or_default(),
@@ -680,32 +696,38 @@ impl HostEditorDraft {
             HostDraftField::CertificateFiles => &self.certificate_files,
             HostDraftField::SetEnv => &self.set_env,
             HostDraftField::SendEnv => &self.send_env,
+            HostDraftField::AppearanceFontFamily => self.appearance.font_family.text(),
+            HostDraftField::AppearanceBackgroundImage => self.appearance.background_image.text(),
         }
     }
 
-    pub fn field_value_mut(&mut self, field: HostDraftField) -> &mut String {
+    pub fn set_field_value(&mut self, field: HostDraftField, value: String) {
         match field {
-            HostDraftField::Name => &mut self.name,
-            HostDraftField::Hostname => &mut self.hostname,
-            HostDraftField::Port => &mut self.port,
-            HostDraftField::Username => &mut self.username,
-            HostDraftField::Group => &mut self.group,
-            HostDraftField::IdentityFile => &mut self.identity_file,
-            HostDraftField::JumpHost => &mut self.jump_host,
-            HostDraftField::ProxyCommand => &mut self.proxy_command,
-            HostDraftField::StartupCommand => &mut self.startup_command,
-            HostDraftField::Secret => &mut self.secret_input,
-            HostDraftField::CustomAgentPath => &mut self.custom_agent_path,
-            HostDraftField::ProxyHost => &mut self.proxy_host,
-            HostDraftField::ProxyPort => &mut self.proxy_port,
-            HostDraftField::ProxyUsername => &mut self.proxy_username,
-            HostDraftField::ProxyPassword => &mut self.proxy_password,
-            HostDraftField::EnvCustomLabel => &mut self.env_custom_label,
-            HostDraftField::EnvCustomColor => &mut self.env_custom_color,
-            HostDraftField::EnvWatermark => &mut self.env_watermark,
-            HostDraftField::CertificateFiles => &mut self.certificate_files,
-            HostDraftField::SetEnv => &mut self.set_env,
-            HostDraftField::SendEnv => &mut self.send_env,
+            HostDraftField::Name => self.name = value,
+            HostDraftField::Hostname => self.hostname = value,
+            HostDraftField::Port => self.port = value,
+            HostDraftField::Username => self.username = value,
+            HostDraftField::Group => self.group = value,
+            HostDraftField::IdentityFile => self.identity_file = value,
+            HostDraftField::JumpHost => self.jump_host = value,
+            HostDraftField::ProxyCommand => self.proxy_command = value,
+            HostDraftField::StartupCommand => self.startup_command = value,
+            HostDraftField::Secret => self.secret_input = value,
+            HostDraftField::CustomAgentPath => self.custom_agent_path = value,
+            HostDraftField::ProxyHost => self.proxy_host = value,
+            HostDraftField::ProxyPort => self.proxy_port = value,
+            HostDraftField::ProxyUsername => self.proxy_username = value,
+            HostDraftField::ProxyPassword => self.proxy_password = value,
+            HostDraftField::EnvCustomLabel => self.env_custom_label = value,
+            HostDraftField::EnvCustomColor => self.env_custom_color = value,
+            HostDraftField::EnvWatermark => self.env_watermark = value,
+            HostDraftField::CertificateFiles => self.certificate_files = value,
+            HostDraftField::SetEnv => self.set_env = value,
+            HostDraftField::SendEnv => self.send_env = value,
+            HostDraftField::AppearanceFontFamily => self.appearance.font_family.set_text(value),
+            HostDraftField::AppearanceBackgroundImage => {
+                self.appearance.background_image.set_text(value);
+            }
         }
     }
 
@@ -749,6 +771,10 @@ impl HostEditorDraft {
             }
             fields.push(HostDraftField::EnvCustomColor);
             fields.push(HostDraftField::EnvWatermark);
+        }
+        if self.appearance.expanded {
+            fields.push(HostDraftField::AppearanceFontFamily);
+            fields.push(HostDraftField::AppearanceBackgroundImage);
         }
         fields.push(HostDraftField::StartupCommand);
         fields
@@ -1003,6 +1029,7 @@ impl HostEditorDraft {
         profile.tags.clone_from(&self.preserved_tags);
         profile.notes.clone_from(&self.preserved_notes);
         profile.environment = environment;
+        profile.appearance = self.appearance.to_overrides();
         profile.group = {
             let g = self.group.trim();
             if g.is_empty() {
@@ -1832,6 +1859,17 @@ impl SshUiState {
         self.focused_input = Some(focus);
         let mut edit = TextEditState::new(self.input_text(focus));
         edit.set_selection(anchor, cursor);
+        if focus == SshInputFocus::HostDraft(HostDraftField::AppearanceFontFamily) {
+            self.host_draft
+                .appearance
+                .font_family
+                .set_selection(anchor, cursor);
+        } else if focus == SshInputFocus::HostDraft(HostDraftField::AppearanceBackgroundImage) {
+            self.host_draft
+                .appearance
+                .background_image
+                .set_selection(anchor, cursor);
+        }
         self.input_selections.insert(
             focus,
             StoredSelection {
@@ -1892,13 +1930,24 @@ impl SshUiState {
         let text_len = edit.len();
         let anchor = edit.selection_anchor();
         let cursor = edit.cursor();
-        if text_changed {
+        if focus == SshInputFocus::HostDraft(HostDraftField::AppearanceFontFamily) {
+            self.host_draft.appearance.font_family = edit.clone();
+            if text_changed {
+                self.host_draft.validation_error = None;
+            }
+        } else if focus == SshInputFocus::HostDraft(HostDraftField::AppearanceBackgroundImage) {
+            self.host_draft.appearance.background_image = edit.clone();
+            if text_changed {
+                self.host_draft.validation_error = None;
+            }
+        } else if text_changed {
             match focus {
                 SshInputFocus::SidebarFilter => {
                     self.sidebar_filter = edit.text().to_string();
                 }
                 SshInputFocus::HostDraft(field) => {
-                    *self.host_draft.field_value_mut(field) = edit.text().to_string();
+                    self.host_draft
+                        .set_field_value(field, edit.text().to_string());
                     self.host_draft.validation_error = None;
                     if field == HostDraftField::Secret && !self.host_draft.secret_input.is_empty() {
                         self.host_draft.clear_saved_secret = false;
@@ -3047,5 +3096,71 @@ mod tests {
             ui.handle_key_down(&ks("escape", None), Some(crate::OVERLAY_IMPORT_HOSTS), true),
             Some(InputOutcome::CloseHostImporter)
         ));
+    }
+
+    #[test]
+    fn host_editor_appearance_overrides_roundtrip_and_route_text_input() {
+        let mut ui = SshUiState::new();
+        ui.open_new_host();
+        ui.host_draft.name = "prod-db".to_string();
+        ui.host_draft.hostname = "db.prod.example.com".to_string();
+        ui.host_draft.username = "ops".to_string();
+        ui.host_draft.appearance.expanded = true;
+        ui.host_draft.appearance.theme = Some("tokyo-night".to_string());
+        ui.host_draft.appearance.font_size_tenths = Some(155);
+        ui.host_draft.appearance.line_height_hundredths = Some(135);
+        ui.host_draft.appearance.cursor_shape = Some(pawsh_core::CursorShape::Beam);
+        ui.host_draft.appearance.cursor_blink = Some(false);
+        ui.host_draft.appearance.opacity_pct = Some(86);
+        ui.host_draft.appearance.background_image_fit =
+            Some(pawsh_core::BackgroundImageFit::Contain);
+        ui.host_draft.appearance.background_image_opacity_pct = Some(30);
+
+        // Type into AppearanceFontFamily and AppearanceBackgroundImage via handle_text_input.
+        ui.focused_input = Some(SshInputFocus::HostDraft(
+            HostDraftField::AppearanceFontFamily,
+        ));
+        assert!(ui.handle_text_input("Fira Code", Some(crate::OVERLAY_HOST_EDITOR), true));
+        assert_eq!(ui.host_draft.appearance.font_family.text(), "Fira Code");
+
+        ui.focused_input = Some(SshInputFocus::HostDraft(
+            HostDraftField::AppearanceBackgroundImage,
+        ));
+        assert!(ui.handle_text_input(
+            "~/Pictures/prod.png",
+            Some(crate::OVERLAY_HOST_EDITOR),
+            true
+        ));
+        assert_eq!(
+            ui.host_draft.appearance.background_image.text(),
+            "~/Pictures/prod.png"
+        );
+
+        let profile = ui
+            .host_draft
+            .validate_and_build()
+            .expect("valid profile with appearance");
+        let ov = profile.appearance.as_ref().expect("appearance persisted");
+        assert_eq!(ov.theme.as_deref(), Some("tokyo-night"));
+        assert_eq!(ov.font_family.as_deref(), Some("Fira Code"));
+        assert_eq!(ov.font_size, Some(15.5));
+        assert_eq!(ov.line_height, Some(1.35));
+        assert_eq!(ov.cursor_shape, Some(pawsh_core::CursorShape::Beam));
+        assert_eq!(ov.cursor_blink, Some(false));
+        assert_eq!(ov.opacity, Some(0.86));
+        assert_eq!(ov.background_image.as_deref(), Some("~/Pictures/prod.png"));
+        assert_eq!(ov.background_image_opacity, Some(0.30));
+        assert_eq!(
+            ov.background_image_fit,
+            Some(pawsh_core::BackgroundImageFit::Contain)
+        );
+
+        let encoded = toml::to_string(&profile).expect("toml serialize");
+        let decoded: SshProfile = toml::from_str(&encoded).expect("toml deserialize");
+        assert_eq!(decoded.appearance, profile.appearance);
+
+        let reloaded = HostEditorDraft::from_profile(&decoded);
+        assert!(reloaded.appearance.expanded);
+        assert_eq!(reloaded.appearance.to_overrides(), profile.appearance);
     }
 }

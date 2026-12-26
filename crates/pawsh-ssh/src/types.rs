@@ -373,6 +373,9 @@ pub struct SshProfile {
     /// Optional visual environment isolation metadata (Prod / Staging / Dev / Custom).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<SshEnvironmentTag>,
+    /// Optional per-host terminal appearance overrides (theme, font, cursor, opacity, background image).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<pawsh_core::AppearanceOverrides>,
     /// Optional host-attached port forwarding tunnels (`-L`, `-R`, `-D`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tunnels: Vec<TunnelConfig>,
@@ -454,6 +457,7 @@ impl SshProfile {
             keepalive_max: None,
             reconnect: None,
             environment: None,
+            appearance: None,
             tunnels: Vec::new(),
             group: None,
             favorite: false,
@@ -891,6 +895,31 @@ mod tests {
         assert_eq!(profile.source, SshProfileSource::UserSaved);
         assert_eq!(profile.auth, SshAuthMethod::Auto);
         assert_eq!(profile.forward_x11_timeout, None);
+        assert_eq!(profile.appearance, None);
+    }
+
+    #[test]
+    fn ssh_profile_appearance_overrides_roundtrip_through_json_and_session_target() {
+        let mut profile = SshProfile::new("prod-web", "prod.example.com", "deploy");
+        profile.appearance = Some(pawsh_core::AppearanceOverrides {
+            theme: Some("tokyo-night".to_string()),
+            font_family: Some("Fira Code".to_string()),
+            font_size: Some(15.0),
+            line_height: Some(1.32),
+            cursor_shape: Some(pawsh_core::CursorShape::Beam),
+            cursor_blink: Some(false),
+            opacity: Some(0.86),
+            background_image: Some("~/bg/prod.png".to_string()),
+            background_image_opacity: Some(0.28),
+            background_image_fit: Some(pawsh_core::BackgroundImageFit::Cover),
+        });
+
+        let target = profile.to_session_target();
+        assert_eq!(target.profile_id(), Some(profile.id.as_str()));
+        assert_eq!(target.appearance_overrides(), profile.appearance);
+
+        let decoded = SshProfile::from_session_target(&target).expect("decode ssh profile");
+        assert_eq!(decoded.appearance, profile.appearance);
     }
 
     #[test]

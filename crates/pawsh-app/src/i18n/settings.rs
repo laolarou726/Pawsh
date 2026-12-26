@@ -109,6 +109,30 @@ pawsh_core::define_catalog! {
             en: "No local profiles detected",
             zh_cn: "未检测到本地配置文件",
         },
+        ProfileAppearanceCustomize => "profiles.appearance.customize" {
+            en: "Customize Profile Appearance",
+            zh_cn: "自定义配置文件外观",
+        },
+        ProfileAppearanceTitle => "profiles.appearance.title" (fn profile_appearance_title(name)) {
+            en: "Profile Appearance · {name}",
+            zh_cn: "配置文件外观 · {name}",
+        },
+        ProfileAppearanceCustomBadge => "profiles.appearance.custom_badge" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        ProfileAppearanceSave => "profiles.appearance.save" {
+            en: "Save Appearance",
+            zh_cn: "保存外观设置",
+        },
+        ProfileAppearanceCancel => "profiles.appearance.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        ProfileAppearanceBgPickerPrompt => "profiles.appearance.bg_picker_prompt" {
+            en: "Choose Terminal Background Image",
+            zh_cn: "选择终端背景图片",
+        },
 
         // New local session starting working folder
         WorkingDirSection => "working_dir.section" {

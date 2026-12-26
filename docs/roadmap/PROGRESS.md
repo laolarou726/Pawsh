@@ -26,9 +26,9 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P2.1 | Prompt navigation and command actions | `done` | *(recorded next)* | OSC 133 prev/next prompt, select/copy/rerun last output/command, conflict-free keybindings, env-isolation-guarded Rerun button, scrollbar & minimap prompt ticks (`p2-prompt-nav`) |
-| P2.2 | Automatic shell-integration injection | `in_progress` | — | Assigned (`p2-shell-integ`) |
-| P2.3 | Per-profile and per-host appearance | `in_progress` | — | Approved (`p2-profile-look`); rebase onto P2.1 next |
+| P2.1 | Prompt navigation and command actions | `done` | `ef71b46` | OSC 133 prev/next prompt, select/copy/rerun last output/command, conflict-free keybindings, env-isolation-guarded Rerun button, scrollbar & minimap prompt ticks (`p2-prompt-nav`) |
+| P2.2 | Automatic shell-integration injection | `in_progress` | — | Approved (`p2-shell-integ`); queued next after P2.3 |
+| P2.3 | Per-profile and per-host appearance | `done` | *(recorded next)* | Shared Layer-0 `AppearanceOverrides`, live-preview Local/SSH editors, per-pane theme/font/cursor/opacity/wallpaper inheritance, env-isolation auto-theme & subtle tint (`p2-profile-look`) |
 | P2.4 | Pawsh-owned command history, ghost text, and Ctrl+R | `in_progress` | — | Assigned (`p2-history`) |
 | P2.5 | Search and terminal-emulation polish | `pending` | — | |
 
@@ -77,7 +77,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | P6.1 | Real external-plugin runtime | `pending` | — | |
-| P6.2 | Signed and trusted releases | `pending` | — | |
+| P6.2 | Signed and trusted releases | `pending` | — | **User decision (#77):** skip all code-signing & release-signing items (macOS Developer ID/`notarytool`/`codesign`/`spctl`/removing `xattr -cr`, Windows Authenticode, minisign/ed25519 signing); implement non-signing parts only (post-update health-check rollback, Linux auto-update, Flatpak permission tightening, Nix flake) |
 | P6.3 | Supply chain, fuzzing, coverage and benchmarks | `pending` | — | |
 | P6.4 | Config robustness | `pending` | — | |
 | P6.5 | i18n migration to Fluent | `pending` | — | |

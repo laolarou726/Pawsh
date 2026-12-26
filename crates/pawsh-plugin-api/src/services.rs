@@ -1178,6 +1178,54 @@ pub trait EnvironmentStylePolicy: Send + Sync {
     ) -> Option<EnvironmentVisualStyle>;
 }
 
+/// Lightweight read-only summary of a theme entry exposed by [`ThemeCatalogProvider`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub is_light: bool,
+    pub high_contrast: bool,
+    pub bg: RgbColor,
+    pub fg: RgbColor,
+    pub accent: RgbColor,
+}
+
+/// Decoupled read-only theme catalog service registered by `pawsh.themes` in [`ServiceRegistry`]
+/// so Core, per-pane appearance resolution, SSH host editors, and env-isolation settings can
+/// enumerate available themes and resolve a theme ID into a [`ThemePalette`] with zero
+/// compile-time cross-plugin dependencies.
+pub trait ThemeCatalogProvider: Send + Sync {
+    /// Lists all available built-in and custom themes in canonical display order.
+    fn list_themes(&self) -> Vec<ThemeCatalogEntry>;
+
+    /// Resolves a theme by ID or display name (case-insensitive) into a [`ThemePalette`].
+    fn resolve_theme(&self, id_or_name: &str) -> Option<ThemePalette>;
+}
+
+/// Result of querying a [`ProfileAppearanceProvider`] for a live remote profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProfileAppearanceLookup {
+    /// This provider does not manage the requested `(transport_id, profile_id)` (fall back to
+    /// any appearance snapshot carried inside `SessionTarget`).
+    Unknown,
+    /// The profile exists and explicitly inherits global appearance (any prior overrides were cleared).
+    Inherit,
+    /// The profile exists and defines explicit per-profile appearance overrides.
+    Overrides(pawsh_core::AppearanceOverrides),
+}
+
+/// Optional decoupled service registered by transport plugins (e.g. `pawsh.ssh`) so Core can
+/// query the live persisted [`pawsh_core::AppearanceOverrides`] for an open session's profile ID
+/// whenever the user edits or resets that host/profile while sessions are already running.
+pub trait ProfileAppearanceProvider: Send + Sync {
+    /// Returns the latest appearance lookup state for `(transport_id, profile_id)`.
+    fn appearance_for_profile(
+        &self,
+        transport_id: &str,
+        profile_id: &str,
+    ) -> ProfileAppearanceLookup;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

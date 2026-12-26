@@ -5,6 +5,7 @@
 //! zero built-in theme catalogs, and zero UI framework dependencies.
 
 pub mod app_config;
+pub mod appearance;
 pub mod keybindings;
 pub mod logging;
 pub mod plugins;
@@ -18,6 +19,10 @@ pub mod window;
 pub mod workspace;
 
 pub use app_config::{AppConfig, migrate_legacy_v0_table};
+pub use appearance::{
+    AppearanceOverrides, BackgroundImageFit, GlobalAppearanceBaseline, ProfileAppearancesConfig,
+    ResolvedAppearance, apply_resolved_to_terminal_settings, global_baseline_from_terminal,
+};
 pub use keybindings::{
     KeybindingConflict, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
     NormalizedChord, detect_keybinding_conflicts, normalize_chord,

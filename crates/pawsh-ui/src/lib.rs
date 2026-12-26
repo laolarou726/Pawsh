@@ -6,6 +6,7 @@
 //! Has zero compile-time coupling to `pawsh-ssh` or any plugin crate.
 
 pub mod a11y;
+pub mod appearance_editor;
 pub mod assets;
 pub mod extension;
 pub mod i18n;
@@ -122,6 +123,12 @@ pub use a11y::{
     NoopA11yBridge, PlatformA11yBackend, PlatformA11yBridge, PlatformA11yEvent, RovingKey,
     TerminalA11yAdapter, TerminalA11yModeState, TerminalCursorA11ySummary, TerminalTextIndex,
     TestA11yBridge, a11y_format, a11y_text, create_platform_bridge,
+};
+pub use appearance_editor::{
+    APPEARANCE_FONT_PRESETS, AppearanceDraftField, AppearanceEditorAction,
+    AppearanceEditorCallback, AppearanceEditorDraft, AppearanceEditorLabels, AppearanceEditorProps,
+    render_appearance_editor_section, render_appearance_preview_card, resolve_preview_appearance,
+    resolve_theme_catalog_entries, resolve_theme_palette_by_id,
 };
 pub use assets::PawshAssets;
 pub use extension::{

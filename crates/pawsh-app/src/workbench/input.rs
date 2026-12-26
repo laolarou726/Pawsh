@@ -553,6 +553,7 @@ impl PawshWorkbench {
             .active_pane_and_session()
             .is_some_and(|(pid, _)| self.desktop_pane_views.contains_key(&pid));
         let allow_alt_compose = if self.state.settings_open
+            || self.profile_editor.is_some()
             || self.state.active_overlay.is_some()
             || self.state.active_popover.is_some()
         {
@@ -574,6 +575,32 @@ impl PawshWorkbench {
             self.ime_marked_selected_utf16 = 0..0;
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+
+        // 0.72 Local Terminal Profile Appearance editor modal intercepts all keys cleanly.
+        if let Some(outcome) = self
+            .profile_editor
+            .as_mut()
+            .map(|ed| ed.handle_key_down(ks, cx))
+        {
+            match outcome {
+                crate::core_settings::ProfileEditorKeyOutcome::Cancel => {
+                    self.close_profile_appearance_editor(cx);
+                }
+                crate::core_settings::ProfileEditorKeyOutcome::Save => {
+                    self.handle_profile_editor_action(
+                        crate::core_settings::CoreProfileEditorAction::Save,
+                        window,
+                        cx,
+                    );
+                }
+                crate::core_settings::ProfileEditorKeyOutcome::Consumed => {
+                    cx.notify();
+                }
+                crate::core_settings::ProfileEditorKeyOutcome::Ignored => {}
+            }
+            cx.stop_propagation();
             return;
         }
 
@@ -1011,6 +1038,7 @@ impl PawshWorkbench {
     pub fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.command_guard_pending.is_some()
             || self.close_confirm_open
+            || self.profile_editor.is_some()
             || self.state.settings_open
             || self.state.active_overlay.is_some()
             || self.state.active_popover.is_some()
@@ -1086,6 +1114,14 @@ impl PawshWorkbench {
             }
             if changed {
                 self.sync_command_guard_a11y_scope_entries();
+                cx.notify();
+            }
+            return;
+        }
+
+        // -0.5. Local Terminal Profile Appearance editor modal text / IME input
+        if let Some(editor) = self.profile_editor.as_mut() {
+            if editor.insert_text(text) {
                 cx.notify();
             }
             return;

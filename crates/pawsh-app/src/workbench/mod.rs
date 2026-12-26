@@ -16,6 +16,7 @@ pub mod input;
 pub mod ipc_handler;
 pub mod local_profiles_popover;
 pub mod observer_bridge;
+pub mod pane_appearance;
 pub mod plugin_window;
 pub mod quake_hotkey;
 pub mod state;
@@ -215,6 +216,7 @@ pub struct PawshWorkbench {
     close_confirm_motion: PresenceController,
     pub(super) command_guard_pending: Option<PendingCommandGuard>,
     command_guard_motion: PresenceController,
+    pub(crate) profile_editor: Option<crate::core_settings::CoreProfileEditorState>,
     pub(super) command_line_tracker: SessionCommandLineTracker,
     pub(super) quake_controller: QuakeWindowController,
     pub(super) window_alive: Arc<AtomicBool>,
@@ -1205,12 +1207,8 @@ impl PawshWorkbench {
     pub(super) fn refresh_visual_effects(&mut self, cx: &mut Context<Self>) {
         let next = resolve_visual_effects_from_host(&self.plugin_host);
         if self.visual_effects != next {
-            self.visual_effects = next.clone();
-            for pane in self.pane_views.values() {
-                pane.update(cx, |pane, cx| {
-                    pane.set_visual_effects(next.clone(), cx);
-                });
-            }
+            self.visual_effects = next;
+            self.push_appearance_to_all_panes(cx);
             cx.notify();
         }
     }
@@ -1414,6 +1412,7 @@ impl PawshWorkbench {
                     .to_string();
             self.settings_page_transition.snap_to(effective);
         } else {
+            self.close_profile_appearance_editor(cx);
             self.state.settings_search_ui.reset_on_close();
             self.state.terminal_ui.clear_input_focus();
             self.state.plugins_ui.clear_input_focus();
@@ -1441,6 +1440,7 @@ impl PawshWorkbench {
                 .pending_anchor_scroll
                 .set(false);
         } else {
+            self.close_profile_appearance_editor(cx);
             self.state.settings_search_ui.reset_on_close();
         }
         self.open_settings_tab_inner(slug, cx);
@@ -1571,19 +1571,30 @@ impl PawshWorkbench {
         cx.notify();
     }
 
-    /// Re-evaluates [`EnvironmentVisualStyle`] across all open panes and titlebar chrome.
+    /// Re-evaluates [`EnvironmentVisualStyle`] and per-pane appearance across all open panes
+    /// and titlebar chrome (ensuring env-isolation auto-theme / background tint toggles and
+    /// plugin hot-disable immediately apply or revert cleanly).
     pub fn refresh_environment_styles(&mut self, cx: &mut Context<Self>) {
+        let motion = self.motion;
+        let bold_as_bright = self.state.terminal_ui.bold_as_bright;
         for tab in &self.state.tabs {
             for (pid, sid) in tab.terminal_leaves() {
-                let style = self
-                    .state
-                    .sessions
-                    .get(&sid)
-                    .and_then(|m| self.resolve_env_style_for_session(sid, &m.target));
-                if let Some(pane) = self.pane_views.get(&pid) {
-                    pane.update(cx, |pane, cx| {
-                        pane.set_env_style(style, cx);
-                    });
+                let target = self.state.sessions.get(&sid).map(|m| m.target.clone());
+                if let Some(target) = target {
+                    let resolved = self.resolve_pane_appearance(sid, &target);
+                    if let Some(pane) = self.pane_views.get(&pid) {
+                        pane.update(cx, |pane, cx| {
+                            pane.set_env_style(resolved.env_style, cx);
+                            pane.update_appearance(
+                                resolved.theme,
+                                motion,
+                                resolved.terminal_settings,
+                                bold_as_bright,
+                                cx,
+                            );
+                            pane.set_visual_effects(resolved.visual_effects, cx);
+                        });
+                    }
                 }
             }
         }
@@ -2134,27 +2145,238 @@ impl PawshWorkbench {
         cx.notify();
     }
 
+    /// Synchronizes persisted `[profile_appearances]` from `config` onto discovered
+    /// `LocalTerminalProfile` entries so both Preferences badges and newly launched local tabs
+    /// reflect live overrides.
+    pub(crate) fn sync_local_profile_appearances(&mut self) {
+        for profile in &mut self.state.local_profiles.profiles {
+            profile.appearance = self
+                .state
+                .config
+                .profile_appearances
+                .get(&profile.id)
+                .cloned();
+        }
+    }
+
+    /// Resolves the effective per-pane theme, terminal typography/cursor settings, visual
+    /// effects, and environment style for `(session_id, target)`.
+    pub(crate) fn resolve_pane_appearance(
+        &self,
+        session_id: SessionId,
+        target: &SessionTarget,
+    ) -> pane_appearance::ResolvedPaneAppearance {
+        let env_style = self.resolve_env_style_for_session(session_id, target);
+        pane_appearance::resolve_pane_appearance_bundle(
+            &self.theme,
+            &self.state.config.terminal,
+            &self.visual_effects,
+            &self.state.config.profile_appearances,
+            self.plugin_host.services(),
+            target,
+            env_style,
+        )
+    }
+
+    /// Opens the centered Z5 Local Terminal Profile Appearance editor dialog for `profile_id`.
+    pub fn open_profile_appearance_editor(&mut self, profile_id: &str, cx: &mut Context<Self>) {
+        let Some(profile) = self
+            .state
+            .local_profiles
+            .profiles
+            .iter()
+            .find(|p| p.id.eq_ignore_ascii_case(profile_id))
+            .cloned()
+        else {
+            return;
+        };
+        let overrides = self
+            .state
+            .config
+            .profile_appearances
+            .get(&profile.id)
+            .cloned();
+        let editor = crate::core_settings::CoreProfileEditorState::from_profile(
+            &profile,
+            overrides.as_ref(),
+        );
+        self.state.settings_search_ui.clear_input_focus();
+        self.state.terminal_ui.clear_input_focus();
+        let i18n = self.i18n_snapshot();
+        let title = i18n.fmt(crate::i18n::AppSettingsKey::profile_appearance_title(
+            editor.profile_name.as_str(),
+        ));
+        let cancel_label = i18n.msg(crate::i18n::AppSettingsKey::ProfileAppearanceCancel);
+        let save_label = i18n.msg(crate::i18n::AppSettingsKey::ProfileAppearanceSave);
+        a11y::push_profile_editor_modal_scope(
+            &mut self.a11y,
+            title.as_str(),
+            cancel_label.as_str(),
+            save_label.as_str(),
+            i18n.locale(),
+        );
+        self.profile_editor = Some(editor);
+        self.sync_pane_scroll_suppression(cx);
+        cx.notify();
+    }
+
+    /// Closes the Local Terminal Profile Appearance editor dialog without saving.
+    pub fn close_profile_appearance_editor(&mut self, cx: &mut Context<Self>) {
+        if self.profile_editor.take().is_some() {
+            a11y::pop_modal_scope_with_nodes(
+                &mut self.a11y,
+                a11y::FOCUS_SCOPE_PROFILE_EDITOR,
+                a11y::A11Y_NODE_PROFILE_EDITOR_DIALOG,
+            );
+            self.sync_pane_scroll_suppression(cx);
+            cx.notify();
+        }
+    }
+
+    /// Handles actions emitted by the Local Terminal Profile Appearance editor dialog.
+    pub fn handle_profile_editor_action(
+        &mut self,
+        action: crate::core_settings::CoreProfileEditorAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::core_settings::CoreProfileEditorAction;
+        match action {
+            CoreProfileEditorAction::Cancel => {
+                self.close_profile_appearance_editor(cx);
+            }
+            CoreProfileEditorAction::Save => {
+                if let Some(editor) = self.profile_editor.take() {
+                    let overrides = editor.appearance.to_overrides();
+                    self.state
+                        .config
+                        .profile_appearances
+                        .set(editor.profile_id, overrides);
+                    self.sync_local_profile_appearances();
+                    a11y::pop_modal_scope_with_nodes(
+                        &mut self.a11y,
+                        a11y::FOCUS_SCOPE_PROFILE_EDITOR,
+                        a11y::A11Y_NODE_PROFILE_EDITOR_DIALOG,
+                    );
+                    self.sync_pane_scroll_suppression(cx);
+                    self.push_appearance_to_all_panes(cx);
+                    self.schedule_debounced_save(cx);
+                    cx.notify();
+                }
+            }
+            CoreProfileEditorAction::SetBackgroundImagePath(path) => {
+                if let Some(editor) = self.profile_editor.as_mut() {
+                    editor.appearance.background_image.set_text(path);
+                    cx.notify();
+                }
+            }
+            CoreProfileEditorAction::Appearance(app_action) => {
+                let mut open_picker = false;
+                if let Some(editor) = self.profile_editor.as_mut() {
+                    match &app_action {
+                        pawsh_ui::AppearanceEditorAction::FocusField(field) => {
+                            editor.focused_field = Some(*field);
+                        }
+                        pawsh_ui::AppearanceEditorAction::SetFieldSelection {
+                            field,
+                            anchor,
+                            cursor,
+                        } => {
+                            editor.focused_field = Some(*field);
+                            let _ = editor
+                                .appearance
+                                .apply_action(&app_action, &self.state.config.terminal);
+                            let _ = (anchor, cursor);
+                        }
+                        _ => {
+                            open_picker = editor
+                                .appearance
+                                .apply_action(&app_action, &self.state.config.terminal);
+                        }
+                    }
+                }
+                if open_picker {
+                    let prompt = pawsh_ui::I18nUiExt::msg_shared(
+                        self.i18n_snapshot().as_ref(),
+                        crate::i18n::AppSettingsKey::ProfileAppearanceBgPickerPrompt,
+                    );
+                    let rx = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                        files: true,
+                        directories: false,
+                        multiple: false,
+                        prompt: Some(prompt),
+                    });
+                    let win_handle = window.window_handle();
+                    cx.spawn(async move |this, cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await
+                            && let Some(path) = paths.into_iter().next()
+                        {
+                            let chosen = path.to_string_lossy().into_owned();
+                            let _ = win_handle.update(cx, |_, window, cx| {
+                                let _ = this.update(cx, |wb, cx| {
+                                    wb.handle_profile_editor_action(
+                                        CoreProfileEditorAction::SetBackgroundImagePath(chosen),
+                                        window,
+                                        cx,
+                                    );
+                                    window.activate_window();
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                cx.notify();
+            }
+        }
+    }
+
     pub fn push_appearance_to_all_panes(&mut self, cx: &mut Context<Self>) {
-        let theme = Arc::clone(&self.theme);
+        let global_theme = Arc::clone(&self.theme);
         let motion = self.motion;
-        let term = self.state.config.terminal.clone();
         let bold_as_bright = self.state.terminal_ui.bold_as_bright;
-        let visual_effects = self.visual_effects.clone();
-        for pane in self.pane_views.values() {
-            pane.update(cx, |pane, cx| {
-                pane.update_appearance(
-                    Arc::clone(&theme),
-                    motion,
-                    term.clone(),
-                    bold_as_bright,
-                    cx,
-                );
-                pane.set_visual_effects(visual_effects.clone(), cx);
-            });
+        let mut pane_sessions: HashMap<PaneId, SessionId> = HashMap::new();
+        for tab in &self.state.tabs {
+            for (pid, sid) in tab.terminal_leaves() {
+                pane_sessions.insert(pid, sid);
+            }
+        }
+        for (&pid, pane) in &self.pane_views {
+            let sid = pane_sessions
+                .get(&pid)
+                .copied()
+                .unwrap_or_else(|| pane.read(cx).session_id());
+            if let Some(target) = self.state.sessions.get(&sid).map(|m| m.target.clone()) {
+                let resolved = self.resolve_pane_appearance(sid, &target);
+                pane.update(cx, |pane, cx| {
+                    pane.set_env_style(resolved.env_style, cx);
+                    pane.update_appearance(
+                        resolved.theme,
+                        motion,
+                        resolved.terminal_settings,
+                        bold_as_bright,
+                        cx,
+                    );
+                    pane.set_visual_effects(resolved.visual_effects, cx);
+                });
+            } else {
+                let term = self.state.config.terminal.clone();
+                let visual_effects = self.visual_effects.clone();
+                pane.update(cx, |pane, cx| {
+                    pane.update_appearance(
+                        Arc::clone(&global_theme),
+                        motion,
+                        term,
+                        bold_as_bright,
+                        cx,
+                    );
+                    pane.set_visual_effects(visual_effects, cx);
+                });
+            }
         }
         for pane in self.desktop_pane_views.values() {
             pane.update(cx, |pane, cx| {
-                pane.set_appearance(Arc::clone(&theme), motion, cx);
+                pane.set_appearance(Arc::clone(&global_theme), motion, cx);
             });
         }
     }

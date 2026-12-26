@@ -542,6 +542,7 @@ impl Render for PawshWorkbench {
             .values()
             .any(|p| p.read(cx).has_visible_context_menu());
         let has_active_overlay = settings_phase.is_mounted()
+            || self.profile_editor.is_some()
             || self.popover_slot.rendered().is_some()
             || self.overlay_slot.rendered().is_some()
             || close_confirm_phase.is_mounted()
@@ -571,6 +572,7 @@ impl Render for PawshWorkbench {
         );
 
         let has_interactive_overlay = (settings_phase.is_mounted() && !settings_phase.is_exiting())
+            || self.profile_editor.is_some()
             || (self.popover_slot.rendered().is_some() && !self.popover_slot.is_exiting())
             || (self.overlay_slot.rendered().is_some() && !self.overlay_slot.is_exiting())
             || (close_confirm_phase.is_mounted() && !close_confirm_phase.is_exiting())
@@ -693,6 +695,25 @@ impl Render for PawshWorkbench {
                 self.motion,
                 &cb,
             )
+        });
+
+        let profile_editor_modal = self.profile_editor.as_ref().map(|editor| {
+            let weak_pe = cx.weak_entity();
+            let cb: crate::core_settings::CoreProfileEditorCallback =
+                std::rc::Rc::new(move |action, window, cx| {
+                    let _ = weak_pe.update(cx, |wb, cx| {
+                        wb.handle_profile_editor_action(action, window, cx);
+                    });
+                });
+            let props = crate::core_settings::LocalProfileEditorModalProps {
+                editor,
+                global_theme: &self.theme,
+                global_terminal: &self.state.config.terminal,
+                services: self.plugin_host.services(),
+                i18n,
+                motion: self.motion,
+            };
+            crate::core_settings::render_local_profile_editor_modal(&props, &cb)
         });
 
         let command_guard_modal = self
@@ -1175,6 +1196,10 @@ impl Render for PawshWorkbench {
         }
 
         if let Some(modal) = settings_modal {
+            root = root.child(modal);
+        }
+
+        if let Some(modal) = profile_editor_modal {
             root = root.child(modal);
         }
 

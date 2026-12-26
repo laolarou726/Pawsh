@@ -1634,6 +1634,16 @@ impl TerminalPaneView {
     }
 
     #[cfg(test)]
+    pub(crate) fn theme_for_test(&self) -> &Arc<ResolvedTheme> {
+        &self.theme
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visual_effects_for_test(&self) -> &TerminalVisualEffects {
+        &self.visual_effects
+    }
+
+    #[cfg(test)]
     pub(crate) fn fire_callbacks_for_test(
         &mut self,
         size: TerminalSize,

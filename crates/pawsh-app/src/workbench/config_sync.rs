@@ -281,6 +281,7 @@ impl PawshWorkbench {
 
         self.suppress_config_saved_event = true;
         self.state.config = next_cfg;
+        self.sync_local_profile_appearances();
         self.state.base_font_size = self.state.config.terminal.font_size;
         self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
         self.state
@@ -1062,6 +1063,7 @@ impl PawshWorkbench {
 
         self.suppress_config_saved_event = true;
         self.state.config = next_cfg;
+        self.sync_local_profile_appearances();
         self.state.base_font_size = self.state.config.terminal.font_size;
         self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
         self.state

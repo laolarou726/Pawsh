@@ -1441,6 +1441,7 @@ mod tests {
                     source: LocalProfileSource::SystemDetected,
                     wt_source: None,
                     is_default: true,
+                    appearance: None,
                 },
                 LocalTerminalProfile {
                     id: "git-bash".to_string(),
@@ -1452,6 +1453,7 @@ mod tests {
                     source: LocalProfileSource::SystemDetected,
                     wt_source: None,
                     is_default: false,
+                    appearance: None,
                 },
                 LocalTerminalProfile {
                     id: "wsl-ubuntu".to_string(),
@@ -1463,6 +1465,7 @@ mod tests {
                     source: LocalProfileSource::SystemDetected,
                     wt_source: None,
                     is_default: false,
+                    appearance: None,
                 },
             ],
             settings_path: None,
@@ -3816,5 +3819,241 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
             .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn profile_appearance_editor_and_live_preview_audit_across_scales_densities_hc_and_locales(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::core_settings::{
+            CoreProfileEditorCallback, CoreProfileEditorState, LocalProfileEditorModalProps,
+            render_local_profile_editor_modal,
+        };
+        use pawsh_core::{
+            AppearanceOverrides, BackgroundImageFit, CursorShape, LocalShellConfig, ThemeColors,
+        };
+        use pawsh_term::{LocalProfileKind, LocalProfileSource, LocalTerminalProfile};
+        use pawsh_ui::{AppearanceEditorProps, resolve_preview_appearance};
+
+        struct ProfileEditorAuditHarness {
+            editor: CoreProfileEditorState,
+            theme: Arc<ResolvedTheme>,
+            terminal: TerminalSettings,
+            services: Arc<ServiceRegistry>,
+            locale: Locale,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            modal_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for ProfileEditorAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let i18n = make_i18n(self.locale);
+                let cb: CoreProfileEditorCallback = Rc::new(|_, _, _| {});
+                let props = LocalProfileEditorModalProps {
+                    editor: &self.editor,
+                    global_theme: &self.theme,
+                    global_terminal: &self.terminal,
+                    services: &self.services,
+                    i18n: &i18n,
+                    motion: MotionPolicy::instant(),
+                };
+                let slot = Rc::clone(&self.modal_bounds);
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .relative()
+                    .overflow_hidden()
+                    .child(render_local_profile_editor_modal(&props, &cb))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *slot.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0xFFF5CC,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0x14100A,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let profile = LocalTerminalProfile {
+            id: "unix:/bin/zsh".to_string(),
+            name: "zsh (Dev Workspace)".to_string(),
+            tab_title: None,
+            shell: LocalShellConfig {
+                program: Some("/bin/zsh".to_string()),
+                ..LocalShellConfig::default()
+            },
+            icon_hint: None,
+            kind: LocalProfileKind::UnixShell,
+            source: LocalProfileSource::SystemDetected,
+            wt_source: None,
+            is_default: true,
+            appearance: Some(AppearanceOverrides {
+                theme: Some("pawsh-core-light".to_string()),
+                font_family: Some("Fira Code".to_string()),
+                font_size: Some(15.0),
+                line_height: Some(1.36),
+                cursor_shape: Some(CursorShape::Beam),
+                cursor_blink: Some(false),
+                opacity: Some(0.84),
+                background_image: Some("~/Pictures/wallpaper.png".to_string()),
+                background_image_opacity: Some(0.30),
+                background_image_fit: Some(BackgroundImageFit::Contain),
+            }),
+        };
+        let editor = CoreProfileEditorState::from_profile(&profile, profile.appearance.as_ref());
+        let services = Arc::new(ServiceRegistry::new());
+        let terminal = TerminalSettings::default();
+
+        // Verify live preview resolution math reflects overrides and honors HC opacity lock.
+        for (name, base_theme) in &themes {
+            let preview_props = AppearanceEditorProps {
+                id_prefix: "audit",
+                draft: &editor.appearance,
+                focused_field: None,
+                global_theme: base_theme.as_ref(),
+                global_terminal: &terminal,
+                services: &services,
+                env_style: None,
+                sample_title: "zsh",
+                locale: Locale::En,
+                motion: MotionPolicy::instant(),
+            };
+            let (_, resolved, _) = resolve_preview_appearance(&preview_props);
+            assert_eq!(resolved.font_family, "Fira Code");
+            assert!((resolved.font_size - 15.0).abs() < 0.001);
+            assert_eq!(resolved.cursor_shape, CursorShape::Beam);
+            assert!(!resolved.cursor_blink);
+            if base_theme.palette.high_contrast {
+                assert!(
+                    (resolved.opacity - 1.0).abs() < 0.001,
+                    "[{name}] High Contrast preview must lock opacity to 1.0"
+                );
+            } else {
+                assert!((resolved.opacity - 0.84).abs() < 0.001);
+            }
+        }
+
+        // Headless GPUI render audit across 1.0x/1.5x, Comfortable/Compact, all 4 HC themes, and en/zh-CN.
+        for (theme_name, base_theme) in themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme =
+                        Arc::new((*base_theme).clone().with_ui_preferences(ui_scale, compact));
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let vp_w = if ui_scale > 1.2 { 1120.0 } else { 760.0 };
+                        let vp_h = 720.0_f32;
+                        let modal_bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let editor = editor.clone();
+                            let theme = Arc::clone(&theme);
+                            let terminal = terminal.clone();
+                            let services = Arc::clone(&services);
+                            let modal_bounds = Rc::clone(&modal_bounds);
+                            move |_, _| ProfileEditorAuditHarness {
+                                editor,
+                                theme,
+                                terminal,
+                                services,
+                                locale,
+                                ui_scale,
+                                vp_w,
+                                vp_h,
+                                modal_bounds,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+
+                        let got = modal_bounds
+                            .borrow()
+                            .expect("profile editor modal should prepaint");
+                        assert!(
+                            f32::from(got.size.width) <= vp_w + 1.0
+                                && f32::from(got.size.height) <= vp_h + 1.0,
+                            "[{theme_name} scale={ui_scale} compact={compact} {locale:?}] modal overflowed viewport: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

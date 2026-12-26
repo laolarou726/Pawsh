@@ -333,6 +333,62 @@ impl SessionTarget {
             self.transport_id.clone()
         }
     }
+
+    /// Extracts optional per-profile / per-host [`crate::AppearanceOverrides`] embedded under
+    /// `payload["appearance"]` (used uniformly by local profiles and SSH hosts).
+    pub fn appearance_overrides(&self) -> Option<crate::AppearanceOverrides> {
+        let val = self.payload.get("appearance")?;
+        if val.is_null() {
+            return None;
+        }
+        serde_json::from_value::<crate::AppearanceOverrides>(val.clone())
+            .ok()
+            .and_then(|ov| ov.normalized())
+    }
+
+    /// Stores or clears `payload["appearance"]` when `payload` is a JSON object.
+    pub fn set_appearance_overrides(&mut self, overrides: Option<&crate::AppearanceOverrides>) {
+        if let Some(obj) = self.payload.as_object_mut() {
+            match overrides.and_then(crate::AppearanceOverrides::normalized) {
+                Some(norm) => {
+                    if let Ok(val) = serde_json::to_value(norm) {
+                        obj.insert("appearance".to_string(), val);
+                    }
+                }
+                None => {
+                    obj.remove("appearance");
+                }
+            }
+        }
+    }
+
+    /// Extracts the originating profile identifier (`payload["profile_id"]` for local profiles,
+    /// or `payload["id"]` for SSH hosts), if present and non-blank.
+    pub fn profile_id(&self) -> Option<&str> {
+        self.payload
+            .get("profile_id")
+            .or_else(|| self.payload.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Stores `payload["profile_id"]` when `payload` is a JSON object.
+    pub fn set_profile_id(&mut self, profile_id: Option<&str>) {
+        if let Some(obj) = self.payload.as_object_mut() {
+            match profile_id.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) => {
+                    obj.insert(
+                        "profile_id".to_string(),
+                        serde_json::Value::String(id.to_string()),
+                    );
+                }
+                None => {
+                    obj.remove("profile_id");
+                }
+            }
+        }
+    }
 }
 
 /// Lifecycle state of a session transport.

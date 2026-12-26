@@ -58,13 +58,14 @@ impl PawshWorkbench {
         let sink = Self::make_action_sink(cx);
         let on_size_changed = Some(Self::make_size_changed_callback(cx));
 
-        let theme = Arc::clone(&self.theme);
-        let terminal_settings = self.state.config.terminal.clone();
+        let resolved_pane = self.resolve_pane_appearance(session_id, target);
+        let theme = resolved_pane.theme;
+        let terminal_settings = resolved_pane.terminal_settings;
         let bold_as_bright = self.state.terminal_ui.bold_as_bright;
         let motion = self.motion;
         let highlighter = self.active_highlighter.clone();
-        let visual_effects = self.visual_effects.clone();
-        let env_style = self.resolve_env_style_for_session(session_id, target);
+        let visual_effects = resolved_pane.visual_effects;
+        let env_style = resolved_pane.env_style;
         let tab_id = self
             .tab_id_for_pane(pane_id)
             .unwrap_or(self.state.active_tab);
@@ -375,13 +376,14 @@ impl PawshWorkbench {
     ) {
         let sink = Self::make_action_sink(cx);
         let on_size_changed = Some(Self::make_size_changed_callback(cx));
-        let theme = Arc::clone(&self.theme);
-        let terminal_settings = self.state.config.terminal.clone();
+        let resolved_pane = self.resolve_pane_appearance(session_id, &bundle.meta.target);
+        let theme = resolved_pane.theme;
+        let terminal_settings = resolved_pane.terminal_settings;
         let bold_as_bright = self.state.terminal_ui.bold_as_bright;
         let motion = self.motion;
         let highlighter = self.active_highlighter.clone();
-        let visual_effects = self.visual_effects.clone();
-        let env_style = self.resolve_env_style_for_session(session_id, &bundle.meta.target);
+        let visual_effects = resolved_pane.visual_effects;
+        let env_style = resolved_pane.env_style;
         let session_watermark = self
             .ui_extensions
             .resolve_session_watermark(tab_id, session_id);
@@ -1033,6 +1035,7 @@ impl PawshWorkbench {
         let suppress = self.state.active_overlay.is_some()
             || self.state.active_popover.is_some()
             || self.state.settings_open
+            || self.profile_editor.is_some()
             || self.close_confirm_open
             || self.command_guard_pending.is_some();
         for pane in self.pane_views.values() {

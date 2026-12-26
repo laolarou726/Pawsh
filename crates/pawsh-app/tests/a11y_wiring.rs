@@ -14,14 +14,17 @@ use pawsh_app::workbench::a11y::{
     A11Y_NODE_PASTE_CONFIRM_CANCEL, A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE,
     A11Y_NODE_PASTE_CONFIRM_SINGLE, A11Y_NODE_PLUGIN_OVERLAY_CLOSE,
     A11Y_NODE_PLUGIN_OVERLAY_DIALOG, A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST,
-    A11Y_NODE_SETTINGS_CLOSE, A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG,
-    A11Y_NODE_SETTINGS_NAV, ConfigRecoveryA11yLabels, FOCUS_SCOPE_CLOSE_CONFIRM,
-    FOCUS_SCOPE_COMMAND_GUARD, FOCUS_SCOPE_PASTE_CONFIRM, FOCUS_SCOPE_PLUGIN_OVERLAY,
+    A11Y_NODE_PROFILE_EDITOR_CANCEL, A11Y_NODE_PROFILE_EDITOR_CONTENT,
+    A11Y_NODE_PROFILE_EDITOR_DIALOG, A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SETTINGS_CLOSE,
+    A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG, A11Y_NODE_SETTINGS_NAV,
+    ConfigRecoveryA11yLabels, FOCUS_SCOPE_CLOSE_CONFIRM, FOCUS_SCOPE_COMMAND_GUARD,
+    FOCUS_SCOPE_PASTE_CONFIRM, FOCUS_SCOPE_PLUGIN_OVERLAY, FOCUS_SCOPE_PROFILE_EDITOR,
     FOCUS_SCOPE_SETTINGS, announce_config_recovery, ensure_a11y_i18n_registered,
     format_danger_guard_summary, pane_a11y_node_id, pop_modal_scope_with_nodes,
     push_close_confirm_modal_scope, push_command_guard_modal_scope, push_paste_confirm_modal_scope,
-    push_plugin_overlay_modal_scope, push_settings_modal_scope, sync_config_recovery_a11y,
-    sync_root_focus_scope, sync_window_root_title, update_command_guard_modal_entries,
+    push_plugin_overlay_modal_scope, push_profile_editor_modal_scope, push_settings_modal_scope,
+    sync_config_recovery_a11y, sync_root_focus_scope, sync_window_root_title,
+    update_command_guard_modal_entries,
 };
 use pawsh_core::{
     CompactCell, CursorState, HyperlinkSpec, I18nRegistry, Locale, NotificationProtocol, PaneId,
@@ -637,5 +640,70 @@ mod tests {
         ctrl.tree()
             .validate()
             .expect("tree valid after closing guarded rerun modal");
+    }
+
+    #[test]
+    fn a11y_wiring_traps_and_restores_focus_for_local_profile_appearance_editor_modal() {
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::En,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let term_node_id = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("zsh"), Locale::En);
+
+        // Open Preferences modal, then nested Local Profile Appearance Editor modal on top.
+        assert_eq!(
+            push_settings_modal_scope(&mut ctrl, Locale::En),
+            Some(A11Y_NODE_SETTINGS_NAV)
+        );
+        assert_eq!(
+            push_profile_editor_modal_scope(
+                &mut ctrl,
+                "Profile Appearance · zsh",
+                "Cancel",
+                "Save Appearance",
+                Locale::En,
+            ),
+            Some(A11Y_NODE_PROFILE_EDITOR_CONTENT)
+        );
+        assert_eq!(
+            ctrl.focus_manager().active_scope(),
+            FOCUS_SCOPE_PROFILE_EDITOR
+        );
+        assert!(ctrl.tree().node(A11Y_NODE_PROFILE_EDITOR_DIALOG).is_some());
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PROFILE_EDITOR_CANCEL)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PROFILE_EDITOR_SAVE)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PROFILE_EDITOR_CONTENT)
+        );
+
+        // Closing Profile Editor restores focus cleanly to Preferences modal, then closing Preferences restores terminal pane.
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_PROFILE_EDITOR,
+                A11Y_NODE_PROFILE_EDITOR_DIALOG,
+            ),
+            Some(A11Y_NODE_SETTINGS_NAV)
+        );
+        assert!(ctrl.tree().node(A11Y_NODE_PROFILE_EDITOR_DIALOG).is_none());
+        assert_eq!(
+            pop_modal_scope_with_nodes(&mut ctrl, FOCUS_SCOPE_SETTINGS, A11Y_NODE_SETTINGS_DIALOG,),
+            Some(term_node_id)
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree invariants valid after nested profile editor close");
     }
 }

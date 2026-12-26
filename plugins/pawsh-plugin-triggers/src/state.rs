@@ -1048,6 +1048,9 @@ pub fn resolve_preset_style(preset_id: &str) -> EnvironmentVisualStyle {
         watermark_opacity: 0.045,
         tab_accent: Some(RgbColor::from_u32(0x60A5FA)),
         require_broadcast_confirm: false,
+        terminal_theme_id: None,
+        terminal_bg_tint: Some(RgbColor::from_u32(0x2563EB)),
+        terminal_bg_tint_alpha: 0.05,
     }
 }
 

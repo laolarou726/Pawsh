@@ -4,6 +4,7 @@
 //! ([`SshUiPlugin`]) backed by a shared `Arc<RwLock<SshSharedState>>` via [`create_plugin`].
 
 pub mod auth_modals;
+pub mod host_appearance;
 pub mod host_editor;
 pub mod host_importer;
 pub mod i18n;

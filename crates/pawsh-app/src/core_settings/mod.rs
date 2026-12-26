@@ -9,6 +9,7 @@ use pawsh_ui::ui_rem;
 pub mod about_tab;
 pub mod keybindings_tab;
 pub mod plugins_tab;
+pub mod profile_editor;
 pub mod search;
 pub mod terminal_tab;
 pub mod workspace_tab;
@@ -44,6 +45,10 @@ use pawsh_ui::{
     ViewportScaleMetrics, WhenExt, WorkspaceRenderView,
 };
 pub use plugins_tab::{CorePluginsAction, CorePluginsCallback, CorePluginsUiState};
+pub use profile_editor::{
+    CoreProfileEditorAction, CoreProfileEditorCallback, CoreProfileEditorState,
+    LocalProfileEditorModalProps, ProfileEditorKeyOutcome, render_local_profile_editor_modal,
+};
 use rustc_hash::FxHasher;
 pub use search::{
     CoreSettingsSearchAction, CoreSettingsSearchCallback, CoreSettingsSearchUiState,

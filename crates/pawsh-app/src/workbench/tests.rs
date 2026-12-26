@@ -506,6 +506,7 @@ impl PawshWorkbench {
             close_confirm_motion,
             command_guard_pending: None,
             command_guard_motion: PresenceController::for_overlay(false, &motion),
+            profile_editor: None,
             command_line_tracker: SessionCommandLineTracker::new(),
             quake_controller: QuakeWindowController::new(false),
             window_alive: Arc::new(AtomicBool::new(true)),
@@ -1274,6 +1275,7 @@ impl PawshWorkbench {
             close_confirm_motion,
             command_guard_pending: None,
             command_guard_motion: PresenceController::for_overlay(false, &motion),
+            profile_editor: None,
             command_line_tracker: SessionCommandLineTracker::new(),
             quake_controller: QuakeWindowController::new(false),
             window_alive: Arc::new(AtomicBool::new(true)),
@@ -3024,6 +3026,7 @@ fn new_local_session_working_folder_policies_popover_and_settings_work_end_to_en
                         source: LocalProfileSource::SystemDetected,
                         wt_source: None,
                         is_default: true,
+                        appearance: None,
                     },
                     LocalTerminalProfile {
                         id: "profile-secondary".to_string(),
@@ -3035,6 +3038,7 @@ fn new_local_session_working_folder_policies_popover_and_settings_work_end_to_en
                         source: LocalProfileSource::SystemDetected,
                         wt_source: None,
                         is_default: false,
+                        appearance: None,
                     },
                 ],
                 settings_path: None,
@@ -3918,4 +3922,208 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
         wb.sessions.close_all();
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn per_profile_appearance_live_updates_split_panes_and_global_inheritance(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::{CoreProfileEditorAction, CoreTerminalAction};
+    use pawsh_core::{
+        AppearanceOverrides, BackgroundImageFit, CursorShape, LocalShellConfig, SplitDirection,
+    };
+    use pawsh_term::{
+        LocalProfileCatalog, LocalProfileKind, LocalProfileSource, LocalTerminalProfile,
+    };
+    use pawsh_ui::AppearanceEditorAction;
+
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime"),
+    );
+    let hub = Arc::new(WorkspaceHubState::new());
+    let cfg_dir = std::env::temp_dir().join(format!(
+        "pawsh-p23-profile-appearance-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cfg_dir);
+    std::fs::create_dir_all(&cfg_dir).expect("create temp dir");
+
+    let win = cx.add_window({
+        let rt = Arc::clone(&rt);
+        let hub = Arc::clone(&hub);
+        let cfg_dir = cfg_dir.clone();
+        move |window, cx| {
+            let (mut wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, cfg_dir, 1, window, cx);
+            let ops_overrides = AppearanceOverrides {
+                theme: Some("pawsh-core-light".to_string()),
+                font_family: Some("Fira Code".to_string()),
+                font_size: Some(16.0),
+                line_height: Some(1.42),
+                cursor_shape: Some(CursorShape::Underline),
+                cursor_blink: Some(false),
+                opacity: Some(0.82),
+                background_image: Some("~/Pictures/ops.png".to_string()),
+                background_image_opacity: Some(0.25),
+                background_image_fit: Some(BackgroundImageFit::Contain),
+            };
+            wb.state
+                .config
+                .profile_appearances
+                .set("profile-ops", Some(ops_overrides));
+            wb.state.local_profiles = LocalProfileCatalog {
+                profiles: vec![
+                    LocalTerminalProfile {
+                        id: "profile-dev".to_string(),
+                        name: "Dev Shell".to_string(),
+                        tab_title: Some("Dev Shell".to_string()),
+                        shell: LocalShellConfig::default(),
+                        icon_hint: None,
+                        kind: LocalProfileKind::UnixShell,
+                        source: LocalProfileSource::SystemDetected,
+                        wt_source: None,
+                        is_default: true,
+                        appearance: None,
+                    },
+                    LocalTerminalProfile {
+                        id: "profile-ops".to_string(),
+                        name: "Ops Shell".to_string(),
+                        tab_title: Some("Ops Shell".to_string()),
+                        shell: LocalShellConfig::default(),
+                        icon_hint: None,
+                        kind: LocalProfileKind::UnixShell,
+                        source: LocalProfileSource::SystemDetected,
+                        wt_source: None,
+                        is_default: false,
+                        appearance: None,
+                    },
+                ],
+                settings_path: None,
+            };
+            wb.sync_local_profile_appearances();
+            wb
+        }
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        // 1. Open two split panes side-by-side: Dev Shell (inherits global) and Ops Shell (overridden).
+        let dev_target = wb.state.local_profiles.profiles[0].to_session_target();
+        let ops_target = wb.state.local_profiles.profiles[1].to_session_target();
+
+        let (_, dev_pane, _) = wb.open_new_tab_returning_ids(&dev_target, window, cx);
+        let (_, ops_pane, _) = wb
+            .split_pane_directional_returning_ids(
+                dev_pane,
+                crate::ipc::SplitPaneDirection::Right,
+                &ops_target,
+                window,
+                cx,
+            )
+            .expect("split ops pane");
+
+        {
+            let dev_ref = wb.pane_views[&dev_pane].read(cx);
+            let ops_ref = wb.pane_views[&ops_pane].read(cx);
+            assert_eq!(dev_ref.theme_for_test().palette.id, wb.theme.palette.id);
+            assert_eq!(ops_ref.theme_for_test().palette.id, "pawsh-core-light");
+            assert_eq!(
+                ops_ref.terminal_settings_for_test().font_family,
+                "Fira Code"
+            );
+            assert!((ops_ref.terminal_settings_for_test().font_size - 16.0).abs() < 0.001);
+            assert_eq!(
+                ops_ref.terminal_settings_for_test().cursor_style,
+                CursorShape::Underline
+            );
+            assert!(!ops_ref.terminal_settings_for_test().cursor_blink);
+            assert!((ops_ref.theme_for_test().eff_window_opacity - 0.82).abs() < 0.001);
+            assert!(ops_ref.visual_effects_for_test().has_wallpaper());
+            assert!(!dev_ref.visual_effects_for_test().has_wallpaper());
+        }
+
+        // 2. Changing global font size updates Dev pane (inherited) while Ops pane keeps 16.0pt!
+        wb.handle_core_terminal_action(CoreTerminalAction::SetFontSize(14.5), window, cx);
+        {
+            let dev_ref = wb.pane_views[&dev_pane].read(cx);
+            let ops_ref = wb.pane_views[&ops_pane].read(cx);
+            assert!((dev_ref.terminal_settings_for_test().font_size - 14.5).abs() < 0.001);
+            assert!((ops_ref.terminal_settings_for_test().font_size - 16.0).abs() < 0.001);
+        }
+
+        // 3. Edit Dev Shell appearance live via Local Profile Appearance Editor dialog and save!
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::OpenProfileAppearanceEditor("profile-dev".to_string()),
+            window,
+            cx,
+        );
+        assert!(wb.profile_editor.is_some());
+        wb.handle_profile_editor_action(
+            CoreProfileEditorAction::Appearance(AppearanceEditorAction::SetCursorShape(Some(
+                CursorShape::Beam,
+            ))),
+            window,
+            cx,
+        );
+        wb.handle_profile_editor_action(
+            CoreProfileEditorAction::Appearance(AppearanceEditorAction::SetOpacityPct(Some(88))),
+            window,
+            cx,
+        );
+        wb.handle_profile_editor_action(CoreProfileEditorAction::Save, window, cx);
+
+        assert!(wb.profile_editor.is_none());
+        assert!(
+            wb.state
+                .config
+                .profile_appearances
+                .get("profile-dev")
+                .is_some()
+        );
+        {
+            let dev_ref = wb.pane_views[&dev_pane].read(cx);
+            assert_eq!(
+                dev_ref.terminal_settings_for_test().cursor_style,
+                CursorShape::Beam
+            );
+            assert!((dev_ref.theme_for_test().eff_window_opacity - 0.88).abs() < 0.001);
+            // Still inherits live global font size (14.5pt) because only cursor & opacity were overridden!
+            assert!((dev_ref.terminal_settings_for_test().font_size - 14.5).abs() < 0.001);
+        }
+
+        // 4. Resetting Ops Shell overrides back to Inherit immediately reverts the already-open pane!
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::OpenProfileAppearanceEditor("profile-ops".to_string()),
+            window,
+            cx,
+        );
+        wb.handle_profile_editor_action(
+            CoreProfileEditorAction::Appearance(AppearanceEditorAction::ResetAll),
+            window,
+            cx,
+        );
+        wb.handle_profile_editor_action(CoreProfileEditorAction::Save, window, cx);
+        assert!(
+            wb.state
+                .config
+                .profile_appearances
+                .get("profile-ops")
+                .is_none()
+        );
+        {
+            let ops_ref = wb.pane_views[&ops_pane].read(cx);
+            assert_eq!(ops_ref.theme_for_test().palette.id, wb.theme.palette.id);
+            assert!((ops_ref.terminal_settings_for_test().font_size - 14.5).abs() < 0.001);
+            assert!(!ops_ref.visual_effects_for_test().has_wallpaper());
+        }
+
+        let _ = SplitDirection::Horizontal;
+        wb.sessions.close_all();
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(&cfg_dir);
 }

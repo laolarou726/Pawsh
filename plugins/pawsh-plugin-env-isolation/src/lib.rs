@@ -258,6 +258,27 @@ impl EnvIsolationUiPlugin {
             EnvIsolationMessage::SetDetectNestedRemote(v) => {
                 guard.config.detect_nested_remote_sessions = v;
             }
+            EnvIsolationMessage::SetTerminalBgTint(v) => {
+                guard.config.enable_terminal_bg_tint = v;
+            }
+            EnvIsolationMessage::SetBgTintIntensity(scale) => {
+                guard.config.bg_tint_intensity = scale.clamp(
+                    EnvIsolationConfig::MIN_BG_TINT_INTENSITY,
+                    EnvIsolationConfig::MAX_BG_TINT_INTENSITY,
+                );
+            }
+            EnvIsolationMessage::SetAutoTheme(v) => {
+                guard.config.enable_auto_theme = v;
+            }
+            EnvIsolationMessage::SetRuleThemeId { rule_id, theme_id } => {
+                if let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
+                    rule.style.terminal_theme_id = theme_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                }
+            }
             EnvIsolationMessage::ToggleRuleEnabled(rule_id) => {
                 if let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == rule_id) {
                     rule.enabled = !rule.enabled;
@@ -898,10 +919,14 @@ impl UiPlugin for EnvIsolationUiPlugin {
                     K::SettingsWatermarkOpacity.key(),
                     K::SettingsTabAccentTitle.key(),
                     K::SettingsPaneBadgeTitle.key(),
+                    K::SettingsTerminalBgTintTitle.key(),
+                    K::SettingsAutoThemeTitle.key(),
                     "prod",
                     "staging",
                     "dev",
                     "environment",
+                    "background tint",
+                    "auto theme",
                 ]),
             SettingsSearchItem::new(TAB_ENV_ISOLATION, K::SettingsDetectNestedRemoteTitle.key())
                 .with_section(K::SettingsSectionVisuals.key()),
@@ -1645,5 +1670,79 @@ mod tests {
         );
 
         host.deactivate_plugin(&id).unwrap();
+    }
+
+    #[test]
+    fn env_isolation_auto_theme_and_subtle_bg_tint_configure_and_revert_on_deactivate() {
+        let shared = Arc::new(RwLock::new(EnvIsolationState::default()));
+        let mut host = PluginHost::new();
+        let domain = Box::new(EnvIsolationPlugin {
+            shared: Arc::clone(&shared),
+        });
+        let ui = EnvIsolationUiPlugin {
+            shared: Arc::clone(&shared),
+        };
+        let id = host.register(domain).unwrap();
+        let mut plugins_cfg = pawsh_plugin_api::PluginsConfig::default();
+        plugins_cfg.set_enabled(PLUGIN_ID, true);
+        host.activate_configured(&plugins_cfg, &PathBuf::from("/tmp"));
+
+        let prod_target = SessionTarget::custom(
+            "ssh",
+            "prod-web",
+            &serde_json::json!({ "host": "web-01.prod.internal" }),
+        )
+        .unwrap()
+        .with_env_tag("prod");
+
+        // By default, terminal bg tint and auto theme are opt-in (disabled).
+        let default_style = ui
+            .resolve_environment_style(&prod_target)
+            .expect("prod style active");
+        assert_eq!(default_style.terminal_theme_id, None);
+        assert_eq!(default_style.terminal_bg_tint, None);
+        assert!((default_style.terminal_bg_tint_alpha - 0.0).abs() < 1e-6);
+
+        // Enable subtle terminal bg tint + intensity scaling and auto-theme for prod tier.
+        let actions = ui.process_message(EnvIsolationMessage::SetTerminalBgTint(true));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshEnvironment))
+        );
+        let _ = ui.process_message(EnvIsolationMessage::SetBgTintIntensity(1.5));
+        let _ = ui.process_message(EnvIsolationMessage::SetAutoTheme(true));
+        let _ = ui.process_message(EnvIsolationMessage::SetRuleThemeId {
+            rule_id: "prod".to_string(),
+            theme_id: Some("rose-pine".to_string()),
+        });
+
+        let active_style = ui
+            .resolve_environment_style(&prod_target)
+            .expect("prod style with tint & theme");
+        assert_eq!(active_style.terminal_theme_id.as_deref(), Some("rose-pine"));
+        assert!(active_style.terminal_bg_tint.is_some());
+        assert!(active_style.terminal_bg_tint_alpha > 0.08);
+        assert!(
+            active_style.terminal_bg_tint_alpha
+                <= EnvironmentVisualStyle::MAX_TERMINAL_BG_TINT_ALPHA
+        );
+
+        // Legacy TOML without the new fields still parses cleanly with opt-in defaults.
+        let legacy_toml: toml::Value = toml::from_str(
+            r"
+enabled = true
+enable_titlebar_tint = true
+",
+        )
+        .unwrap();
+        let parsed = EnvIsolationConfig::from_toml(Some(&legacy_toml));
+        assert!(!parsed.enable_terminal_bg_tint);
+        assert!(!parsed.enable_auto_theme);
+        assert!((parsed.bg_tint_intensity - 1.0).abs() < 1e-6);
+
+        // Hot-disabling the plugin immediately clears resolved style (reverting open panes).
+        host.deactivate_plugin(&id).unwrap();
+        assert!(ui.resolve_environment_style(&prod_target).is_none());
     }
 }

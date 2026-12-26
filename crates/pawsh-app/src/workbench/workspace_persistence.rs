@@ -360,6 +360,10 @@ pub fn apply_cwd_to_local_target(
     next.icon_path.clone_from(&target.icon_path);
     next.color_tag.clone_from(&target.color_tag);
     next.env_tag.clone_from(&target.env_tag);
+    next.set_profile_id(target.profile_id());
+    if let Some(ov) = target.appearance_overrides() {
+        next.set_appearance_overrides(Some(&ov));
+    }
     next
 }
 

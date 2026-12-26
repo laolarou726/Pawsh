@@ -67,6 +67,12 @@ pub const A11Y_NODE_PASTE_CONFIRM_CANCEL: A11yNodeId = A11yNodeId(501);
 pub const A11Y_NODE_PASTE_CONFIRM_SINGLE: A11yNodeId = A11yNodeId(502);
 pub const A11Y_NODE_PASTE_CONFIRM_PASTE: A11yNodeId = A11yNodeId(503);
 
+pub const FOCUS_SCOPE_PROFILE_EDITOR: FocusScopeId = FocusScopeId::new(600);
+pub const A11Y_NODE_PROFILE_EDITOR_DIALOG: A11yNodeId = A11yNodeId(600);
+pub const A11Y_NODE_PROFILE_EDITOR_CONTENT: A11yNodeId = A11yNodeId(601);
+pub const A11Y_NODE_PROFILE_EDITOR_CANCEL: A11yNodeId = A11yNodeId(602);
+pub const A11Y_NODE_PROFILE_EDITOR_SAVE: A11yNodeId = A11yNodeId(603);
+
 /// High-bit namespace separating dynamically allocated [`PaneId`] accessibility nodes from static
 /// chrome/modal IDs (`0x1000_0000_0000_0000 | pane_id`).
 const PANE_NODE_NAMESPACE: u64 = 1 << 60;
@@ -282,6 +288,46 @@ pub fn push_settings_modal_scope(ctrl: &mut A11yController, locale: Locale) -> O
         FocusEntry::new(A11Y_NODE_SETTINGS_CLOSE, 2, A11yRole::Button),
     ];
     push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_SETTINGS, dialog, children, entries)
+}
+
+/// Pushes a blocking Local Terminal Profile Appearance Editor modal focus trap onto `ctrl`.
+pub fn push_profile_editor_modal_scope(
+    ctrl: &mut A11yController,
+    title: &str,
+    cancel_label: &str,
+    save_label: &str,
+    locale: Locale,
+) -> Option<A11yNodeId> {
+    let dialog_title = if title.trim().is_empty() {
+        A11yKey::RoleDialog.resolve(locale)
+    } else {
+        title.trim()
+    };
+    let dialog = A11yNode::new(
+        A11Y_NODE_PROFILE_EDITOR_DIALOG,
+        A11yRole::Dialog,
+        dialog_title,
+    )
+    .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(
+            A11Y_NODE_PROFILE_EDITOR_CONTENT,
+            A11yRole::Region,
+            A11yKey::ModalSettingsContent.resolve(locale),
+        ),
+        A11yNode::new(
+            A11Y_NODE_PROFILE_EDITOR_CANCEL,
+            A11yRole::Button,
+            cancel_label,
+        ),
+        A11yNode::new(A11Y_NODE_PROFILE_EDITOR_SAVE, A11yRole::Button, save_label),
+    ];
+    let entries = vec![
+        FocusEntry::new(A11Y_NODE_PROFILE_EDITOR_CONTENT, 0, A11yRole::Region),
+        FocusEntry::new(A11Y_NODE_PROFILE_EDITOR_CANCEL, 1, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_PROFILE_EDITOR_SAVE, 2, A11yRole::Button),
+    ];
+    push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_PROFILE_EDITOR, dialog, children, entries)
 }
 
 /// Pushes a blocking Plugin Z5 overlay modal focus trap onto `ctrl`.

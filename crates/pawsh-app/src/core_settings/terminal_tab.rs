@@ -38,6 +38,7 @@ use std::rc::Rc;
 pub enum CoreTerminalAction {
     SetLocale(Option<Locale>),
     SetDefaultProfile(Option<String>),
+    OpenProfileAppearanceEditor(String),
     RefreshLocalProfiles,
     SetNewSessionWorkingDirMode(NewSessionWorkingDirMode),
     SetDefaultWorkingDir(Option<PathBuf>),
@@ -1666,8 +1667,15 @@ fn render_default_profile_section(
                 .default_profile
                 .as_deref()
                 .is_some_and(|pref| pref.eq_ignore_ascii_case(&profile.id));
+            let has_custom_appearance =
+                profile.appearance.as_ref().is_some_and(|ov| !ov.is_empty());
             let cb_sel = on_action.clone();
+            let cb_customize = on_action.clone();
             let pid = profile.id.clone();
+            let pid_customize = profile.id.clone();
+            let customize_tooltip = i18n.msg_shared(AppSettingsKey::ProfileAppearanceCustomize);
+            let custom_badge_label = i18n.msg_shared(AppSettingsKey::ProfileAppearanceCustomBadge);
+            let row_motion = *motion;
             let icon_color = match profile.kind {
                 LocalProfileKind::PowerShell => rgb_to_hsla(theme.palette.ansi.blue, 1.0),
                 LocalProfileKind::Wsl => comp.warning,
@@ -1703,6 +1711,59 @@ fn render_default_profile_section(
                 true,
                 motion,
                 move |hover_t| {
+                    let mut left_cluster = div()
+                        .id(("profile-default-row-select", idx))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(7.0))
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            cb_sel(
+                                CoreTerminalAction::SetDefaultProfile(Some(pid.clone())),
+                                window,
+                                cx,
+                            );
+                        })
+                        .child(render_icon(
+                            crate::workbench::titlebar::local_profile_icon(profile_kind),
+                            13.0,
+                            icon_color,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(11.5))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if selected { row_text } else { row_muted })
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(profile_name),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .child(Badge::new(kind_label, &comp_copy)),
+                        );
+                    if has_custom_appearance {
+                        left_cluster = left_cluster.child(
+                            div().flex_shrink_0().child(
+                                Badge::new(custom_badge_label, &comp_copy)
+                                    .tone(Tone::Accent)
+                                    .icon(IconName::Palette)
+                                    .size(ControlSize::Xs),
+                            ),
+                        );
+                    }
+
+                    let cb_edit = cb_customize.clone();
+                    let edit_pid = pid_customize.clone();
                     div()
                         .id(("profile-default-row", idx))
                         .w_full()
@@ -1714,58 +1775,50 @@ fn render_default_profile_section(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(ui_rem(8.0))
+                        .gap(ui_rem(6.0))
                         .bg(lerp_hsla(row_base_bg, row_hover_bg, hover_t))
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            cb_sel(
-                                CoreTerminalAction::SetDefaultProfile(Some(pid.clone())),
-                                window,
-                                cx,
-                            );
-                        })
+                        .child(left_cluster)
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap(ui_rem(7.0))
-                                .flex_1()
-                                .min_w(ui_rem(0.0))
-                                .child(render_icon(
-                                    crate::workbench::titlebar::local_profile_icon(profile_kind),
-                                    13.0,
-                                    icon_color,
-                                ))
+                                .gap(ui_rem(4.0))
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(ui_rem(0.0))
-                                        .text_size(ui_rem(11.5))
-                                        .font_weight(if selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if selected { row_text } else { row_muted })
-                                        .whitespace_nowrap()
-                                        .truncate()
-                                        .child(profile_name),
+                                    IconButton::new(
+                                        ("profile-appearance-edit-btn", idx),
+                                        IconName::Palette,
+                                        &comp_copy,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .box_size(22.0)
+                                    .icon_size(ICON_SM - 1.0)
+                                    .active(has_custom_appearance)
+                                    .tooltip(customize_tooltip)
+                                    .motion(row_motion)
+                                    .on_click(
+                                        move |window, cx| {
+                                            cb_edit(
+                                                CoreTerminalAction::OpenProfileAppearanceEditor(
+                                                    edit_pid.clone(),
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    ),
                                 )
-                                .child(
+                                .child(if selected {
+                                    render_icon(IconName::Check, ICON_SM, row_accent)
+                                        .into_any_element()
+                                } else {
                                     div()
+                                        .w(ui_rem(ICON_SM))
+                                        .h(ui_rem(ICON_SM))
                                         .flex_shrink_0()
-                                        .child(Badge::new(kind_label, &comp_copy)),
-                                ),
+                                        .into_any_element()
+                                }),
                         )
-                        .child(if selected {
-                            render_icon(IconName::Check, ICON_SM, row_accent).into_any_element()
-                        } else {
-                            div()
-                                .w(ui_rem(ICON_SM))
-                                .h(ui_rem(ICON_SM))
-                                .flex_shrink_0()
-                                .into_any_element()
-                        })
                 },
             ));
         }

@@ -8,7 +8,10 @@ use crate::rules::{
     COLOR_SWATCHES, DangerousCommandRule, EditField, EnvIsolationConfig, EnvIsolationMessage,
     EnvIsolationState, EnvironmentRule, RuleEditorState,
 };
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div,
+};
 use pawsh_plugin_api::{GuardSeverity, PluginActions};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, IconButton,
@@ -19,7 +22,8 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView, rgb_to_hsla,
+    HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView,
+    resolve_theme_catalog_entries, rgb_to_hsla, swatch_dot_border,
 };
 use std::rc::Rc;
 
@@ -311,6 +315,87 @@ pub fn render_settings_tab(
             .on_toggle(dispatch_msg(
                 sink,
                 EnvIsolationMessage::SetDetectNestedRemote(!cfg.detect_nested_remote_sessions),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "env-iso-terminal-bg-tint",
+                view.msg(EnvIsolationKey::SettingsTerminalBgTintTitle),
+                cfg.enable_terminal_bg_tint,
+                ct,
+            )
+            .indent(true)
+            .disabled(layers_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetTerminalBgTint(!cfg.enable_terminal_bg_tint),
+            )),
+        )
+        .child({
+            let tint_disabled = !cfg.enabled || !cfg.enable_terminal_bg_tint;
+            let tint_items = [
+                view.msg(EnvIsolationKey::SettingsOpacitySubtle),
+                view.msg(EnvIsolationKey::SettingsOpacityDefault),
+                view.msg(EnvIsolationKey::SettingsOpacityClear),
+                view.msg(EnvIsolationKey::SettingsOpacityStrong),
+            ]
+            .into_iter()
+            .map(|label| SegmentedItem::new(label).disabled(tint_disabled))
+            .collect();
+            let tint_sink = Rc::clone(sink);
+            let tint_seg = SegmentedControl::new(
+                "env-bg-tint-tier-seg",
+                tint_items,
+                nearest_watermark_tier(cfg.bg_tint_intensity),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .pill_style(SegmentedPillStyle::Elevated)
+            .disabled(tint_disabled)
+            .motion(motion)
+            .on_change(move |idx, window, cx| {
+                if let Some(&scale) = WATERMARK_TIER_SCALES.get(idx) {
+                    tint_sink(
+                        ACTIONS.message(EnvIsolationMessage::SetBgTintIntensity(scale)),
+                        window,
+                        cx,
+                    );
+                }
+            });
+            div()
+                .w_full()
+                .pl(ui_rem(ct.metrics.row_indent_pl))
+                .pr(ui_rem(ct.metrics.row_pad_x))
+                .py(ui_rem(ct.metrics.row_pad_y))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(5.0))
+                .child(SectionHeader::new(
+                    view.msg(EnvIsolationKey::SettingsTerminalBgTintIntensity),
+                    ct,
+                ))
+                .child(tint_seg)
+                .child(
+                    div()
+                        .text_size(ui_rem(10.0))
+                        .text_color(ct.text_muted)
+                        .child(view.msg(EnvIsolationKey::SettingsTerminalBgTintHcNote)),
+                )
+        })
+        .child(
+            ToggleRow::new(
+                "env-iso-auto-theme",
+                view.msg(EnvIsolationKey::SettingsAutoThemeTitle),
+                cfg.enable_auto_theme,
+                ct,
+            )
+            .indent(true)
+            .disabled(layers_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetAutoTheme(!cfg.enable_auto_theme),
             )),
         );
 
@@ -715,6 +800,18 @@ fn render_rule_card(
         );
     }
 
+    if let Some(ref tid) = rule.style.terminal_theme_id
+        && !tid.trim().is_empty()
+    {
+        title_cluster = title_cluster.child(
+            Badge::new(tid.clone(), ct)
+                .tone(Tone::Accent)
+                .icon(IconName::Palette)
+                .max_width(110.0)
+                .size(ControlSize::Xs),
+        );
+    }
+
     let edit_btn = Button::new(
         SharedString::from(format!("env-rule-edit-{}", rule.id)),
         if is_editing {
@@ -872,6 +969,111 @@ fn render_inline_editor(
         );
     }
 
+    let theme_catalog = resolve_theme_catalog_entries(view.services);
+    let selected_theme_id = rule.style.terminal_theme_id.as_deref();
+    let mut theme_row = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap(ui_rem(5.0))
+        .child(
+            Chip::new(
+                SharedString::from(format!("env-rule-theme-none-{}", rule.id)),
+                view.msg(EnvIsolationKey::SettingsRuleThemeNone),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .active(selected_theme_id.is_none())
+            .bordered(true)
+            .motion(motion)
+            .on_click(dispatch_msg(
+                sink,
+                EnvIsolationMessage::SetRuleThemeId {
+                    rule_id: rule.id.clone(),
+                    theme_id: None,
+                },
+            )),
+        );
+    for entry in theme_catalog {
+        let is_selected = selected_theme_id.is_some_and(|sel| {
+            sel.eq_ignore_ascii_case(&entry.id) || sel.eq_ignore_ascii_case(&entry.name)
+        });
+        let bg_dot = rgb_to_hsla(entry.bg, 1.0);
+        let accent_dot = rgb_to_hsla(entry.accent, 1.0);
+        let dot_border = swatch_dot_border(entry.bg, view.theme.as_ref());
+        let on_pick = dispatch_msg(
+            sink,
+            EnvIsolationMessage::SetRuleThemeId {
+                rule_id: rule.id.clone(),
+                theme_id: Some(entry.id.clone()),
+            },
+        );
+        theme_row = theme_row.child(
+            div()
+                .id(SharedString::from(format!(
+                    "env-rule-theme-{}-{}",
+                    rule.id, entry.id
+                )))
+                .px(ui_rem(7.0))
+                .py(ui_rem(3.5))
+                .rounded(ui_rem(ct.radius_sm))
+                .border_1()
+                .border_color(if is_selected {
+                    ct.accent
+                } else {
+                    ct.border_subtle
+                })
+                .bg(if is_selected {
+                    ct.accent_subtle
+                } else {
+                    ct.control_bg
+                })
+                .cursor_pointer()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(ui_rem(5.0))
+                .on_click(move |_, window, cx| {
+                    on_pick(window, cx);
+                })
+                .child(
+                    div()
+                        .w(ui_rem(10.0))
+                        .h(ui_rem(10.0))
+                        .flex_shrink_0()
+                        .rounded(ui_rem(3.0))
+                        .bg(bg_dot)
+                        .border_1()
+                        .border_color(dot_border)
+                        .flex()
+                        .items_end()
+                        .justify_end()
+                        .child(
+                            div()
+                                .w(ui_rem(4.0))
+                                .h(ui_rem(4.0))
+                                .rounded_full()
+                                .bg(accent_dot),
+                        ),
+                )
+                .child(
+                    div()
+                        .max_w(ui_rem(148.0))
+                        .text_size(ui_rem(10.5))
+                        .font_weight(if is_selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_selected { ct.text } else { ct.text_muted })
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(entry.name),
+                ),
+        );
+    }
+
     div()
         .w_full()
         .pt(ui_rem(2.0))
@@ -925,6 +1127,11 @@ fn render_inline_editor(
         .child(labeled_field(
             view.msg(EnvIsolationKey::SettingsRuleFieldColor),
             swatches_row,
+            ct,
+        ))
+        .child(labeled_field(
+            view.msg(EnvIsolationKey::SettingsRuleFieldTheme),
+            theme_row,
             ct,
         ))
         .child(

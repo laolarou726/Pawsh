@@ -76,6 +76,30 @@ pawsh_core::define_catalog! {
             en: "Smart Remote Command Detection (SSH / K8s / Docker)",
             zh_cn: "智能识别本地会话中的远程命令（SSH / K8s / Docker）",
         },
+        SettingsTerminalBgTintTitle => "settings.terminal_bg_tint.title" {
+            en: "Subtle Terminal Background Tint",
+            zh_cn: "终端背景低饱和度环境着色",
+        },
+        SettingsTerminalBgTintIntensity => "settings.terminal_bg_tint.intensity" {
+            en: "BACKGROUND TINT INTENSITY",
+            zh_cn: "背景着色强度",
+        },
+        SettingsTerminalBgTintHcNote => "settings.terminal_bg_tint.hc_note" {
+            en: "Automatically disabled under High Contrast themes to preserve WCAG AAA contrast",
+            zh_cn: "在高对比度主题下自动禁用背景着色以保持 WCAG AAA 对比度",
+        },
+        SettingsAutoThemeTitle => "settings.auto_theme.title" {
+            en: "Automatic Per-Environment Theme Switching",
+            zh_cn: "按环境层级自动切换终端配色主题",
+        },
+        SettingsRuleFieldTheme => "settings.rule.field_theme" {
+            en: "Auto-Switch Theme",
+            zh_cn: "自动切换主题",
+        },
+        SettingsRuleThemeNone => "settings.rule.theme_none" {
+            en: "None (Keep Profile / Global)",
+            zh_cn: "不切换（保持配置文件/全局主题）",
+        },
         SettingsSectionRules => "settings.section.rules" {
             en: "ENVIRONMENT RULES & PRESETS",
             zh_cn: "环境规则与预设",

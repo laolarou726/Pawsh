@@ -9,7 +9,7 @@
 //! On Unix-like systems, discovers `$SHELL` and shells listed in `/etc/shells`.
 
 use parking_lot::RwLock;
-use pawsh_core::{LocalShellConfig, SessionTarget};
+use pawsh_core::{AppearanceOverrides, LocalShellConfig, SessionTarget};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -124,6 +124,8 @@ pub struct LocalTerminalProfile {
     pub source: LocalProfileSource,
     pub wt_source: Option<String>,
     pub is_default: bool,
+    /// Optional per-profile terminal appearance overrides (theme, font, cursor, opacity, background image).
+    pub appearance: Option<AppearanceOverrides>,
 }
 
 impl LocalTerminalProfile {
@@ -150,6 +152,8 @@ impl LocalTerminalProfile {
             );
         target.subtitle = Some(subtitle);
         target.icon_path = Some(self.kind.icon_asset_path().to_string());
+        target.set_profile_id(Some(&self.id));
+        target.set_appearance_overrides(self.appearance.as_ref());
         target
     }
 }
@@ -902,6 +906,7 @@ pub fn parse_windows_terminal_settings(
                 source: profile_source,
                 wt_source,
                 is_default,
+                appearance: None,
             });
             continue;
         }
@@ -928,6 +933,7 @@ pub fn parse_windows_terminal_settings(
                 source: profile_source,
                 wt_source,
                 is_default,
+                appearance: None,
             };
             if let Some(&existing_idx) = vs_slot_indices.get(&dedup_key) {
                 if candidate.is_default && !profiles[existing_idx].is_default {
@@ -959,6 +965,7 @@ pub fn parse_windows_terminal_settings(
                 source: profile_source,
                 wt_source,
                 is_default,
+                appearance: None,
             });
             continue;
         }
@@ -999,6 +1006,7 @@ pub fn parse_windows_terminal_settings(
                 source: profile_source,
                 wt_source,
                 is_default,
+                appearance: None,
             });
         }
 
@@ -1155,6 +1163,7 @@ pub fn detect_windows_fallback_profiles(
             source: LocalProfileSource::SystemDetected,
             wt_source: None,
             is_default: true,
+            appearance: None,
         });
     }
 
@@ -1171,6 +1180,7 @@ pub fn detect_windows_fallback_profiles(
         source: LocalProfileSource::SystemDetected,
         wt_source: None,
         is_default: profiles.is_empty(),
+        appearance: None,
     });
 
     profiles.push(LocalTerminalProfile {
@@ -1186,6 +1196,7 @@ pub fn detect_windows_fallback_profiles(
         source: LocalProfileSource::SystemDetected,
         wt_source: None,
         is_default: false,
+        appearance: None,
     });
 
     if let Some(ref git_bash) = ctx.git_bash_path {
@@ -1203,6 +1214,7 @@ pub fn detect_windows_fallback_profiles(
             source: LocalProfileSource::SystemDetected,
             wt_source: None,
             is_default: false,
+            appearance: None,
         });
     }
 
@@ -1224,6 +1236,7 @@ pub fn detect_windows_fallback_profiles(
                 source: LocalProfileSource::SystemDetected,
                 wt_source: None,
                 is_default: false,
+                appearance: None,
             });
         }
         let dev_ps_name = format!("Developer PowerShell for VS {ver}");
@@ -1238,6 +1251,7 @@ pub fn detect_windows_fallback_profiles(
                 source: LocalProfileSource::SystemDetected,
                 wt_source: None,
                 is_default: false,
+                appearance: None,
             });
         }
     }
@@ -1266,6 +1280,7 @@ pub fn detect_windows_fallback_profiles(
             source: LocalProfileSource::SystemDetected,
             wt_source: None,
             is_default: false,
+            appearance: None,
         });
     }
 
@@ -1475,6 +1490,7 @@ fn discover_unix_profiles() -> LocalProfileCatalog {
             source: LocalProfileSource::SystemDetected,
             wt_source: None,
             is_default: true,
+            appearance: None,
         });
     }
 
@@ -1506,6 +1522,7 @@ fn discover_unix_profiles() -> LocalProfileCatalog {
                 source: LocalProfileSource::SystemDetected,
                 wt_source: None,
                 is_default: profiles.is_empty(),
+                appearance: None,
             });
         }
     }
@@ -1969,6 +1986,24 @@ mod tests {
         // SessionTarget payload roundtrips cleanly into LocalShellConfig.
         let target = profiles[5].to_session_target();
         assert_eq!(target.as_local_config(), Some(profiles[5].shell.clone()));
+        assert_eq!(target.profile_id(), Some(profiles[5].id.as_str()));
+        assert_eq!(target.appearance_overrides(), None);
+
+        // Attaching per-profile AppearanceOverrides embeds cleanly without breaking LocalShellConfig.
+        let mut styled_profile = profiles[5].clone();
+        styled_profile.appearance = Some(AppearanceOverrides {
+            theme: Some("tokyo-night".to_string()),
+            font_family: Some("Fira Code".to_string()),
+            font_size: Some(15.0),
+            cursor_shape: Some(pawsh_core::CursorShape::Beam),
+            ..AppearanceOverrides::default()
+        });
+        let styled_target = styled_profile.to_session_target();
+        assert_eq!(styled_target.as_local_config(), Some(styled_profile.shell));
+        assert_eq!(
+            styled_target.appearance_overrides(),
+            styled_profile.appearance
+        );
     }
 
     #[test]

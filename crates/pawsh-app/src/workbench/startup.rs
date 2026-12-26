@@ -435,8 +435,11 @@ impl PawshWorkbench {
             WorkbenchStartupMode::RestoreWindow(persisted_win)
                 if !persisted_win.tabs.is_empty() =>
             {
-                let local_profiles = pawsh_term::cached_local_profiles()
+                let mut local_profiles = pawsh_term::cached_local_profiles()
                     .unwrap_or_else(pawsh_term::discover_local_profiles_fast);
+                for profile in &mut local_profiles.profiles {
+                    profile.appearance = config.profile_appearances.get(&profile.id).cloned();
+                }
                 let default_local = local_profiles.resolve_default(
                     config.terminal.default_profile.as_deref(),
                     config.terminal.default_shell.as_deref(),
@@ -1364,6 +1367,7 @@ impl PawshWorkbench {
             close_confirm_motion,
             command_guard_pending: None,
             command_guard_motion,
+            profile_editor: None,
             command_line_tracker: SessionCommandLineTracker::new(),
             quake_controller,
             window_alive,
@@ -1741,6 +1745,15 @@ impl PawshWorkbench {
                 return;
             };
             let _ = this.update(cx, |wb, cx| {
+                let mut catalog = catalog;
+                for profile in &mut catalog.profiles {
+                    profile.appearance = wb
+                        .state
+                        .config
+                        .profile_appearances
+                        .get(&profile.id)
+                        .cloned();
+                }
                 if wb.state.local_profiles != catalog {
                     wb.state.local_profiles = catalog;
                     sync_local_profile_commands(

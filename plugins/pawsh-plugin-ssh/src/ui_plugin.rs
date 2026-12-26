@@ -631,6 +631,7 @@ impl SshUiPlugin {
         vec![
             HostAction::CloseOverlay,
             self.persist_config_action(),
+            HostAction::NotifyAppearanceChanged,
             HostAction::NotifyPluginUi,
         ]
     }
@@ -1137,6 +1138,68 @@ impl SshUiPlugin {
             SshUiMessage::SetHostDraftEnvironment(choice) => {
                 self.ui_state.host_draft.env_choice = choice;
                 self.ui_state.host_draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::AppearanceAction {
+                action,
+                global_terminal,
+            } => {
+                match &action {
+                    pawsh_ui::AppearanceEditorAction::FocusField(field) => {
+                        let draft_field = match field {
+                            pawsh_ui::AppearanceDraftField::FontFamily => {
+                                HostDraftField::AppearanceFontFamily
+                            }
+                            pawsh_ui::AppearanceDraftField::BackgroundImage => {
+                                HostDraftField::AppearanceBackgroundImage
+                            }
+                        };
+                        self.ui_state.focused_input = Some(SshInputFocus::HostDraft(draft_field));
+                    }
+                    pawsh_ui::AppearanceEditorAction::SetFieldSelection {
+                        field,
+                        anchor,
+                        cursor,
+                    } => {
+                        let draft_field = match field {
+                            pawsh_ui::AppearanceDraftField::FontFamily => {
+                                HostDraftField::AppearanceFontFamily
+                            }
+                            pawsh_ui::AppearanceDraftField::BackgroundImage => {
+                                HostDraftField::AppearanceBackgroundImage
+                            }
+                        };
+                        self.ui_state.set_input_selection(
+                            SshInputFocus::HostDraft(draft_field),
+                            *anchor,
+                            *cursor,
+                        );
+                    }
+                    _ => {
+                        let _ = self
+                            .ui_state
+                            .host_draft
+                            .appearance
+                            .apply_action(&action, &global_terminal);
+                        self.ui_state.clear_selection(SshInputFocus::HostDraft(
+                            HostDraftField::AppearanceFontFamily,
+                        ));
+                        self.ui_state.clear_selection(SshInputFocus::HostDraft(
+                            HostDraftField::AppearanceBackgroundImage,
+                        ));
+                    }
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetHostDraftBackgroundImage(path) => {
+                self.ui_state
+                    .host_draft
+                    .appearance
+                    .background_image
+                    .set_text(path);
+                self.ui_state.clear_selection(SshInputFocus::HostDraft(
+                    HostDraftField::AppearanceBackgroundImage,
+                ));
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::SetReconnectEnabled(enabled) => {
