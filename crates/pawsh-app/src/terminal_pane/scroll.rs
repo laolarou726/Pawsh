@@ -9,6 +9,7 @@ use pawsh_core::{
     f32_to_usize_clamped,
 };
 use pawsh_motion::schedule_frame_wake;
+use pawsh_term::PromptJumpOutcome;
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::MotionPolicy;
 use std::sync::Arc;
@@ -183,6 +184,43 @@ impl TerminalPaneView {
                 cx.notify();
             }
         }
+    }
+
+    /// Jumps the terminal viewport up to the previous retained OSC 133 prompt mark.
+    pub fn jump_to_prev_prompt(&mut self, cx: &mut Context<Self>) -> PromptJumpOutcome {
+        let Some(worker) = &self.worker else {
+            return PromptJumpOutcome::NoMarks;
+        };
+        let outcome = worker.jump_to_prev_prompt();
+        if matches!(outcome, PromptJumpOutcome::Jumped { .. }) {
+            self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
+            self.wake_scrollbar(cx);
+            self.sync_workbench_overlays_if_changed(cx);
+            self.emit_a11y_snapshot_if_active(cx);
+            cx.notify();
+        }
+        outcome
+    }
+
+    /// Jumps the terminal viewport down to the next retained OSC 133 prompt mark (or live bottom).
+    pub fn jump_to_next_prompt(&mut self, cx: &mut Context<Self>) -> PromptJumpOutcome {
+        let Some(worker) = &self.worker else {
+            return PromptJumpOutcome::NoMarks;
+        };
+        let outcome = worker.jump_to_next_prompt();
+        if matches!(
+            outcome,
+            PromptJumpOutcome::Jumped { .. } | PromptJumpOutcome::JumpedToBottom
+        ) {
+            self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
+            self.wake_scrollbar(cx);
+            self.sync_workbench_overlays_if_changed(cx);
+            self.emit_a11y_snapshot_if_active(cx);
+            cx.notify();
+        }
+        outcome
     }
 
     /// Jumps directly to scrollback `display_offset` (`0` = live bottom; used by minimap scrubbing).

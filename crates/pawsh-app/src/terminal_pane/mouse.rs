@@ -104,6 +104,27 @@ impl TerminalPaneView {
         }
     }
 
+    /// Selects the output text range (`C..D` mark span) of the last completed OSC 133 command
+    /// block inside this terminal pane, expanding collapsed output and scrolling into view.
+    pub fn select_last_output(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> pawsh_term::SelectOutputOutcome {
+        let Some(worker) = &self.worker else {
+            return pawsh_term::SelectOutputOutcome::NoCompletedCommand;
+        };
+        let outcome = worker.select_last_output();
+        if matches!(outcome, pawsh_term::SelectOutputOutcome::Selected { .. }) {
+            self.snapshot = worker.latest_snapshot();
+            self.snap_scroll_to_snapshot();
+            self.wake_scrollbar(cx);
+            self.sync_workbench_overlays_if_changed(cx);
+            self.emit_a11y_snapshot_if_active(cx);
+            cx.notify();
+        }
+        outcome
+    }
+
     pub(super) fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,

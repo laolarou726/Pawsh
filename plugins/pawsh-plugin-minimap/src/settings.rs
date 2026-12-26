@@ -95,6 +95,8 @@ pub fn render_settings_tab(
     let next_reserve = !config.reserve_space;
     let s_markers = Rc::clone(sink);
     let next_markers = !config.show_search_markers;
+    let s_prompt_markers = Rc::clone(sink);
+    let next_prompt_markers = !config.show_prompt_markers;
     let s_reset = Rc::clone(sink);
 
     div()
@@ -229,6 +231,25 @@ pub fn render_settings_tab(
                             HostAction::plugin_message(
                                 PLUGIN_ID,
                                 MinimapMessage::SetShowSearchMarkers(next_markers),
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "minimap-toggle-prompt-markers",
+                        view.msg(MinimapKey::SettingsPromptMarkers),
+                        config.show_prompt_markers,
+                        comp,
+                    )
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        s_prompt_markers(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                MinimapMessage::SetShowPromptMarkers(next_prompt_markers),
                             ),
                             window,
                             cx,

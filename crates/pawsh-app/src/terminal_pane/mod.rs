@@ -11,6 +11,7 @@ pub mod input;
 pub mod modes;
 pub mod paste_guard;
 pub mod prep;
+pub mod prompt_ticks;
 pub mod vector_glyphs;
 pub mod visual_bell;
 

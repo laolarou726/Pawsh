@@ -282,6 +282,54 @@ pawsh_core::define_catalog! {
             en: "Jump to the latest output",
             zh_cn: "跳回最新输出底部",
         },
+        CorePrevPromptTitle => "core.prev_prompt.title" {
+            en: "Jump to Previous Prompt",
+            zh_cn: "跳转到上一个命令提示符",
+        },
+        CorePrevPromptDesc => "core.prev_prompt.desc" {
+            en: "Scroll up to the previous OSC 133 shell prompt mark",
+            zh_cn: "向上滚动到上一个 OSC 133 命令提示符标记",
+        },
+        CoreNextPromptTitle => "core.next_prompt.title" {
+            en: "Jump to Next Prompt",
+            zh_cn: "跳转到下一个命令提示符",
+        },
+        CoreNextPromptDesc => "core.next_prompt.desc" {
+            en: "Scroll down to the next OSC 133 shell prompt mark or bottom",
+            zh_cn: "向下滚动到下一个 OSC 133 命令提示符标记或回到底部",
+        },
+        CoreSelectLastOutputTitle => "core.select_last_output.title" {
+            en: "Select Last Command Output",
+            zh_cn: "选中上一条命令的输出",
+        },
+        CoreSelectLastOutputDesc => "core.select_last_output.desc" {
+            en: "Select the output text range of the last completed command",
+            zh_cn: "选中最近一次已完成命令的输出文本区域",
+        },
+        CoreCopyLastOutputTitle => "core.copy_last_output.title" {
+            en: "Copy Last Command Output",
+            zh_cn: "复制上一条命令的输出",
+        },
+        CoreCopyLastOutputDesc => "core.copy_last_output.desc" {
+            en: "Copy the output of the last completed command to the clipboard",
+            zh_cn: "将最近一次已完成命令的输出复制到剪贴板",
+        },
+        CoreCopyLastCommandTitle => "core.copy_last_command.title" {
+            en: "Copy Last Command",
+            zh_cn: "复制上一条命令",
+        },
+        CoreCopyLastCommandDesc => "core.copy_last_command.desc" {
+            en: "Copy the last executed shell command text to the clipboard",
+            zh_cn: "将最近一次执行的命令文本复制到剪贴板",
+        },
+        CoreRerunLastCommandTitle => "core.rerun_last_command.title" {
+            en: "Rerun Last Command",
+            zh_cn: "重新执行上一条命令",
+        },
+        CoreRerunLastCommandDesc => "core.rerun_last_command.desc" {
+            en: "Re-execute the last command in the active terminal (checked by command guard)",
+            zh_cn: "在当前终端重新执行上一条命令（受高危命令保护检查）",
+        },
         CoreQuitTitle => "core.quit.title" {
             en: "Quit Pawsh",
             zh_cn: "退出 Pawsh",

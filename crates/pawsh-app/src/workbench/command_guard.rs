@@ -47,6 +47,22 @@ pub struct PendingCommandGuard {
     pub require_typed_confirmation: Option<String>,
     pub typed_input: TextEditState,
     pub pending_enter_event: TerminalInputEvent,
+    /// `true` when the dangerous command was already typed onto the shell prompt and only Enter
+    /// was held back; `false` for programmatic reruns (e.g. `core.rerun_last_command` or command
+    /// block Rerun) where zero bytes have been sent to the session yet.
+    pub command_already_on_prompt: bool,
+}
+
+/// Bundled request parameters for opening the dangerous-command confirmation modal.
+pub(crate) struct CommandGuardModalRequest<'a> {
+    pub(crate) session_id: SessionId,
+    pub(crate) pane_id: PaneId,
+    pub(crate) command: String,
+    pub(crate) env_style: Option<&'a pawsh_core::EnvironmentVisualStyle>,
+    pub(crate) fallback_env_tag: Option<String>,
+    pub(crate) decision: pawsh_plugin_api::CommandInterceptDecision,
+    pub(crate) pending_enter_event: TerminalInputEvent,
+    pub(crate) command_already_on_prompt: bool,
 }
 
 impl PendingCommandGuard {

@@ -445,6 +445,7 @@ fn build_snapshot(kind: WorkloadKind, cols: usize, rows: usize, gen_base: u64) -
         abs_top_line: 0,
         cwd: None,
         visible_blocks: pawsh_core::empty_visible_blocks(),
+        prompt_marks: pawsh_core::empty_prompt_marks(),
     }
 }
 

@@ -3,6 +3,10 @@
 use pawsh_core::ScrollbarMode;
 use serde::{Deserialize, Serialize};
 
+const fn default_true() -> bool {
+    true
+}
+
 /// User preferences for terminal scrollbar style & GPU minimap overview.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -14,9 +18,14 @@ pub struct MinimapConfig {
     /// Minimap visual opacity (`0.25..=1.0`, default `0.85`).
     pub opacity: f32,
     /// Render search match markers along the minimap track when Console Search is active.
+    #[serde(default = "default_true")]
     pub show_search_markers: bool,
+    /// Render OSC 133 prompt mark ticks along the minimap rail.
+    #[serde(default = "default_true")]
+    pub show_prompt_markers: bool,
     /// When `true`, reserves right-edge space so terminal columns wrap before the minimap rail;
     /// when `false`, paints the minimap as a translucent overlay without altering column width.
+    #[serde(default = "default_true")]
     pub reserve_space: bool,
 }
 
@@ -27,6 +36,7 @@ impl Default for MinimapConfig {
             width_px: Self::DEFAULT_WIDTH_PX,
             opacity: Self::DEFAULT_OPACITY,
             show_search_markers: true,
+            show_prompt_markers: true,
             reserve_space: true,
         }
     }
@@ -55,6 +65,7 @@ impl MinimapConfig {
                 Self::DEFAULT_OPACITY
             },
             show_search_markers: self.show_search_markers,
+            show_prompt_markers: self.show_prompt_markers,
             reserve_space: self.reserve_space,
         }
     }
@@ -82,6 +93,7 @@ mod tests {
         assert!((def.width_px - 72.0).abs() < 0.01);
         assert!((def.opacity - 0.85).abs() < 0.01);
         assert!(def.show_search_markers);
+        assert!(def.show_prompt_markers);
         assert!(def.reserve_space);
 
         let extreme = MinimapConfig {
@@ -89,6 +101,7 @@ mod tests {
             width_px: 500.0,
             opacity: 0.01,
             show_search_markers: false,
+            show_prompt_markers: false,
             reserve_space: false,
         }
         .clamped();

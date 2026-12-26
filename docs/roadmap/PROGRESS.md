@@ -26,10 +26,10 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P2.1 | Prompt navigation and command actions | `in_progress` | — | Approved (`p2-prompt-nav`); queued after `v1.8.1` |
+| P2.1 | Prompt navigation and command actions | `done` | *(recorded next)* | OSC 133 prev/next prompt, select/copy/rerun last output/command, conflict-free keybindings, env-isolation-guarded Rerun button, scrollbar & minimap prompt ticks (`p2-prompt-nav`) |
 | P2.2 | Automatic shell-integration injection | `in_progress` | — | Assigned (`p2-shell-integ`) |
-| P2.3 | Per-profile and per-host appearance | `in_progress` | — | Assigned (`p2-profile-look`) |
-| P2.4 | Pawsh-owned command history, ghost text, and Ctrl+R | `pending` | — | |
+| P2.3 | Per-profile and per-host appearance | `in_progress` | — | Approved (`p2-profile-look`); rebase onto P2.1 next |
+| P2.4 | Pawsh-owned command history, ghost text, and Ctrl+R | `in_progress` | — | Assigned (`p2-history`) |
 | P2.5 | Search and terminal-emulation polish | `pending` | — | |
 
 ---

@@ -14,7 +14,8 @@ pub mod state;
 
 pub use config::MinimapConfig;
 pub use element::{
-    MinimapElement, MinimapSearchTickCache, compute_viewport_slider, extract_mask_runs,
+    MinimapElement, MinimapPromptTick, MinimapPromptTickCache, MinimapSearchTickCache,
+    compute_viewport_slider, extract_mask_runs, resolve_minimap_prompt_tick_color,
     resolve_minimap_run_color, y_to_display_offset,
 };
 pub use state::{MinimapMessage, MinimapState};
@@ -249,6 +250,9 @@ impl UiPlugin for MinimapUiPlugin {
             MinimapMessage::SetShowSearchMarkers(show) => {
                 self.apply_config_change(|c| c.show_search_markers = show)
             }
+            MinimapMessage::SetShowPromptMarkers(show) => {
+                self.apply_config_change(|c| c.show_prompt_markers = show)
+            }
             MinimapMessage::ResetDefaults => {
                 self.apply_config_change(|c| *c = MinimapConfig::default())
             }
@@ -287,14 +291,16 @@ impl UiPlugin for MinimapUiPlugin {
     ) -> Option<AnyElement> {
         // Fast-path shared read when session handles are already initialized (zero write-lock
         // contention on steady-state render frames).
-        let (cfg, drag_flag, search_tick_cache) = {
+        let (cfg, drag_flag, search_tick_cache, prompt_tick_cache) = {
             let existing = {
                 let st = self.shared.read();
                 if !st.active || st.config.mode != ScrollbarMode::Minimap {
                     return None;
                 }
                 st.try_session_handles(ctx.session_id)
-                    .map(|(flag, cache)| (st.config, flag, cache))
+                    .map(|(flag, search_cache, prompt_cache)| {
+                        (st.config, flag, search_cache, prompt_cache)
+                    })
             };
             if let Some(found) = existing {
                 found
@@ -304,8 +310,8 @@ impl UiPlugin for MinimapUiPlugin {
                     return None;
                 }
                 let cfg = st.config;
-                let (flag, cache) = st.session_handles(ctx.session_id);
-                (cfg, flag, cache)
+                let (flag, search_cache, prompt_cache) = st.session_handles(ctx.session_id);
+                (cfg, flag, search_cache, prompt_cache)
             }
         };
 
@@ -345,7 +351,9 @@ impl UiPlugin for MinimapUiPlugin {
             drag_flag,
             Rc::clone(sink),
         )
-        .with_search_tick_cache(search_tick_cache);
+        .with_search_tick_cache(search_tick_cache)
+        .with_prompt_markers(cfg.show_prompt_markers)
+        .with_prompt_tick_cache(prompt_tick_cache);
 
         Some(
             div()
@@ -403,6 +411,9 @@ impl UiPlugin for MinimapUiPlugin {
                 .with_description(K::SettingsReserveSpaceDesc.key()),
             SettingsSearchItem::new(TAB_MINIMAP, K::SettingsSearchMarkers.key())
                 .with_section(K::SettingsTitle.key()),
+            SettingsSearchItem::new(TAB_MINIMAP, K::SettingsPromptMarkers.key())
+                .with_section(K::SettingsTitle.key())
+                .with_keywords(["prompt", "osc133", "ticks", "markers"]),
         ]
     }
 }
@@ -472,12 +483,13 @@ mod tests {
         let sid = pawsh_core::SessionId::new();
         assert!(state.try_session_handles(sid).is_none());
 
-        let (drag1, cache1) = state.session_handles(sid);
-        let (drag2, cache2) = state
+        let (drag1, cache1, prompt1) = state.session_handles(sid);
+        let (drag2, cache2, prompt2) = state
             .try_session_handles(sid)
             .expect("read fast-path should find initialized session handles");
         assert!(Arc::ptr_eq(&drag1, &drag2));
         assert!(Arc::ptr_eq(&cache1, &cache2));
+        assert!(Arc::ptr_eq(&prompt1, &prompt2));
 
         state.forget_session(sid);
         assert!(state.try_session_handles(sid).is_none());

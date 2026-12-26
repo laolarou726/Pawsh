@@ -45,6 +45,10 @@ pawsh_core::define_catalog! {
             en: "Show Search Match Markers",
             zh_cn: "显示搜索匹配标记",
         },
+        SettingsPromptMarkers => "settings.prompt_markers" {
+            en: "Show Prompt Mark Ticks",
+            zh_cn: "显示提示符标记刻度",
+        },
         SettingsDecrease => "settings.decrease" {
             en: "Decrease width",
             zh_cn: "减小宽度",

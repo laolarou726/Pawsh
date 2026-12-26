@@ -119,11 +119,12 @@ pub use terminal::{
     CursorState, HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, MAX_MINIMAP_RUNS,
     MINIMAP_RUN_BG_ONLY, MINIMAP_RUN_BOLD, MINIMAP_RUN_DIM, MinimapBucket, MinimapRun,
     MinimapSnapshot, Modifiers, ModifyOtherKeysMode, MouseButton, MouseEventKind,
-    NotificationProtocol, Osc133Marker, PackedColor, RowFlags, ScrollbarMode, SearchMatch,
-    SearchMatchSnapshot, SearchQuery, SelectionPoint, SessionScrollMetrics, TerminalCell,
-    TerminalInputEvent, TerminalKeyEvent, TerminalModeFlags, TerminalNotification,
-    TerminalNotificationUrgency, TerminalProgress, TerminalProgressState, TerminalRow,
-    TerminalSelection, TerminalSize, TerminalSnapshot, empty_visible_blocks,
+    NotificationProtocol, Osc133Marker, PackedColor, PromptMark, PromptMarkStatus, RowFlags,
+    ScrollbarMode, SearchMatch, SearchMatchSnapshot, SearchQuery, SelectionPoint,
+    SessionScrollMetrics, TerminalCell, TerminalInputEvent, TerminalKeyEvent, TerminalModeFlags,
+    TerminalNotification, TerminalNotificationUrgency, TerminalProgress, TerminalProgressState,
+    TerminalRow, TerminalSelection, TerminalSize, TerminalSnapshot, empty_prompt_marks,
+    empty_visible_blocks,
 };
 pub use time::{
     civil_from_days, format_epoch_utc_date, format_epoch_utc_hm, unix_epoch_ms, unix_epoch_ms_from,

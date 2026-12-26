@@ -2,7 +2,8 @@
 //! cross-window shared revision bumps, and Core/plugin [`CommandId`] routing for [`PawshWorkbench`].
 
 use super::{
-    CopySelection, PasteClipboard, ScrollPageDown, ScrollPageUp, ScrollToBottom, SelectAll,
+    CopyLastCommand, CopyLastOutput, CopySelection, NextPrompt, PasteClipboard, PrevPrompt,
+    RerunLastCommand, ScrollPageDown, ScrollPageUp, ScrollToBottom, SelectAll, SelectLastOutput,
 };
 use crate::core_settings::{CoreTerminalAction, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS};
 #[cfg(feature = "plugin-recorder")]
@@ -477,6 +478,12 @@ impl PawshWorkbench {
                         cx.write_to_clipboard(ClipboardItem::new_string(content));
                     }
                 }
+            }
+            HostAction::RerunCommandBlock {
+                session_id,
+                block_id,
+            } => {
+                self.rerun_command_block(session_id, block_id, window, cx);
             }
             HostAction::ExternalFilesDropped {
                 pane_id,
@@ -1211,6 +1218,30 @@ impl PawshWorkbench {
             }
             "core.scroll_to_bottom" => {
                 self.act_scroll_to_bottom(&ScrollToBottom, window, cx);
+                return;
+            }
+            "core.prev_prompt" => {
+                self.act_prev_prompt(&PrevPrompt, window, cx);
+                return;
+            }
+            "core.next_prompt" => {
+                self.act_next_prompt(&NextPrompt, window, cx);
+                return;
+            }
+            "core.select_last_output" => {
+                self.act_select_last_output(&SelectLastOutput, window, cx);
+                return;
+            }
+            "core.copy_last_output" => {
+                self.act_copy_last_output(&CopyLastOutput, window, cx);
+                return;
+            }
+            "core.copy_last_command" => {
+                self.act_copy_last_command(&CopyLastCommand, window, cx);
+                return;
+            }
+            "core.rerun_last_command" => {
+                self.act_rerun_last_command(&RerunLastCommand, window, cx);
                 return;
             }
             "core.font_zoom_in" => {

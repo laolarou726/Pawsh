@@ -21,8 +21,9 @@ use pawsh_core::{
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::engine::{
-    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_MINIMAP_BUCKETS, PromptSnapshot, SearchIndex,
-    TerminalEngine, ViKeyOutcome, ViModeState, encode_input_with_protocols,
+    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_MINIMAP_BUCKETS, PromptJumpOutcome,
+    PromptSnapshot, SearchIndex, SelectOutputOutcome, TerminalEngine, ViKeyOutcome, ViModeState,
+    encode_input_with_protocols,
 };
 use crate::export::{ExportOptions, ExportScope};
 use crate::observers::{
@@ -1207,6 +1208,31 @@ impl SessionWorkerHandle {
     /// Selects all retained scrollback history and live screen lines.
     pub fn select_all(&self) {
         self.with_engine(TerminalEngine::select_all);
+    }
+
+    /// Jumps the viewport up to the previous retained OSC 133 prompt mark.
+    pub fn jump_to_prev_prompt(&self) -> PromptJumpOutcome {
+        self.with_engine(TerminalEngine::jump_to_prev_prompt)
+    }
+
+    /// Jumps the viewport down to the next retained OSC 133 prompt mark (or live bottom).
+    pub fn jump_to_next_prompt(&self) -> PromptJumpOutcome {
+        self.with_engine(TerminalEngine::jump_to_next_prompt)
+    }
+
+    /// Selects the text range of the last completed OSC 133 command block's output (`C..D`).
+    pub fn select_last_output(&self) -> SelectOutputOutcome {
+        self.with_engine(TerminalEngine::select_last_output)
+    }
+
+    /// Returns `(block_id, output_text)` for the last completed OSC 133 command block.
+    pub fn last_completed_output(&self) -> Option<(CommandBlockId, String)> {
+        self.with_engine(|engine| engine.last_completed_output())
+    }
+
+    /// Returns `(block_id, command_text)` for the last executed OSC 133 command block.
+    pub fn last_executed_command(&self) -> Option<(CommandBlockId, String)> {
+        self.with_engine(|engine| engine.last_executed_command())
     }
 
     /// Lock-free read of the latest published [`MinimapSnapshot`], if minimap publication

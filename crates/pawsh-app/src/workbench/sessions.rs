@@ -1,7 +1,7 @@
 //! Terminal & desktop pane factories, tab/split/pane lifecycle, spatial split operations,
 //! reconnects, closed-tab restoration, and command-guard confirmation modal handling.
 
-use super::command_guard::{CommandGuardAction, PendingCommandGuard};
+use super::command_guard::{CommandGuardAction, CommandGuardModalRequest, PendingCommandGuard};
 use super::state::{CoreSessionMeta, WorkspaceTab, layout_leaves};
 use super::workspace_persistence::{
     capture_closed_tab_entry, push_closed_tab_history, restore_workspace_tab, unix_epoch_ms,
@@ -1065,6 +1065,38 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_command_guard_modal_req(
+            CommandGuardModalRequest {
+                session_id,
+                pane_id,
+                command,
+                env_style,
+                fallback_env_tag,
+                decision,
+                pending_enter_event,
+                command_already_on_prompt: true,
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_command_guard_modal_req(
+        &mut self,
+        req: CommandGuardModalRequest<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let CommandGuardModalRequest {
+            session_id,
+            pane_id,
+            command,
+            env_style,
+            fallback_env_tag,
+            decision,
+            pending_enter_event,
+            command_already_on_prompt,
+        } = req;
         let (rule_id, reason, matched_pattern, severity, blocked, require_typed_confirmation) =
             match decision {
                 CommandInterceptDecision::Allow => return,
@@ -1114,6 +1146,7 @@ impl PawshWorkbench {
             require_typed_confirmation,
             typed_input: TextEditState::default(),
             pending_enter_event,
+            command_already_on_prompt,
         };
         let can_execute = pending.can_execute();
         self.command_guard_pending = Some(pending);
@@ -1185,8 +1218,10 @@ impl PawshWorkbench {
             CommandGuardAction::CancelAndClearLine => {
                 if let Some(pending) = self.command_guard_pending.take() {
                     self.command_line_tracker.clear(pending.session_id);
-                    // Send Ctrl+U (0x15) to clear the unexecuted shell command line safely.
-                    self.sessions.write_bytes(pending.session_id, vec![0x15]);
+                    if pending.command_already_on_prompt {
+                        // Send Ctrl+U (0x15) to clear the unexecuted shell command line safely.
+                        self.sessions.write_bytes(pending.session_id, vec![0x15]);
+                    }
                 }
                 a11y::pop_modal_scope_with_nodes(
                     &mut self.a11y,
@@ -1208,12 +1243,27 @@ impl PawshWorkbench {
                 }
                 if let Some(pending) = self.command_guard_pending.take() {
                     self.command_line_tracker.clear(pending.session_id);
-                    if let Some(pane) = self.pane_views.get(&pending.pane_id).cloned() {
-                        pane.update(cx, |pane, cx| {
-                            pane.send_input(&pending.pending_enter_event, cx);
-                        });
+                    if pending.command_already_on_prompt {
+                        if let Some(pane) = self.pane_views.get(&pending.pane_id).cloned() {
+                            pane.update(cx, |pane, cx| {
+                                pane.send_input(&pending.pending_enter_event, cx);
+                            });
+                        } else {
+                            self.sessions.write_bytes(pending.session_id, vec![b'\r']);
+                        }
                     } else {
-                        self.sessions.write_bytes(pending.session_id, vec![b'\r']);
+                        let bytes = match pending.pending_enter_event {
+                            TerminalInputEvent::RawBytes(bytes) => bytes,
+                            _ => crate::workbench::actions::encode_rerun_command_bytes(
+                                &pending.command,
+                            ),
+                        };
+                        self.write_rerun_bytes_to_session(
+                            pending.session_id,
+                            Some(pending.pane_id),
+                            bytes,
+                            cx,
+                        );
                     }
                 }
                 a11y::pop_modal_scope_with_nodes(

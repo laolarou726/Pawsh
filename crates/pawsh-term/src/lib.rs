@@ -20,13 +20,13 @@ pub use engine::{
     DEFAULT_SYNC_UPDATE_TIMEOUT, DecodedSixel, DetectedLink, EXTRACT_SLICE_ROWS, GraphicsError,
     HintCategories, HintCategory, HintInputOutcome, HintMatch, HintScanConfig, HintSession,
     ITerm2Dimension, ITerm2FileArgs, InlineGraphicsStore, LinkTarget, MAX_CLICK_CURSOR_STEPS,
-    MAX_COMMAND_BLOCKS, MAX_MINIMAP_BUCKETS, MAX_SEARCH_MATCHES, PromptSnapshot, SEARCH_PAGE_LINES,
-    SearchIndex, TerminalEngine, TextPage, ViKeyOutcome, ViModeState, ViMotionKind,
-    ViSearchDirection, ViSelectionMode, decode_base64_bounded, decode_bmp, decode_png,
-    decode_sixel, decompress_zlib_bounded, encode_input_with_protocols, encode_key_event,
-    generate_hint_labels, is_interactive_remote_command, is_interactive_subshell_command,
-    link_at_cell, nearest_match_index, parse_file_path_target, parse_iterm2_file_payload,
-    scan_row_links, scan_viewport_hints, scan_viewport_links,
+    MAX_COMMAND_BLOCKS, MAX_MINIMAP_BUCKETS, MAX_SEARCH_MATCHES, PromptJumpOutcome, PromptSnapshot,
+    SEARCH_PAGE_LINES, SearchIndex, SelectOutputOutcome, TerminalEngine, TextPage, ViKeyOutcome,
+    ViModeState, ViMotionKind, ViSearchDirection, ViSelectionMode, decode_base64_bounded,
+    decode_bmp, decode_png, decode_sixel, decompress_zlib_bounded, encode_input_with_protocols,
+    encode_key_event, generate_hint_labels, is_interactive_remote_command,
+    is_interactive_subshell_command, link_at_cell, nearest_match_index, parse_file_path_target,
+    parse_iterm2_file_payload, scan_row_links, scan_viewport_hints, scan_viewport_links,
 };
 pub use export::{ExportFormat, ExportOptions, ExportScope, export_engine_transcript};
 pub use observers::{

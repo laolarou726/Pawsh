@@ -31,9 +31,42 @@ use alacritty_terminal::vte::ansi::{
 };
 use pawsh_core::{
     CommandBlock, CommandBlockId, CommandBlockState, KittyKeyboardFlags, ModifyOtherKeysMode,
-    NotificationProtocol, Osc133Marker, TerminalNotification, TerminalNotificationUrgency,
-    TerminalProgress, TerminalProgressState,
+    NotificationProtocol, Osc133Marker, PromptMark, PromptMarkStatus, TerminalNotification,
+    TerminalNotificationUrgency, TerminalProgress, TerminalProgressState, empty_prompt_marks,
 };
+
+/// Result of navigating to the previous or next OSC 133 prompt mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptJumpOutcome {
+    /// Viewport scrolled to the OSC 133 prompt mark at `abs_line`.
+    Jumped {
+        abs_line: u64,
+        block_id: CommandBlockId,
+    },
+    /// Scrolled back to live bottom (no later prompt above live bottom).
+    JumpedToBottom,
+    /// Already at the oldest retained prompt (cannot jump further up).
+    AtFirstPrompt,
+    /// Already at the latest prompt / live bottom (cannot jump further down).
+    AtLastPrompt,
+    /// Session has no retained OSC 133 prompt marks (or is in alternate screen).
+    NoMarks,
+}
+
+/// Result of selecting the last completed OSC 133 command block's output (`C..D` span).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectOutputOutcome {
+    /// Selected retained output lines `[start_abs_line..=end_abs_line]` for `block_id`.
+    Selected {
+        block_id: CommandBlockId,
+        start_abs_line: u64,
+        end_abs_line: u64,
+    },
+    /// The last completed command produced no output (or its output scrolled out of history).
+    EmptyOutput { block_id: CommandBlockId },
+    /// No completed OSC 133 command block exists in this session (or in alternate screen).
+    NoCompletedCommand,
+}
 
 /// Maximum number of command blocks retained per terminal session.
 pub const MAX_COMMAND_BLOCKS: usize = 2_000;
@@ -2224,7 +2257,8 @@ fn now_unix_ms() -> u64 {
 }
 
 /// Tracks semantic shell [`CommandBlock`]s from OSC 133 A/B/C/D markers with a bounded
-/// [`MAX_COMMAND_BLOCKS`] ring, collapse/expand counts, and pending control events.
+/// [`MAX_COMMAND_BLOCKS`] ring, collapse/expand counts, cached prompt mark coordinates,
+/// and pending control events.
 pub(crate) struct CommandBlockTracker {
     blocks: Vec<CommandBlock>,
     next_id: u64,
@@ -2233,6 +2267,9 @@ pub(crate) struct CommandBlockTracker {
     cwd: Option<Arc<str>>,
     cwd_dirty: bool,
     active_prompt_has_b: bool,
+    cached_prompt_marks: Arc<[PromptMark]>,
+    prompt_marks_revision: u64,
+    prompt_marks_dirty: bool,
 }
 
 impl Default for CommandBlockTracker {
@@ -2251,14 +2288,29 @@ impl CommandBlockTracker {
             cwd: None,
             cwd_dirty: false,
             active_prompt_has_b: false,
+            cached_prompt_marks: empty_prompt_marks(),
+            prompt_marks_revision: 0,
+            prompt_marks_dirty: false,
         }
     }
 
+    #[inline]
+    fn mark_prompt_marks_dirty(&mut self) {
+        self.prompt_marks_dirty = true;
+        self.prompt_marks_revision = self.prompt_marks_revision.saturating_add(1);
+    }
+
     pub(crate) fn clear(&mut self) {
+        let had_blocks = !self.blocks.is_empty();
         self.blocks.clear();
         self.collapsed_count = 0;
         self.pending_events.clear();
         self.active_prompt_has_b = false;
+        self.cached_prompt_marks = empty_prompt_marks();
+        self.prompt_marks_dirty = false;
+        if had_blocks {
+            self.prompt_marks_revision = self.prompt_marks_revision.saturating_add(1);
+        }
     }
 
     #[inline]
@@ -2359,6 +2411,7 @@ impl CommandBlockTracker {
                             last.cwd = self.cwd.as_deref().map(ToOwned::to_owned);
                             last.started_at_unix_ms = now;
                             self.active_prompt_has_b = false;
+                            self.mark_prompt_marks_dirty();
                             self.pending_events.push((id, marker));
                             return Some(id);
                         }
@@ -2384,6 +2437,7 @@ impl CommandBlockTracker {
                 });
                 self.enforce_cap();
                 self.active_prompt_has_b = false;
+                self.mark_prompt_marks_dirty();
                 self.pending_events.push((id, marker));
                 Some(id)
             }
@@ -2414,6 +2468,7 @@ impl CommandBlockTracker {
                         collapsed: false,
                     });
                     self.enforce_cap();
+                    self.mark_prompt_marks_dirty();
                     id
                 };
                 self.active_prompt_has_b = true;
@@ -2465,6 +2520,7 @@ impl CommandBlockTracker {
                     id
                 };
                 self.active_prompt_has_b = false;
+                self.mark_prompt_marks_dirty();
                 self.pending_events.push((id, marker));
                 Some(id)
             }
@@ -2504,6 +2560,7 @@ impl CommandBlockTracker {
                 last.duration_ms = Some(now.saturating_sub(last.started_at_unix_ms));
                 let id = last.id;
                 self.active_prompt_has_b = false;
+                self.mark_prompt_marks_dirty();
                 self.pending_events.push((id, marker));
                 Some(id)
             }
@@ -2568,6 +2625,7 @@ impl CommandBlockTracker {
                     self.collapsed_count = self.collapsed_count.saturating_sub(1);
                 }
             }
+            self.mark_prompt_marks_dirty();
         }
     }
 
@@ -2591,6 +2649,7 @@ impl CommandBlockTracker {
                     self.collapsed_count = self.collapsed_count.saturating_sub(1);
                 }
             }
+            self.mark_prompt_marks_dirty();
         }
     }
 
@@ -2598,6 +2657,108 @@ impl CommandBlockTracker {
     #[inline]
     pub(crate) fn has_osc133(&self) -> bool {
         !self.blocks.is_empty()
+    }
+
+    /// Monotonic revision bumped whenever prompt mark coordinates or statuses change.
+    #[inline]
+    pub(crate) fn prompt_marks_revision(&self) -> u64 {
+        self.prompt_marks_revision
+    }
+
+    /// Returns a cached `Arc<[PromptMark]>` of all tracked OSC 133 prompt marks (rebuilt lazily
+    /// only when blocks change; O(1) `Arc::clone` on steady-state frames).
+    pub(crate) fn prompt_marks_arc(&mut self) -> Arc<[PromptMark]> {
+        if self.prompt_marks_dirty {
+            self.cached_prompt_marks = self.build_prompt_marks_arc();
+            self.prompt_marks_dirty = false;
+        }
+        Arc::clone(&self.cached_prompt_marks)
+    }
+
+    /// Read-only snapshot of prompt marks for `&self` callers (reuses cached `Arc` when clean).
+    pub(crate) fn prompt_marks_snapshot(&self) -> Arc<[PromptMark]> {
+        if self.prompt_marks_dirty {
+            self.build_prompt_marks_arc()
+        } else {
+            Arc::clone(&self.cached_prompt_marks)
+        }
+    }
+
+    fn build_prompt_marks_arc(&self) -> Arc<[PromptMark]> {
+        if self.blocks.is_empty() {
+            return empty_prompt_marks();
+        }
+        let mut marks: Vec<PromptMark> = Vec::with_capacity(self.blocks.len());
+        for block in &self.blocks {
+            let status = prompt_mark_status_for(block.state);
+            let abs_line = block.prompt_start_abs_line;
+            if let Some(last) = marks.last_mut()
+                && last.abs_line == abs_line
+            {
+                last.status = status;
+            } else {
+                marks.push(PromptMark { abs_line, status });
+            }
+        }
+        Arc::from(marks)
+    }
+
+    /// Returns `true` if at least one tracked OSC 133 prompt row lies within retained scrollback
+    /// (`prompt_start_abs_line >= oldest_retained`).
+    #[inline]
+    pub(crate) fn has_retained_prompts(&self, oldest_retained: u64) -> bool {
+        self.blocks
+            .iter()
+            .rev()
+            .any(|b| b.prompt_start_abs_line >= oldest_retained)
+    }
+
+    /// Locates the nearest previous retained OSC 133 prompt mark strictly above `current_abs_top`.
+    pub(crate) fn prev_prompt_target(
+        &self,
+        current_abs_top: u64,
+        oldest_retained: u64,
+    ) -> Option<(CommandBlockId, u64)> {
+        self.blocks
+            .iter()
+            .rev()
+            .find(|b| {
+                b.prompt_start_abs_line >= oldest_retained
+                    && b.prompt_start_abs_line < current_abs_top
+            })
+            .map(|b| (b.id, b.prompt_start_abs_line))
+    }
+
+    /// Locates the nearest next retained OSC 133 prompt mark strictly below `current_abs_top`.
+    pub(crate) fn next_prompt_target(
+        &self,
+        current_abs_top: u64,
+        oldest_retained: u64,
+    ) -> Option<(CommandBlockId, u64)> {
+        self.blocks
+            .iter()
+            .find(|b| {
+                b.prompt_start_abs_line >= oldest_retained
+                    && b.prompt_start_abs_line > current_abs_top
+            })
+            .map(|b| (b.id, b.prompt_start_abs_line))
+    }
+
+    /// Returns the most recently completed (`Finished`) command block (ignoring spurious blank
+    /// `C`/`D` blocks that had neither command text nor any output lines).
+    pub(crate) fn last_completed_block(&self) -> Option<&CommandBlock> {
+        self.blocks.iter().rev().find(|b| {
+            matches!(b.state, CommandBlockState::Finished { .. })
+                && (!b.command_text.trim().is_empty() || b.output_start_abs_line.is_some())
+        })
+    }
+
+    /// Returns the most recently executed (`Running` or `Finished`) command block that has
+    /// non-empty command text (from `B..C` or `cmdline` hint).
+    pub(crate) fn last_executed_block(&self) -> Option<&CommandBlock> {
+        self.blocks.iter().rev().find(|b| {
+            !matches!(b.state, CommandBlockState::Prompting) && !b.command_text.trim().is_empty()
+        })
     }
 
     /// Returns `true` if the active `Prompting` block has received an OSC 133 `B` marker.
@@ -2637,6 +2798,18 @@ impl CommandBlockTracker {
                     self.collapsed_count = self.collapsed_count.saturating_sub(1);
                 }
             }
+        }
+    }
+}
+
+#[inline]
+const fn prompt_mark_status_for(state: CommandBlockState) -> PromptMarkStatus {
+    match state {
+        CommandBlockState::Running => PromptMarkStatus::Running,
+        CommandBlockState::Finished { exit_code: Some(0) } => PromptMarkStatus::Success,
+        CommandBlockState::Finished { exit_code: Some(_) } => PromptMarkStatus::Failed,
+        CommandBlockState::Prompting | CommandBlockState::Finished { exit_code: None } => {
+            PromptMarkStatus::Neutral
         }
     }
 }

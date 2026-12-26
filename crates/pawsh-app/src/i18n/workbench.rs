@@ -390,6 +390,48 @@ pawsh_core::define_catalog! {
             zh_cn: "终端会话导出失败：{error}",
         },
 
+        // OSC 133 prompt navigation & command action feedback (P2.1)
+        PromptNavNoMarks => "prompt_nav.no_marks" {
+            en: "No shell prompt marks found (enable shell integration)",
+            zh_cn: "未找到命令提示符标记（请启用 Shell 集成）",
+        },
+        PromptNavAtFirst => "prompt_nav.at_first" {
+            en: "Already at first prompt",
+            zh_cn: "已在最早的命令提示符",
+        },
+        PromptNavAtLast => "prompt_nav.at_last" {
+            en: "Already at latest prompt",
+            zh_cn: "已在最新的命令提示符",
+        },
+        PromptNavNoCompletedOutput => "prompt_nav.no_completed_output" {
+            en: "No completed command output found",
+            zh_cn: "未找到已完成的命令输出",
+        },
+        PromptNavEmptyOutput => "prompt_nav.empty_output" {
+            en: "Last command produced no output",
+            zh_cn: "上一条命令没有输出",
+        },
+        PromptNavSelectedOutput => "prompt_nav.selected_output" {
+            en: "Selected last command output",
+            zh_cn: "已选中上一条命令的输出",
+        },
+        PromptNavCopiedOutput => "prompt_nav.copied_output" {
+            en: "Copied last command output",
+            zh_cn: "已复制上一条命令的输出",
+        },
+        PromptNavNoLastCommand => "prompt_nav.no_last_command" {
+            en: "No previous command found",
+            zh_cn: "未找到上一条命令",
+        },
+        PromptNavCopiedCommand => "prompt_nav.copied_command" {
+            en: "Copied last command",
+            zh_cn: "已复制上一条命令",
+        },
+        PromptNavRerunAltScreen => "prompt_nav.rerun_alt_screen" {
+            en: "Cannot rerun command while in a full-screen terminal app",
+            zh_cn: "全屏终端应用中无法重新执行命令",
+        },
+
         // Terminal pane hyperlinks (absorbed from terminal_pane/hyperlinks.rs & mod.rs)
         PaneLinkHintClickOpen => "pane.link.hint_click_open" {
             en: "Click to open",

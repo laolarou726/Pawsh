@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **OSC 133 命令提示符导航与命令快捷操作（`pawsh-core`、`pawsh-term`、`pawsh-plugin-api`、`pawsh-app`、`pawsh.command_blocks`）**：新增核心命令 `core.prev_prompt`、`core.next_prompt`、`core.select_last_output`、`core.copy_last_output`、`core.copy_last_command` 与 `core.rerun_last_command`（完整版与核心版均可用，已注册到命令面板并配备无冲突默认快捷键：macOS 为 `Cmd+Up`/`Cmd+Down`/`Cmd+Alt+A`，Windows/Linux 为 `Ctrl+Alt+Up`/`Ctrl+Alt+Down`/`Ctrl+Alt+A`）。通过 `core.rerun_last_command` 或命令块浮层新增的「重新运行」按钮重新执行命令时，均会经过环境隔离命令拦截守卫（自动触发 PROD/STAGING 确认与拦截），并避免向全屏终端应用误注入。
+- **滚动条与缩略图提示符标记刻度（`pawsh-app`、`pawsh.minimap`）**：在终端滚动条及缩略图插件中新增按退出状态着色的 OSC 133 提示符刻度标记（支持高对比度主题、增量缓存复用以及缩略图设置开关）。
+
 ## [1.8.1] - 2026-12-26
 
 ### 亮点

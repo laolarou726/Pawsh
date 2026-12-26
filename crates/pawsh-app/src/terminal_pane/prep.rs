@@ -17,13 +17,14 @@
 //!   dedicated `grapheme_lru` (cap 1024).
 
 use crate::terminal_pane::font_plan::{ASCII_ATLAS_END, ASCII_ATLAS_START, ResolvedFontBundle};
+use crate::terminal_pane::prompt_ticks::{CachedPromptTicks, ScrollbarPromptTick};
 use crate::terminal_pane::vector_glyphs::{VectorPrimitive, is_vector_geometry_char};
 use gpui_kit::{
     Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, px, transparent_black,
 };
 use lru::LruCache;
 use pawsh_core::{
-    CellFlags, CompactCell, HighlightSpan, PackedColor, RowFlags, RowHighlighter,
+    CellFlags, CompactCell, HighlightSpan, PackedColor, PromptMark, RowFlags, RowHighlighter,
     SearchMatchSnapshot, SelectionPoint, TerminalRow, TerminalSelection, TerminalSnapshot,
 };
 use pawsh_ui::{ResolvedTheme, rgb_to_hsla};
@@ -627,6 +628,7 @@ pub struct TerminalCanvasCache<TLine> {
     scratch_resolved_hl: Vec<ResolvedHighlightSpan>,
     vector_scratch: RefCell<Vec<VectorPrimitive>>,
     cached_search_ticks: Option<CachedSearchTicks>,
+    cached_prompt_ticks: CachedPromptTicks,
     cached_watermark: Option<CachedWatermark<TLine>>,
 }
 
@@ -671,6 +673,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             scratch_resolved_hl: Vec::with_capacity(16),
             vector_scratch: RefCell::new(Vec::new()),
             cached_search_ticks: None,
+            cached_prompt_ticks: CachedPromptTicks::new(),
             cached_watermark: None,
         }
     }
@@ -682,6 +685,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         self.grapheme_lru.clear();
         self.last_frame = None;
         self.cached_search_ticks = None;
+        self.cached_prompt_ticks.clear();
         self.cached_watermark = None;
     }
 
@@ -773,6 +777,29 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         self.cached_search_ticks
             .as_ref()
             .map_or(&[], |c| c.offsets.as_slice())
+    }
+
+    /// Ensures cached deduplicated 2px scrollbar OSC 133 prompt tick offsets are up-to-date.
+    pub(crate) fn ensure_prompt_ticks(
+        &mut self,
+        marks: &Arc<[PromptMark]>,
+        total_lines: usize,
+        oldest_abs: u64,
+        track_h: f32,
+        tick_h: f32,
+    ) -> &[ScrollbarPromptTick] {
+        self.cached_prompt_ticks
+            .ensure_ticks(marks, total_lines, oldest_abs, track_h, tick_h)
+    }
+
+    #[inline]
+    pub(crate) fn clear_prompt_ticks(&mut self) {
+        self.cached_prompt_ticks.clear();
+    }
+
+    #[inline]
+    pub(crate) fn cached_prompt_ticks(&self) -> &[ScrollbarPromptTick] {
+        self.cached_prompt_ticks.ticks()
     }
 
     /// Returns a cached shaped watermark line keyed by `(text, color, font_gen, wm_px)`,
@@ -2033,6 +2060,7 @@ mod tests {
             abs_top_line: 0,
             cwd: None,
             visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
         }
     }
 
@@ -2132,6 +2160,7 @@ mod tests {
             abs_top_line: 0,
             cwd: None,
             visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
         };
 
         let stats = prep.prepare_frame(&snap, &theme, true);
@@ -2180,6 +2209,7 @@ mod tests {
             abs_top_line: 0,
             cwd: None,
             visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
         };
 
         let stats = prep.prepare_frame(&snap, &theme, true);
@@ -2376,6 +2406,7 @@ mod tests {
             abs_top_line: 0,
             cwd: None,
             visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
         };
 
         let hl = CjkKeywordHighlighter;
@@ -2695,6 +2726,7 @@ mod tests {
             abs_top_line: 0,
             cwd: None,
             visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
         };
         let _ = prep.prepare_frame(&snap1, &theme, true);
         assert_eq!(
@@ -2785,6 +2817,7 @@ mod tests {
             abs_top_line: 0,
             cwd: None,
             visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
         };
 
         let stats = prep.prepare_frame(&snap, &theme, true);
@@ -2841,6 +2874,7 @@ mod tests {
             abs_top_line: 100,
             cwd: None,
             visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
         };
 
         // Frame 1 builds row 0 and skips blank row 1.

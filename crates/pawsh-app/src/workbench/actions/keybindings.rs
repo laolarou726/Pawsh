@@ -64,6 +64,12 @@ mod gpui_actions {
             ScrollPageUp,
             ScrollPageDown,
             ScrollToBottom,
+            PrevPrompt,
+            NextPrompt,
+            SelectLastOutput,
+            CopyLastOutput,
+            CopyLastCommand,
+            RerunLastCommand,
         ]
     );
 }
@@ -292,6 +298,47 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_category("Terminal")
             .with_icon(IconName::ArrowDownToLine.asset_path())
             .with_shortcut_hints("⇧End", "Shift+End"),
+        CommandSpec::new("core.prev_prompt", owner.clone(), "Jump to Previous Prompt")
+            .with_description("Scroll up to the previous OSC 133 shell prompt mark")
+            .with_category("Terminal")
+            .with_icon(IconName::ArrowUp.asset_path())
+            .with_shortcut_hints("⌘↑", "Ctrl+Alt+↑"),
+        CommandSpec::new("core.next_prompt", owner.clone(), "Jump to Next Prompt")
+            .with_description("Scroll down to the next OSC 133 shell prompt mark or bottom")
+            .with_category("Terminal")
+            .with_icon(IconName::ArrowDown.asset_path())
+            .with_shortcut_hints("⌘↓", "Ctrl+Alt+↓"),
+        CommandSpec::new(
+            "core.select_last_output",
+            owner.clone(),
+            "Select Last Command Output",
+        )
+        .with_description("Select the output text range of the last completed command")
+        .with_category("Terminal")
+        .with_icon(IconName::CheckSquare.asset_path())
+        .with_shortcut_hints("⌘⌥A", "Ctrl+Alt+A"),
+        CommandSpec::new(
+            "core.copy_last_output",
+            owner.clone(),
+            "Copy Last Command Output",
+        )
+        .with_description("Copy the output of the last completed command to the clipboard")
+        .with_category("Terminal")
+        .with_icon(IconName::Copy.asset_path()),
+        CommandSpec::new("core.copy_last_command", owner.clone(), "Copy Last Command")
+            .with_description("Copy the last executed shell command text to the clipboard")
+            .with_category("Terminal")
+            .with_icon(IconName::Terminal.asset_path()),
+        CommandSpec::new(
+            "core.rerun_last_command",
+            owner.clone(),
+            "Rerun Last Command",
+        )
+        .with_description(
+            "Re-execute the last command in the active terminal (checked by command guard)",
+        )
+        .with_category("Terminal")
+        .with_icon(IconName::Play.asset_path()),
         CommandSpec::new("core.font_zoom_in", owner.clone(), "Zoom In Font")
             .with_description("Increase terminal font size")
             .with_category("View")
@@ -638,6 +685,51 @@ pub fn core_default_keybindings(split_close_active: bool) -> Vec<CoreActionDefau
             other: &["shift-end"],
         },
         CoreActionDefault {
+            action_id: "core.prev_prompt",
+            fallback_title: "Jump to Previous Prompt",
+            category: "Terminal",
+            macos: &["cmd-up"],
+            // Win/Linux uses `ctrl-alt-up` because `ctrl-shift-up` belongs to `pawsh.split_panes.focus_up`.
+            other: &["ctrl-alt-up"],
+        },
+        CoreActionDefault {
+            action_id: "core.next_prompt",
+            fallback_title: "Jump to Next Prompt",
+            category: "Terminal",
+            macos: &["cmd-down"],
+            // Win/Linux uses `ctrl-alt-down` because `ctrl-shift-down` belongs to `pawsh.split_panes.focus_down`.
+            other: &["ctrl-alt-down"],
+        },
+        CoreActionDefault {
+            action_id: "core.select_last_output",
+            fallback_title: "Select Last Command Output",
+            category: "Terminal",
+            // Uses `cmd-alt-a` / `ctrl-alt-a` because `cmd-shift-a` / `ctrl-shift-a` belong to `core.select_all`.
+            macos: &["cmd-alt-a"],
+            other: &["ctrl-alt-a"],
+        },
+        CoreActionDefault {
+            action_id: "core.copy_last_output",
+            fallback_title: "Copy Last Command Output",
+            category: "Terminal",
+            macos: &[],
+            other: &[],
+        },
+        CoreActionDefault {
+            action_id: "core.copy_last_command",
+            fallback_title: "Copy Last Command",
+            category: "Terminal",
+            macos: &[],
+            other: &[],
+        },
+        CoreActionDefault {
+            action_id: "core.rerun_last_command",
+            fallback_title: "Rerun Last Command",
+            category: "Terminal",
+            macos: &[],
+            other: &[],
+        },
+        CoreActionDefault {
             action_id: "core.profile.0",
             fallback_title: "Open Profile 1",
             category: "Terminal",
@@ -968,6 +1060,12 @@ pub fn sync_keybindings(
             "core.scroll_page_up" => bind!(ScrollPageUp),
             "core.scroll_page_down" => bind!(ScrollPageDown),
             "core.scroll_to_bottom" => bind!(ScrollToBottom),
+            "core.prev_prompt" => bind!(PrevPrompt),
+            "core.next_prompt" => bind!(NextPrompt),
+            "core.select_last_output" => bind!(SelectLastOutput),
+            "core.copy_last_output" => bind!(CopyLastOutput),
+            "core.copy_last_command" => bind!(CopyLastCommand),
+            "core.rerun_last_command" => bind!(RerunLastCommand),
             "core.profile.0" => bind!(OpenProfile1),
             "core.profile.1" => bind!(OpenProfile2),
             "core.profile.2" => bind!(OpenProfile3),

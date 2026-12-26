@@ -3,11 +3,13 @@
 
 mod host_dispatch;
 mod keybindings;
+mod prompt_actions;
 mod settings_actions;
 #[cfg(test)]
 mod tests;
 
 pub use keybindings::*;
+pub use prompt_actions::encode_rerun_command_bytes;
 
 use crate::core_settings::{CoreSettingsSearchAction, TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL};
 use crate::terminal_pane::TerminalPaneView;

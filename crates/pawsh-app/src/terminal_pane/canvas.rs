@@ -25,6 +25,7 @@ use crate::terminal_pane::prep::{
     CachedRowVisual, DecorationKind, FramePrepStats, RowTextShaper, SegmentStride,
     TerminalCanvasCache,
 };
+use crate::terminal_pane::prompt_ticks::{paint_scrollbar_prompt_ticks, prompt_tick_dimensions};
 use crate::terminal_pane::vector_glyphs::{VectorPrimitive, paint_vector_glyph_row};
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, FontWeight,
@@ -462,22 +463,40 @@ impl Element for TerminalCanvas {
             };
 
             // Cache deduplicated 2px scrollbar search ticks (eliminates per-frame O(100k) scans).
+            let vis_rows = self.snapshot.size.rows.max(1) as usize;
+            let total_lines = self.snapshot.history_size.saturating_add(vis_rows);
+            let track_h = (bounds_h - 12.0).max(24.0);
+            let abs_line_zero = self
+                .snapshot
+                .abs_top_line
+                .saturating_add(self.snapshot.display_offset as u64);
+            let oldest_abs = abs_line_zero.saturating_sub(self.snapshot.history_size as u64);
+
             if !self.hide_scrollbar
                 && let Some(search_snap) = &self.search_matches
                 && !search_snap.matches.is_empty()
             {
-                let vis_rows = self.snapshot.size.rows.max(1) as usize;
-                let total_lines = self.snapshot.history_size.saturating_add(vis_rows);
-                let track_h = (bounds_h - 12.0).max(24.0);
-                let abs_line_zero = self
-                    .snapshot
-                    .abs_top_line
-                    .saturating_add(self.snapshot.display_offset as u64);
-                let oldest_abs = abs_line_zero.saturating_sub(self.snapshot.history_size as u64);
                 let _ =
                     cache.ensure_search_tick_offsets(search_snap, total_lines, oldest_abs, track_h);
             } else {
                 cache.clear_search_ticks();
+            }
+
+            // Cache deduplicated 2px scrollbar OSC 133 prompt ticks.
+            if !self.hide_scrollbar
+                && !self.snapshot.prompt_marks.is_empty()
+                && (self.snapshot.history_size > 0 || self.snapshot.display_offset > 0)
+            {
+                let (_, tick_h) = prompt_tick_dimensions(f32::from(window.rem_size()));
+                let _ = cache.ensure_prompt_ticks(
+                    &self.snapshot.prompt_marks,
+                    total_lines,
+                    oldest_abs,
+                    track_h,
+                    tick_h,
+                );
+            } else {
+                cache.clear_prompt_ticks();
             }
 
             // Cache shaped watermark line (eliminates per-frame `shape_line` & Font clones).
@@ -890,7 +909,20 @@ impl Element for TerminalCanvas {
                 }
             });
 
-            // 4) Thin overlay scrollback indicator + search ticks + optional unfocused dim veil
+            // 4) Thin overlay scrollback indicator + prompt/search ticks + optional unfocused dim veil
+            if !self.hide_scrollbar
+                && (self.snapshot.history_size > 0 || self.snapshot.display_offset > 0)
+                && !cache.cached_prompt_ticks().is_empty()
+            {
+                paint_scrollbar_prompt_ticks(
+                    cache.cached_prompt_ticks(),
+                    &self.theme,
+                    bounds,
+                    self.scrollbar_right_inset,
+                    self.scrollbar_opacity > 0.05 || self.scrollbar_emphasized,
+                    window,
+                );
+            }
             if !self.hide_scrollbar
                 && let Some(search_snap) = &self.search_matches
                 && !search_snap.matches.is_empty()

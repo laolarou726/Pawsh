@@ -8,7 +8,9 @@ use gpui_kit::{
     relative, size,
 };
 use parking_lot::Mutex;
-use pawsh_core::{MinimapRun, MinimapSnapshot, SearchMatchSnapshot, SessionId};
+use pawsh_core::{
+    MinimapRun, MinimapSnapshot, PromptMark, PromptMarkStatus, SearchMatchSnapshot, SessionId,
+};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::{HostActionSink, ResolvedTheme, rgb_to_hsla};
 use std::panic::Location;
@@ -115,6 +117,148 @@ impl MinimapSearchTickCache {
     }
 }
 
+/// Deduplicated OSC 133 prompt tick positioned relative to the minimap track top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MinimapPromptTick {
+    pub rel_y: f32,
+    pub status: PromptMarkStatus,
+}
+
+/// Per-session cache of deduplicated 2 px Y-bucketed OSC 133 prompt ticks keyed by
+/// `(marks_ptr, total_lines, abs_top_line, track_h_bits, tick_h_bits)`.
+///
+/// Preserves highest visual severity (`Failed > Running > Success > Neutral`) when multiple
+/// prompts collapse into the same 2 px vertical pixel bucket.
+#[derive(Debug, Default)]
+pub struct MinimapPromptTickCache {
+    marks: Option<Arc<[PromptMark]>>,
+    total_lines: usize,
+    abs_top_line: u64,
+    track_h_bits: u32,
+    tick_h_bits: u32,
+    ticks: Vec<MinimapPromptTick>,
+    rebuilds: u64,
+}
+
+impl MinimapPromptTickCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ensures deduplicated 2 px Y-bucketed prompt mark ticks are up-to-date for
+    /// `(marks, total_lines, abs_top_line, track_h, tick_h)` and returns them.
+    pub fn ensure_ticks(
+        &mut self,
+        marks: &Arc<[PromptMark]>,
+        total_lines: usize,
+        abs_top_line: u64,
+        track_h: f32,
+        tick_h: f32,
+    ) -> &[MinimapPromptTick] {
+        let track_h_bits = track_h.to_bits();
+        let tick_h_bits = tick_h.to_bits();
+        let hit = self.marks.as_ref().is_some_and(|cached| {
+            Arc::ptr_eq(cached, marks)
+                && self.total_lines == total_lines
+                && self.abs_top_line == abs_top_line
+                && self.track_h_bits == track_h_bits
+                && self.tick_h_bits == tick_h_bits
+        });
+        if !hit {
+            self.ticks.clear();
+            if total_lines > 0 && !marks.is_empty() {
+                let denom = total_lines as f32;
+                let span_h = (track_h - tick_h).max(0.0);
+                let mut last_bucket_y: i32 = i32::MIN;
+                for mark in marks.iter() {
+                    if mark.abs_line < abs_top_line {
+                        continue;
+                    }
+                    let rel = mark.abs_line.saturating_sub(abs_top_line) as f32;
+                    let frac = (rel / denom).clamp(0.0, 1.0);
+                    let rel_y = frac * span_h;
+                    let bucket_f = (rel_y * 0.5).floor();
+                    let y_bucket = if bucket_f.is_finite() {
+                        let clamped = f64::from(bucket_f).clamp(0.0, f64::from(i32::MAX));
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "minimap prompt-tick vertical bucket index is finite and clamped into i32 bounds via exact f64 bounds"
+                        )]
+                        {
+                            clamped as i32
+                        }
+                    } else {
+                        i32::MAX
+                    };
+                    if y_bucket == last_bucket_y {
+                        if let Some(prev) = self.ticks.last_mut()
+                            && mark.status.priority() > prev.status.priority()
+                        {
+                            prev.status = mark.status;
+                        }
+                        continue;
+                    }
+                    last_bucket_y = y_bucket;
+                    self.ticks.push(MinimapPromptTick {
+                        rel_y,
+                        status: mark.status,
+                    });
+                }
+            }
+            self.marks = Some(Arc::clone(marks));
+            self.total_lines = total_lines;
+            self.abs_top_line = abs_top_line;
+            self.track_h_bits = track_h_bits;
+            self.tick_h_bits = tick_h_bits;
+            self.rebuilds = self.rebuilds.saturating_add(1);
+        }
+        &self.ticks
+    }
+
+    /// Drops any retained prompt mark slice reference and clears cached ticks.
+    pub fn clear(&mut self) {
+        if self.marks.is_some() {
+            self.marks = None;
+            self.ticks.clear();
+        }
+    }
+
+    /// Total number of cache rebuilds executed (diagnostic / test verification).
+    #[inline]
+    #[must_use]
+    pub const fn rebuilds(&self) -> u64 {
+        self.rebuilds
+    }
+}
+
+/// Resolves the prompt mark tick color for `status` respecting High-Contrast themes and opacity.
+#[inline]
+#[must_use]
+pub fn resolve_minimap_prompt_tick_color(
+    status: PromptMarkStatus,
+    theme: &ResolvedTheme,
+    opacity: f32,
+) -> Hsla {
+    let alpha = opacity.clamp(0.25, 1.0);
+    if theme.palette.high_contrast {
+        return match status {
+            PromptMarkStatus::Failed => theme.danger,
+            PromptMarkStatus::Running => theme.accent,
+            PromptMarkStatus::Success => theme.success,
+            PromptMarkStatus::Neutral => theme.text,
+        };
+    }
+    let (mut color, base_alpha) = match status {
+        PromptMarkStatus::Failed => (theme.danger, 0.94),
+        PromptMarkStatus::Running => (theme.accent, 0.92),
+        PromptMarkStatus::Success => (theme.success, 0.80),
+        PromptMarkStatus::Neutral => (theme.accent, 0.56),
+    };
+    color.a = (base_alpha * alpha).clamp(0.20, 1.0);
+    color
+}
+
 /// Custom GPU-quad GPUI [`Element`] painting a terminal scrollback minimap rail.
 pub struct MinimapElement {
     id: ElementId,
@@ -129,6 +273,8 @@ pub struct MinimapElement {
     minimap: Arc<MinimapSnapshot>,
     search_matches: Option<Arc<SearchMatchSnapshot>>,
     search_tick_cache: Arc<Mutex<MinimapSearchTickCache>>,
+    show_prompt_markers: bool,
+    prompt_tick_cache: Arc<Mutex<MinimapPromptTickCache>>,
     theme: Arc<ResolvedTheme>,
     bold_as_bright: bool,
     dragging: Arc<AtomicBool>,
@@ -169,6 +315,8 @@ impl MinimapElement {
             minimap,
             search_matches,
             search_tick_cache: Arc::new(Mutex::new(MinimapSearchTickCache::new())),
+            show_prompt_markers: true,
+            prompt_tick_cache: Arc::new(Mutex::new(MinimapPromptTickCache::new())),
             theme,
             bold_as_bright,
             dragging,
@@ -182,6 +330,21 @@ impl MinimapElement {
     #[must_use]
     pub fn with_search_tick_cache(mut self, cache: Arc<Mutex<MinimapSearchTickCache>>) -> Self {
         self.search_tick_cache = cache;
+        self
+    }
+
+    /// Toggles OSC 133 prompt mark tick painting on this minimap rail.
+    #[must_use]
+    pub const fn with_prompt_markers(mut self, show: bool) -> Self {
+        self.show_prompt_markers = show;
+        self
+    }
+
+    /// Attaches a persistent per-session [`MinimapPromptTickCache`] so deduplicated 2 px
+    /// prompt tick offsets are computed once per `(marks_ptr, total_lines, abs_top_line, track_h)`.
+    #[must_use]
+    pub fn with_prompt_tick_cache(mut self, cache: Arc<Mutex<MinimapPromptTickCache>>) -> Self {
+        self.prompt_tick_cache = cache;
         self
     }
 }
@@ -435,6 +598,57 @@ impl Element for MinimapElement {
                         }
                     }
                 }
+            }
+
+            // 3.5) OSC 133 prompt mark ticks mapped vertically along the minimap rail
+            if self.show_prompt_markers && !self.minimap.prompt_marks.is_empty() {
+                let rem_scale = (f32::from(window.rem_size()) / 16.0).clamp(0.75, 2.0);
+                let tick_h = (2.0 * rem_scale).round().clamp(2.0, 4.0);
+                let notch_w = (3.5 * rem_scale).clamp(3.0, 5.0);
+                let base_abs = self.minimap.abs_top_history_line;
+                let rule_alpha = if self.theme.palette.high_contrast {
+                    0.45
+                } else {
+                    0.18 * alpha
+                };
+                let rule_x = bounds_x + notch_w + 2.0;
+                let rule_w = (bounds_w - notch_w - 4.0).max(0.0);
+
+                let mut prompt_cache = self.prompt_tick_cache.lock();
+                let ticks = prompt_cache.ensure_ticks(
+                    &self.minimap.prompt_marks,
+                    total_lines,
+                    base_abs,
+                    track_h,
+                    tick_h,
+                );
+                for tick in ticks {
+                    let y = track_top + tick.rel_y;
+                    let color = resolve_minimap_prompt_tick_color(tick.status, &self.theme, alpha);
+                    let mut notch = fill(
+                        Bounds::new(
+                            point(px(bounds_x + 1.5), px(y)),
+                            size(px(notch_w), px(tick_h)),
+                        ),
+                        color,
+                    );
+                    notch.corner_radii = Corners::all(px(1.0));
+                    window.paint_quad(notch);
+
+                    if rule_w >= 4.0 {
+                        let mut hairline_color = color;
+                        hairline_color.a = (hairline_color.a * rule_alpha).clamp(0.06, 0.75);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(rule_x), px(y + (tick_h - 1.0) * 0.5)),
+                                size(px(rule_w), px(1.0)),
+                            ),
+                            hairline_color,
+                        ));
+                    }
+                }
+            } else {
+                self.prompt_tick_cache.lock().clear();
             }
 
             // 4) Search match markers mapped vertically across scrollback (cached 2px Y-buckets)
@@ -815,5 +1029,83 @@ mod tests {
         cache.clear();
         let _ = cache.ensure_offsets(&snap2, 120_000, 500, 360.0);
         assert_eq!(cache.rebuilds(), 6);
+    }
+
+    #[test]
+    fn prompt_tick_cache_maps_coordinates_preserves_failure_priority_and_respects_high_contrast() {
+        use pawsh_core::{SurfaceStyle, ThemePalette};
+
+        let marks: Arc<[PromptMark]> = Arc::from(vec![
+            // Evicted prompt (< abs_top_line = 10) must be skipped cleanly.
+            PromptMark {
+                abs_line: 4,
+                status: PromptMarkStatus::Success,
+            },
+            // Exact top of retained scrollback -> rel_y == 0.0
+            PromptMark {
+                abs_line: 10,
+                status: PromptMarkStatus::Success,
+            },
+            // Two prompts collapsing into the same 2px bucket around midpoint: Failed wins over Success!
+            PromptMark {
+                abs_line: 510,
+                status: PromptMarkStatus::Success,
+            },
+            PromptMark {
+                abs_line: 511,
+                status: PromptMarkStatus::Failed,
+            },
+            // Running prompt near bottom.
+            PromptMark {
+                abs_line: 990,
+                status: PromptMarkStatus::Running,
+            },
+        ]);
+
+        let mut cache = MinimapPromptTickCache::new();
+        {
+            let ticks = cache.ensure_ticks(&marks, 1000, 10, 400.0, 2.0);
+            assert_eq!(ticks.len(), 3);
+            assert!((ticks[0].rel_y - 0.0).abs() < 0.01);
+            assert_eq!(ticks[0].status, PromptMarkStatus::Success);
+            assert!((ticks[1].rel_y - 199.0).abs() < 2.0);
+            assert_eq!(
+                ticks[1].status,
+                PromptMarkStatus::Failed,
+                "Failed status must win over Success when colliding in the same 2px bucket"
+            );
+            assert!(ticks[2].rel_y > 380.0);
+            assert_eq!(ticks[2].status, PromptMarkStatus::Running);
+        }
+        assert_eq!(cache.rebuilds(), 1);
+
+        // Cache hit on identical key performs 0 rebuilds.
+        for _ in 0..5 {
+            let cached = cache.ensure_ticks(&marks, 1000, 10, 400.0, 2.0);
+            assert_eq!(cached.len(), 3);
+        }
+        assert_eq!(cache.rebuilds(), 1);
+
+        // Invalidates when tick_h or track_h changes (e.g. UI scale 1.0x -> 1.5x).
+        let _ = cache.ensure_ticks(&marks, 1000, 10, 400.0, 3.0);
+        assert_eq!(cache.rebuilds(), 2);
+
+        // High-Contrast themes use full opacity theme tokens directly.
+        let hc_dark = ResolvedTheme::resolve(
+            &ThemePalette::core_high_contrast_dark(),
+            &SurfaceStyle::core_opaque(),
+        );
+        assert_eq!(
+            resolve_minimap_prompt_tick_color(PromptMarkStatus::Failed, &hc_dark, 0.5),
+            hc_dark.danger
+        );
+        assert_eq!(
+            resolve_minimap_prompt_tick_color(PromptMarkStatus::Success, &hc_dark, 0.5),
+            hc_dark.success
+        );
+        assert_eq!(
+            resolve_minimap_prompt_tick_color(PromptMarkStatus::Neutral, &hc_dark, 0.5),
+            hc_dark.text
+        );
     }
 }

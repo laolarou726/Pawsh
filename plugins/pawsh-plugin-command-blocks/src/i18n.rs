@@ -65,6 +65,10 @@ pawsh_core::define_catalog! {
             en: "Output",
             zh_cn: "复制输出",
         },
+        ActionRerun => "action.rerun" {
+            en: "Rerun",
+            zh_cn: "重新运行",
+        },
         ActionExplainFix => "action.explain_fix" {
             en: "Explain & Fix",
             zh_cn: "AI 诊断修复",

@@ -577,4 +577,65 @@ mod tests {
             .validate()
             .expect("tree valid after removing recovery banner");
     }
+
+    #[test]
+    fn guarded_rerun_command_modal_announces_assertively_and_restores_pane_focus() {
+        ensure_a11y_i18n_registered();
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh Rerun Guard Test",
+            Locale::En,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let pane_node = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("prod-web-01"), Locale::En);
+        assert_eq!(ctrl.focus_manager().focused(), Some(pane_node));
+
+        // Simulate rerun guard intercepting a PROD command without typed confirmation.
+        probe.clear();
+        let summary = format_danger_guard_summary(
+            "PROD",
+            "rm -rf /var/data",
+            "Recursive force delete in production",
+        );
+        push_command_guard_modal_scope(
+            &mut ctrl,
+            "Confirm High-Risk Command",
+            false,
+            false,
+            true,
+            Locale::En,
+        );
+        let _ = ctrl
+            .terminal_mut()
+            .announce_danger_confirmation(&summary, 1_000);
+        let _ = ctrl.flush_announcements();
+
+        assert!(probe.announcements().iter().any(|a| {
+            a.politeness == A11yLivePoliteness::Assertive
+                && a.message.contains("PROD")
+                && a.message.contains("rm -rf /var/data")
+        }));
+        assert_eq!(
+            ctrl.focus_manager().active_scope(),
+            FOCUS_SCOPE_COMMAND_GUARD
+        );
+        assert!(ctrl.tree().node(A11Y_NODE_COMMAND_GUARD_EXECUTE).is_some());
+        ctrl.tree()
+            .validate()
+            .expect("tree valid with guarded rerun modal open");
+
+        // Dismissing modal cleanly pops focus trap back to active terminal pane.
+        pop_modal_scope_with_nodes(
+            &mut ctrl,
+            FOCUS_SCOPE_COMMAND_GUARD,
+            A11Y_NODE_COMMAND_GUARD_DIALOG,
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.focus_manager().focused(), Some(pane_node));
+        ctrl.tree()
+            .validate()
+            .expect("tree valid after closing guarded rerun modal");
+    }
 }

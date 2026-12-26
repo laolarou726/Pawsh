@@ -61,7 +61,8 @@ pub use hyperlinks::{
 pub use input::{encode_input_with_protocols, encode_key_event};
 pub use minimap::MAX_MINIMAP_BUCKETS;
 pub use osc133::{
-    MAX_COMMAND_BLOCKS, is_interactive_remote_command, is_interactive_subshell_command,
+    MAX_COMMAND_BLOCKS, PromptJumpOutcome, SelectOutputOutcome, is_interactive_remote_command,
+    is_interactive_subshell_command,
 };
 pub use search::{
     EXTRACT_SLICE_ROWS, MAX_SEARCH_MATCHES, SEARCH_PAGE_LINES, SearchIndex, TextPage,
@@ -1186,6 +1187,113 @@ impl TerminalEngine {
         ))
     }
 
+    /// Returns cached OSC 133 prompt mark coordinates and exit statuses for this session.
+    pub fn prompt_marks(&mut self) -> Arc<[pawsh_core::PromptMark]> {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) || !self.blocks.has_osc133() {
+            pawsh_core::empty_prompt_marks()
+        } else {
+            self.blocks.prompt_marks_arc()
+        }
+    }
+
+    /// Jumps the scrollback viewport up to the previous retained OSC 133 prompt mark
+    /// strictly above the current viewport top row.
+    pub fn jump_to_prev_prompt(&mut self) -> PromptJumpOutcome {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return PromptJumpOutcome::NoMarks;
+        }
+        let history = self.term.grid().history_size();
+        let current_offset = self.term.grid().display_offset().min(history);
+        let abs_line_zero = self.abs_tracker.abs_line_zero;
+        let current_abs_top = abs_line_zero.saturating_sub(current_offset as u64);
+        let oldest_retained = self.abs_tracker.oldest_retained_abs_line(history);
+
+        if !self.blocks.has_retained_prompts(oldest_retained) {
+            return PromptJumpOutcome::NoMarks;
+        }
+
+        let Some((block_id, target_abs)) = self
+            .blocks
+            .prev_prompt_target(current_abs_top, oldest_retained)
+        else {
+            return PromptJumpOutcome::AtFirstPrompt;
+        };
+
+        let target_offset = usize::try_from(abs_line_zero.saturating_sub(target_abs))
+            .unwrap_or(usize::MAX)
+            .min(history);
+        if self.set_display_offset(target_offset) {
+            PromptJumpOutcome::Jumped {
+                abs_line: target_abs,
+                block_id,
+            }
+        } else {
+            PromptJumpOutcome::AtFirstPrompt
+        }
+    }
+
+    /// Jumps the scrollback viewport down to the next retained OSC 133 prompt mark
+    /// strictly below the current viewport top row, or back to live bottom when scrolled up.
+    pub fn jump_to_next_prompt(&mut self) -> PromptJumpOutcome {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return PromptJumpOutcome::NoMarks;
+        }
+        let history = self.term.grid().history_size();
+        let current_offset = self.term.grid().display_offset().min(history);
+        let abs_line_zero = self.abs_tracker.abs_line_zero;
+        let current_abs_top = abs_line_zero.saturating_sub(current_offset as u64);
+        let oldest_retained = self.abs_tracker.oldest_retained_abs_line(history);
+
+        if !self.blocks.has_retained_prompts(oldest_retained) {
+            return PromptJumpOutcome::NoMarks;
+        }
+        if current_offset == 0 {
+            return PromptJumpOutcome::AtLastPrompt;
+        }
+
+        if let Some((block_id, target_abs)) = self
+            .blocks
+            .next_prompt_target(current_abs_top, oldest_retained)
+        {
+            let target_offset = usize::try_from(abs_line_zero.saturating_sub(target_abs))
+                .unwrap_or(usize::MAX)
+                .min(history);
+            if self.set_display_offset(target_offset) {
+                return PromptJumpOutcome::Jumped {
+                    abs_line: target_abs,
+                    block_id,
+                };
+            }
+            return PromptJumpOutcome::AtLastPrompt;
+        }
+
+        if self.set_display_offset(0) {
+            PromptJumpOutcome::JumpedToBottom
+        } else {
+            PromptJumpOutcome::AtLastPrompt
+        }
+    }
+
+    /// Returns `(block_id, output_text)` for the most recently completed (`Finished`) OSC 133
+    /// command block, or `None` if no completed command block exists.
+    ///
+    /// When the last completed command produced zero output lines (or its output scrolled out of
+    /// history), returns `Some((block_id, String::new()))` so callers distinguish empty output
+    /// from the absence of OSC 133 marks.
+    pub fn last_completed_output(&self) -> Option<(CommandBlockId, String)> {
+        let block = self.blocks.last_completed_block()?;
+        let id = block.id;
+        let text = self.extract_block_output(id).unwrap_or_default();
+        Some((id, text))
+    }
+
+    /// Returns `(block_id, command_text)` for the most recently executed (`Running` or `Finished`)
+    /// OSC 133 command block with non-empty command text (`B..C` or `cmdline` hint).
+    pub fn last_executed_command(&self) -> Option<(CommandBlockId, String)> {
+        let block = self.blocks.last_executed_block()?;
+        Some((block.id, block.command_text.clone()))
+    }
+
     /// Returns `Some(new_cwd)` if the OSC 7 CWD changed since the last call.
     pub fn take_cwd_change(&mut self) -> Option<String> {
         self.blocks.take_cwd_change()
@@ -1905,5 +2013,7 @@ fn extract_grid_lines_text(
     out
 }
 
+#[cfg(test)]
+mod osc133_nav_tests;
 #[cfg(test)]
 mod tests;

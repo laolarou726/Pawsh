@@ -1044,6 +1044,12 @@ impl Render for PawshWorkbench {
             .on_action(cx.listener(Self::act_scroll_page_up))
             .on_action(cx.listener(Self::act_scroll_page_down))
             .on_action(cx.listener(Self::act_scroll_to_bottom))
+            .on_action(cx.listener(Self::act_prev_prompt))
+            .on_action(cx.listener(Self::act_next_prompt))
+            .on_action(cx.listener(Self::act_select_last_output))
+            .on_action(cx.listener(Self::act_copy_last_output))
+            .on_action(cx.listener(Self::act_copy_last_command))
+            .on_action(cx.listener(Self::act_rerun_last_command))
             .on_action(cx.listener(Self::act_dispatch_plugin_command))
             .child(drag_release_bridge);
 

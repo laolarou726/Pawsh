@@ -595,6 +595,49 @@ pub struct CommandBlockVisualSpan {
     pub clipped_bottom: bool,
 }
 
+/// Compact status of an OSC 133 prompt mark for scrollbar and minimap tick rendering.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum PromptMarkStatus {
+    /// Active or unexecuted prompt (OSC 133 A/B, or finished without exit code).
+    #[default]
+    Neutral = 0,
+    /// Currently executing command (OSC 133 C received, awaiting D).
+    Running = 1,
+    /// Completed with exit code `0`.
+    Success = 2,
+    /// Completed with a non-zero exit code.
+    Failed = 3,
+}
+
+impl PromptMarkStatus {
+    /// Visual precedence when multiple prompt marks share a single pixel bucket
+    /// (`Failed > Running > Success > Neutral`).
+    #[inline]
+    pub const fn priority(self) -> u8 {
+        match self {
+            Self::Neutral => 0,
+            Self::Success => 1,
+            Self::Running => 2,
+            Self::Failed => 3,
+        }
+    }
+}
+
+/// Compact OSC 133 prompt mark coordinate and execution status for scrollbar/minimap ticks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PromptMark {
+    pub abs_line: u64,
+    pub status: PromptMarkStatus,
+}
+
+/// Returns a shared static empty `Arc<[PromptMark]>` (0 allocations on sessions without OSC 133).
+#[inline]
+pub fn empty_prompt_marks() -> Arc<[PromptMark]> {
+    static EMPTY: OnceLock<Arc<[PromptMark]>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from(Vec::<PromptMark>::new())))
+}
+
 /// Returns a shared static empty `Arc<[CommandBlockVisualSpan]>` (0 allocations on snapshots with no blocks).
 #[inline]
 pub fn empty_visible_blocks() -> Arc<[CommandBlockVisualSpan]> {
@@ -927,6 +970,8 @@ pub struct TerminalSnapshot {
     pub cwd: Option<Arc<str>>,
     /// Viewport-projected OSC 133 command blocks (shared empty `Arc` when none exist -> 0 allocs).
     pub visible_blocks: Arc<[CommandBlockVisualSpan]>,
+    /// All retained OSC 133 prompt mark coordinates and statuses (shared empty `Arc` when none exist).
+    pub prompt_marks: Arc<[PromptMark]>,
 }
 
 impl TerminalSnapshot {
@@ -960,6 +1005,7 @@ impl TerminalSnapshot {
             abs_top_line: 0,
             cwd: None,
             visible_blocks: empty_visible_blocks(),
+            prompt_marks: empty_prompt_marks(),
         }
     }
 
@@ -1261,14 +1307,29 @@ impl MinimapBucket {
 }
 
 /// Immutable strided minimap snapshot cached per `(generation, max_buckets)`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MinimapSnapshot {
     pub total_lines: usize,
     pub history_size: usize,
     pub screen_rows: usize,
     pub abs_top_history_line: u64,
     pub buckets: Arc<[MinimapBucket]>,
+    pub prompt_marks: Arc<[PromptMark]>,
     pub generation: u64,
+}
+
+impl Default for MinimapSnapshot {
+    fn default() -> Self {
+        Self {
+            total_lines: 0,
+            history_size: 0,
+            screen_rows: 0,
+            abs_top_history_line: 0,
+            buckets: Arc::from([]),
+            prompt_marks: empty_prompt_marks(),
+            generation: 0,
+        }
+    }
 }
 
 /// Right-rail terminal scrollbar presentation mode.

@@ -4,10 +4,11 @@
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
-use alacritty_terminal::term::cell::Flags as AlacFlags;
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::{Flags as AlacFlags, LineLength};
 use pawsh_core::SelectionPoint;
 
-use super::TerminalEngine;
+use super::{SelectOutputOutcome, TerminalEngine};
 
 impl TerminalEngine {
     /// Converts a viewport-relative `(col, row)` coordinate into a grid [`SelectionPoint`]
@@ -100,6 +101,93 @@ impl TerminalEngine {
         selection.include_all();
         self.term.selection = Some(selection);
         self.bump_generation();
+    }
+
+    /// Selects the output text range (`C..D` mark span) of the last completed OSC 133 command
+    /// block inside the retained terminal grid.
+    ///
+    /// Automatically expands the block if it was collapsed and scrolls its start row into view
+    /// if currently off-screen.
+    pub fn select_last_output(&mut self) -> SelectOutputOutcome {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return SelectOutputOutcome::NoCompletedCommand;
+        }
+        let Some(block) = self.blocks.last_completed_block() else {
+            return SelectOutputOutcome::NoCompletedCommand;
+        };
+        let block_id = block.id;
+        let was_collapsed = block.collapsed;
+        let Some(out_start) = block.output_start_abs_line else {
+            return SelectOutputOutcome::EmptyOutput { block_id };
+        };
+        let Some(out_end) = block.end_abs_line else {
+            return SelectOutputOutcome::EmptyOutput { block_id };
+        };
+        if out_end < out_start {
+            return SelectOutputOutcome::EmptyOutput { block_id };
+        }
+
+        let (history, screen_rows, cols) = {
+            let grid = self.term.grid();
+            (grid.history_size(), grid.screen_lines(), grid.columns())
+        };
+        if cols == 0 || screen_rows == 0 {
+            return SelectOutputOutcome::EmptyOutput { block_id };
+        }
+
+        let oldest = self.abs_tracker.oldest_retained_abs_line(history);
+        let max_abs = self
+            .abs_tracker
+            .abs_line_zero
+            .saturating_add(screen_rows.saturating_sub(1) as u64);
+        let clamped_start = out_start.max(oldest);
+        let clamped_end = out_end.min(max_abs);
+        if clamped_end < clamped_start {
+            return SelectOutputOutcome::EmptyOutput { block_id };
+        }
+
+        let (Some(start_line), Some(end_line)) = (
+            self.abs_tracker.abs_to_line(clamped_start),
+            self.abs_tracker.abs_to_line(clamped_end),
+        ) else {
+            return SelectOutputOutcome::EmptyOutput { block_id };
+        };
+
+        let min_line = -super::usize_to_i32_sat(history);
+        let max_line = super::usize_to_i32_sat(screen_rows) - 1;
+        if start_line.0 < min_line || end_line.0 > max_line {
+            return SelectOutputOutcome::EmptyOutput { block_id };
+        }
+
+        if was_collapsed {
+            self.blocks.set_collapsed(block_id, false);
+            self.force_full_damage = true;
+            self.mark_grid_mutated();
+        }
+
+        let end_col = {
+            let grid = self.term.grid();
+            let row = &grid[end_line];
+            let occupied = row.line_length().0.min(cols);
+            if occupied > 0 { occupied - 1 } else { 0 }
+        };
+
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            Point::new(start_line, Column(0)),
+            Side::Left,
+        );
+        selection.update(Point::new(end_line, Column(end_col)), Side::Right);
+        selection.include_all();
+        self.term.selection = Some(selection);
+        let _ = self.scroll_to_abs_line(clamped_start);
+        self.bump_generation();
+
+        SelectOutputOutcome::Selected {
+            block_id,
+            start_abs_line: clamped_start,
+            end_abs_line: clamped_end,
+        }
     }
 
     /// Returns `true` if a non-empty text selection is currently active.

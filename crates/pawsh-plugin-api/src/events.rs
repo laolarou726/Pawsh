@@ -821,6 +821,13 @@ pub enum HostAction {
         block_id: CommandBlockId,
         copy_output: bool,
     },
+    /// Requests re-execution of a specific OSC 133 command block in `session_id`.
+    /// Core ALWAYS routes this through the active `ON_COMMAND_INTERCEPT` command guard
+    /// (e.g. `pawsh.env_isolation`) before writing a single byte to the PTY/SSH transport.
+    RerunCommandBlock {
+        session_id: SessionId,
+        block_id: CommandBlockId,
+    },
     ExternalFilesDropped {
         pane_id: PaneId,
         session_id: SessionId,
@@ -1148,6 +1155,14 @@ impl fmt::Debug for HostAction {
                 .field("session_id", session_id)
                 .field("block_id", block_id)
                 .field("copy_output", copy_output)
+                .finish(),
+            Self::RerunCommandBlock {
+                session_id,
+                block_id,
+            } => f
+                .debug_struct("RerunCommandBlock")
+                .field("session_id", session_id)
+                .field("block_id", block_id)
                 .finish(),
             Self::ExternalFilesDropped {
                 pane_id,

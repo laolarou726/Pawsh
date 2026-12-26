@@ -1297,6 +1297,7 @@ mod full_plugin_suite {
             abs_top_line: 0,
             cwd: None,
             visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
         };
 
         let s1 =

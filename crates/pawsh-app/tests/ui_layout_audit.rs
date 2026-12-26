@@ -777,6 +777,7 @@ mod tests {
                     require_typed_confirmation: Some("DELETE PROD".to_string()),
                     typed_input: TextEditState::default(),
                     pending_enter_event: TerminalInputEvent::RawBytes(vec![b'\r']),
+                    command_already_on_prompt: true,
                 };
                     let cb: CommandGuardCallback = Rc::new(|_, _, _| {});
                     render_command_guard_modal(
@@ -3436,5 +3437,384 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(all(feature = "plugin-command-blocks", feature = "plugin-minimap"))]
+    #[gpui_kit::test]
+    fn command_block_rerun_pill_and_minimap_prompt_ticks_render_cleanly_across_matrix(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::{
+            CommandBlockId, CommandBlockState, CommandBlockVisualSpan, MinimapBucket,
+            MinimapSnapshot, PromptMark, PromptMarkStatus, ThemeColors,
+        };
+        use pawsh_plugin_command_blocks::CommandBlocksConfig;
+        use pawsh_plugin_command_blocks::overlay::render_command_blocks_overlay;
+        use pawsh_plugin_minimap::{MinimapElement, resolve_minimap_prompt_tick_color};
+        use pawsh_ui::PaneOverlayContext;
+        use std::sync::atomic::AtomicBool;
+
+        struct PromptOverlayHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            pane_w: f32,
+            pane_h: f32,
+            enabled: bool,
+            layer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            minimap_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for PromptOverlayHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let _ = make_i18n(self.locale);
+                let global_reg = global_i18n();
+                global_reg.register_bundles(
+                    &pawsh_core::PluginId::from(pawsh_plugin_command_blocks::PLUGIN_ID),
+                    pawsh_plugin_command_blocks::i18n::BUNDLES,
+                );
+                let i18n = global_reg.snapshot();
+                let motion = MotionPolicy::instant();
+                let term_settings = TerminalSettings::default();
+                let commands = CommandRegistry::new();
+                let services = ServiceRegistry::new();
+                let tab_id = TabId::new();
+                let pane_id = PaneId::new();
+                let session_id = SessionId::new();
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: None,
+                    terminal_settings: &term_settings,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: tab_id,
+                    active_pane: Some(pane_id),
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.pane_w), px(self.pane_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: true,
+                    commands: &commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &services,
+                };
+                let sink = host_action_sink(|_, _, _| {});
+                let blocks = vec![
+                    CommandBlockVisualSpan {
+                        id: CommandBlockId(1),
+                        start_row: 0,
+                        end_row: 2,
+                        state: CommandBlockState::Finished { exit_code: Some(0) },
+                        duration_ms: Some(125),
+                        started_at_unix_ms: 1_700_000_000_000,
+                        collapsed: false,
+                        hidden_lines: 0,
+                        command_preview: Arc::from("cargo test --lib"),
+                        clipped_top: false,
+                        header_in_overscan_top: false,
+                        clipped_bottom: false,
+                    },
+                    CommandBlockVisualSpan {
+                        id: CommandBlockId(2),
+                        start_row: 4,
+                        end_row: 6,
+                        state: CommandBlockState::Finished { exit_code: Some(1) },
+                        duration_ms: Some(42),
+                        started_at_unix_ms: 1_700_000_005_000,
+                        collapsed: false,
+                        hidden_lines: 0,
+                        command_preview: Arc::from("rm -rf /tmp/test"),
+                        clipped_top: false,
+                        header_in_overscan_top: false,
+                        clipped_bottom: false,
+                    },
+                ];
+                let pane_bounds = Bounds::new(
+                    gpui_kit::point(px(0.0), px(0.0)),
+                    size(px(self.pane_w), px(self.pane_h)),
+                );
+                let target = pawsh_core::SessionTarget::local_default();
+                let ctx = PaneOverlayContext {
+                    pane_id,
+                    session_id,
+                    target: &target,
+                    pane_bounds,
+                    cursor_rect: Bounds::new(
+                        gpui_kit::point(px(8.0), px(8.0)),
+                        size(px(8.0), px(22.0)),
+                    ),
+                    cell_width: 8.0,
+                    line_height: 22.0,
+                    padding: 8.0,
+                    scroll_offset_y: 0.0,
+                    display_offset: 0,
+                    history_size: 200,
+                    rows: 14,
+                    abs_top_line: 200,
+                    scroll_pos_lines: 0.0,
+                    scrollbar_inset_px: 72.0,
+                    visible_blocks: &blocks,
+                    is_focused: true,
+                    is_file_drag_over: false,
+                    active_env_style: None,
+                };
+                let cfg = CommandBlocksConfig {
+                    enabled: self.enabled,
+                    ..CommandBlocksConfig::default()
+                };
+                let overlay_children = render_command_blocks_overlay(&cfg, &ctx, &view, &sink);
+                if !self.enabled {
+                    assert!(
+                        overlay_children.is_empty(),
+                        "hot-disabled command-blocks overlay must emit zero elements"
+                    );
+                }
+
+                let marks: Arc<[PromptMark]> = Arc::from(vec![
+                    PromptMark {
+                        abs_line: 10,
+                        status: PromptMarkStatus::Success,
+                    },
+                    PromptMark {
+                        abs_line: 90,
+                        status: PromptMarkStatus::Failed,
+                    },
+                    PromptMark {
+                        abs_line: 180,
+                        status: PromptMarkStatus::Running,
+                    },
+                    PromptMark {
+                        abs_line: 205,
+                        status: PromptMarkStatus::Neutral,
+                    },
+                ]);
+                let minimap = Arc::new(MinimapSnapshot {
+                    total_lines: 214,
+                    history_size: 200,
+                    screen_rows: 14,
+                    abs_top_history_line: 0,
+                    buckets: Arc::from(vec![MinimapBucket::default(); 32]),
+                    prompt_marks: marks,
+                    generation: 1,
+                });
+                let mm = MinimapElement::new(
+                    session_id,
+                    72.0,
+                    0.85,
+                    true,
+                    0,
+                    0.0,
+                    200,
+                    14,
+                    minimap,
+                    None,
+                    Arc::clone(&self.theme),
+                    true,
+                    Arc::new(AtomicBool::new(false)),
+                    sink,
+                );
+
+                let lb = Rc::clone(&self.layer_bounds);
+                let mb = Rc::clone(&self.minimap_bounds);
+                let mut container = div()
+                    .relative()
+                    .w(px(self.pane_w))
+                    .h(px(self.pane_h))
+                    .bg(self.theme.term_bg)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| {
+                                *lb.borrow_mut() = Some(bounds);
+                            },
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(px(72.0))
+                            .child(mm)
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        *mb.borrow_mut() = Some(bounds);
+                                    },
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+                for el in overlay_children {
+                    container = container.child(el);
+                }
+                container
+            }
+        }
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "HC Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "HC Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "HC Amber",
+                    false,
+                    0x000000,
+                    0xFFF5CC,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "HC Desert",
+                    true,
+                    0xFFFDF5,
+                    0x14100A,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        for (tname, base_theme) in themes {
+            for locale in [Locale::En, Locale::ZhCn] {
+                for ui_scale in [1.0_f32, 1.5_f32] {
+                    for compact in [false, true] {
+                        let theme =
+                            Arc::new((*base_theme).clone().with_ui_preferences(ui_scale, compact));
+                        if theme.palette.high_contrast {
+                            assert_eq!(
+                                resolve_minimap_prompt_tick_color(
+                                    PromptMarkStatus::Failed,
+                                    &theme,
+                                    0.85,
+                                ),
+                                theme.danger
+                            );
+                        }
+                        for pane_w in [440.0_f32, 760.0_f32] {
+                            let pane_h = 340.0_f32;
+                            let layer_bounds = Rc::new(RefCell::new(None));
+                            let minimap_bounds = Rc::new(RefCell::new(None));
+                            let win = cx.open_window(size(px(pane_w), px(pane_h)), {
+                                let theme = Arc::clone(&theme);
+                                let layer_bounds = Rc::clone(&layer_bounds);
+                                let minimap_bounds = Rc::clone(&minimap_bounds);
+                                move |_, _| PromptOverlayHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    pane_w,
+                                    pane_h,
+                                    enabled: true,
+                                    layer_bounds,
+                                    minimap_bounds,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                                .unwrap();
+
+                            let lb = layer_bounds.borrow().expect("pane layer bounds");
+                            let mb = minimap_bounds.borrow().expect("minimap rail bounds");
+                            assert!(
+                                (f32::from(lb.size.width) - pane_w).abs() <= 1.0
+                                    && (f32::from(mb.size.width) - 72.0).abs() <= 1.0,
+                                "[{tname} {locale:?} scale={ui_scale} compact={compact} w={pane_w}] bounds drift: layer={lb:?} minimap={mb:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify hot-disable renders zero command block overlay elements cleanly.
+        let win = cx.open_window(size(px(640.0), px(340.0)), |_, _| PromptOverlayHarness {
+            locale: Locale::En,
+            theme: make_dark_acrylic_theme(),
+            ui_scale: 1.0,
+            pane_w: 640.0,
+            pane_h: 340.0,
+            enabled: false,
+            layer_bounds: Rc::new(RefCell::new(None)),
+            minimap_bounds: Rc::new(RefCell::new(None)),
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
     }
 }

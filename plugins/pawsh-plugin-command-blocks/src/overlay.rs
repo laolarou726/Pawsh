@@ -42,6 +42,15 @@ const fn block_element_key(pane_id: u64, block_id: u64) -> u64 {
 /// Command ID exposed by the optional `pawsh.ai` plugin for diagnosing failed OSC 133 blocks.
 pub const CMD_AI_EXPLAIN_FAILED_COMMAND: &str = "pawsh.ai.explain_failed_command";
 
+/// Returns `true` when an OSC 133 command block finished with a non-empty command line
+/// and can be re-executed safely via [`HostAction::RerunCommandBlock`] (always routed
+/// through Core's active `ON_COMMAND_INTERCEPT` / `env_isolation` command guard).
+#[inline]
+#[must_use]
+pub fn should_show_rerun_button(state: CommandBlockState, command_preview: &str) -> bool {
+    matches!(state, CommandBlockState::Finished { .. }) && !command_preview.trim().is_empty()
+}
+
 /// Returns `true` when an OSC 133 command block finished with a non-zero exit code AND the
 /// optional `pawsh.ai` plugin is actively registered in [`CommandRegistry`].
 ///
@@ -517,6 +526,7 @@ fn render_block_action_pill(
     let muted_color = ct.text_muted;
 
     let scale = view.scale();
+    let density = view.density();
     let pane_w = f32::from(ctx.pane_bounds.size.width);
     let (pill_right, max_pill_w, show_action_labels, show_timestamp_compact) =
         resolve_pill_horizontal_budget_scaled(
@@ -531,12 +541,15 @@ fn render_block_action_pill(
     let icon_btn_box = (unscaled_pill_h - 2.0).clamp(14.0, 18.0);
     let icon_glyph_sz = (icon_btn_box - 5.0).clamp(10.0, ICON_SM - 2.0);
     let pill_font_px = if unscaled_pill_h < 19.0 { 10.0 } else { 10.5 };
+    let xs_metrics = density.control(ControlSize::Xs);
+    let pill_gap_px = density.input_gap.clamp(3.0, 4.0);
+    let pill_pad_x = xs_metrics.padding_x.clamp(4.0, 5.0);
 
     let mut pill = div()
         .id(ElementId::from(("cmd-block-pill", block_key)))
         .max_w(px(max_pill_w))
         .h(px(pill_h))
-        .px(ui_rem(5.0))
+        .px(ui_rem(pill_pad_x))
         .rounded(ui_rem(ct.radius_sm))
         .overflow_hidden()
         .whitespace_nowrap()
@@ -546,7 +559,7 @@ fn render_block_action_pill(
         .shadow(ct.control_shadow())
         .flex()
         .items_center()
-        .gap(ui_rem(4.0))
+        .gap(ui_rem(pill_gap_px))
         .text_size(ui_rem(pill_font_px))
         .occlude()
         .cursor_default()
@@ -781,6 +794,48 @@ fn render_block_action_pill(
                     .tooltip(copy_out_label)
                     .motion(motion)
                     .on_click(on_copy_out),
+            );
+        }
+    }
+
+    // Rerun command button on finished blocks (ALWAYS routed through Core's env-isolation guard)
+    if should_show_rerun_button(block.state, &block.command_preview) {
+        let rerun_label = view.msg(CommandBlocksKey::ActionRerun);
+        let rerun_id = ElementId::from(("cmd-block-rerun", block_key));
+        let sink_rerun = Rc::clone(sink);
+        let on_rerun = move |window: &mut Window, cx: &mut App| {
+            cx.stop_propagation();
+            sink_rerun(
+                HostAction::RerunCommandBlock {
+                    session_id,
+                    block_id,
+                },
+                window,
+                cx,
+            );
+        };
+        if show_action_labels {
+            pill = pill.child(
+                Button::new(rerun_id, rerun_label.clone(), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::Play)
+                    .a11y_label(rerun_label.clone())
+                    .tooltip(rerun_label)
+                    .motion(motion)
+                    .on_click(on_rerun),
+            );
+        } else {
+            pill = pill.child(
+                IconButton::new(rerun_id, IconName::Play, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(icon_btn_box)
+                    .icon_size((icon_glyph_sz - 1.0).max(9.0))
+                    .radius(ct.radius_xs)
+                    .a11y_label(rerun_label.clone())
+                    .tooltip(rerun_label)
+                    .motion(motion)
+                    .on_click(on_rerun),
             );
         }
     }
@@ -1245,5 +1300,33 @@ mod tests {
         assert_ne!(k11, k12);
         assert_ne!(k11, k21);
         assert_ne!(k12, k21);
+    }
+
+    #[test]
+    fn rerun_button_visibility_requires_finished_non_empty_command() {
+        assert!(!should_show_rerun_button(
+            CommandBlockState::Prompting,
+            "cargo test"
+        ));
+        assert!(!should_show_rerun_button(
+            CommandBlockState::Running,
+            "cargo test"
+        ));
+        assert!(!should_show_rerun_button(
+            CommandBlockState::Finished { exit_code: Some(0) },
+            "   "
+        ));
+        assert!(should_show_rerun_button(
+            CommandBlockState::Finished { exit_code: Some(0) },
+            "cargo test"
+        ));
+        assert!(should_show_rerun_button(
+            CommandBlockState::Finished { exit_code: Some(1) },
+            "rm -rf /tmp/foo"
+        ));
+        assert!(should_show_rerun_button(
+            CommandBlockState::Finished { exit_code: None },
+            "echo ok"
+        ));
     }
 }

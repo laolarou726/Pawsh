@@ -15,7 +15,7 @@ use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
 use pawsh_core::{
     HighlightSpan, HighlightStyle, MAX_MINIMAP_RUNS, MINIMAP_RUN_BG_ONLY, MINIMAP_RUN_BOLD,
     MINIMAP_RUN_DIM, MinimapBucket, MinimapRun, MinimapSnapshot, PackedColor, RgbColor,
-    RowHighlighter,
+    RowHighlighter, empty_prompt_marks,
 };
 
 use super::TerminalEngine;
@@ -145,6 +145,7 @@ pub(crate) struct CachedMinimap {
     pub(crate) cols: usize,
     pub(crate) max_buckets: usize,
     pub(crate) highlight_rev: u64,
+    pub(crate) prompt_marks_rev: u64,
     pub(crate) is_alt_screen: bool,
     pub(crate) snapshot: Arc<MinimapSnapshot>,
 }
@@ -229,16 +230,52 @@ impl TerminalEngine {
         let clamped = max_buckets.clamp(1, MAX_MINIMAP_BUCKETS);
         let active_hl = highlighter.filter(|h| h.is_enabled());
         let highlight_rev = active_hl.map_or(0, |h| h.revision().max(1));
+        let is_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let prompt_marks_rev = if is_alt_screen {
+            0
+        } else {
+            self.blocks.prompt_marks_revision()
+        };
 
         if let Some(ref cached) = self.cached_minimap
             && cached.content_generation == self.content_generation
             && cached.max_buckets == clamped
             && cached.highlight_rev == highlight_rev
+            && cached.is_alt_screen == is_alt_screen
         {
-            return Arc::clone(&cached.snapshot);
+            if cached.prompt_marks_rev == prompt_marks_rev {
+                return Arc::clone(&cached.snapshot);
+            }
+            // Only OSC 133 prompt mark metadata changed (e.g. `D;0` finished without grid diff):
+            // reuse all cached buckets in O(1) without re-summarizing any rows!
+            let updated_marks = if is_alt_screen || !self.blocks.has_osc133() {
+                empty_prompt_marks()
+            } else {
+                self.blocks.prompt_marks_arc()
+            };
+            let updated_snap = Arc::new(MinimapSnapshot {
+                total_lines: cached.snapshot.total_lines,
+                history_size: cached.snapshot.history_size,
+                screen_rows: cached.snapshot.screen_rows,
+                abs_top_history_line: cached.snapshot.abs_top_history_line,
+                buckets: Arc::clone(&cached.snapshot.buckets),
+                prompt_marks: updated_marks,
+                generation: self.generation,
+            });
+            let cols = cached.cols;
+            self.cached_minimap = Some(CachedMinimap {
+                content_generation: self.content_generation,
+                layout_epoch: self.layout_epoch,
+                cols,
+                max_buckets: clamped,
+                highlight_rev,
+                prompt_marks_rev,
+                is_alt_screen,
+                snapshot: Arc::clone(&updated_snap),
+            });
+            return updated_snap;
         }
 
-        let is_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
         let cols = self.term.grid().columns().max(1);
         let snap = Arc::new(self.compute_minimap_incremental(
             clamped,
@@ -253,6 +290,7 @@ impl TerminalEngine {
             cols,
             max_buckets: clamped,
             highlight_rev,
+            prompt_marks_rev,
             is_alt_screen,
             snapshot: Arc::clone(&snap),
         });
@@ -292,6 +330,12 @@ impl TerminalEngine {
         let cols = grid.columns().max(1);
         let abs_top_history_line = self.abs_tracker.oldest_retained_abs_line(history_size);
 
+        let prompt_marks = if is_alt_screen || !self.blocks.has_osc133() {
+            empty_prompt_marks()
+        } else {
+            self.blocks.prompt_marks_snapshot()
+        };
+
         if total_lines == 0 {
             return MinimapSnapshot {
                 total_lines: 0,
@@ -299,6 +343,7 @@ impl TerminalEngine {
                 screen_rows,
                 abs_top_history_line,
                 buckets: Arc::from([]),
+                prompt_marks,
                 generation: self.generation,
             };
         }
@@ -357,6 +402,7 @@ impl TerminalEngine {
             screen_rows,
             abs_top_history_line,
             buckets: Arc::from(buckets),
+            prompt_marks,
             generation: self.generation,
         }
     }

@@ -15,7 +15,7 @@ use alacritty_terminal::term::{TermDamage, TermMode, point_to_viewport};
 use pawsh_core::{
     CommandBlock, CommandBlockId, CommandBlockState, CommandBlockVisualSpan, CursorShape,
     CursorState, SelectionPoint, TerminalModeFlags, TerminalRow, TerminalSelection, TerminalSize,
-    TerminalSnapshot, empty_visible_blocks,
+    TerminalSnapshot, empty_prompt_marks, empty_visible_blocks,
 };
 
 use super::TerminalEngine;
@@ -367,6 +367,11 @@ impl TerminalEngine {
                 cursor_abs_line,
             )
         };
+        let prompt_marks = if in_alt_screen || !self.blocks.has_osc133() {
+            empty_prompt_marks()
+        } else {
+            self.blocks.prompt_marks_arc()
+        };
 
         let snapshot_size = TerminalSize::with_cell_px(
             super::usize_to_u16_sat(cols),
@@ -394,6 +399,7 @@ impl TerminalEngine {
             abs_top_line,
             cwd,
             visible_blocks,
+            prompt_marks,
         });
         self.last_snapshot = Some(Arc::clone(&snap));
         snap
@@ -640,6 +646,11 @@ impl TerminalEngine {
         );
 
         let shared_rows: Arc<[Arc<TerminalRow>]> = Arc::from(rev_rows);
+        let prompt_marks = if self.blocks.has_osc133() {
+            self.blocks.prompt_marks_arc()
+        } else {
+            empty_prompt_marks()
+        };
 
         let snap = Arc::new(TerminalSnapshot {
             size: snapshot_size,
@@ -660,6 +671,7 @@ impl TerminalEngine {
             abs_top_line,
             cwd,
             visible_blocks,
+            prompt_marks,
         });
         self.last_snapshot = Some(Arc::clone(&snap));
         snap

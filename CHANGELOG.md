@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **OSC 133 Prompt Navigation & Command Actions (`pawsh-core`, `pawsh-term`, `pawsh-plugin-api`, `pawsh-app`, `pawsh.command_blocks`)**: Added Core actions `core.prev_prompt`, `core.next_prompt`, `core.select_last_output`, `core.copy_last_output`, `core.copy_last_command`, and `core.rerun_last_command` (available in both full and `--no-default-features` Core builds and registered in the Command Palette with conflict-free defaults: `Cmd+Up`/`Cmd+Down`/`Cmd+Alt+A` on macOS, `Ctrl+Alt+Up`/`Ctrl+Alt+Down`/`Ctrl+Alt+A` on Windows/Linux). Re-running commands via `core.rerun_last_command` or the new Command-Block overlay **Rerun** button automatically passes through the Environment Isolation command guard (PROD/STAGING confirmation & blocking) and skips alternate-screen TUI apps.
+- **Scrollbar & Minimap Prompt Mark Ticks (`pawsh-app`, `pawsh.minimap`)**: Added exit-status-colored OSC 133 prompt tick markers along the terminal scrollbar and in the Minimap plugin (with a configurable Settings toggle, High-Contrast theme support, and incremental cache reuse).
+
 ## [1.8.1] - 2026-12-26
 
 ### Highlights
