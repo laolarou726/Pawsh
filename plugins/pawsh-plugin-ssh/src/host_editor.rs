@@ -4,24 +4,26 @@
 //! Disabled), multi-hop `ProxyJump`, HTTP CONNECT / SOCKS5 proxy routing with vault-backed proxy
 //! passwords, and Visual Environment Isolation tags (`Prod` / `Staging` / `Dev` / `Test` / `Sandbox` / `Custom`).
 
-use crate::PLUGIN_ID;
 use crate::i18n::SshKey;
 use crate::state::{
     HostAgentChoice, HostAuthChoice, HostDraftField, HostEnvironmentChoice, HostProxyChoice,
     SshInputFocus, SshUiMessage, SshUiState,
 };
+use crate::ui_plugin::ACTIONS;
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, div, px,
+    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled,
+    div, px,
 };
-use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal, SecretInput,
     SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
 };
 use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, rgb_to_hsla};
+use pawsh_ui::{
+    FormField, HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, labeled_input,
+    rgb_to_hsla,
+};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -149,10 +151,7 @@ pub fn render_host_editor_modal(
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         res_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::ToggleHostDraftHardwareResident,
-                            ),
+                            ACTIONS.message(SshUiMessage::ToggleHostDraftHardwareResident),
                             window,
                             cx,
                         );
@@ -342,10 +341,7 @@ pub fn render_host_editor_modal(
             .motion(motion)
             .on_toggle(move |window, cx| {
                 fwd_agent_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::ToggleHostDraftForwardAgent,
-                    ),
+                    ACTIONS.message(SshUiMessage::ToggleHostDraftForwardAgent),
                     window,
                     cx,
                 );
@@ -362,7 +358,7 @@ pub fn render_host_editor_modal(
             .motion(motion)
             .on_toggle(move |window, cx| {
                 x11_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleHostDraftForwardX11),
+                    ACTIONS.message(SshUiMessage::ToggleHostDraftForwardX11),
                     window,
                     cx,
                 );
@@ -380,10 +376,7 @@ pub fn render_host_editor_modal(
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     x11_trusted_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ToggleHostDraftForwardX11Trusted,
-                        ),
+                        ACTIONS.message(SshUiMessage::ToggleHostDraftForwardX11Trusted),
                         window,
                         cx,
                     );
@@ -401,7 +394,7 @@ pub fn render_host_editor_modal(
             .motion(motion)
             .on_toggle(move |window, cx| {
                 gssapi_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleHostDraftGssapiAuth),
+                    ACTIONS.message(SshUiMessage::ToggleHostDraftGssapiAuth),
                     window,
                     cx,
                 );
@@ -422,10 +415,7 @@ pub fn render_host_editor_modal(
                 .motion(motion)
                 .on_toggle(move |window, cx| {
                     gssapi_del_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ToggleHostDraftGssapiDelegate,
-                        ),
+                        ACTIONS.message(SshUiMessage::ToggleHostDraftGssapiDelegate),
                         window,
                         cx,
                     );
@@ -544,7 +534,7 @@ pub fn render_host_editor_modal(
             .motion(motion)
             .on_click(move |window, cx| {
                 fav_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleHostDraftFavorite),
+                    ACTIONS.message(SshUiMessage::ToggleHostDraftFavorite),
                     window,
                     cx,
                 );
@@ -690,10 +680,7 @@ pub fn render_host_editor_modal(
                             .motion(motion)
                             .on_toggle(move |window, cx| {
                                 sync_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        SshUiMessage::ToggleHostDraftSyncSshConfig,
-                                    ),
+                                    ACTIONS.message(SshUiMessage::ToggleHostDraftSyncSshConfig),
                                     window,
                                     cx,
                                 );
@@ -742,10 +729,7 @@ pub fn render_host_editor_modal(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     del_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::DeleteProfile(edit_id.clone()),
-                        ),
+                        ACTIONS.message(SshUiMessage::DeleteProfile(edit_id.clone())),
                         window,
                         cx,
                     );
@@ -768,11 +752,7 @@ pub fn render_host_editor_modal(
                     .size(ControlSize::Md)
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        cancel_sink(
-                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CancelHostEditor),
-                            window,
-                            cx,
-                        );
+                        cancel_sink(ACTIONS.message(SshUiMessage::CancelHostEditor), window, cx);
                     }),
             )
             .child(
@@ -789,11 +769,7 @@ pub fn render_host_editor_modal(
                 .size(ControlSize::Md)
                 .motion(motion)
                 .on_click(move |window, cx| {
-                    save_sink(
-                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SubmitHostEditor),
-                        window,
-                        cx,
-                    );
+                    save_sink(ACTIONS.message(SshUiMessage::SubmitHostEditor), window, cx);
                 }),
             ),
     );
@@ -833,11 +809,7 @@ pub fn render_host_editor_modal(
 
     if !exiting {
         modal = modal.on_dismiss(move |window, cx| {
-            dismiss_sink(
-                HostAction::plugin_message(PLUGIN_ID, SshUiMessage::CancelHostEditor),
-                window,
-                cx,
-            );
+            dismiss_sink(ACTIONS.message(SshUiMessage::CancelHostEditor), window, cx);
         });
     }
 
@@ -877,63 +849,29 @@ fn render_text_field(
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
 
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .whitespace_nowrap()
-                .truncate()
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_invalid {
-                    theme.danger
-                } else if is_focused {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                })
-                .child(label.into()),
-        )
-        .child(
-            TextInput::new(("ssh-host-field", field as usize), value.to_string(), ct)
-                .selection(sel_anchor, sel_cursor)
-                .placeholder(placeholder.into())
-                .focused(is_focused)
-                .invalid(is_invalid)
-                .size(ControlSize::Md)
-                .motion(motion)
-                .on_focus(move |window, cx| {
-                    focus_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::FocusInput(Some(focus)),
-                        ),
-                        window,
-                        cx,
-                    );
-                })
-                .on_selection_change(move |anchor, cursor, window, cx| {
-                    sel_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::SetInputSelection {
-                                focus,
-                                anchor,
-                                cursor,
-                            },
-                        ),
-                        window,
-                        cx,
-                    );
+    let input = TextInput::new(("ssh-host-field", field as usize), value.to_string(), ct)
+        .selection(sel_anchor, sel_cursor)
+        .placeholder(placeholder.into())
+        .focused(is_focused)
+        .invalid(is_invalid)
+        .size(ControlSize::Md)
+        .motion(motion)
+        .on_focus(move |window, cx| {
+            focus_sink(ACTIONS.message(SshUiMessage::FocusInput(Some(focus))), window, cx);
+        })
+        .on_selection_change(move |anchor, cursor, window, cx| {
+            sel_sink(
+                ACTIONS.message(SshUiMessage::SetInputSelection {
+                    focus,
+                    anchor,
+                    cursor,
                 }),
-        )
-        .into_any_element()
+                window,
+                cx,
+            );
+        });
+
+    labeled_input(label, input, ct).into_any_element()
 }
 
 #[allow(
@@ -968,119 +906,82 @@ fn render_secret_field(
     let sel_sink = Rc::clone(sink);
     let toggle_vis_sink = Rc::clone(sink);
 
-    let mut container = div()
+    let secret_input = SecretInput::new(
+        ("ssh-host-field", field as usize),
+        value.to_string(),
+        visible,
+        IconName::Eye,
+        IconName::EyeOff,
+        ct,
+    )
+    .selection(sel_anchor, sel_cursor)
+    .placeholder(placeholder.into())
+    .focused(is_focused)
+    .invalid(is_invalid)
+    .size(ControlSize::Md)
+    .reveal_tooltips(
+        view.msg(SshKey::TooltipShowSecret),
+        view.msg(SshKey::TooltipHideSecret),
+    )
+    .motion(motion)
+    .on_focus(move |window, cx| {
+        focus_sink(ACTIONS.message(SshUiMessage::FocusInput(Some(focus))), window, cx);
+    })
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        sel_sink(
+            ACTIONS.message(SshUiMessage::SetInputSelection {
+                focus,
+                anchor,
+                cursor,
+            }),
+            window,
+            cx,
+        );
+    })
+    .on_toggle_reveal(move |window, cx| {
+        toggle_vis_sink(ACTIONS.message(toggle_vis_msg.clone()), window, cx);
+    });
+
+    let field_el = FormField::new(label, ct).child(secret_input);
+    if !(has_saved_credential && value.is_empty()) {
+        return field_el.into_any_element();
+    }
+
+    let clear_sink = Rc::clone(sink);
+    let banner = if clear_saved {
+        Banner::new(
+            ("ssh-host-secret-undo", field as usize),
+            clear_banner_text.into(),
+            ct,
+        )
+        .tone(Tone::Warning)
+        .motion(motion)
+        .action(view.msg(SshKey::EditorUndo), move |window, cx| {
+            clear_sink(ACTIONS.message(toggle_clear_msg.clone()), window, cx);
+        })
+    } else {
+        Banner::new(
+            ("ssh-host-secret-clr", field as usize),
+            view.fmt(SshKey::saved_in_vault(vault_label)),
+            ct,
+        )
+        .tone(Tone::Accent)
+        .icon(IconName::Lock)
+        .motion(motion)
+        .action(view.msg(SshKey::EditorClear), move |window, cx| {
+            clear_sink(ACTIONS.message(toggle_clear_msg.clone()), window, cx);
+        })
+    };
+
+    div()
         .w_full()
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(5.0))
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .whitespace_nowrap()
-                .truncate()
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if is_invalid {
-                    theme.danger
-                } else if is_focused {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                })
-                .child(label.into()),
-        )
-        .child(
-            SecretInput::new(
-                ("ssh-host-field", field as usize),
-                value.to_string(),
-                visible,
-                IconName::Eye,
-                IconName::EyeOff,
-                ct,
-            )
-            .selection(sel_anchor, sel_cursor)
-            .placeholder(placeholder.into())
-            .focused(is_focused)
-            .invalid(is_invalid)
-            .size(ControlSize::Md)
-            .reveal_tooltips(
-                view.msg(SshKey::TooltipShowSecret),
-                view.msg(SshKey::TooltipHideSecret),
-            )
-            .motion(motion)
-            .on_focus(move |window, cx| {
-                focus_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::FocusInput(Some(focus))),
-                    window,
-                    cx,
-                );
-            })
-            .on_selection_change(move |anchor, cursor, window, cx| {
-                sel_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::SetInputSelection {
-                            focus,
-                            anchor,
-                            cursor,
-                        },
-                    ),
-                    window,
-                    cx,
-                );
-            })
-            .on_toggle_reveal(move |window, cx| {
-                toggle_vis_sink(
-                    HostAction::plugin_message(PLUGIN_ID, toggle_vis_msg.clone()),
-                    window,
-                    cx,
-                );
-            }),
-        );
-
-    if has_saved_credential && value.is_empty() {
-        let clear_sink = Rc::clone(sink);
-        if clear_saved {
-            container = container.child(
-                Banner::new(
-                    ("ssh-host-secret-undo", field as usize),
-                    clear_banner_text.into(),
-                    ct,
-                )
-                .tone(Tone::Warning)
-                .motion(motion)
-                .action(view.msg(SshKey::EditorUndo), move |window, cx| {
-                    clear_sink(
-                        HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
-                        window,
-                        cx,
-                    );
-                }),
-            );
-        } else {
-            container = container.child(
-                Banner::new(
-                    ("ssh-host-secret-clr", field as usize),
-                    view.fmt(SshKey::saved_in_vault(vault_label)),
-                    ct,
-                )
-                .tone(Tone::Accent)
-                .icon(IconName::Lock)
-                .motion(motion)
-                .action(view.msg(SshKey::EditorClear), move |window, cx| {
-                    clear_sink(
-                        HostAction::plugin_message(PLUGIN_ID, toggle_clear_msg.clone()),
-                        window,
-                        cx,
-                    );
-                }),
-            );
-        }
-    }
-
-    container.into_any_element()
+        .gap(ui_rem(ct.metrics.form_field_gap))
+        .child(field_el)
+        .child(banner)
+        .into_any_element()
 }
 
 fn render_auth_segmented(
@@ -1111,7 +1012,7 @@ fn render_auth_segmented(
         .on_change(move |idx, window, cx| {
             if let Some(&choice) = choices.get(idx) {
                 act_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SetHostDraftAuth(choice)),
+                    ACTIONS.message(SshUiMessage::SetHostDraftAuth(choice)),
                     window,
                     cx,
                 );
@@ -1146,10 +1047,7 @@ fn render_agent_selector(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     act_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::SetHostDraftAgent(choice),
-                        ),
+                        ACTIONS.message(SshUiMessage::SetHostDraftAgent(choice)),
                         window,
                         cx,
                     );
@@ -1185,7 +1083,7 @@ fn render_proxy_selector(
         .on_change(move |idx, window, cx| {
             if let Some(&choice) = choices.get(idx) {
                 act_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SetHostDraftProxy(choice)),
+                    ACTIONS.message(SshUiMessage::SetHostDraftProxy(choice)),
                     window,
                     cx,
                 );
@@ -1250,10 +1148,7 @@ fn render_env_selector(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     act_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::SetHostDraftEnvironment(choice),
-                        ),
+                        ACTIONS.message(SshUiMessage::SetHostDraftEnvironment(choice)),
                         window,
                         cx,
                     );
@@ -1310,10 +1205,7 @@ fn render_color_tag_picker(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     act_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::SetHostDraftColorTag(owned_tag.clone()),
-                        ),
+                        ACTIONS.message(SshUiMessage::SetHostDraftColorTag(owned_tag.clone())),
                         window,
                         cx,
                     );
@@ -1329,7 +1221,7 @@ mod gpui_tests {
     use super::*;
     use crate::plugin::SshSharedState;
     use crate::ui_plugin::SshUiPlugin;
-    use crate::{CMD_NEW_HOST, OVERLAY_NEW_CONNECTION_MENU};
+    use crate::{CMD_NEW_HOST, OVERLAY_NEW_CONNECTION_MENU, PLUGIN_ID};
     use gpui_kit::{
         AppContext as _, Context, Modifiers, MouseDownEvent, MouseUpEvent, Render, ScrollDelta,
         ScrollEvent, ScrollSource, TestAppContext, Window, point, size,
@@ -1339,7 +1231,7 @@ mod gpui_tests {
         I18nRegistry, I18nSnapshot, Locale, PluginId, SurfaceStyle, TabId, ThemePalette, ThemeTone,
         WindowId,
     };
-    use pawsh_plugin_api::{CommandId, CommandRegistry, OverlayId, ServiceRegistry};
+    use pawsh_plugin_api::{CommandId, CommandRegistry, HostAction, OverlayId, ServiceRegistry};
     use pawsh_ui::motion::{MotionTokens, PrepaintMotionElement, PresenceSlot};
     use pawsh_ui::{UiPlugin, host_action_sink};
     use std::cell::RefCell;
@@ -1799,7 +1691,7 @@ mod gpui_tests {
             // 3b. Test double-click, triple-click, drag-select, and UI scaling 1.25x.
             let scale = 1.25_f32;
             visual_cx.update(|window, cx| {
-                window.set_rem_size(px(16.0 * scale));
+                pawsh_ui::UiScale::new(scale).apply_to_window(window);
                 harness.update(cx, |h, cx| {
                     h.process_actions(
                         vec![HostAction::InvokeCommand(CommandId::new(CMD_NEW_HOST))],
@@ -1892,7 +1784,9 @@ mod gpui_tests {
                 !overlay_open && saved_len > 0,
                 "expected mouse click on Save Host button at {save_pt:?} (card={card:?}, {label}) to submit and close modal; overlay_open={overlay_open}, saved_len={saved_len}, val_err={val_err:?}"
             );
-            visual_cx.update(|window, _| window.set_rem_size(px(16.0)));
+            visual_cx.update(|window, _| {
+                pawsh_ui::UiScale::default().apply_to_window(window);
+            });
 
             // 4. Reopen cleanly, toggle all modes + checkboxes, trigger validation error, then submit valid host!
             visual_cx.update(|window, cx| {

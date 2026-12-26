@@ -2,14 +2,13 @@
 //! DTR/RTS modem controls, toggleable Hex View formatting, Hex Send, and line-ending policy.
 
 use crate::config::{LineEnding, SERIAL_TRANSPORT_ID, SerialProfile};
-use crate::hex::HexDumpFormatter;
 use crate::sys::OsSerialPort;
 use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId,
-    SessionTarget, SessionTransport, TerminalSize, TransportControl, TransportError,
+    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, HexDumpFormatter, SessionControlEvent,
+    SessionId, SessionTarget, SessionTransport, TerminalSize, TransportControl, TransportError,
     TransportPluginEvent, TransportStreams,
 };
 use pawsh_plugin_api::TransportProvider;

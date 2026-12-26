@@ -3,9 +3,9 @@
 
 use crate::PLUGIN_ID;
 use crate::i18n::ScpKey;
-use crate::state::{ScpConfig, ScpTransferRecord, ScpTransferStatus, ScpUiMsg, format_bytes};
+use crate::state::{ScpConfig, ScpTransferRecord, ScpTransferStatus, ScpUiMsg};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
-use pawsh_core::CoreKey;
+use pawsh_core::{CoreKey, format_bytes};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, ProgressBar,

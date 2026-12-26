@@ -16,22 +16,24 @@ use gpui_kit::{
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId};
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, PluginCapabilities, SettingsSearchItem,
-    SettingsTabDescriptor, TitlebarSlot,
+    CommandId, HookFlags, HostAction, HostEvent, PluginActions, PluginCapabilities,
+    SettingsSearchItem, SettingsTabDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
 };
 use pawsh_ui::motion::{MotionPolicy, PresenceController, SpringPreset};
 use pawsh_ui::{
-    HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView,
-    spawn_notify_refresh_task,
+    BASE_UI_REM_PX, FormKeyDispatch, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput,
+    UiPlugin, WorkspaceRenderView, is_escape_key, spawn_notify_refresh_task,
 };
 use std::any::Any;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+
+pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Active runtime filter tab inside the Containers sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -105,31 +107,23 @@ impl ContainersUiPlugin {
         &self.ui_state
     }
 
-    fn save_config_action(&self) -> HostAction {
-        let cfg = self.shared.read().config.to_toml();
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg,
-        }
-    }
-
     /// Pure message processor callable from both GPUI `handle_message` and headless unit tests.
     pub fn process_message(&mut self, msg: ContainersUiMsg) -> Vec<HostAction> {
         match msg {
             ContainersUiMsg::ToggleSidebar => {
-                let opening = {
+                let (opening, cfg) = {
                     let mut st = self.shared.write();
                     st.config.sidebar_open = !st.config.sidebar_open;
                     st.bump_revision();
                     st.wake_poll_loop();
-                    st.config.sidebar_open
+                    (st.config.sidebar_open, st.config.to_toml())
                 };
                 if opening {
                     self.pending_refresh = true;
                 } else {
                     self.ui_state.search_focused = false;
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::RefreshNow => {
                 self.pending_refresh = true;
@@ -175,7 +169,7 @@ impl ContainersUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             ContainersUiMsg::SelectKubeContext(ctx_name) => {
-                let is_remote = {
+                let cfg_to_save = {
                     let mut st = self.shared.write();
                     if let Some(remote_sid) = st.active_source.remote_session_id() {
                         let sel = st.remote_kube_selections.entry(remote_sid).or_default();
@@ -183,24 +177,23 @@ impl ContainersUiPlugin {
                         sel.selected_namespace = None;
                         st.bump_revision();
                         st.wake_poll_loop();
-                        true
+                        None
                     } else {
                         st.config.selected_kube_context = Some(ctx_name);
                         st.config.selected_kube_namespace = None;
                         st.bump_revision();
                         st.wake_poll_loop();
-                        false
+                        Some(st.config.to_toml())
                     }
                 };
                 self.pending_refresh = true;
-                if is_remote {
-                    vec![HostAction::NotifyPluginUi]
-                } else {
-                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                match cfg_to_save {
+                    Some(cfg) => ACTIONS.save_config_and_notify(cfg),
+                    None => vec![HostAction::NotifyPluginUi],
                 }
             }
             ContainersUiMsg::SelectKubeNamespace(ns) => {
-                let is_remote = {
+                let cfg_to_save = {
                     let mut st = self.shared.write();
                     if let Some(remote_sid) = st.active_source.remote_session_id() {
                         let sel = st.remote_kube_selections.entry(remote_sid).or_default();
@@ -208,91 +201,94 @@ impl ContainersUiPlugin {
                         sel.selected_namespace = ns;
                         st.bump_revision();
                         st.wake_poll_loop();
-                        true
+                        None
                     } else {
                         st.config.all_namespaces = false;
                         st.config.selected_kube_namespace = ns;
                         st.bump_revision();
                         st.wake_poll_loop();
-                        false
+                        Some(st.config.to_toml())
                     }
                 };
                 self.pending_refresh = true;
-                if is_remote {
-                    vec![HostAction::NotifyPluginUi]
-                } else {
-                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                match cfg_to_save {
+                    Some(cfg) => ACTIONS.save_config_and_notify(cfg),
+                    None => vec![HostAction::NotifyPluginUi],
                 }
             }
             ContainersUiMsg::ToggleAllNamespaces => {
-                let is_remote = {
+                let cfg_to_save = {
                     let mut st = self.shared.write();
                     if let Some(remote_sid) = st.active_source.remote_session_id() {
                         let sel = st.remote_kube_selections.entry(remote_sid).or_default();
                         sel.all_namespaces = !sel.all_namespaces;
                         st.bump_revision();
                         st.wake_poll_loop();
-                        true
+                        None
                     } else {
                         st.config.all_namespaces = !st.config.all_namespaces;
                         st.bump_revision();
                         st.wake_poll_loop();
-                        false
+                        Some(st.config.to_toml())
                     }
                 };
                 self.pending_refresh = true;
-                if is_remote {
-                    vec![HostAction::NotifyPluginUi]
-                } else {
-                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                match cfg_to_save {
+                    Some(cfg) => ACTIONS.save_config_and_notify(cfg),
+                    None => vec![HostAction::NotifyPluginUi],
                 }
             }
             ContainersUiMsg::SetDefaultShell(shell) => {
-                {
+                let cfg = {
                     let mut st = self.shared.write();
                     st.config.default_shell = shell;
                     st.config.normalize();
                     st.bump_revision();
-                }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    st.config.to_toml()
+                };
+                ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::SetDefaultLogTail(lines) => {
-                {
+                let cfg = {
                     let mut st = self.shared.write();
                     st.config.default_log_tail = lines;
                     st.config.normalize();
                     st.bump_revision();
-                }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    st.config.to_toml()
+                };
+                ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::ToggleLogTimestamps => {
-                {
+                let cfg = {
                     let mut st = self.shared.write();
                     st.config.log_timestamps = !st.config.log_timestamps;
                     st.bump_revision();
-                }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    st.config.to_toml()
+                };
+                ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::SetAutoRefreshSecs(secs) => {
-                {
+                let cfg = {
                     let mut st = self.shared.write();
                     st.config.auto_refresh_secs = secs;
                     st.config.normalize();
                     st.bump_revision();
                     st.wake_poll_loop();
-                }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    st.config.to_toml()
+                };
+                ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::ToggleShowStopped => {
-                {
+                let cfg = {
                     let mut st = self.shared.write();
                     st.config.show_stopped_containers = !st.config.show_stopped_containers;
                     st.bump_revision();
-                }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    st.config.to_toml()
+                };
+                ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::ToggleRemoteDiscovery => {
-                {
+                let cfg = {
                     let mut st = self.shared.write();
                     st.config.remote_discovery_enabled = !st.config.remote_discovery_enabled;
                     if !st.config.remote_discovery_enabled {
@@ -307,20 +303,22 @@ impl ContainersUiPlugin {
                     }
                     st.bump_revision();
                     st.wake_poll_loop();
-                }
+                    st.config.to_toml()
+                };
                 self.pending_refresh = true;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::ToggleFollowActiveRemote => {
-                {
+                let cfg = {
                     let mut st = self.shared.write();
                     st.config.follow_active_remote = !st.config.follow_active_remote;
                     if st.config.follow_active_remote {
                         st.pinned_source = None;
                     }
                     st.bump_revision();
-                }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    st.config.to_toml()
+                };
+                ACTIONS.save_config_and_notify(cfg)
             }
         }
     }
@@ -630,7 +628,7 @@ impl UiPlugin for ContainersUiPlugin {
         if !self.wants_input(view) {
             return None;
         }
-        if keystroke.key == "escape" {
+        if is_escape_key(keystroke) {
             if self.ui_state.search.text().is_empty() {
                 self.ui_state.search_focused = false;
             } else {
@@ -650,13 +648,7 @@ impl UiPlugin for ContainersUiPlugin {
         if !self.wants_input(view) {
             return None;
         }
-        Some(
-            self.ui_state
-                .search
-                .selected_text()
-                .unwrap_or_default()
-                .to_string(),
-        )
+        Some(FormKeyDispatch::handle_copy(&self.ui_state.search, false))
     }
 
     fn handle_paste(
@@ -667,7 +659,7 @@ impl UiPlugin for ContainersUiPlugin {
         if !self.wants_input(view) {
             return None;
         }
-        self.ui_state.search.insert_single_line(text);
+        FormKeyDispatch::handle_paste(&mut self.ui_state.search, text);
         Some(vec![HostAction::NotifyPluginUi])
     }
 
@@ -683,6 +675,7 @@ impl UiPlugin for ContainersUiPlugin {
         let ct = &view.theme.components;
         let motion = view.effective_motion();
         let open = self.shared.read().config.sidebar_open;
+        let btn_box = view.chrome_metrics().titlebar_btn_box;
         let toggle_sink = Rc::clone(sink);
 
         let button = div()
@@ -691,7 +684,7 @@ impl UiPlugin for ContainersUiPlugin {
             .child(
                 IconButton::new("containers-titlebar-toggle", IconName::Container, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
+                    .box_size(btn_box)
                     .icon_size(ICON_TOOLBAR)
                     .active(open)
                     .tooltip_with_shortcut(
@@ -704,11 +697,7 @@ impl UiPlugin for ContainersUiPlugin {
                     )
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        toggle_sink(
-                            HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::ToggleSidebar),
-                            window,
-                            cx,
-                        );
+                        toggle_sink(ACTIONS.message(ContainersUiMsg::ToggleSidebar), window, cx);
                     }),
             )
             .into_any_element();
@@ -751,19 +740,11 @@ impl UiPlugin for ContainersUiPlugin {
                 st.active_kube_selection(),
             )
         };
-        let scale = view.ui_scale();
-        let vw = f32::from(view.viewport_size.width);
-        let logical_vw = if vw.is_finite() && vw > 0.0 {
-            vw / scale
-        } else {
-            vw
-        };
-        let max_w = if logical_vw.is_finite() && logical_vw > 0.0 {
-            (logical_vw * 0.42).clamp(220.0, 420.0)
-        } else {
-            420.0
-        };
-        let target_width = config.sidebar_width.clamp(220.0_f32.min(max_w), max_w);
+        let target_width = view
+            .viewport_metrics()
+            .clamp_drawer_width_rems(config.sidebar_width.clamp(220.0, 420.0), 0.42, 220.0)
+            .0
+            * BASE_UI_REM_PX;
         let panel = render_containers_sidebar(
             &config,
             &snapshot,

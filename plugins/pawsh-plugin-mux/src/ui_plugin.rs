@@ -14,21 +14,28 @@ use crate::{
 };
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId, TransportControl};
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign,
+    CommandId, HookFlags, HostAction, OverlayId, PluginActions, PluginCapabilities,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::ui_rem;
-use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin, WorkspaceRenderView,
+};
 use std::any::Any;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+const TMUX_DRAFT_FIELDS: &[MuxDraftField] = &[MuxDraftField::SessionName, MuxDraftField::SshHost];
+const MUX_DRAFT_FIELDS: &[MuxDraftField] = &[MuxDraftField::SessionName, MuxDraftField::Endpoint];
 
 /// Focusable text input fields inside the Multiplexer Control Panel modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -199,13 +206,6 @@ impl MuxUiPlugin {
         &self.ui_state
     }
 
-    fn save_config_action(&self) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: self.shared.read().config.to_toml(),
-        }
-    }
-
     /// Headless-testable message processor.
     pub fn process_message(&mut self, msg: MuxUiMsg) -> Vec<HostAction> {
         match msg {
@@ -216,7 +216,7 @@ impl MuxUiPlugin {
                 self.ui_state.draft.validation_error = None;
                 self.ui_state.focused_field = Some(MuxDraftField::SessionName);
                 vec![
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_MUX_PANEL)),
+                    ACTIONS.open_overlay(OVERLAY_MUX_PANEL),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -284,7 +284,7 @@ impl MuxUiPlugin {
                     st.config.native_layout_sync = !st.config.native_layout_sync;
                     st.bump_revision();
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml())
             }
         }
     }
@@ -354,26 +354,36 @@ impl UiPlugin for MuxUiPlugin {
         if view.active_overlay.map(OverlayId::as_str) != Some(OVERLAY_MUX_PANEL) {
             return None;
         }
-        match keystroke.key.as_str() {
-            "escape" => return Some(self.process_message(MuxUiMsg::ClosePanel)),
-            "enter" => return Some(self.process_message(MuxUiMsg::AttachDraft)),
-            "tab" => {
-                let current = self
-                    .ui_state
-                    .focused_field
-                    .unwrap_or(MuxDraftField::SessionName);
-                self.ui_state.focused_field = Some(current.next(self.ui_state.draft.mode));
-                return Some(vec![HostAction::NotifyPluginUi]);
+        let mode = self.ui_state.draft.mode;
+        let fields = match mode {
+            MuxMode::TmuxCc => TMUX_DRAFT_FIELDS,
+            MuxMode::PawshMux => MUX_DRAFT_FIELDS,
+        };
+        let edit = self
+            .ui_state
+            .focused_field
+            .map(|field| self.ui_state.draft.field_state_mut(field));
+        match FormKeyDispatch::dispatch_keystroke(keystroke, edit, false, cx) {
+            FormKeyAction::Dismiss => Some(self.process_message(MuxUiMsg::ClosePanel)),
+            FormKeyAction::Submit => Some(self.process_message(MuxUiMsg::AttachDraft)),
+            FormKeyAction::FocusNext => {
+                self.ui_state.focused_field =
+                    FormKeyDispatch::cycle_focus(fields, self.ui_state.focused_field, false);
+                Some(vec![HostAction::NotifyPluginUi])
             }
-            _ => {}
-        }
-        let field = self.ui_state.focused_field?;
-        let state = self.ui_state.draft.field_state_mut(field);
-        match state.handle_keystroke(keystroke, cx, false) {
-            TextEditOutcome::Ignored => Some(Vec::new()),
-            TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged => {
+            FormKeyAction::FocusPrev => {
+                self.ui_state.focused_field =
+                    FormKeyDispatch::cycle_focus(fields, self.ui_state.focused_field, true);
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            FormKeyAction::Edited(
+                TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged,
+            ) => {
                 self.ui_state.draft.validation_error = None;
                 Some(vec![HostAction::NotifyPluginUi])
+            }
+            FormKeyAction::Edited(TextEditOutcome::Ignored) | FormKeyAction::Consumed => {
+                Some(Vec::new())
             }
         }
     }
@@ -383,14 +393,10 @@ impl UiPlugin for MuxUiPlugin {
             return None;
         }
         let field = self.ui_state.focused_field?;
-        Some(
-            self.ui_state
-                .draft
-                .field_state(field)
-                .selected_text()
-                .unwrap_or_default()
-                .to_string(),
-        )
+        Some(FormKeyDispatch::handle_copy(
+            self.ui_state.draft.field_state(field),
+            false,
+        ))
     }
 
     fn handle_paste(
@@ -402,12 +408,12 @@ impl UiPlugin for MuxUiPlugin {
             return None;
         }
         let field = self.ui_state.focused_field?;
-        self.ui_state
-            .draft
-            .field_state_mut(field)
-            .insert_single_line(text);
-        self.ui_state.draft.validation_error = None;
-        Some(vec![HostAction::NotifyPluginUi])
+        if FormKeyDispatch::handle_paste(self.ui_state.draft.field_state_mut(field), text) {
+            self.ui_state.draft.validation_error = None;
+            Some(vec![HostAction::NotifyPluginUi])
+        } else {
+            Some(Vec::new())
+        }
     }
 
     fn render_overlay(
@@ -465,7 +471,6 @@ impl UiPlugin for MuxUiPlugin {
 
         let theme = view.theme;
         let ct = &theme.components;
-        let glass = GlassTokens::from_theme(theme);
         let motion = view.effective_motion();
         let paused = maybe_info.as_ref().is_some_and(|i| i.paused);
         let tone = if paused { Tone::Warning } else { Tone::Accent };
@@ -473,26 +478,22 @@ impl UiPlugin for MuxUiPlugin {
 
         let mut pill = div()
             .id("mux-status-badge")
-            .h(ui_rem(22.0))
+            .h(ui_rem(view.chrome_metrics().status_segment_h))
             .px(ui_rem(7.0))
             .rounded(ui_rem(ct.radius_sm))
-            .bg(glass.control_bg)
+            .bg(theme.control_bg)
             .flex_shrink_0()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
+            .gap(ui_rem(5.0))
             .cursor_pointer()
             .whitespace_nowrap()
             .text_size(ui_rem(11.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text)
             .on_click(move |_ev, window, cx| {
-                click_sink(
-                    HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::OpenPanel(None)),
-                    window,
-                    cx,
-                );
+                click_sink(ACTIONS.message(MuxUiMsg::OpenPanel(None)), window, cx);
             })
             .child(
                 StatusDot::from_tone(tone, ct)
@@ -553,6 +554,7 @@ impl UiPlugin for MuxUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::px;
 
     #[test]
     fn mux_ui_draft_validates_and_opens_tmux_cc_and_mux_tabs() {

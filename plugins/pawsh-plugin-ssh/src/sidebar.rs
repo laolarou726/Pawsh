@@ -11,14 +11,15 @@ use crate::quick_connect::{build_quick_connect_profile, parse_quick_connect_targ
 use crate::state::{
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState, profile_sidebar_subtitle,
 };
+use crate::ui_plugin::ACTIONS;
 use crate::{
     CMD_NEW_HOST, OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TYPE_FILTER_MENU, PEER_SFTP_PLUGIN_ID,
-    PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID,
+    PEER_TUNNELS_PLUGIN_ID,
 };
 use gpui_kit::{
     AnyElement, AppContext, Context, DragMoveEvent, FontWeight, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    Styled, Window, div,
 };
 use pawsh_core::{LOCAL_TRANSPORT_ID, TabId};
 use pawsh_plugin_api::{
@@ -37,9 +38,9 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ActiveSessionSummary, GlassTokens, HostActionSink, I18nUiExt, ICON_SM, IconName, ResolvedTheme,
-    TITLEBAR_HEIGHT, TabSummary, WorkspaceRenderView, hsla_relative_luminance, looks_like_i18n_key,
-    render_icon, resolve_color_tag, rgb_to_hsla, status_dot_color,
+    ActiveSessionSummary, BASE_UI_REM_PX, HostActionSink, I18nUiExt, ICON_SM, IconName,
+    ResolvedTheme, TabSummary, ViewportScaleMetrics, WorkspaceRenderView, hsla_relative_luminance,
+    looks_like_i18n_key, render_icon, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -109,20 +110,20 @@ struct SidebarTabDragPreview {
 impl Render for SidebarTabDragPreview {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let mut pill = div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(7.0))
+            .px(ui_rem(10.0))
+            .py(ui_rem(4.0))
+            .rounded(ui_rem(7.0))
             .bg(self.bg.alpha(0.92))
             .border_1()
             .border_color(self.border)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
-                    .w(px(7.0))
-                    .h(px(7.0))
+                    .w(ui_rem(7.0))
+                    .h(ui_rem(7.0))
                     .rounded_full()
                     .flex_shrink_0()
                     .bg(self.accent),
@@ -130,7 +131,7 @@ impl Render for SidebarTabDragPreview {
             .child(
                 div()
                     .max_w(ui_rem(180.0))
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(if self.is_group {
                         FontWeight::SEMIBOLD
@@ -146,8 +147,8 @@ impl Render for SidebarTabDragPreview {
         if let Some(count) = self.count {
             pill = pill.child(
                 div()
-                    .px(px(4.5))
-                    .py(px(1.0))
+                    .px(ui_rem(4.5))
+                    .py(ui_rem(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.22))
                     .text_size(ui_rem(10.0))
@@ -168,8 +169,8 @@ impl Render for SidebarTabDragPreview {
         {
             pill = pill.child(
                 div()
-                    .px(px(5.0))
-                    .py(px(1.0))
+                    .px(ui_rem(5.0))
+                    .py(ui_rem(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.26))
                     .text_size(ui_rem(10.0))
@@ -197,17 +198,20 @@ fn dispatch_actions(
 }
 
 /// Computes the responsive effective sidebar width matching `render_sidebar` clamping rules.
-pub(crate) fn compute_sidebar_width(stored_width: f32, viewport_w: f32) -> f32 {
-    let max_sidebar_w = if viewport_w.is_finite() && viewport_w > 0.0 {
-        if viewport_w > 420.0 {
-            (viewport_w * 0.42).clamp(210.0, 380.0)
-        } else {
-            (viewport_w - 48.0).clamp(180.0, 380.0)
-        }
+pub(crate) fn compute_sidebar_width(stored_width: f32, metrics: ViewportScaleMetrics) -> f32 {
+    if !metrics.has_valid_width() {
+        return stored_width.clamp(180.0, 380.0);
+    }
+    let design_vw = metrics.design_width();
+    if design_vw > 420.0 {
+        metrics
+            .clamp_drawer_width_rems(stored_width.clamp(180.0, 380.0), 0.42, 210.0)
+            .0
+            * BASE_UI_REM_PX
     } else {
-        380.0
-    };
-    stored_width.clamp(180.0_f32.min(max_sidebar_w), max_sidebar_w)
+        let max_w = (design_vw - 48.0).clamp(180.0, 380.0);
+        stored_width.clamp(180.0_f32.min(max_w), max_w)
+    }
 }
 
 /// Resolves an i18n key or literal label contributed by a connection provider.
@@ -412,6 +416,49 @@ fn hash_str_key(s: &str) -> u64 {
     hash
 }
 
+struct SidebarPopoverGeometry {
+    left: gpui_kit::Pixels,
+    top: gpui_kit::Rems,
+    width_design: f32,
+    list_max_h: gpui_kit::Rems,
+}
+
+fn compute_sidebar_popover_geometry(
+    sidebar_width: f32,
+    preferred_w: f32,
+    max_h: f32,
+    view: &WorkspaceRenderView<'_>,
+) -> SidebarPopoverGeometry {
+    let metrics = view.viewport_metrics();
+    let titlebar_h = view.chrome_layout.titlebar_height();
+    let bottom_h = view.chrome_layout.status_bar_height();
+    let header_h = view.density().sidebar_header_h;
+    let top_design = titlebar_h + header_h + 2.0;
+
+    let width_rems = metrics.clamp_width_rems(preferred_w, 180.0, preferred_w, 16.0);
+    let width_design = width_rems.0 * BASE_UI_REM_PX;
+    let anchor_x_design = (sidebar_width - width_design - 8.0).max(8.0);
+    let rect = metrics.clamp_anchored_rect(
+        gpui_kit::point(
+            metrics.scale.to_px(anchor_x_design),
+            metrics.scale.to_px(top_design),
+        ),
+        gpui_kit::size(width_design, 140.0),
+        titlebar_h,
+        bottom_h,
+        8.0,
+    );
+    let max_h_rems = metrics.clamp_height_rems(max_h, 140.0, max_h, top_design + bottom_h, 8.0);
+    let list_max_h_design = (max_h_rems.0 * BASE_UI_REM_PX - 44.0).max(96.0);
+
+    SidebarPopoverGeometry {
+        left: rect.left,
+        top: ui_rem(top_design),
+        width_design: rect.width_design(),
+        list_max_h: ui_rem(list_max_h_design),
+    }
+}
+
 /// Renders the dynamic multi-protocol "New Connection" submenu popover anchored below the
 /// sidebar's `+ ▾` button (`OVERLAY_NEW_CONNECTION_MENU`).
 pub fn render_new_connection_menu_popover(
@@ -422,46 +469,25 @@ pub fn render_new_connection_menu_popover(
     let theme = view.theme;
     let ct = &theme.components;
     let motion = view.effective_motion();
-    let scale = view.ui_scale();
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-
-    let menu_w = if vw.is_finite() && vw > 0.0 {
-        252.0_f32.min(((vw - 16.0) / scale).max(180.0))
-    } else {
-        252.0
-    };
-    let left_px = if vw.is_finite() && vw > 0.0 {
-        let menu_w_px = menu_w * scale;
-        (sidebar_width * scale - menu_w_px - 8.0 * scale)
-            .clamp(8.0, (vw - menu_w_px - 8.0).max(8.0))
-    } else {
-        8.0
-    };
-    let max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - (TITLEBAR_HEIGHT + 64.0) * scale).clamp(140.0 * scale, 420.0 * scale)
-    } else {
-        380.0 * scale
-    };
-    let list_max_h = (max_h - 44.0 * scale).max(96.0);
+    let geom = compute_sidebar_popover_geometry(sidebar_width, 252.0, 420.0, view);
 
     let close_sink = Rc::clone(sink);
     let header = div()
         .w_full()
-        .px(px(4.0))
-        .py(px(2.0))
+        .px(ui_rem(4.0))
+        .py(ui_rem(2.0))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(render_icon(IconName::Plus, 13.0, theme.accent))
                 .child(
                     div()
@@ -488,11 +514,11 @@ pub fn render_new_connection_menu_popover(
     let mut list = div()
         .id("ssh-new-conn-menu-list")
         .w_full()
-        .max_h(px(list_max_h))
+        .max_h(geom.list_max_h)
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(2.0));
+        .gap(ui_rem(2.0));
 
     for (idx, action) in actions.into_iter().enumerate() {
         let item_sink = Rc::clone(sink);
@@ -509,10 +535,7 @@ pub fn render_new_connection_menu_popover(
             .motion(motion)
             .on_click(move |window, cx| {
                 item_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::InvokeConnectionAction(cmd_id.clone()),
-                    ),
+                    ACTIONS.message(SshUiMessage::InvokeConnectionAction(cmd_id.clone())),
                     window,
                     cx,
                 );
@@ -528,7 +551,7 @@ pub fn render_new_connection_menu_popover(
 
     let popover = Popover::new("ssh-new-connection-popover", ct)
         .edge(PopoverEdge::Top)
-        .width(menu_w)
+        .width(geom.width_design)
         .padding(6.0)
         .motion(motion)
         .child(header)
@@ -539,10 +562,7 @@ pub fn render_new_connection_menu_popover(
         .active_popover
         .is_none_or(|id| id.as_str() != OVERLAY_NEW_CONNECTION_MENU);
 
-    let mut container = div()
-        .absolute()
-        .left(px(left_px))
-        .top(ui_rem(TITLEBAR_HEIGHT + 42.0));
+    let mut container = div().absolute().left(geom.left).top(geom.top);
     if !exiting {
         container = container
             .occlude()
@@ -568,28 +588,7 @@ pub fn render_type_filter_popover(
     let theme = view.theme;
     let ct = &theme.components;
     let motion = view.effective_motion();
-    let scale = view.ui_scale();
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-
-    let menu_w = if vw.is_finite() && vw > 0.0 {
-        232.0_f32.min(((vw - 16.0) / scale).max(180.0))
-    } else {
-        232.0
-    };
-    let left_px = if vw.is_finite() && vw > 0.0 {
-        let menu_w_px = menu_w * scale;
-        (sidebar_width * scale - menu_w_px - 8.0 * scale)
-            .clamp(8.0, (vw - menu_w_px - 8.0).max(8.0))
-    } else {
-        8.0
-    };
-    let max_h = if vh.is_finite() && vh > 0.0 {
-        (vh - (TITLEBAR_HEIGHT + 64.0) * scale).clamp(140.0 * scale, 380.0 * scale)
-    } else {
-        340.0 * scale
-    };
-    let list_max_h = (max_h - 44.0 * scale).max(96.0);
+    let geom = compute_sidebar_popover_geometry(sidebar_width, 232.0, 380.0, view);
 
     let sorted_providers = collect_sidebar_providers(view);
     let mut ssh_meta = default_ssh_provider_meta();
@@ -623,20 +622,20 @@ pub fn render_type_filter_popover(
     let close_sink = Rc::clone(sink);
     let header = div()
         .w_full()
-        .px(px(4.0))
-        .py(px(2.0))
+        .px(ui_rem(4.0))
+        .py(ui_rem(2.0))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(render_icon(IconName::Filter, 12.5, theme.accent))
                 .child(
                     div()
@@ -675,7 +674,7 @@ pub fn render_type_filter_popover(
     .on_click(move |window, cx| {
         all_sink(HostAction::ClosePopover, window, cx);
         all_sink(
-            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SetSidebarTypeFilter(None)),
+            ACTIONS.message(SshUiMessage::SetSidebarTypeFilter(None)),
             window,
             cx,
         );
@@ -684,11 +683,11 @@ pub fn render_type_filter_popover(
     let mut list = div()
         .id("ssh-type-filter-menu-list")
         .w_full()
-        .max_h(px(list_max_h))
+        .max_h(geom.list_max_h)
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .child(all_row)
         .child(Divider::horizontal(ct).margin(2.0));
 
@@ -711,10 +710,9 @@ pub fn render_type_filter_popover(
             .on_click(move |window, cx| {
                 item_sink(HostAction::ClosePopover, window, cx);
                 item_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::SetSidebarTypeFilter(Some(provider_id.clone())),
-                    ),
+                    ACTIONS.message(SshUiMessage::SetSidebarTypeFilter(Some(
+                        provider_id.clone(),
+                    ))),
                     window,
                     cx,
                 );
@@ -724,7 +722,7 @@ pub fn render_type_filter_popover(
 
     let popover = Popover::new("ssh-type-filter-popover", ct)
         .edge(PopoverEdge::Top)
-        .width(menu_w)
+        .width(geom.width_design)
         .padding(6.0)
         .motion(motion)
         .child(header)
@@ -735,10 +733,7 @@ pub fn render_type_filter_popover(
         .active_popover
         .is_none_or(|id| id.as_str() != OVERLAY_TYPE_FILTER_MENU);
 
-    let mut container = div()
-        .absolute()
-        .left(px(left_px))
-        .top(ui_rem(TITLEBAR_HEIGHT + 42.0));
+    let mut container = div().absolute().left(geom.left).top(geom.top);
     if !exiting {
         container = container
             .occlude()
@@ -770,7 +765,7 @@ fn render_filter_popover_trailing(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.0))
+        .gap(ui_rem(5.0))
         .child(
             div()
                 .text_size(ui_rem(10.5))
@@ -810,7 +805,7 @@ pub fn render_ssh_sidebar(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme;
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
+    let density = view.density();
     let motion = view.effective_motion();
     let query = ui_state.sidebar_filter.trim();
     let query_lower = if query.is_empty() {
@@ -949,24 +944,18 @@ pub fn render_ssh_sidebar(
     .motion(motion)
     .on_focus(move |window, cx| {
         focus_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                SshUiMessage::FocusInput(Some(SshInputFocus::SidebarFilter)),
-            ),
+            ACTIONS.message(SshUiMessage::FocusInput(Some(SshInputFocus::SidebarFilter))),
             window,
             cx,
         );
     })
     .on_selection_change(move |anchor, cursor, window, cx| {
         sel_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                SshUiMessage::SetInputSelection {
-                    focus: SshInputFocus::SidebarFilter,
-                    anchor,
-                    cursor,
-                },
-            ),
+            ACTIONS.message(SshUiMessage::SetInputSelection {
+                focus: SshInputFocus::SidebarFilter,
+                anchor,
+                cursor,
+            }),
             window,
             cx,
         );
@@ -974,7 +963,7 @@ pub fn render_ssh_sidebar(
     .on_clear(move |window, cx| {
         cx.stop_propagation();
         clear_sink(
-            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::UpdateSidebarFilter(String::new())),
+            ACTIONS.message(SshUiMessage::UpdateSidebarFilter(String::new())),
             window,
             cx,
         );
@@ -1001,14 +990,7 @@ pub fn render_ssh_sidebar(
                     .tooltip(filter_tip)
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        filter_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::ToggleTypeFilterMenu,
-                            ),
-                            window,
-                            cx,
-                        );
+                        filter_sink(ACTIONS.message(SshUiMessage::ToggleTypeFilterMenu), window, cx);
                     }),
             )
     });
@@ -1029,10 +1011,7 @@ pub fn render_ssh_sidebar(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     add_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ToggleNewConnectionMenu,
-                        ),
+                        ACTIONS.message(SshUiMessage::ToggleNewConnectionMenu),
                         window,
                         cx,
                     );
@@ -1040,17 +1019,17 @@ pub fn render_ssh_sidebar(
         );
 
     let mut top_bar = div()
-        .h(ui_rem(40.0))
+        .h(ui_rem(density.sidebar_header_h))
         .w_full()
         .flex_shrink_0()
         .px(ui_rem(8.0))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .border_b_1()
-        .border_color(glass.divider)
-        .child(div().flex_1().min_w(px(0.0)).child(search_input));
+        .border_color(theme.divider_hairline)
+        .child(div().flex_1().min_w(ui_rem(0.0)).child(search_input));
     if let Some(btn) = filter_btn {
         top_bar = top_bar.child(btn);
     }
@@ -1074,24 +1053,24 @@ pub fn render_ssh_sidebar(
                 .accent_subtle
                 .alpha(if ct.is_light { 0.52 } else { 0.42 }))
             .border_b_1()
-            .border_color(glass.divider)
+            .border_color(theme.divider_hairline)
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(render_svg_icon(icon, 12.0, theme.accent))
                     .child(
                         div()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.accent)
@@ -1109,10 +1088,7 @@ pub fn render_ssh_sidebar(
                     .motion(motion)
                     .on_click(move |window, cx| {
                         clear_filter_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::SetSidebarTypeFilter(None),
-                            ),
+                            ACTIONS.message(SshUiMessage::SetSidebarTypeFilter(None)),
                             window,
                             cx,
                         );
@@ -1124,32 +1100,25 @@ pub fn render_ssh_sidebar(
     let mut scroll = div()
         .id("ssh-sidebar-scroll")
         .flex_1()
-        .min_h(px(0.0))
+        .min_h(ui_rem(0.0))
         .w_full()
         .overflow_y_scroll()
-        .py(px(8.0))
+        .py(ui_rem(8.0))
         .flex()
         .flex_col()
-        .gap(px(12.0));
+        .gap(ui_rem(12.0));
 
     // Optional dismissible SSH config sync error banner
     if show_ssh && let Some(err) = sync_error {
         let dismiss_sink = Rc::clone(sink);
         let msg = view.fmt(SshKey::sync_error_prefix(err));
         scroll = scroll.child(
-            div().mx(px(8.0)).child(
+            div().mx(ui_rem(8.0)).child(
                 Banner::new("ssh-sidebar-sync-error", msg, ct)
                     .tone(Tone::Danger)
                     .motion(motion)
                     .dismiss(IconName::Close, move |window, cx| {
-                        dismiss_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::DismissSshSyncError,
-                            ),
-                            window,
-                            cx,
-                        );
+                        dismiss_sink(ACTIONS.message(SshUiMessage::DismissSshSyncError), window, cx);
                     }),
             ),
         );
@@ -1307,7 +1276,7 @@ pub fn render_ssh_sidebar(
         );
 
         let tabs_by_id: HashMap<TabId, &TabSummary> = view.tabs.iter().map(|t| (t.id, t)).collect();
-        let mut sec = div().flex().flex_col().gap(px(1.5)).child(header);
+        let mut sec = div().flex().flex_col().gap(ui_rem(1.5)).child(header);
         if !collapsed {
             if let (Some(provider), Some(org)) = (
                 tab_org_provider.as_ref().filter(|_| tree_mode),
@@ -1388,11 +1357,7 @@ pub fn render_ssh_sidebar(
             .tooltip(view.msg(SshKey::TooltipAddHost))
             .motion(motion)
             .on_click(move |window, cx| {
-                new_ssh_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
-                    window,
-                    cx,
-                );
+                new_ssh_sink(ACTIONS.message(SshUiMessage::OpenNewHostModal), window, cx);
             });
 
         let header = render_collapsible_section_header(
@@ -1408,7 +1373,7 @@ pub fn render_ssh_sidebar(
             sink,
         );
 
-        let mut sec = div().flex().flex_col().gap(px(1.5)).child(header);
+        let mut sec = div().flex().flex_col().gap(ui_rem(1.5)).child(header);
         if !collapsed {
             for (pos, &idx) in saved_indices.iter().enumerate() {
                 if let Some(profile) = saved_profiles.get(idx) {
@@ -1419,7 +1384,6 @@ pub fn render_ssh_sidebar(
                         cache.saved_group(pos),
                         view,
                         theme,
-                        &glass,
                         motion,
                         sink,
                     ));
@@ -1460,7 +1424,7 @@ pub fn render_ssh_sidebar(
                 } else {
                     SshUiMessage::ReloadSshConfig
                 };
-                reload_sink(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
+                reload_sink(ACTIONS.message(msg), window, cx);
             });
 
         let sync_badge = sync_enabled.then(|| {
@@ -1487,7 +1451,7 @@ pub fn render_ssh_sidebar(
             sink,
         );
 
-        let mut sec = div().flex().flex_col().gap(px(1.5)).child(header);
+        let mut sec = div().flex().flex_col().gap(ui_rem(1.5)).child(header);
         if !collapsed {
             for (pos, &idx) in imported_indices.iter().enumerate() {
                 if let Some(profile) = imported_profiles.get(idx) {
@@ -1498,7 +1462,6 @@ pub fn render_ssh_sidebar(
                         cache.imported_group(pos),
                         view,
                         theme,
-                        &glass,
                         motion,
                         sink,
                     ));
@@ -1585,7 +1548,7 @@ pub fn render_ssh_sidebar(
             sink,
         );
 
-        let mut sec = div().flex().flex_col().gap(px(1.5)).child(header);
+        let mut sec = div().flex().flex_col().gap(ui_rem(1.5)).child(header);
         if !collapsed {
             if section.entries.is_empty() {
                 rendered_filtered_empty = true;
@@ -1673,23 +1636,23 @@ pub fn render_ssh_sidebar(
         .h(ui_rem(34.0))
         .w_full()
         .flex_shrink_0()
-        .px(px(6.0))
+        .px(ui_rem(6.0))
         .border_t_1()
-        .border_color(glass.divider)
+        .border_color(theme.divider_hairline)
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0));
+        .gap(ui_rem(4.0));
 
     if peers.has_footer_peer_actions() {
         let mut left_actions = div()
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .overflow_hidden()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.0));
+            .gap(ui_rem(2.0));
         if peers.show_sftp {
             left_actions = left_actions.child(render_footer_text_action(
                 "ssh-sidebar-open-sftp",
@@ -1700,13 +1663,10 @@ pub fn render_ssh_sidebar(
                 motion,
                 move |window, cx| {
                     sftp_footer_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::OpenSftpForSession {
-                                session_id: active_ssh_id,
-                                title: format!("SFTP · {active_ssh_label}"),
-                            },
-                        ),
+                        ACTIONS.message(SshUiMessage::OpenSftpForSession {
+                            session_id: active_ssh_id,
+                            title: format!("SFTP · {active_ssh_label}"),
+                        }),
                         window,
                         cx,
                     );
@@ -1723,12 +1683,9 @@ pub fn render_ssh_sidebar(
                 motion,
                 move |window, cx| {
                     tunnels_footer_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::OpenTunnelsView {
-                                session_id: active_ssh_id,
-                            },
-                        ),
+                        ACTIONS.message(SshUiMessage::OpenTunnelsView {
+                            session_id: active_ssh_id,
+                        }),
                         window,
                         cx,
                     );
@@ -1746,7 +1703,7 @@ pub fn render_ssh_sidebar(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.0))
+            .gap(ui_rem(2.0))
             .child(
                 IconButton::new("ssh-sidebar-key-manager", IconName::Key, ct)
                     .variant(ButtonVariant::Ghost)
@@ -1755,11 +1712,7 @@ pub fn render_ssh_sidebar(
                     .tooltip(view.msg(SshKey::TooltipKeyManager))
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        keymgr_footer_sink(
-                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenKeyManager),
-                            window,
-                            cx,
-                        );
+                        keymgr_footer_sink(ACTIONS.message(SshUiMessage::OpenKeyManager), window, cx);
                     }),
             )
             .child(
@@ -1771,7 +1724,7 @@ pub fn render_ssh_sidebar(
                     .motion(motion)
                     .on_click(move |window, cx| {
                         import_footer_sink(
-                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenHostImporter),
+                            ACTIONS.message(SshUiMessage::OpenHostImporter),
                             window,
                             cx,
                         );
@@ -1819,13 +1772,13 @@ fn render_footer_text_action(
             .id(id)
             .h(ui_rem(24.0))
             .min_w(ui_rem(0.0))
-            .px(px(6.5))
-            .rounded(px(radius_sm))
+            .px(ui_rem(6.5))
+            .rounded(ui_rem(radius_sm))
             .bg(bg)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.5))
+            .gap(ui_rem(4.5))
             .cursor_pointer()
             .active(move |s| s.bg(active_bg))
             .tooltip(TooltipView::for_text(tooltip.clone(), &comp, motion))
@@ -1837,7 +1790,7 @@ fn render_footer_text_action(
             .child(render_icon(icon, 13.0, fg))
             .child(
                 div()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
@@ -2013,7 +1966,7 @@ fn render_collapsible_section_header(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.0))
+            .gap(ui_rem(2.0))
             .invisible()
             .group_hover(hdr_grp.clone(), Styled::visible)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
@@ -2027,20 +1980,17 @@ fn render_collapsible_section_header(
         let mut left = div()
             .id(("conn-sec-hdr-toggle", key_hash))
             .flex_1()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .h_full()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
+            .gap(ui_rem(5.0))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 toggle_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::ToggleSidebarSection(sec_owned.clone()),
-                    ),
+                    ACTIONS.message(SshUiMessage::ToggleSidebarSection(sec_owned.clone())),
                     window,
                     cx,
                 );
@@ -2051,7 +2001,7 @@ fn render_collapsible_section_header(
             )
             .child(
                 div()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(text_muted.alpha(0.84))
@@ -2074,16 +2024,16 @@ fn render_collapsible_section_header(
 
         let mut bar = div()
             .group(hdr_grp)
-            .mx(px(6.0))
-            .px(px(6.0))
+            .mx(ui_rem(6.0))
+            .px(ui_rem(6.0))
             .h(ui_rem(24.0))
-            .rounded(px(radius_sm))
+            .rounded(ui_rem(radius_sm))
             .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .child(left);
         if let Some(right) = right_controls {
             bar = bar.child(right);
@@ -2131,7 +2081,7 @@ fn render_quick_connect_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .flex_shrink_0();
     let mut has_trailing = false;
     if entry.favorite {
@@ -2155,9 +2105,9 @@ fn render_quick_connect_row(
     let has_hover_actions = peers.show_split || meta.primary_create_command.is_some();
     let actions = has_hover_actions.then(|| {
         let mut action_pill = div()
-            .px(px(2.0))
-            .py(px(1.5))
-            .rounded(px(ct.radius_sm))
+            .px(ui_rem(2.0))
+            .py(ui_rem(1.5))
+            .rounded(ui_rem(ct.radius_sm))
             .bg(ct.popover_bg)
             .border_1()
             .border_color(ct.border_overlay)
@@ -2165,7 +2115,7 @@ fn render_quick_connect_row(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.0))
+            .gap(ui_rem(2.0))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
         if peers.show_split {
@@ -2179,10 +2129,9 @@ fn render_quick_connect_row(
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
                         split_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::ConnectSessionTargetInSplit(split_target.clone()),
-                            ),
+                            ACTIONS.message(SshUiMessage::ConnectSessionTargetInSplit(
+                                split_target.clone(),
+                            )),
                             window,
                             cx,
                         );
@@ -2211,7 +2160,7 @@ fn render_quick_connect_row(
             .absolute()
             .top_0()
             .bottom_0()
-            .right(px(6.0))
+            .right(ui_rem(6.0))
             .flex()
             .items_center()
             .invisible()
@@ -2225,10 +2174,7 @@ fn render_quick_connect_row(
         .motion(motion)
         .on_click(move |window, cx| {
             click_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    SshUiMessage::ConnectSessionTarget(click_target.clone()),
-                ),
+                ACTIONS.message(SshUiMessage::ConnectSessionTarget(click_target.clone())),
                 window,
                 cx,
             );
@@ -2243,7 +2189,7 @@ fn render_quick_connect_row(
         row = row.trailing(trailing);
     }
 
-    let mut wrapper = div().group(grp).relative().mx(px(6.0)).child(row);
+    let mut wrapper = div().group(grp).relative().mx(ui_rem(6.0)).child(row);
     if let Some(actions) = actions {
         wrapper = wrapper.child(actions);
     }
@@ -2284,7 +2230,7 @@ fn render_active_sessions_tree(
         grouped_tabs.extend(g.tab_ids.iter().copied());
     }
 
-    let mut tree = div().flex().flex_col().gap(px(3.0));
+    let mut tree = div().flex().flex_col().gap(ui_rem(3.0));
 
     // 1. Pinned tabs section
     let pinned_tabs: Vec<TabId> = view
@@ -2296,11 +2242,11 @@ fn render_active_sessions_tree(
     if !pinned_tabs.is_empty() {
         tree = tree.child(
             div()
-                .px(px(14.0))
-                .pt(px(2.0))
+                .px(ui_rem(14.0))
+                .pt(ui_rem(2.0))
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(ui_rem(5.0))
                 .child(render_icon(IconName::Pin, 11.0, theme.accent))
                 .child(
                     div()
@@ -2361,13 +2307,13 @@ fn render_active_sessions_tree(
             let group_color =
                 resolve_color_tag(Some(group.color.as_str()), theme).unwrap_or(theme.accent);
             let mut branch = div()
-                .ml(px(14.0))
-                .pl(px(6.0))
+                .ml(ui_rem(14.0))
+                .pl(ui_rem(6.0))
                 .border_l_2()
                 .border_color(group_color.alpha(0.55))
                 .flex()
                 .flex_col()
-                .gap(px(2.0));
+                .gap(ui_rem(2.0));
             for tab_id in member_tabs {
                 let items = sessions_by_tab.get(&tab_id).map_or(&[][..], Vec::as_slice);
                 let tab_summary = tabs_by_id
@@ -2514,6 +2460,7 @@ fn render_ssh_tree_group_header(
     let detach_label = SharedString::from(view.i18n.t("core.drag.badge_new_window"));
     let dock_label = SharedString::from(view.i18n.t("core.drag.badge_move_to_window"));
 
+    let row_py = view.density().sidebar_row_py;
     let row = with_hover_motion(
         ("ssh-sess-tree-grp-hover", group_id),
         true,
@@ -2521,17 +2468,17 @@ fn render_ssh_tree_group_header(
         move |hover_t| {
             let mut row = div()
                 .id(("ssh-sess-tree-grp", group_id))
-                .mx(px(8.0))
-                .px(px(7.0))
-                .py(px(4.0))
-                .rounded(px(radius_sm))
+                .mx(ui_rem(8.0))
+                .px(ui_rem(7.0))
+                .py(ui_rem(row_py))
+                .rounded(ui_rem(radius_sm))
                 .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
                 .border_1()
                 .border_color(border_col)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
@@ -2623,8 +2570,8 @@ fn render_ssh_tree_group_header(
                 .child(render_icon(chevron, 12.0, text_muted))
                 .child(
                     div()
-                        .w(px(8.0))
-                        .h(px(8.0))
+                        .w(ui_rem(8.0))
+                        .h(ui_rem(8.0))
                         .rounded_full()
                         .flex_shrink_0()
                         .bg(color),
@@ -2632,7 +2579,7 @@ fn render_ssh_tree_group_header(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_color)
@@ -2647,7 +2594,13 @@ fn render_ssh_tree_group_header(
                 );
 
             if has_unread && is_collapsed {
-                row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent));
+                row = row.child(
+                    div()
+                        .w(ui_rem(6.0))
+                        .h(ui_rem(6.0))
+                        .rounded_full()
+                        .bg(accent),
+                );
             }
             row
         },
@@ -2774,6 +2727,7 @@ fn render_tree_tab_branch(
     let count_text = format!("{}×", items.len());
     let text_muted = ct.text_muted;
     let accent = theme.accent;
+    let row_py = view.density().sidebar_row_py;
     let header_row = with_hover_motion(
         ("ssh-sess-tree-tab-hover", tab_key),
         true,
@@ -2781,15 +2735,15 @@ fn render_tree_tab_branch(
         move |hover_t| {
             let mut row = div()
                 .id(("ssh-sess-tree-tab", tab_key))
-                .mx(px(8.0))
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(radius_sm))
+                .mx(ui_rem(8.0))
+                .px(ui_rem(7.0))
+                .py(ui_rem(row_py))
+                .rounded(ui_rem(radius_sm))
                 .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(5.0))
+                .gap(ui_rem(5.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
@@ -2884,8 +2838,8 @@ fn render_tree_tab_branch(
             if let Some(color) = custom_color {
                 row = row.child(
                     div()
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .w(ui_rem(6.0))
+                        .h(ui_rem(6.0))
                         .rounded_full()
                         .flex_shrink_0()
                         .bg(color),
@@ -2896,7 +2850,7 @@ fn render_tree_tab_branch(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.5))
                         .font_weight(if is_active_tab {
                             FontWeight::SEMIBOLD
@@ -2917,7 +2871,13 @@ fn render_tree_tab_branch(
                     .child(count_text),
             );
             if tab_unread {
-                row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent));
+                row = row.child(
+                    div()
+                        .w(ui_rem(6.0))
+                        .h(ui_rem(6.0))
+                        .rounded_full()
+                        .bg(accent),
+                );
             }
             row
         },
@@ -2930,15 +2890,15 @@ fn render_tree_tab_branch(
         theme.accent,
     );
 
-    let mut container = div().flex().flex_col().gap(px(1.0)).child(header);
+    let mut container = div().flex().flex_col().gap(ui_rem(1.0)).child(header);
     let mut panes = div()
-        .ml(px(14.0))
-        .pl(px(4.0))
+        .ml(ui_rem(14.0))
+        .pl(ui_rem(4.0))
         .border_l_1()
         .border_color(ct.border_subtle)
         .flex()
         .flex_col()
-        .gap(px(1.0));
+        .gap(ui_rem(1.0));
     for &item in items {
         let has_unread = unread_sessions.contains(&item.session_id);
         panes = panes.child(render_active_session_row(
@@ -3009,7 +2969,7 @@ fn render_plugin_tab_row(
         .id(("ssh-ptab-wrap", tab_key))
         .group(grp.clone())
         .relative()
-        .mx(px(6.0))
+        .mx(ui_rem(6.0))
         .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
             cx.stop_propagation();
             if !is_pinned {
@@ -3020,9 +2980,9 @@ fn render_plugin_tab_row(
 
     if !is_pinned {
         let action_pill = div()
-            .px(px(2.0))
-            .py(px(2.0))
-            .rounded(px(ct.radius_sm))
+            .px(ui_rem(2.0))
+            .py(ui_rem(2.0))
+            .rounded(ui_rem(ct.radius_sm))
             .bg(ct.popover_bg)
             .border_1()
             .border_color(ct.border_overlay)
@@ -3049,7 +3009,7 @@ fn render_plugin_tab_row(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(px(6.0))
+                .right(ui_rem(6.0))
                 .flex()
                 .items_center()
                 .invisible()
@@ -3062,10 +3022,10 @@ fn render_plugin_tab_row(
         wrapper = wrapper.child(
             div()
                 .absolute()
-                .top(px(8.0))
-                .left(px(if indented { 4.0 } else { 10.0 }))
-                .w(px(5.0))
-                .h(px(5.0))
+                .top(ui_rem(8.0))
+                .left(ui_rem(if indented { 4.0 } else { 10.0 }))
+                .w(ui_rem(5.0))
+                .h(ui_rem(5.0))
                 .rounded_full()
                 .bg(theme.accent),
         );
@@ -3234,9 +3194,9 @@ fn render_active_session_row(
     let allow_close = is_multi_pane_child || !is_pinned;
 
     let mut action_pill = div()
-        .px(px(2.0))
-        .py(px(2.0))
-        .rounded(px(ct.radius_sm))
+        .px(ui_rem(2.0))
+        .py(ui_rem(2.0))
+        .rounded(ui_rem(ct.radius_sm))
         .bg(ct.popover_bg)
         .border_1()
         .border_color(ct.border_overlay)
@@ -3244,7 +3204,7 @@ fn render_active_session_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     if is_ssh && peers.show_sftp {
@@ -3258,13 +3218,10 @@ fn render_active_session_row(
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
                     sftp_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::OpenSftpForSession {
-                                session_id: Some(session_id),
-                                title: format!("SFTP · {session_title}"),
-                            },
-                        ),
+                        ACTIONS.message(SshUiMessage::OpenSftpForSession {
+                            session_id: Some(session_id),
+                            title: format!("SFTP · {session_title}"),
+                        }),
                         window,
                         cx,
                     );
@@ -3283,12 +3240,9 @@ fn render_active_session_row(
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
                     tunnels_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::OpenTunnelsView {
-                                session_id: Some(session_id),
-                            },
-                        ),
+                        ACTIONS.message(SshUiMessage::OpenTunnelsView {
+                            session_id: Some(session_id),
+                        }),
                         window,
                         cx,
                     );
@@ -3331,7 +3285,7 @@ fn render_active_session_row(
     let proto_badge = transport_badge_label(&item.transport_id);
     let show_pin = is_pinned && !is_multi_pane_child;
     if show_pin || proto_badge.is_some() {
-        let mut trailing = div().flex().items_center().gap(px(4.0));
+        let mut trailing = div().flex().items_center().gap(ui_rem(4.0));
         if show_pin {
             trailing = trailing.child(render_icon(
                 IconName::Pin,
@@ -3349,7 +3303,7 @@ fn render_active_session_row(
         .id(("ssh-sess-wrap", pane_key))
         .group(grp.clone())
         .relative()
-        .mx(px(6.0))
+        .mx(ui_rem(6.0))
         .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
             cx.stop_propagation();
             if allow_close {
@@ -3364,7 +3318,7 @@ fn render_active_session_row(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(px(6.0))
+                .right(ui_rem(6.0))
                 .flex()
                 .items_center()
                 .invisible()
@@ -3377,10 +3331,10 @@ fn render_active_session_row(
         wrapper = wrapper.child(
             div()
                 .absolute()
-                .top(px(8.0))
-                .left(px(if indented { 4.0 } else { 10.0 }))
-                .w(px(5.0))
-                .h(px(5.0))
+                .top(ui_rem(8.0))
+                .left(ui_rem(if indented { 4.0 } else { 10.0 }))
+                .w(ui_rem(5.0))
+                .h(ui_rem(5.0))
                 .rounded_full()
                 .bg(theme.accent),
         );
@@ -3524,10 +3478,10 @@ fn wrap_with_vertical_drop_bars(
         wrap = wrap.child(
             div()
                 .absolute()
-                .top(px(-1.5))
-                .left(px(10.0))
-                .right(px(10.0))
-                .h(px(2.5))
+                .top(ui_rem(-1.5))
+                .left(ui_rem(10.0))
+                .right(ui_rem(10.0))
+                .h(ui_rem(2.5))
                 .rounded_full()
                 .bg(accent),
         );
@@ -3536,10 +3490,10 @@ fn wrap_with_vertical_drop_bars(
         wrap = wrap.child(
             div()
                 .absolute()
-                .bottom(px(-1.5))
-                .left(px(10.0))
-                .right(px(10.0))
-                .h(px(2.5))
+                .bottom(ui_rem(-1.5))
+                .left(ui_rem(10.0))
+                .right(ui_rem(10.0))
+                .h(ui_rem(2.5))
                 .rounded_full()
                 .bg(accent),
         );
@@ -3549,7 +3503,7 @@ fn wrap_with_vertical_drop_bars(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "saved/imported profile row renderer accepts profile, source/sync flags, hover group, view, theme, glass tokens, motion, and sink"
+    reason = "saved/imported profile row renderer accepts profile, source/sync flags, hover group, view, theme, motion, and sink"
 )]
 fn render_profile_row(
     profile: &Arc<SshProfile>,
@@ -3558,7 +3512,6 @@ fn render_profile_row(
     grp: SharedString,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -3601,7 +3554,7 @@ fn render_profile_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .flex_shrink_0();
     let mut has_trailing = false;
 
@@ -3619,9 +3572,9 @@ fn render_profile_row(
             move |hover_t| {
                 div()
                     .id(("ssh-sav-fav", key))
-                    .w(px(18.0))
-                    .h(px(18.0))
-                    .rounded(px(4.0))
+                    .w(ui_rem(18.0))
+                    .h(ui_rem(18.0))
+                    .rounded(ui_rem(4.0))
                     .bg(lerp_hsla(
                         gpui_kit::transparent_black(),
                         fav_hover_bg,
@@ -3638,10 +3591,7 @@ fn render_profile_row(
                     .on_click(move |_ev, window, cx| {
                         cx.stop_propagation();
                         fav_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::ToggleProfileFavorite(p_fav_id.clone()),
-                            ),
+                            ACTIONS.message(SshUiMessage::ToggleProfileFavorite(p_fav_id.clone())),
                             window,
                             cx,
                         );
@@ -3653,14 +3603,14 @@ fn render_profile_row(
 
     if let Some(env) = profile.environment.as_ref().filter(|e| e.enabled) {
         has_trailing = true;
-        let (env_fg, env_bg) = resolve_env_pill_colors(env, theme, glass);
+        let (env_fg, env_bg) = resolve_env_pill_colors(env, theme);
         trailing = trailing.child(
             div()
                 .flex_shrink_0()
                 .max_w(ui_rem(72.0))
-                .px(px(5.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
+                .px(ui_rem(5.0))
+                .py(ui_rem(1.0))
+                .rounded(ui_rem(4.0))
                 .bg(env_bg)
                 .text_size(ui_rem(9.5))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -3690,9 +3640,9 @@ fn render_profile_row(
     };
 
     let mut action_pill = div()
-        .px(px(2.0))
-        .py(px(1.5))
-        .rounded(px(ct.radius_sm))
+        .px(ui_rem(2.0))
+        .py(ui_rem(1.5))
+        .rounded(ui_rem(ct.radius_sm))
         .bg(ct.popover_bg)
         .border_1()
         .border_color(ct.border_overlay)
@@ -3700,7 +3650,7 @@ fn render_profile_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     if !is_imported {
@@ -3720,10 +3670,7 @@ fn render_profile_row(
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
                     pill_fav_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ToggleProfileFavorite(p_pill_fav_id.clone()),
-                        ),
+                        ACTIONS.message(SshUiMessage::ToggleProfileFavorite(p_pill_fav_id.clone())),
                         window,
                         cx,
                     );
@@ -3743,10 +3690,7 @@ fn render_profile_row(
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
                     split_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ConnectProfileInSplit(Arc::clone(&p_split)),
-                        ),
+                        ACTIONS.message(SshUiMessage::ConnectProfileInSplit(Arc::clone(&p_split))),
                         window,
                         cx,
                     );
@@ -3764,10 +3708,7 @@ fn render_profile_row(
             .on_click(move |window, cx| {
                 cx.stop_propagation();
                 edit_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SshUiMessage::OpenEditHostModal(Arc::clone(&p_edit)),
-                    ),
+                    ACTIONS.message(SshUiMessage::OpenEditHostModal(Arc::clone(&p_edit))),
                     window,
                     cx,
                 );
@@ -3791,10 +3732,7 @@ fn render_profile_row(
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
                     del_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::DeleteProfile(p_del_id.clone()),
-                        ),
+                        ACTIONS.message(SshUiMessage::DeleteProfile(p_del_id.clone())),
                         window,
                         cx,
                     );
@@ -3806,7 +3744,7 @@ fn render_profile_row(
         .absolute()
         .top_0()
         .bottom_0()
-        .right(px(6.0))
+        .right(ui_rem(6.0))
         .flex()
         .items_center()
         .invisible()
@@ -3820,10 +3758,7 @@ fn render_profile_row(
         .motion(motion)
         .on_click(move |window, cx| {
             click_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    SshUiMessage::ConnectProfile(Arc::clone(&p_click)),
-                ),
+                ACTIONS.message(SshUiMessage::ConnectProfile(Arc::clone(&p_click))),
                 window,
                 cx,
             );
@@ -3839,17 +3774,13 @@ fn render_profile_row(
     div()
         .group(grp)
         .relative()
-        .mx(px(6.0))
+        .mx(ui_rem(6.0))
         .child(row)
         .child(actions)
         .into_any_element()
 }
 
-fn resolve_env_pill_colors(
-    env: &SshEnvironmentTag,
-    theme: &ResolvedTheme,
-    glass: &GlassTokens,
-) -> (Hsla, Hsla) {
+fn resolve_env_pill_colors(env: &SshEnvironmentTag, theme: &ResolvedTheme) -> (Hsla, Hsla) {
     let is_light = theme.components.is_light;
     if let Some(hex) = env.effective_top_bar_color()
         && let Ok(rgb) = pawsh_core::parse_hex_color(hex)
@@ -3864,13 +3795,13 @@ fn resolve_env_pill_colors(
         return (fg, rgb_to_hsla(rgb, if is_light { 0.14 } else { 0.18 }));
     }
     match env.preset {
-        EnvironmentPreset::Production => (theme.danger, glass.danger_tint),
-        EnvironmentPreset::Staging => (theme.warning, glass.warning_tint),
+        EnvironmentPreset::Production => (theme.danger, theme.danger_tint()),
+        EnvironmentPreset::Staging => (theme.warning, theme.warning_tint()),
         EnvironmentPreset::Development => (
             theme.success,
             theme.success.alpha(if is_light { 0.12 } else { 0.16 }),
         ),
-        EnvironmentPreset::Testing => (theme.accent, glass.accent_tint),
+        EnvironmentPreset::Testing => (theme.accent, theme.accent_subtle_bg),
         EnvironmentPreset::Sandbox | EnvironmentPreset::Custom(_) => {
             let mag = rgb_to_hsla(theme.palette.ansi.magenta, 1.0);
             (mag, mag.alpha(if is_light { 0.12 } else { 0.16 }))
@@ -3887,20 +3818,16 @@ fn render_empty_hosts_state(
     let add_sink = Rc::clone(sink);
     let import_sink = Rc::clone(sink);
     div()
-        .mx(px(8.0))
+        .mx(ui_rem(8.0))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             EmptyState::new(view.msg(SshKey::SidebarEmptyTitle), ct)
                 .icon(IconName::Server)
                 .description(view.msg(SshKey::SidebarEmptySubtitle))
                 .action(view.msg(SshKey::SidebarAddHost), move |window, cx| {
-                    add_sink(
-                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenNewHostModal),
-                        window,
-                        cx,
-                    );
+                    add_sink(ACTIONS.message(SshUiMessage::OpenNewHostModal), window, cx);
                 })
                 .motion(motion),
         )
@@ -3916,11 +3843,7 @@ fn render_empty_hosts_state(
             .full_width()
             .motion(motion)
             .on_click(move |window, cx| {
-                import_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenHostImporter),
-                    window,
-                    cx,
-                );
+                import_sink(ACTIONS.message(SshUiMessage::OpenHostImporter), window, cx);
             }),
         )
 }
@@ -3934,10 +3857,10 @@ fn render_empty_connections_state(
     let menu_sink = Rc::clone(sink);
     let import_sink = Rc::clone(sink);
     div()
-        .mx(px(8.0))
+        .mx(ui_rem(8.0))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             EmptyState::new(view.msg(SshKey::SidebarConnectionsEmptyTitle), ct)
                 .icon(IconName::Server)
@@ -3945,10 +3868,7 @@ fn render_empty_connections_state(
                     view.msg(SshKey::SidebarNewConnectionBtn),
                     move |window, cx| {
                         menu_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SshUiMessage::ToggleNewConnectionMenu,
-                            ),
+                            ACTIONS.message(SshUiMessage::ToggleNewConnectionMenu),
                             window,
                             cx,
                         );
@@ -3968,11 +3888,7 @@ fn render_empty_connections_state(
             .full_width()
             .motion(motion)
             .on_click(move |window, cx| {
-                import_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SshUiMessage::OpenHostImporter),
-                    window,
-                    cx,
-                );
+                import_sink(ACTIONS.message(SshUiMessage::OpenHostImporter), window, cx);
             }),
         )
 }
@@ -4004,7 +3920,7 @@ fn render_empty_provider_state(
         );
     }
 
-    div().mx(px(8.0)).child(empty)
+    div().mx(ui_rem(8.0)).child(empty)
 }
 
 fn render_zero_match_state(
@@ -4016,11 +3932,11 @@ fn render_zero_match_state(
 ) -> gpui_kit::Div {
     let ct = &view.theme.components;
     let mut box_el = div()
-        .mx(px(10.0))
-        .mt(px(4.0))
+        .mx(ui_rem(10.0))
+        .mt(ui_rem(4.0))
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             EmptyState::new(view.fmt(SshKey::no_matches(query)), ct)
                 .icon(IconName::Search)
@@ -4043,10 +3959,7 @@ fn render_zero_match_state(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     qc_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            SshUiMessage::ConnectSessionTarget(target_click.clone()),
-                        ),
+                        ACTIONS.message(SshUiMessage::ConnectSessionTarget(target_click.clone())),
                         window,
                         cx,
                     );
@@ -4060,6 +3973,7 @@ fn render_zero_match_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::px;
     use pawsh_core::SessionTarget;
 
     fn make_entry(
@@ -4342,5 +4256,97 @@ mod tests {
         assert!(!faulted.show_sftp);
         assert!(faulted.show_tunnels);
         assert!(faulted.has_footer_peer_actions());
+    }
+
+    #[test]
+    fn sidebar_popover_geometry_tracks_compact_quake_and_ui_scale() {
+        use pawsh_core::{I18nRegistry, Locale, ThemeTone, WindowId};
+        use pawsh_plugin_api::{CommandRegistry, ServiceRegistry};
+        use pawsh_ui::{ActiveSessionsDisplay, ChromeLayoutState, TerminalSettings, UiDensity};
+
+        let i18n = I18nRegistry::with_core_bundles(Locale::En).snapshot();
+        let motion = MotionPolicy::instant();
+        let term = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+
+        let eval = |theme: &Arc<ResolvedTheme>,
+                    chrome_layout: ChromeLayoutState,
+                    viewport: gpui_kit::Size<gpui_kit::Pixels>| {
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &term,
+                active_sessions_display: ActiveSessionsDisplay::default(),
+                chrome_layout,
+                tabs: &[],
+                active_tab: TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: viewport,
+                active_overlay: None,
+                active_popover: None,
+                settings_open: false,
+                active_settings_tab: None,
+                reduce_motion: false,
+                commands: &commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            };
+            compute_sidebar_popover_geometry(264.0, 252.0, 420.0, &view)
+        };
+
+        // 1. Comfortable default: titlebar 38 + header 40 + 2 = 80
+        let comfy = ResolvedTheme::core_default();
+        let g_comfy = eval(
+            &comfy,
+            ChromeLayoutState::default(),
+            gpui_kit::size(px(1200.0), px(800.0)),
+        );
+        assert!((g_comfy.top.0 * BASE_UI_REM_PX - 80.0).abs() < 0.01);
+        assert!((g_comfy.width_design - 252.0).abs() < 0.01);
+
+        // 2. Compact chrome + Compact density: titlebar 30 + header 34 + 2 = 66 (no 8px+ detachment)
+        let compact_theme = Arc::new(comfy.with_density(UiDensity::Compact));
+        let compact_chrome = ChromeLayoutState {
+            compact_bars: true,
+            ..ChromeLayoutState::default()
+        };
+        let g_compact = eval(
+            &compact_theme,
+            compact_chrome,
+            gpui_kit::size(px(1200.0), px(800.0)),
+        );
+        assert!((g_compact.top.0 * BASE_UI_REM_PX - 66.0).abs() < 0.01);
+
+        // 3. Quake mode with hidden tab bar: titlebar 0 + header 40 + 2 = 42 (no 38px detachment)
+        let quake_chrome = ChromeLayoutState {
+            quake_active: true,
+            show_tab_bar: false,
+            ..ChromeLayoutState::default()
+        };
+        let g_quake = eval(&comfy, quake_chrome, gpui_kit::size(px(1200.0), px(800.0)));
+        assert!((g_quake.top.0 * BASE_UI_REM_PX - 42.0).abs() < 0.01);
+
+        // 4. 2.0x UI scale on 1200x800 clamps list_max_h cleanly inside scaled viewport
+        let scaled_theme = Arc::new(comfy.with_ui_scale(2.0));
+        let g_scaled = eval(
+            &scaled_theme,
+            ChromeLayoutState::default(),
+            gpui_kit::size(px(1200.0), px(800.0)),
+        );
+        assert!(g_scaled.list_max_h.0 * BASE_UI_REM_PX < 300.0);
+        assert!(f32::from(g_scaled.left) >= 8.0);
     }
 }

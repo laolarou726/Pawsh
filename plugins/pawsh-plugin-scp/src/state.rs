@@ -795,26 +795,3 @@ impl ScpSharedState {
         out
     }
 }
-
-/// Compact byte formatter (`"512 B"`, `"12.4 KB"`, `"4.8 MB"`).
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-
-    let b = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else {
-        format!("{:.2} GB", b / GB)
-    }
-}
-
-/// Compact byte-rate formatter (`"2.4 MB/s"`).
-pub fn format_rate(bytes_per_sec: u64) -> String {
-    format!("{}/s", format_bytes(bytes_per_sec))
-}

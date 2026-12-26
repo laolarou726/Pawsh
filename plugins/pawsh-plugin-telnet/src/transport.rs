@@ -4,7 +4,6 @@
 use crate::config::{
     LineEnding, LocalEchoMode, TCP_TRANSPORT_ID, TELNET_TRANSPORT_ID, TelnetProfile, TransportMode,
 };
-use crate::hex::HexDumpFormatter;
 use crate::iac::{
     TelnetIacMachine, TelnetNegotiationState, escape_telnet_data, iac_ayt, iac_break, iac_nop,
 };
@@ -12,8 +11,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use pawsh_core::{
-    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, SessionControlEvent, SessionId,
-    SessionTarget, SessionTransport, TerminalSize, TransportControl, TransportError,
+    ConnectionState, DEFAULT_OUTPUT_CHANNEL_CAPACITY, HexDumpFormatter, SessionControlEvent,
+    SessionId, SessionTarget, SessionTransport, TerminalSize, TransportControl, TransportError,
     TransportPluginEvent, TransportStreams,
 };
 use pawsh_plugin_api::TransportProvider;

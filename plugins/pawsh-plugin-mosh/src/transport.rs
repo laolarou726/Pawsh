@@ -23,20 +23,12 @@ use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 
 const PTY_READ_BUF_BYTES: usize = 64 * 1024;
 const PTY_READ_SLAB_BYTES: usize = PTY_READ_BUF_BYTES * 4;
 const PTY_WRITE_QUEUE_CAPACITY: usize = 256;
 const PTY_WRITE_COALESCE_MAX: usize = 64 * 1024;
-
-#[inline]
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
 
 /// PTY-backed Mosh UDP roaming [`SessionTransport`] exposing live prediction & roaming telemetry.
 pub struct MoshTransport {
@@ -81,7 +73,7 @@ impl MoshTransport {
     }
 
     pub fn prediction_metrics(&self) -> PredictionMetrics {
-        self.predictor.lock().snapshot(now_epoch_ms())
+        self.predictor.lock().snapshot(pawsh_core::time::unix_epoch_ms())
     }
 
     fn publish_metrics(&self, metrics: PredictionMetrics) {
@@ -207,7 +199,7 @@ impl SessionTransport for MoshTransport {
             ConnectionState::Connected,
         ));
 
-        let initial_metrics = self.predictor.lock().snapshot(now_epoch_ms());
+        let initial_metrics = self.predictor.lock().snapshot(pawsh_core::time::unix_epoch_ms());
         self.publish_metrics(initial_metrics);
 
         let child_arc = Arc::clone(&self.child);
@@ -256,7 +248,7 @@ impl SessionTransport for MoshTransport {
             return Err(TransportError::Closed);
         }
 
-        let now = now_epoch_ms();
+        let now = pawsh_core::time::unix_epoch_ms();
         let metrics = {
             let mut pred = self.predictor.lock();
             let _ = pred.on_user_input(data, now);
@@ -319,7 +311,7 @@ impl SessionTransport for MoshTransport {
     }
 
     fn send_control(&self, control: TransportControl) -> Result<(), TransportError> {
-        let now = now_epoch_ms();
+        let now = pawsh_core::time::unix_epoch_ms();
         match control.kind {
             CONTROL_SYSTEM_WAKE => {
                 let metrics = {
@@ -443,7 +435,7 @@ fn run_mosh_reader_loop(
             Ok(0) => break,
             Ok(n) => {
                 let chunk = slab.split_to(n).freeze();
-                let now = now_epoch_ms();
+                let now = pawsh_core::time::unix_epoch_ms();
                 let metrics = {
                     let mut pred = predictor.lock();
                     pred.on_server_output(&chunk, now);

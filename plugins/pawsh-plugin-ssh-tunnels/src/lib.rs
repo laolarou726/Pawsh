@@ -22,7 +22,7 @@ pub use i18n::{
 pub use state::{
     PageNoticeBanner, TunnelAggregateStats, TunnelDraftField, TunnelEditorDraft, TunnelFilter,
     TunnelModeChoice, TunnelTrafficView, TunnelsPluginConfig, TunnelsSharedState, TunnelsUiState,
-    format_bytes, format_endpoint_diagram, format_rate, load_saved_ssh_profiles_from_config_root,
+    format_endpoint_diagram, load_saved_ssh_profiles_from_config_root,
 };
 
 use gpui_kit::{AnyElement, App, Keystroke, Task, Window};
@@ -317,7 +317,7 @@ impl SshTunnelsUiPlugin {
                     self.ui.closing_draft = self.ui.draft.take();
                 }
                 if removed {
-                    save_and_notify(&next_cfg)
+                    HostAction::save_plugin_config_and_notify(PLUGIN_ID, next_cfg.to_toml())
                 } else {
                     vec![HostAction::NotifyPluginUi]
                 }
@@ -329,7 +329,7 @@ impl SshTunnelsUiPlugin {
                             .fmt(SshTunnelsKey::notice_port_switched(port)),
                         is_error: false,
                     });
-                    save_and_notify(&next_cfg)
+                    HostAction::save_plugin_config_and_notify(PLUGIN_ID, next_cfg.to_toml())
                 } else {
                     vec![HostAction::NotifyPluginUi]
                 }
@@ -342,7 +342,7 @@ impl SshTunnelsUiPlugin {
                             .fmt(SshTunnelsKey::notice_imported(imported)),
                         is_error: false,
                     });
-                    save_and_notify(&next_cfg)
+                    HostAction::save_plugin_config_and_notify(PLUGIN_ID, next_cfg.to_toml())
                 } else {
                     self.ui.banner = Some(PageNoticeBanner {
                         message: pawsh_core::global_i18n()
@@ -397,7 +397,7 @@ impl SshTunnelsUiPlugin {
                             closing.focused_field = None;
                             self.ui.closing_draft = Some(closing);
                         }
-                        save_and_notify(&next_cfg)
+                        HostAction::save_plugin_config_and_notify(PLUGIN_ID, next_cfg.to_toml())
                     }
                     Err(err_key) => {
                         draft.validation_error = Some(err_key.to_string());
@@ -444,24 +444,24 @@ impl SshTunnelsUiPlugin {
                 let next = self
                     .shared
                     .update_config(|c| c.auto_start_on_session_connect = enabled);
-                save_and_notify(&next)
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, next.to_toml())
             }
             TunnelsUiMsg::SetProactiveConflictProbe(enabled) => {
                 let next = self
                     .shared
                     .update_config(|c| c.proactive_conflict_probe = enabled);
                 self.shared.sample_once();
-                save_and_notify(&next)
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, next.to_toml())
             }
             TunnelsUiMsg::SetShowStatusSegment(enabled) => {
                 let next = self
                     .shared
                     .update_config(|c| c.show_status_segment = enabled);
-                save_and_notify(&next)
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, next.to_toml())
             }
             TunnelsUiMsg::SetStatsIntervalMs(ms) => {
                 let next = self.shared.update_config(|c| c.stats_interval_ms = ms);
-                save_and_notify(&next)
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, next.to_toml())
             }
             TunnelsUiMsg::DismissBanner => {
                 self.ui.banner = None;
@@ -553,16 +553,6 @@ fn is_tunnels_tab_active(view: &WorkspaceRenderView<'_>) -> bool {
     view.tabs
         .iter()
         .any(|tab| tab.is_active && tab.transport_id == PLUGIN_ID)
-}
-
-fn save_and_notify(cfg: &TunnelsPluginConfig) -> Vec<HostAction> {
-    vec![
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml(),
-        },
-        HostAction::NotifyPluginUi,
-    ]
 }
 
 impl UiPlugin for SshTunnelsUiPlugin {
@@ -951,10 +941,10 @@ mod tests {
             "SOCKS5 127.0.0.1:1080"
         );
 
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(2048), "2.0 KB");
-        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
-        assert_eq!(format_rate(1536), "1.5 KB/s");
+        assert_eq!(pawsh_core::format_bytes(512), "512 B");
+        assert_eq!(pawsh_core::format_bytes(2048), "2.0 KB");
+        assert_eq!(pawsh_core::format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(pawsh_core::format_rate(1536), "1.5 KB/s");
     }
 
     #[test]

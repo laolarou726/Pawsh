@@ -22,9 +22,7 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::ui_rem;
-use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
-};
+use pawsh_ui::{HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView};
 use std::rc::Rc;
 
 /// Cross-platform monospace font family for fingerprint blocks and server challenge prompts.
@@ -70,7 +68,6 @@ pub fn render_host_key_modal(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme;
-    let glass = GlassTokens::from_theme(theme);
     let ct = &theme.components;
     let motion = view.effective_motion();
     let seq = prompt_seq;
@@ -90,7 +87,7 @@ pub fn render_host_key_modal(
     let mut modal_theme = *ct;
     if is_mismatch {
         modal_theme.accent = theme.danger;
-        modal_theme.border_overlay = glass.danger_border;
+        modal_theme.border_overlay = theme.danger_border();
     } else {
         modal_theme.accent = theme.warning;
         modal_theme.border_overlay = theme.warning.alpha(0.55);
@@ -138,7 +135,6 @@ pub fn render_host_key_modal(
                 &prompt.fingerprint_sha256,
                 Some(expected_fingerprint.as_str()),
                 view,
-                &glass,
                 motion,
                 sink,
             ));
@@ -149,7 +145,6 @@ pub fn render_host_key_modal(
             &prompt.fingerprint_sha256,
             None,
             view,
-            &glass,
             motion,
             sink,
         ));
@@ -284,7 +279,7 @@ pub fn render_host_key_modal(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "fingerprint card renderer accepts host address, key type, fingerprints, view, glass tokens, motion, and sink"
+    reason = "fingerprint card renderer accepts host address, key type, fingerprints, view, motion, and sink"
 )]
 fn render_fingerprint_card(
     host_addr: &str,
@@ -292,7 +287,6 @@ fn render_fingerprint_card(
     received_fp: &str,
     expected_fp: Option<&str>,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -359,9 +353,9 @@ fn render_fingerprint_card(
                         .rounded(px(5.0))
                         .overflow_x_scroll()
                         .whitespace_nowrap()
-                        .bg(glass.pill_bg)
+                        .bg(theme.pill_bg)
                         .border_1()
-                        .border_color(glass.subtle_border)
+                        .border_color(theme.subtle_border)
                         .font_family(platform_mono_font())
                         .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
@@ -419,12 +413,12 @@ fn render_fingerprint_card(
                     .rounded(px(5.0))
                     .overflow_x_scroll()
                     .whitespace_nowrap()
-                    .bg(glass.pill_bg)
+                    .bg(theme.pill_bg)
                     .border_1()
                     .border_color(if expected_fp.is_some() {
-                        glass.danger_border
+                        theme.danger_border()
                     } else {
-                        glass.subtle_border
+                        theme.subtle_border
                     })
                     .font_family(platform_mono_font())
                     .text_size(ui_rem(11.0))

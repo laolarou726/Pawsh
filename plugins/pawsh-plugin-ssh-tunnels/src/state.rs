@@ -1388,28 +1388,6 @@ pub fn load_saved_ssh_profiles_from_config_root(config_root: &Path) -> Vec<SshPr
         .unwrap_or_default()
 }
 
-/// Formats a concise human-readable byte count (`0 B`, `1.4 KB`, `32.5 MB`, `1.20 GB`).
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if b < KB {
-        format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else {
-        format!("{:.2} GB", b / GB)
-    }
-}
-
-/// Formats a throughput rate (`0 B/s`, `48.2 KB/s`, `12.4 MB/s`).
-pub fn format_rate(bytes_per_sec: u64) -> String {
-    format!("{}/s", format_bytes(bytes_per_sec))
-}
-
 /// Formats an endpoint topology diagram for a tunnel card.
 pub fn format_endpoint_diagram(spec: &TunnelSpec, bound_port: Option<u16>) -> String {
     match spec {

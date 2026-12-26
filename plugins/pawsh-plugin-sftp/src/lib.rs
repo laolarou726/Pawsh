@@ -38,28 +38,27 @@ pub use state::{
     SftpUiMsg, SortColumn,
 };
 pub use transfers::{
-    TransferDirection, TransferId, TransferItem, TransferQueue, TransferStatus, format_bytes,
-    format_mtime, format_permissions_octal, format_permissions_rwx, format_rate,
-    normalize_remote_path, parse_octal_mode, parse_quick_connect_target, remote_breadcrumbs,
-    remote_parent_path,
+    TransferDirection, TransferId, TransferItem, TransferQueue, TransferStatus, format_mtime,
+    format_permissions_octal, format_permissions_rwx, normalize_remote_path, parse_octal_mode,
+    parse_quick_connect_target, remote_breadcrumbs, remote_parent_path,
 };
 
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div,
 };
 use pawsh_core::{ConnectionState, Osc133Marker, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
-    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, TitlebarSlot,
+    PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, TitlebarSlot,
 };
 use pawsh_ui::components::{Badge, ButtonVariant, IconButton, TooltipView};
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, TextEditOutcome,
-    Tone, UiPlugin, WorkspaceRenderView, render_icon,
+    ControlSize, FormKeyDispatch, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput,
+    TextEditOutcome, Tone, UiPlugin, WorkspaceRenderView, is_escape_key, render_icon,
 };
 use std::any::Any;
 use std::path::Path;
@@ -68,6 +67,7 @@ use std::sync::Arc;
 
 /// Canonical plugin identifier for Pawsh's SFTP plugin.
 pub const PLUGIN_ID: &str = "pawsh.sftp";
+pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Workspace view identifier handled by `UiPlugin::render_workspace_view`.
 pub const VIEW_ID_SFTP: &str = "sftp";
@@ -285,13 +285,6 @@ impl SftpUiPlugin {
         &mut self.drawer_presence
     }
 
-    fn save_config_action(cfg: &SftpConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml(),
-        }
-    }
-
     /// Pure message handler callable both from GPUI `handle_message` and headless unit tests.
     pub fn process_message(&self, msg: SftpUiMsg) -> Vec<HostAction> {
         match msg {
@@ -310,23 +303,23 @@ impl SftpUiPlugin {
             }
             SftpUiMsg::ToggleFollowActiveSsh(key) => {
                 let cfg = self.shared.toggle_follow_active_ssh(key);
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg.to_toml())
             }
             SftpUiMsg::ToggleFollowTerminalCwd(key) => {
                 let cfg = self.shared.toggle_follow_terminal_cwd(key);
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg.to_toml())
             }
             SftpUiMsg::ToggleShowHidden(key) => {
                 let cfg = self.shared.toggle_show_hidden(key);
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg.to_toml())
             }
             SftpUiMsg::CycleConflictPolicy(key) => {
                 let cfg = self.shared.cycle_conflict_policy(key);
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg.to_toml())
             }
             SftpUiMsg::SetSort(key, col) => {
                 let cfg = self.shared.set_sort(key, col);
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(cfg.to_toml())
             }
             SftpUiMsg::FocusInput {
                 key,
@@ -351,7 +344,7 @@ impl SftpUiPlugin {
             SftpUiMsg::SubmitInput(key) => {
                 let mut actions = Vec::new();
                 if let Some(cfg) = self.shared.submit_input(key) {
-                    actions.push(Self::save_config_action(&cfg));
+                    actions.push(ACTIONS.save_config(cfg.to_toml()));
                 }
                 actions.push(HostAction::NotifyPluginUi);
                 actions
@@ -591,7 +584,7 @@ impl SftpUiPlugin {
             SftpUiMsg::TogglePinCurrentDir(key) => {
                 let mut actions = Vec::new();
                 if let Some(cfg) = self.shared.toggle_pin_current_dir(key) {
-                    actions.push(Self::save_config_action(&cfg));
+                    actions.push(ACTIONS.save_config(cfg.to_toml()));
                 }
                 actions.push(HostAction::NotifyPluginUi);
                 actions
@@ -599,7 +592,7 @@ impl SftpUiPlugin {
             SftpUiMsg::AddBookmark { key, label, path } => {
                 let mut actions = Vec::new();
                 if let Some(cfg) = self.shared.add_bookmark(key, &label, &path) {
-                    actions.push(Self::save_config_action(&cfg));
+                    actions.push(ACTIONS.save_config(cfg.to_toml()));
                 }
                 actions.push(HostAction::NotifyPluginUi);
                 actions
@@ -607,7 +600,7 @@ impl SftpUiPlugin {
             SftpUiMsg::RemoveBookmark { key, bookmark_id } => {
                 let mut actions = Vec::new();
                 if let Some(cfg) = self.shared.remove_bookmark(key, &bookmark_id) {
-                    actions.push(Self::save_config_action(&cfg));
+                    actions.push(ACTIONS.save_config(cfg.to_toml()));
                 }
                 actions.push(HostAction::NotifyPluginUi);
                 actions
@@ -619,7 +612,7 @@ impl SftpUiPlugin {
             } => {
                 let mut actions = Vec::new();
                 if let Some(cfg) = self.shared.rename_bookmark(key, &bookmark_id, &new_label) {
-                    actions.push(Self::save_config_action(&cfg));
+                    actions.push(ACTIONS.save_config(cfg.to_toml()));
                 }
                 actions.push(HostAction::NotifyPluginUi);
                 actions
@@ -804,19 +797,19 @@ impl SftpUiPlugin {
 
         // 3. Handle focused inline SFTP text inputs.
         let (key, _input) = self.shared.focused_input()?;
+        if FormKeyDispatch::is_submit_key(keystroke) {
+            let mut actions = Vec::new();
+            if let Some(cfg) = self.shared.submit_input(key) {
+                actions.push(ACTIONS.save_config(cfg.to_toml()));
+            }
+            actions.push(HostAction::NotifyPluginUi);
+            return Some(actions);
+        }
+        if is_escape_key(keystroke) {
+            self.shared.cancel_input(key);
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
         match keystroke.key.as_str() {
-            "enter" => {
-                let mut actions = Vec::new();
-                if let Some(cfg) = self.shared.submit_input(key) {
-                    actions.push(Self::save_config_action(&cfg));
-                }
-                actions.push(HostAction::NotifyPluginUi);
-                Some(actions)
-            }
-            "escape" => {
-                self.shared.cancel_input(key);
-                Some(vec![HostAction::NotifyPluginUi])
-            }
             "backspace" => {
                 self.shared.edit_focused_input(InputEditOp::Backspace);
                 Some(vec![HostAction::NotifyPluginUi])
@@ -1103,24 +1096,21 @@ impl UiPlugin for SftpUiPlugin {
             return None;
         }
         let (key, _input) = self.shared.focused_input()?;
-        match keystroke.key.as_str() {
-            "enter" => {
-                let mut actions = Vec::new();
-                if let Some(cfg) = self.shared.submit_input(key) {
-                    actions.push(Self::save_config_action(&cfg));
-                }
-                actions.push(HostAction::NotifyPluginUi);
-                return Some(actions);
+        if FormKeyDispatch::is_submit_key(keystroke) {
+            let mut actions = Vec::new();
+            if let Some(cfg) = self.shared.submit_input(key) {
+                actions.push(ACTIONS.save_config(cfg.to_toml()));
             }
-            "escape" => {
-                self.shared.cancel_input(key);
-                return Some(vec![HostAction::NotifyPluginUi]);
-            }
-            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                self.shared.edit_focused_input(InputEditOp::Clear);
-                return Some(vec![HostAction::NotifyPluginUi]);
-            }
-            _ => {}
+            actions.push(HostAction::NotifyPluginUi);
+            return Some(actions);
+        }
+        if is_escape_key(keystroke) {
+            self.shared.cancel_input(key);
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+        if keystroke.key == "u" && (keystroke.modifiers.control || keystroke.modifiers.platform) {
+            self.shared.edit_focused_input(InputEditOp::Clear);
+            return Some(vec![HostAction::NotifyPluginUi]);
         }
         match self.shared.handle_focused_keystroke(keystroke, cx) {
             TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
@@ -1208,6 +1198,7 @@ impl UiPlugin for SftpUiPlugin {
             "Ctrl+Alt+E"
         };
 
+        let chrome = view.chrome_metrics();
         if active_transfers == 0 {
             let btn = div()
                 .flex_shrink_0()
@@ -1221,17 +1212,13 @@ impl UiPlugin for SftpUiPlugin {
                         &theme.components,
                     )
                     .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
+                    .box_size(chrome.titlebar_btn_box)
                     .icon_size(ICON_TOOLBAR)
                     .active(open)
                     .tooltip_with_shortcut(tip, shortcut)
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        sink_click(
-                            HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
-                            window,
-                            cx,
-                        );
+                        sink_click(ACTIONS.message(SftpUiMsg::ToggleDrawer), window, cx);
                     }),
                 );
             return vec![btn.into_any_element()];
@@ -1247,6 +1234,7 @@ impl UiPlugin for SftpUiPlugin {
         let active_bg = theme.control_active_bg;
 
         let comp_copy = theme.components;
+        let pill_h = chrome.titlebar_pill_h;
         let btn = pawsh_ui::motion::with_hover_motion(
             "sftp-titlebar-toggle-hover",
             true,
@@ -1254,14 +1242,14 @@ impl UiPlugin for SftpUiPlugin {
             move |hover_t| {
                 div()
                     .id("sftp-titlebar-toggle")
-                    .h(ui_rem(26.0))
+                    .h(ui_rem(pill_h))
                     .px(ui_rem(6.0))
-                    .rounded(ui_rem(6.0))
+                    .rounded(ui_rem(comp_copy.radius_sm))
                     .bg(pawsh_ui::motion::lerp_hsla(bg, hover_bg, hover_t))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(ui_rem(4.0))
                     .whitespace_nowrap()
                     .cursor_pointer()
                     .active(move |s| s.bg(active_bg))
@@ -1270,11 +1258,7 @@ impl UiPlugin for SftpUiPlugin {
                         cx.stop_propagation();
                     })
                     .on_click(move |_, window, cx| {
-                        sink_click(
-                            HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::ToggleDrawer),
-                            window,
-                            cx,
-                        );
+                        sink_click(ACTIONS.message(SftpUiMsg::ToggleDrawer), window, cx);
                     })
                     .child(render_icon(IconName::FolderSync, ICON_TOOLBAR, fg).flex_shrink_0())
                     .child(
@@ -1389,6 +1373,7 @@ impl UiPlugin for SftpUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::px;
     use pawsh_core::Locale;
     use pawsh_plugin_api::PluginHost;
     use pawsh_ssh::{
@@ -1573,9 +1558,9 @@ mod tests {
         assert_eq!(parse_octal_mode("999"), None);
         assert_eq!(parse_octal_mode(""), None);
 
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(2_048), "2.0 KB");
-        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
+        assert_eq!(pawsh_core::format_bytes(512), "512 B");
+        assert_eq!(pawsh_core::format_bytes(2_048), "2.0 KB");
+        assert_eq!(pawsh_core::format_bytes(5 * 1024 * 1024), "5.0 MB");
 
         let p1 = parse_quick_connect_target("deploy@prod.example.com:2222").unwrap();
         assert_eq!(p1.username, "deploy");

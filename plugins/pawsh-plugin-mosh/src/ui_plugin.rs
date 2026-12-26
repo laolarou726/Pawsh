@@ -10,20 +10,24 @@ use crate::settings_tab::render_mosh_settings_tab;
 use crate::{CMD_CONNECT, CMD_SETTINGS, OVERLAY_MOSH_CONNECT, PLUGIN_ID, SCHEME_MOSH, TAB_MOSH};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement, Styled,
-    Window, div, px,
+    Window, div,
 };
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign,
+    CommandId, HookFlags, HostAction, OverlayId, PluginActions, PluginCapabilities,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::ui_rem;
-use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin, WorkspaceRenderView,
+};
 use std::any::Any;
 use std::sync::Arc;
 use uuid::Uuid;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Focusable text input fields inside the Mosh Quick Connect / Profile Editor modal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -343,14 +347,6 @@ impl MoshUiPlugin {
         &self.ui_state
     }
 
-    fn save_config_action(&self) -> HostAction {
-        let cfg = self.shared.read().config.to_toml();
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg,
-        }
-    }
-
     fn config_and_env(&self) -> (MoshPluginConfig, MoshEnvironmentStatus) {
         {
             let st = self.shared.read();
@@ -375,7 +371,7 @@ impl MoshUiPlugin {
                 self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
                 self.ui_state.focused_field = Some(MoshDraftField::Host);
                 vec![
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_MOSH_CONNECT)),
+                    ACTIONS.open_overlay(OVERLAY_MOSH_CONNECT),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -411,14 +407,14 @@ impl MoshUiPlugin {
                     self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
                 }
                 if removed {
-                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    ACTIONS.save_config_and_notify(self.shared.read().config.to_toml())
                 } else {
                     vec![HostAction::NotifyPluginUi]
                 }
             }
             MoshUiMsg::ToggleFavorite(id) => {
                 if self.shared.write().toggle_favorite(&id) {
-                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    ACTIONS.save_config_and_notify(self.shared.read().config.to_toml())
                 } else {
                     Vec::new()
                 }
@@ -468,7 +464,7 @@ impl MoshUiPlugin {
                     self.shared.write().upsert_profile(profile);
                     let cfg = self.shared.read().config.clone();
                     self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
-                    let mut actions = vec![self.save_config_action()];
+                    let mut actions = vec![ACTIONS.save_config(self.shared.read().config.to_toml())];
                     if connect {
                         self.ui_state.focused_field = None;
                         actions.push(HostAction::CloseOverlay);
@@ -492,7 +488,7 @@ impl MoshUiPlugin {
                     st.config.default_predict = mode;
                     st.bump_revision();
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml())
             }
             MoshUiMsg::ToggleWslFallback => {
                 {
@@ -500,7 +496,7 @@ impl MoshUiPlugin {
                     st.config.use_wsl_fallback = !st.config.use_wsl_fallback;
                     st.bump_revision();
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml())
             }
             MoshUiMsg::SetAdaptiveThresholdMs(ms) => {
                 {
@@ -509,7 +505,7 @@ impl MoshUiPlugin {
                     st.config.normalize();
                     st.bump_revision();
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml())
             }
             MoshUiMsg::SetUnderlineThresholdMs(ms) => {
                 {
@@ -518,7 +514,7 @@ impl MoshUiPlugin {
                     st.config.normalize();
                     st.bump_revision();
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml())
             }
         }
     }
@@ -568,7 +564,7 @@ impl UiPlugin for MoshUiPlugin {
             CMD_CONNECT => self.process_message(MoshUiMsg::OpenModal),
             CMD_SETTINGS => {
                 self.shared.write().ensure_environment_probed();
-                vec![HostAction::OpenSettingsTab(TAB_MOSH.to_string())]
+                vec![HostAction::open_settings_tab(TAB_MOSH)]
             }
             _ => Vec::new(),
         }
@@ -584,29 +580,31 @@ impl UiPlugin for MoshUiPlugin {
         if view.active_overlay.map(OverlayId::as_str) != Some(OVERLAY_MOSH_CONNECT) {
             return None;
         }
-        match keystroke.key.as_str() {
-            "escape" => return Some(self.process_message(MoshUiMsg::CloseModal)),
-            "enter" => return Some(self.process_message(MoshUiMsg::ConnectDraft)),
-            "tab" => {
+        let edit = self
+            .ui_state
+            .focused_field
+            .map(|field| self.ui_state.draft.field_state_mut(field));
+        match FormKeyDispatch::dispatch_keystroke(keystroke, edit, false, cx) {
+            FormKeyAction::Dismiss => Some(self.process_message(MoshUiMsg::CloseModal)),
+            FormKeyAction::Submit => Some(self.process_message(MoshUiMsg::ConnectDraft)),
+            FormKeyAction::FocusNext => {
                 let current = self.ui_state.focused_field.unwrap_or(MoshDraftField::Host);
-                let next = if keystroke.modifiers.shift {
-                    current.prev(self.ui_state.draft.use_wsl)
-                } else {
-                    current.next(self.ui_state.draft.use_wsl)
-                };
-                self.ui_state.focused_field = Some(next);
-                return Some(vec![HostAction::NotifyPluginUi]);
+                self.ui_state.focused_field = Some(current.next(self.ui_state.draft.use_wsl));
+                Some(vec![HostAction::NotifyPluginUi])
             }
-            _ => {}
-        }
-
-        let field = self.ui_state.focused_field?;
-        let state = self.ui_state.draft.field_state_mut(field);
-        match state.handle_keystroke(keystroke, cx, false) {
-            TextEditOutcome::Ignored => Some(Vec::new()),
-            TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged => {
+            FormKeyAction::FocusPrev => {
+                let current = self.ui_state.focused_field.unwrap_or(MoshDraftField::Host);
+                self.ui_state.focused_field = Some(current.prev(self.ui_state.draft.use_wsl));
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            FormKeyAction::Edited(
+                TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged,
+            ) => {
                 self.ui_state.draft.validation_error = None;
                 Some(vec![HostAction::NotifyPluginUi])
+            }
+            FormKeyAction::Edited(TextEditOutcome::Ignored) | FormKeyAction::Consumed => {
+                Some(Vec::new())
             }
         }
     }
@@ -616,14 +614,10 @@ impl UiPlugin for MoshUiPlugin {
             return None;
         }
         let field = self.ui_state.focused_field?;
-        Some(
-            self.ui_state
-                .draft
-                .field_state(field)
-                .selected_text()
-                .unwrap_or_default()
-                .to_string(),
-        )
+        Some(FormKeyDispatch::handle_copy(
+            self.ui_state.draft.field_state(field),
+            false,
+        ))
     }
 
     fn handle_paste(
@@ -635,12 +629,12 @@ impl UiPlugin for MoshUiPlugin {
             return None;
         }
         let field = self.ui_state.focused_field?;
-        self.ui_state
-            .draft
-            .field_state_mut(field)
-            .insert_single_line(text);
-        self.ui_state.draft.validation_error = None;
-        Some(vec![HostAction::NotifyPluginUi])
+        if FormKeyDispatch::handle_paste(self.ui_state.draft.field_state_mut(field), text) {
+            self.ui_state.draft.validation_error = None;
+            Some(vec![HostAction::NotifyPluginUi])
+        } else {
+            Some(Vec::new())
+        }
     }
 
     fn render_overlay(
@@ -688,16 +682,15 @@ impl UiPlugin for MoshUiPlugin {
 
         let theme = view.theme;
         let ct = &theme.components;
-        let glass = GlassTokens::from_theme(theme);
         let motion = view.effective_motion();
 
         let (tone, pulsing, text_color, bg_tint) = match metrics.roaming_state {
-            RoamingState::Connected => (Tone::Success, false, theme.text, glass.control_bg),
+            RoamingState::Connected => (Tone::Success, false, theme.text, theme.control_bg),
             RoamingState::Roaming | RoamingState::Reconnecting => {
-                (Tone::Warning, true, theme.warning, glass.warning_tint)
+                (Tone::Warning, true, theme.warning, theme.warning_tint())
             }
             RoamingState::Disconnected | RoamingState::Unavailable => {
-                (Tone::Danger, false, theme.danger, glass.control_bg)
+                (Tone::Danger, false, theme.danger, theme.control_bg)
             }
         };
 
@@ -710,7 +703,7 @@ impl UiPlugin for MoshUiPlugin {
 
         let mut pill = div()
             .id("mosh-status-health-pill")
-            .h(ui_rem(22.0))
+            .h(ui_rem(view.chrome_metrics().status_segment_h))
             .px(ui_rem(7.0))
             .rounded(ui_rem(ct.radius_sm))
             .bg(bg_tint)
@@ -718,7 +711,7 @@ impl UiPlugin for MoshUiPlugin {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
+            .gap(ui_rem(5.0))
             .whitespace_nowrap()
             .text_size(ui_rem(11.0))
             .font_weight(FontWeight::MEDIUM)
@@ -847,5 +840,99 @@ mod tests {
                 .as_str(),
             "Mosh"
         );
+    }
+
+    #[gpui_kit::test]
+    fn mosh_form_key_dispatch_handles_shift_tab_modifier_guards_copy_and_paste(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext, Modifiers, Render, px, size};
+
+        struct EmptyView;
+        impl Render for EmptyView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let make_key = |key: &str, shift: bool, control: bool| Keystroke {
+            modifiers: Modifiers {
+                shift,
+                control,
+                ..Modifiers::default()
+            },
+            key: key.to_string(),
+            key_char: None,
+        };
+
+        let shared = Arc::new(RwLock::new(MoshSharedState::default()));
+        let mut ui = MoshUiPlugin::new(shared);
+        ui.process_message(MoshUiMsg::OpenModal);
+        ui.ui_state.draft.host.set_text("mosh.example.com");
+        ui.ui_state.draft.host.select_all();
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let mosh_overlay = OverlayId::new(OVERLAY_MOSH_CONNECT);
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: Some(&mosh_overlay),
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert_eq!(ui.handle_copy(&view), Some("mosh.example.com".to_string()));
+        assert!(ui.handle_paste("edge.lan\n", &view).is_some());
+        assert_eq!(ui.ui_state.draft.host.text(), "edge.lan");
+
+        let win = cx.open_window(size(px(320.0), px(120.0)), |_, _| EmptyView);
+        cx.update_window(win.into(), |_, window, cx| {
+            // Ctrl+Enter must NOT submit.
+            let actions = ui.handle_key_down(&make_key("enter", false, true), &view, window, cx);
+            assert!(
+                actions
+                    .as_deref()
+                    .is_some_and(|a| !a.iter().any(|x| matches!(x, HostAction::OpenTab(_))))
+            );
+
+            // Shift+Tab cycles backward from Host -> Name.
+            assert_eq!(ui.ui_state.focused_field, Some(MoshDraftField::Host));
+            let _ = ui.handle_key_down(&make_key("tab", true, false), &view, window, cx);
+            assert_eq!(ui.ui_state.focused_field, Some(MoshDraftField::Name));
+        })
+        .unwrap();
     }
 }

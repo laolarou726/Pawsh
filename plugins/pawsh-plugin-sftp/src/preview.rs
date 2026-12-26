@@ -143,7 +143,7 @@ impl RemotePreviewState {
             && *editing
         {
             let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-            let pos = clamp_char_boundary(draft, *cursor);
+            let pos = pawsh_core::clamp_char_boundary(draft, *cursor);
             draft.insert_str(pos, &normalized);
             *cursor = pos + normalized.len();
             self.save_error = None;
@@ -162,7 +162,7 @@ impl RemotePreviewState {
         } = &mut self.kind
             && *editing
         {
-            let pos = clamp_char_boundary(draft, *cursor);
+            let pos = pawsh_core::clamp_char_boundary(draft, *cursor);
             if pos == 0 {
                 return false;
             }
@@ -188,7 +188,7 @@ impl RemotePreviewState {
         } = &mut self.kind
             && *editing
         {
-            let pos = clamp_char_boundary(draft, *cursor);
+            let pos = pawsh_core::clamp_char_boundary(draft, *cursor);
             if pos >= draft.len() {
                 return false;
             }
@@ -214,7 +214,7 @@ impl RemotePreviewState {
         } = &mut self.kind
             && *editing
         {
-            let pos = clamp_char_boundary(draft, *cursor);
+            let pos = pawsh_core::clamp_char_boundary(draft, *cursor);
             if pos == 0 {
                 return false;
             }
@@ -237,7 +237,7 @@ impl RemotePreviewState {
         } = &mut self.kind
             && *editing
         {
-            let pos = clamp_char_boundary(draft, *cursor);
+            let pos = pawsh_core::clamp_char_boundary(draft, *cursor);
             if pos >= draft.len() {
                 return false;
             }
@@ -312,14 +312,6 @@ impl RemotePreviewState {
             let _ = std::fs::remove_dir(local_dir);
         }
     }
-}
-
-fn clamp_char_boundary(s: &str, idx: usize) -> usize {
-    let mut i = idx.min(s.len());
-    while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
-    }
-    i
 }
 
 /// Classifies a filename into image / language-tagged text / generic preview hint.

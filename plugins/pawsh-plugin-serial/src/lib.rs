@@ -18,9 +18,7 @@ pub use config::{
     StopBits, format_windows_device_path, is_unix_serial_path, is_windows_com_name,
     normalize_port_name, parse_serial_uri, validate_baud_rate,
 };
-pub use hex::{
-    HEX_DUMP_ROW_BYTES, HexDumpFormatter, HexParseError, format_hex_row, parse_hex_send,
-};
+pub use hex::{HexParseError, parse_hex_send};
 pub use i18n::{SerialCmdKey, SerialKey};
 pub use plugin::{SerialPlugin, SerialSharedState, serial_capabilities};
 pub use quick_connect::SerialQuickConnectProvider;

@@ -17,7 +17,7 @@ pub use i18n::{
 };
 pub use state::{
     DropHoverState, ScpConfig, ScpSharedState, ScpTransferId, ScpTransferRecord, ScpTransferStatus,
-    ScpUiMsg, format_bytes, format_rate,
+    ScpUiMsg,
 };
 
 use gpui_kit::{AnyElement, App, Keystroke, ParentElement, Styled, Task, Window, div};
@@ -214,13 +214,6 @@ impl ScpUiPlugin {
         &self.shared
     }
 
-    fn save_config_action(cfg: &ScpConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml(),
-        }
-    }
-
     /// Pure message handler callable both from GPUI `handle_message` and headless unit tests.
     pub fn process_message(&self, msg: &ScpUiMsg) -> Vec<HostAction> {
         match *msg {
@@ -228,13 +221,13 @@ impl ScpUiPlugin {
                 let mut cfg = self.shared.config();
                 cfg.enabled = v;
                 self.shared.set_config(cfg.clone());
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             ScpUiMsg::SetShowStatusSegment(v) => {
                 let mut cfg = self.shared.config();
                 cfg.show_status_segment = v;
                 self.shared.set_config(cfg.clone());
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             ScpUiMsg::BeginEditFallbackDir => {
                 self.shared.begin_edit_fallback_dir();
@@ -246,7 +239,7 @@ impl ScpUiPlugin {
             }
             ScpUiMsg::CommitFallbackDir => {
                 let cfg = self.shared.commit_fallback_dir();
-                vec![Self::save_config_action(&cfg), HostAction::NotifyPluginUi]
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             ScpUiMsg::CancelEditFallbackDir => {
                 self.shared.cancel_edit_fallback_dir();
@@ -575,7 +568,7 @@ impl UiPlugin for ScpUiPlugin {
             first.current_item,
             first.host_label,
             first.target_dir,
-            format_rate(first.speed_bytes_per_sec)
+            pawsh_core::format_rate(first.speed_bytes_per_sec)
         );
         let open_sink = Rc::clone(sink);
 

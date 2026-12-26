@@ -14,13 +14,13 @@ use crate::state::{
     ActiveRemoteEditSnapshot, RemoteDragPayload, RemoteEditSyncStatus, SftpActiveInput,
     SftpInstanceSnapshot, SftpUiMsg,
 };
-use crate::transfers::{TransferDirection, format_bytes, format_mtime, format_permissions_octal};
+use crate::transfers::{TransferDirection, format_mtime, format_permissions_octal};
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
     div, img, px,
 };
-use pawsh_core::CoreKey;
+use pawsh_core::{CoreKey, format_bytes};
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{SftpDirEntry, SftpFileKind, TransferConflictPolicy};
 use pawsh_ui::components::{
@@ -233,7 +233,7 @@ pub fn render_bookmarks_bar(
         div()
             .w_full()
             .flex_shrink_0()
-            .px(px(if compact { 8.0 } else { 12.0 }))
+            .px(ui_rem(if compact { 8.0 } else { 12.0 }))
             .py(px(4.0))
             .bg(theme.control_bg)
             .border_b_1()
@@ -273,7 +273,7 @@ pub fn render_active_edits_strip(
     let mut stack = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(if compact { 8.0 } else { 12.0 }))
+        .px(ui_rem(if compact { 8.0 } else { 12.0 }))
         .py(px(5.0))
         .bg(theme.elevated)
         .border_b_1()
@@ -555,7 +555,7 @@ pub fn render_remote_search_panel(
     let mut panel = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(if compact { 8.0 } else { 12.0 }))
+        .px(ui_rem(if compact { 8.0 } else { 12.0 }))
         .py(px(6.0))
         .bg(theme.elevated)
         .border_b_1()

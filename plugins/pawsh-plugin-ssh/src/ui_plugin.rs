@@ -40,12 +40,12 @@ use crate::{
 };
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, Styled, Window, div, px,
+    ParentElement, Styled, Window, div,
 };
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId, SessionId, SplitDirection};
 use pawsh_plugin_api::{
-    AsyncRuntimeService, CommandId, HookFlags, HostAction, HostEvent, OverlayId,
+    AsyncRuntimeService, CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginActions,
     PluginCapabilities, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
 };
 use pawsh_ssh::{
@@ -60,7 +60,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionPolicy, PresenceController, SpringPreset};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin,
+    FormKeyDispatch, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin,
     WorkspaceRenderView, spawn_notify_refresh_task,
 };
 use std::any::Any;
@@ -69,6 +69,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use zeroize::Zeroize;
+
+pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Deferred OS credential manager task executed off the GPUI foreground thread.
 #[derive(Clone, Debug)]
@@ -514,10 +516,7 @@ impl SshUiPlugin {
 
     fn persist_config_action(&self) -> HostAction {
         let cfg = self.shared.read().to_config();
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml_value(),
-        }
+        ACTIONS.save_config(cfg.to_toml_value())
     }
 
     fn toggle_sidebar(&mut self) -> Vec<HostAction> {
@@ -1839,7 +1838,7 @@ impl UiPlugin for SshUiPlugin {
         if active_overlay.is_none()
             && sidebar_visible
             && self.ui_state.focused_input == Some(SshInputFocus::SidebarFilter)
-            && keystroke.key == "enter"
+            && FormKeyDispatch::is_submit_key(keystroke)
             && let Some(entry) = resolve_direct_connect_entry(
                 &self.ui_state.sidebar_filter,
                 self.ui_state.sidebar_type_filter.as_deref(),
@@ -1923,6 +1922,7 @@ impl UiPlugin for SshUiPlugin {
         let ct = &view.theme.components;
         let motion = view.effective_motion();
         let sidebar_open = self.shared.read().sidebar_open;
+        let btn_box = view.chrome_metrics().titlebar_btn_box;
         let toggle_sink = Rc::clone(sink);
 
         let button = div()
@@ -1933,7 +1933,7 @@ impl UiPlugin for SshUiPlugin {
             .child(
                 IconButton::new("ssh-titlebar-toggle-sidebar", IconName::Sidebar, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
+                    .box_size(btn_box)
                     .icon_size(ICON_TOOLBAR)
                     .active(sidebar_open)
                     .tooltip_with_shortcut(
@@ -1946,11 +1946,7 @@ impl UiPlugin for SshUiPlugin {
                     )
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        toggle_sink(
-                            HostAction::plugin_message(PLUGIN_ID, SshUiMessage::ToggleSidebar),
-                            window,
-                            cx,
-                        );
+                        toggle_sink(ACTIONS.message(SshUiMessage::ToggleSidebar), window, cx);
                     }),
             )
             .into_any_element();
@@ -1978,11 +1974,7 @@ impl UiPlugin for SshUiPlugin {
         }
 
         let shared = self.shared.read();
-        let scale = view.ui_scale();
-        let target_width = compute_sidebar_width(
-            shared.sidebar_width,
-            f32::from(view.viewport_size.width) / scale,
-        );
+        let target_width = compute_sidebar_width(shared.sidebar_width, view.viewport_metrics());
         self.filter_cache.ensure_fresh(
             &self.ui_state.sidebar_filter,
             shared.profiles_version,
@@ -2036,7 +2028,7 @@ impl UiPlugin for SshUiPlugin {
 
         let theme = view.theme;
         let ct = &theme.components;
-        let glass = GlassTokens::from_theme(theme);
+        let seg_h = view.chrome_metrics().status_segment_h;
         let motion = view.effective_motion();
         let session_id = session.id;
         let mut segments: Vec<AnyElement> = Vec::new();
@@ -2053,7 +2045,7 @@ impl UiPlugin for SshUiPlugin {
                     segments.push(
                         div()
                             .id("ssh-statusbar-reconnecting-pill")
-                            .h(ui_rem(22.0))
+                            .h(ui_rem(seg_h))
                             .flex_shrink_0()
                             .flex()
                             .flex_row()
@@ -2061,15 +2053,15 @@ impl UiPlugin for SshUiPlugin {
                             .gap(ui_rem(4.0))
                             .child(
                                 div()
-                                    .h(ui_rem(22.0))
+                                    .h(ui_rem(seg_h))
                                     .px(ui_rem(7.0))
                                     .rounded(ui_rem(ct.radius_sm))
-                                    .bg(glass.warning_tint)
+                                    .bg(theme.warning_tint())
                                     .flex_shrink_0()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .gap(ui_rem(5.0))
                                     .whitespace_nowrap()
                                     .text_size(ui_rem(11.0))
                                     .font_weight(FontWeight::MEDIUM)
@@ -2101,8 +2093,7 @@ impl UiPlugin for SshUiPlugin {
                                             move |window, cx| {
                                                 cx.stop_propagation();
                                                 now_sink(
-                                                    HostAction::plugin_message(
-                                                        PLUGIN_ID,
+                                                    ACTIONS.message(
                                                         SshUiMessage::TriggerReconnectNow(
                                                             session_id,
                                                         ),
@@ -2133,8 +2124,7 @@ impl UiPlugin for SshUiPlugin {
                                             move |window, cx| {
                                                 cx.stop_propagation();
                                                 cancel_sink(
-                                                    HostAction::plugin_message(
-                                                        PLUGIN_ID,
+                                                    ACTIONS.message(
                                                         SshUiMessage::CancelSessionReconnect(
                                                             session_id,
                                                         ),
@@ -2164,10 +2154,7 @@ impl UiPlugin for SshUiPlugin {
                         .motion(motion)
                         .on_click(move |window, cx| {
                             dismiss_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::DismissReconnectNotice(session_id),
-                                ),
+                                ACTIONS.message(SshUiMessage::DismissReconnectNotice(session_id)),
                                 window,
                                 cx,
                             );
@@ -2188,10 +2175,7 @@ impl UiPlugin for SshUiPlugin {
                         .motion(motion)
                         .on_click(move |window, cx| {
                             dismiss_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::DismissReconnectNotice(session_id),
-                                ),
+                                ACTIONS.message(SshUiMessage::DismissReconnectNotice(session_id)),
                                 window,
                                 cx,
                             );
@@ -2213,10 +2197,7 @@ impl UiPlugin for SshUiPlugin {
                         .motion(motion)
                         .on_click(move |window, cx| {
                             dismiss_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    SshUiMessage::DismissReconnectNotice(session_id),
-                                ),
+                                ACTIONS.message(SshUiMessage::DismissReconnectNotice(session_id)),
                                 window,
                                 cx,
                             );
@@ -2449,7 +2430,7 @@ impl UiPlugin for SshUiPlugin {
             OVERLAY_IMPORT_HOSTS => Some(render_host_importer_modal(&self.ui_state, view, sink)),
             OVERLAY_NEW_CONNECTION_MENU => {
                 let stored_w = self.shared.read().sidebar_width;
-                let eff_w = compute_sidebar_width(stored_w, f32::from(view.viewport_size.width));
+                let eff_w = compute_sidebar_width(stored_w, view.viewport_metrics());
                 Some(render_new_connection_menu_popover(eff_w, view, sink))
             }
             OVERLAY_TYPE_FILTER_MENU => {
@@ -2460,7 +2441,7 @@ impl UiPlugin for SshUiPlugin {
                         st.saved_profiles.len() + st.imported_profiles.len(),
                     )
                 };
-                let eff_w = compute_sidebar_width(stored_w, f32::from(view.viewport_size.width));
+                let eff_w = compute_sidebar_width(stored_w, view.viewport_metrics());
                 Some(render_type_filter_popover(
                     eff_w,
                     ssh_count,

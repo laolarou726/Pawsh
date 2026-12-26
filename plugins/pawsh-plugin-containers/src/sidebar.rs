@@ -1,13 +1,12 @@
 //! Bilingual Docker, Podman & Kubernetes Containers sidebar panel.
 
-use crate::PLUGIN_ID;
 use crate::discovery::DiscoverySnapshot;
 use crate::i18n::ContainersKey;
 use crate::model::{
     ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainersPluginConfig,
     DiscoverySource, KubePodInfo, KubePodPhase, RemoteSessionRef,
 };
-use crate::ui_plugin::{ContainersRuntimeFilter, ContainersUiMsg, ContainersUiState};
+use crate::ui_plugin::{ACTIONS, ContainersRuntimeFilter, ContainersUiMsg, ContainersUiState};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
@@ -21,8 +20,8 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
-    WorkspaceRenderView, render_icon,
+    HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme, WorkspaceRenderView,
+    render_icon,
 };
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -45,7 +44,7 @@ pub fn render_containers_sidebar(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme;
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
+    let density = view.density();
     let motion = view.effective_motion();
     let remote_ref = active_source.remote_ref();
 
@@ -56,7 +55,7 @@ pub fn render_containers_sidebar(
     let refresh_sink = Rc::clone(sink);
     let close_sink = Rc::clone(sink);
     let header = div()
-        .h(ui_rem(36.0))
+        .h(ui_rem(density.sidebar_header_h))
         .w_full()
         .flex_shrink_0()
         .px(ui_rem(10.0))
@@ -66,7 +65,7 @@ pub fn render_containers_sidebar(
         .justify_between()
         .gap(ui_rem(6.0))
         .border_b_1()
-        .border_color(glass.divider)
+        .border_color(theme.divider_hairline)
         .child(
             div()
                 .flex_1()
@@ -93,7 +92,7 @@ pub fn render_containers_sidebar(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.0))
+                .gap(ui_rem(4.0))
                 .child(
                     IconButton::new("containers-sidebar-refresh", IconName::RefreshCw, ct)
                         .variant(ButtonVariant::Ghost)
@@ -103,11 +102,7 @@ pub fn render_containers_sidebar(
                         .tooltip(view.msg(ContainersKey::TooltipRefresh))
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            refresh_sink(
-                                HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::RefreshNow),
-                                window,
-                                cx,
-                            );
+                            refresh_sink(ACTIONS.message(ContainersUiMsg::RefreshNow), window, cx);
                         }),
                 )
                 .child(
@@ -118,14 +113,7 @@ pub fn render_containers_sidebar(
                         .tooltip(view.msg(CoreKey::CommonClose))
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            close_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    ContainersUiMsg::ToggleSidebar,
-                                ),
-                                window,
-                                cx,
-                            );
+                            close_sink(ACTIONS.message(ContainersUiMsg::ToggleSidebar), window, cx);
                         }),
                 ),
         );
@@ -148,29 +136,18 @@ pub fn render_containers_sidebar(
     .size(ControlSize::Sm)
     .motion(motion)
     .on_focus(move |window, cx| {
-        focus_sink(
-            HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::FocusSearch(true)),
-            window,
-            cx,
-        );
+        focus_sink(ACTIONS.message(ContainersUiMsg::FocusSearch(true)), window, cx);
     })
     .on_selection_change(move |anchor, cursor, window, cx| {
         sel_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                ContainersUiMsg::SetSearchSelection { anchor, cursor },
-            ),
+            ACTIONS.message(ContainersUiMsg::SetSearchSelection { anchor, cursor }),
             window,
             cx,
         );
     })
     .on_clear(move |window, cx| {
         cx.stop_propagation();
-        clear_sink(
-            HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::ClearSearch),
-            window,
-            cx,
-        );
+        clear_sink(ACTIONS.message(ContainersUiMsg::ClearSearch), window, cx);
     });
 
     let filter_chips = render_runtime_filter_chips(ui_state.runtime_filter, view, motion, sink);
@@ -181,13 +158,13 @@ pub fn render_containers_sidebar(
     let mut controls_bar = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(8.0))
-        .py(px(7.0))
+        .px(ui_rem(8.0))
+        .py(ui_rem(7.0))
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .border_b_1()
-        .border_color(glass.divider)
+        .border_color(theme.divider_hairline)
         .child(search_input);
 
     if show_source_switcher {
@@ -265,11 +242,7 @@ pub fn render_containers_sidebar(
                     .action(
                         view.msg(ContainersKey::SettingsRefreshNow),
                         move |window, cx| {
-                            retry_sink(
-                                HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::RefreshNow),
-                                window,
-                                cx,
-                            );
+                            retry_sink(ACTIONS.message(ContainersUiMsg::RefreshNow), window, cx);
                         },
                     ),
             ),
@@ -311,7 +284,6 @@ pub fn render_containers_sidebar(
                 remote_ref,
                 view,
                 theme,
-                &glass,
                 motion,
                 sink,
             ));
@@ -338,7 +310,6 @@ pub fn render_containers_sidebar(
                 remote_ref,
                 view,
                 theme,
-                &glass,
                 motion,
                 sink,
             ));
@@ -360,7 +331,6 @@ pub fn render_containers_sidebar(
                 kube_selection,
                 view,
                 theme,
-                &glass,
                 motion,
                 sink,
             ));
@@ -424,10 +394,7 @@ fn render_source_switcher(
         .motion(motion)
         .on_click(move |window, cx| {
             local_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    ContainersUiMsg::SelectSource(DiscoverySource::Local),
-                ),
+                ACTIONS.message(ContainersUiMsg::SelectSource(DiscoverySource::Local)),
                 window,
                 cx,
             );
@@ -451,10 +418,7 @@ fn render_source_switcher(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     remote_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            ContainersUiMsg::SelectSource(target_src.clone()),
-                        ),
+                        ACTIONS.message(ContainersUiMsg::SelectSource(target_src.clone())),
                         window,
                         cx,
                     );
@@ -471,11 +435,7 @@ fn render_source_switcher(
                 .tone(Tone::Neutral)
                 .motion(motion)
                 .on_click(move |window, cx| {
-                    auto_sink(
-                        HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::FollowActiveSource),
-                        window,
-                        cx,
-                    );
+                    auto_sink(ACTIONS.message(ContainersUiMsg::FollowActiveSource), window, cx);
                 }),
         );
     }
@@ -529,14 +489,7 @@ fn render_runtime_filter_chips(
                 })
                 .motion(motion)
                 .on_click(move |window, cx| {
-                    chip_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            ContainersUiMsg::SetRuntimeFilter(filter),
-                        ),
-                        window,
-                        cx,
-                    );
+                    chip_sink(ACTIONS.message(ContainersUiMsg::SetRuntimeFilter(filter)), window, cx);
                 }),
         );
     }
@@ -579,7 +532,7 @@ fn filter_pods<'a>(pods: &'a [KubePodInfo], query_lower: &str) -> Vec<&'a KubePo
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "runtime section renderer accepts runtime metadata, error state, containers, config, remote ref, view, theme, glass, motion, and sink"
+    reason = "runtime section renderer accepts runtime metadata, error state, containers, config, remote ref, view, theme, motion, and sink"
 )]
 fn render_runtime_section(
     runtime: ContainerRuntime,
@@ -590,7 +543,6 @@ fn render_runtime_section(
     remote_ref: Option<&RemoteSessionRef>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -685,7 +637,7 @@ fn render_runtime_section(
 
         for container in items {
             sec = sec.child(render_container_row(
-                container, row_idx, config, remote_ref, view, theme, glass, motion, sink,
+                container, row_idx, config, remote_ref, view, theme, motion, sink,
             ));
             row_idx += 1;
         }
@@ -696,7 +648,7 @@ fn render_runtime_section(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "container row renderer accepts container info, index, config, remote ref, view, theme, glass, motion, and sink"
+    reason = "container row renderer accepts container info, index, config, remote ref, view, theme, motion, and sink"
 )]
 fn render_container_row(
     container: &ContainerInfo,
@@ -705,7 +657,6 @@ fn render_container_row(
     remote_ref: Option<&RemoteSessionRef>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -799,11 +750,11 @@ fn render_container_row(
 
     div()
         .id(("container-card", row_idx))
-        .mx(px(8.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(ct.radius_sm))
-        .bg(glass.control_bg)
+        .mx(ui_rem(8.0))
+        .px(ui_rem(8.0))
+        .py(ui_rem(view.density().sidebar_row_py))
+        .rounded(ui_rem(ct.radius_sm))
+        .bg(theme.control_bg)
         .border_1()
         .border_color(ct.border_subtle)
         .flex()
@@ -873,7 +824,7 @@ fn render_container_row(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "Kubernetes section renderer accepts snapshot, pods, config, remote ref, selection, view, theme, glass, motion, and sink"
+    reason = "Kubernetes section renderer accepts snapshot, pods, config, remote ref, selection, view, theme, motion, and sink"
 )]
 fn render_kubernetes_section(
     snapshot: &DiscoverySnapshot,
@@ -883,7 +834,6 @@ fn render_kubernetes_section(
     kube_selection: &(Option<String>, Option<String>, bool),
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -959,10 +909,7 @@ fn render_kubernetes_section(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     ctx_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            ContainersUiMsg::SelectKubeContext(ctx_name.clone()),
-                        ),
+                        ACTIONS.message(ContainersUiMsg::SelectKubeContext(ctx_name.clone())),
                         window,
                         cx,
                     );
@@ -997,7 +944,7 @@ fn render_kubernetes_section(
         .motion(motion)
         .on_click(move |window, cx| {
             all_ns_sink(
-                HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::ToggleAllNamespaces),
+                ACTIONS.message(ContainersUiMsg::ToggleAllNamespaces),
                 window,
                 cx,
             );
@@ -1020,10 +967,9 @@ fn render_kubernetes_section(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     ns_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            ContainersUiMsg::SelectKubeNamespace(Some(ns_clone.clone())),
-                        ),
+                        ACTIONS.message(ContainersUiMsg::SelectKubeNamespace(Some(
+                            ns_clone.clone(),
+                        ))),
                         window,
                         cx,
                     );
@@ -1056,7 +1002,7 @@ fn render_kubernetes_section(
 
     for (idx, pod) in pods.iter().enumerate() {
         sec = sec.child(render_pod_card(
-            pod, idx, config, remote_ref, view, theme, glass, motion, sink,
+            pod, idx, config, remote_ref, view, theme, motion, sink,
         ));
     }
 
@@ -1065,7 +1011,7 @@ fn render_kubernetes_section(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "pod card renderer accepts pod info, index, config, remote ref, view, theme, glass, motion, and sink"
+    reason = "pod card renderer accepts pod info, index, config, remote ref, view, theme, motion, and sink"
 )]
 fn render_pod_card(
     pod: &KubePodInfo,
@@ -1074,7 +1020,6 @@ fn render_pod_card(
     remote_ref: Option<&RemoteSessionRef>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -1084,11 +1029,11 @@ fn render_pod_card(
 
     let mut card = div()
         .id(("k8s-pod-card", pod_idx))
-        .mx(px(8.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(ct.radius_sm))
-        .bg(glass.control_bg)
+        .mx(ui_rem(8.0))
+        .px(ui_rem(8.0))
+        .py(ui_rem(view.density().sidebar_row_py))
+        .rounded(ui_rem(ct.radius_sm))
+        .bg(theme.control_bg)
         .border_1()
         .border_color(ct.border_subtle)
         .flex()

@@ -8,18 +8,20 @@ use crate::transport::{MuxMode, MuxPluginConfig};
 use crate::ui_plugin::{MuxDraftField, MuxUiMsg, MuxUiState};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    div, px,
+    div,
 };
 use pawsh_core::CoreKey;
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Modal, SectionHeader,
     SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, TextInput, ToggleRow,
-    Tone,
+    Tone, labeled_input,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{GlassTokens, HostActionSink, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Renders the interactive bilingual Multiplexer Control Panel Z5 modal.
 pub fn render_mux_panel_modal(
@@ -30,7 +32,6 @@ pub fn render_mux_panel_modal(
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
     let draft = &ui_state.draft;
 
@@ -55,16 +56,12 @@ pub fn render_mux_panel_modal(
     .motion(motion)
     .on_change(move |idx, window, cx| {
         if let Some(&mode) = MuxMode::ALL.get(idx) {
-            mode_sink(
-                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::SetMode(mode)),
-                window,
-                cx,
-            );
+            mode_sink(ACTIONS.message(MuxUiMsg::SetMode(mode)), window, cx);
         }
     });
 
     // Active sessions list
-    let mut active_sec = div().flex().flex_col().gap(px(6.0)).child(
+    let mut active_sec = div().flex().flex_col().gap(ui_rem(6.0)).child(
         SectionHeader::new(view.msg(MuxKey::PanelSecActiveSessions), ct)
             .trailing(active_sessions.len().to_string()),
     );
@@ -76,7 +73,7 @@ pub fn render_mux_panel_modal(
                 .child(view.msg(MuxKey::PanelNoActive)),
         );
     } else {
-        let mut rows = div().flex().flex_col().gap(px(4.0));
+        let mut rows = div().flex().flex_col().gap(ui_rem(4.0));
         for (idx, sess) in active_sessions.iter().enumerate() {
             let detail = match sess.mode {
                 MuxMode::TmuxCc => view.fmt(MuxKey::panel_info_windows_panes(
@@ -88,17 +85,17 @@ pub fn render_mux_panel_modal(
             rows = rows.child(
                 div()
                     .id(("mux-active-row", idx))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(ct.radius_sm))
-                    .bg(glass.control_bg)
+                    .px(ui_rem(10.0))
+                    .py(ui_rem(7.0))
+                    .rounded(ui_rem(ct.radius_sm))
+                    .bg(theme.control_bg)
                     .border_1()
                     .border_color(ct.border_subtle)
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
                             .flex_1()
@@ -106,7 +103,7 @@ pub fn render_mux_panel_modal(
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(ui_rem(8.0))
                             .child(StatusDot::from_tone(Tone::Success, ct).size(6.0))
                             .child(
                                 div()
@@ -145,7 +142,7 @@ pub fn render_mux_panel_modal(
     let mut form = div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(SectionHeader::new(sec_title, ct))
         .child(render_field(
             view.msg(MuxKey::PanelFieldSession),
@@ -222,11 +219,7 @@ pub fn render_mux_panel_modal(
                         .size(ControlSize::Sm)
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            detach_sink(
-                                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::DetachActive),
-                                window,
-                                cx,
-                            );
+                            detach_sink(ACTIONS.message(MuxUiMsg::DetachActive), window, cx);
                         }),
                 )
                 .child(
@@ -235,11 +228,7 @@ pub fn render_mux_panel_modal(
                         .size(ControlSize::Sm)
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            close_sink(
-                                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::ClosePanel),
-                                window,
-                                cx,
-                            );
+                            close_sink(ACTIONS.message(MuxUiMsg::ClosePanel), window, cx);
                         }),
                 )
                 .child(
@@ -249,11 +238,7 @@ pub fn render_mux_panel_modal(
                         .icon(IconName::LayoutGrid)
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            attach_sink(
-                                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::AttachDraft),
-                                window,
-                                cx,
-                            );
+                            attach_sink(ACTIONS.message(MuxUiMsg::AttachDraft), window, cx);
                         }),
                 ),
         );
@@ -269,11 +254,7 @@ pub fn render_mux_panel_modal(
         .footer(footer)
         .motion(motion)
         .on_dismiss(move |window, cx| {
-            dismiss_sink(
-                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::ClosePanel),
-                window,
-                cx,
-            );
+            dismiss_sink(ACTIONS.message(MuxUiMsg::ClosePanel), window, cx);
         })
         .child(mode_seg)
         .child(Card::new(ct).padding(12.0).motion(motion).child(form))
@@ -298,7 +279,7 @@ pub fn render_mux_settings_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(ui_rem(12.0))
         .child(SectionHeader::new(view.msg(MuxKey::SettingsSecTmux), ct))
         .child(
             SettingsGroup::new(ct)
@@ -326,7 +307,7 @@ pub fn render_mux_settings_tab(
                     .motion(motion)
                     .on_toggle(move |window, cx| {
                         sync_sink(
-                            HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::ToggleNativeLayoutSync),
+                            ACTIONS.message(MuxUiMsg::ToggleNativeLayoutSync),
                             window,
                             cx,
                         );
@@ -371,11 +352,7 @@ pub fn render_mux_settings_tab(
                         .icon(IconName::LayoutGrid)
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            open_sink(
-                                HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::OpenPanel(None)),
-                                window,
-                                cx,
-                            );
+                            open_sink(ACTIONS.message(MuxUiMsg::OpenPanel(None)), window, cx);
                         }),
                     )
                     .motion(motion),
@@ -393,54 +370,34 @@ fn render_field(
     motion: pawsh_ui::MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme;
-    let ct = &theme.components;
+    let ct = &view.theme.components;
     let state = ui_state.draft.field_state(field);
     let focused = ui_state.focused_field == Some(field);
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
 
-    div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(label),
-        )
-        .child(
-            TextInput::new(field.element_id(), state.text().to_string(), ct)
-                .selection(state.selection_anchor(), state.cursor())
-                .placeholder(placeholder)
-                .focused(focused)
-                .size(ControlSize::Sm)
-                .motion(motion)
-                .on_focus(move |window, cx| {
-                    focus_sink(
-                        HostAction::plugin_message(PLUGIN_ID, MuxUiMsg::FocusField(field)),
-                        window,
-                        cx,
-                    );
-                })
-                .on_selection_change(move |anchor, cursor, window, cx| {
-                    sel_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            MuxUiMsg::SetFieldSelection {
-                                field,
-                                anchor,
-                                cursor,
-                            },
-                        ),
-                        window,
-                        cx,
-                    );
-                }),
-        )
-        .into_any_element()
+    labeled_input(
+        label,
+        TextInput::from_state(field.element_id(), state, ct)
+            .placeholder(placeholder)
+            .focused(focused)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_focus(move |window, cx| {
+                focus_sink(ACTIONS.message(MuxUiMsg::FocusField(field)), window, cx);
+            })
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                sel_sink(
+                    ACTIONS.message(MuxUiMsg::SetFieldSelection {
+                        field,
+                        anchor,
+                        cursor,
+                    }),
+                    window,
+                    cx,
+                );
+            }),
+        ct,
+    )
+    .into_any_element()
 }

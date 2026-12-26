@@ -20,7 +20,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -32,19 +31,12 @@ pub const MAX_MUX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 /// Default per-session scrollback ring buffer size (`256 KiB`).
 pub const DEFAULT_SCROLLBACK_BYTES: usize = 256 * 1024;
 
-#[inline]
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
 /// Generates a random 256-bit hex authentication token for local loopback daemon sockets.
 pub fn generate_auth_token() -> String {
     let mut hasher = Sha256::new();
     hasher.update(Uuid::new_v4().as_bytes());
     hasher.update(Uuid::new_v4().as_bytes());
-    hasher.update(now_epoch_ms().to_le_bytes());
+    hasher.update(pawsh_core::time::unix_epoch_ms().to_le_bytes());
     hex::encode(hasher.finalize())
 }
 
@@ -672,7 +664,7 @@ impl ServerState {
             rows: params.rows,
             attached_clients: 0,
             alive: true,
-            created_epoch_ms: now_epoch_ms(),
+            created_epoch_ms: pawsh_core::time::unix_epoch_ms(),
         };
 
         let managed = Arc::new(ManagedSession {

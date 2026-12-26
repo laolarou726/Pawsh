@@ -8,7 +8,6 @@ use crate::PLUGIN_ID;
 use crate::i18n::ScpKey;
 use crate::state::{
     DropHoverState, ScpSharedState, ScpTransferId, ScpTransferRecord, ScpTransferStatus, ScpUiMsg,
-    format_bytes, format_rate,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, FontWeight, GlobalElementId, InspectorElementId,
@@ -16,8 +15,8 @@ use gpui_kit::{
     Styled, Window, div, point, px,
 };
 use parking_lot::Mutex;
-use pawsh_core::{CoreKey, PaneId};
-use pawsh_plugin_api::HostAction;
+use pawsh_core::{CoreKey, PaneId, format_bytes, format_rate};
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, ControlSize, Elevation, Icon, ProgressBar, Toast, Tone,
 };
@@ -26,25 +25,20 @@ use pawsh_ui::motion::{
     PresencePhase, TransitionPreset,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, PaneOverlayContext, ResolvedTheme, WorkspaceRenderView};
+use pawsh_ui::{
+    HostActionSink, IconName, PaneOverlayContext, ResolvedTheme, ViewportScaleMetrics,
+    WorkspaceRenderView,
+};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Effective frame [`MotionPolicy`] respecting `view.reduce_motion`.
-#[inline]
-pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    view.effective_motion()
-}
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 fn dispatch(sink: &HostActionSink, msg: ScpUiMsg) -> impl Fn(&mut Window, &mut App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -297,7 +291,7 @@ pub fn render_scp_overlay(
     }
 
     let theme = view.theme.as_ref();
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let mut elements = Vec::with_capacity(2);
 
     if let Some(h) = hover {
@@ -316,8 +310,8 @@ pub fn render_scp_overlay(
     }
 
     if !toasts.is_empty() {
-        let pane_w = f32::from(ctx.pane_bounds.size.width);
-        let pane_h = f32::from(ctx.pane_bounds.size.height);
+        let pane_metrics =
+            ViewportScaleMetrics::new(ctx.pane_bounds.size, view.viewport_metrics().scale);
         let items: Vec<AnyElement> = toasts
             .iter()
             .map(|rec| {
@@ -327,9 +321,7 @@ pub fn render_scp_overlay(
             .collect();
         elements.push(render_toast_stack_container(
             ctx.pane_id.as_u64(),
-            pane_w,
-            pane_h,
-            view.ui_scale(),
+            pane_metrics,
             true,
             items,
         ));
@@ -354,7 +346,7 @@ pub fn render_scp_overlay_with_motion(
         return Vec::new();
     }
 
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let hover = resolve_hover(shared, ctx);
     let live_toasts = shared.visible_toasts_for_pane(ctx.pane_id);
 
@@ -454,8 +446,8 @@ pub fn render_scp_overlay_with_motion(
     }
 
     if !toast_items.is_empty() {
-        let pane_w = f32::from(ctx.pane_bounds.size.width);
-        let pane_h = f32::from(ctx.pane_bounds.size.height);
+        let pane_metrics =
+            ViewportScaleMetrics::new(ctx.pane_bounds.size, view.viewport_metrics().scale);
         let any_interactive = toast_items.iter().any(|(_, open)| *open);
         let children: Vec<AnyElement> = toast_items
             .into_iter()
@@ -486,9 +478,7 @@ pub fn render_scp_overlay_with_motion(
             .collect();
         elements.push(render_toast_stack_container(
             ctx.pane_id.as_u64(),
-            pane_w,
-            pane_h,
-            view.ui_scale(),
+            pane_metrics,
             any_interactive,
             children,
         ));
@@ -627,33 +617,31 @@ fn render_drop_zone_view(
 
 fn render_toast_stack_container(
     pane_id_u64: u64,
-    pane_width_px: f32,
-    pane_height_px: f32,
-    ui_scale: f32,
+    pane_metrics: ViewportScaleMetrics,
     interactive: bool,
     items: Vec<AnyElement>,
 ) -> AnyElement {
-    let stack_width = if pane_width_px.is_finite() && pane_width_px > 40.0 {
-        (pane_width_px - 28.0).clamp(160.0, 320.0 * ui_scale)
+    let stack_width = if pane_metrics.viewport_width_px() > 40.0 {
+        pane_metrics.clamp_width_px(320.0, 160.0, 320.0, 28.0)
     } else {
-        310.0 * ui_scale
+        pane_metrics.scale.to_px(310.0)
     };
-    let max_stack_h = if pane_height_px.is_finite() && pane_height_px > 80.0 {
-        (pane_height_px - 48.0).max(96.0)
+    let max_stack_h = if pane_metrics.viewport_height_px() > 80.0 {
+        px((pane_metrics.viewport_height_px() - 48.0).max(96.0))
     } else {
-        320.0
+        px(320.0)
     };
     let mut stack = div()
         .id(("scp-toast-stack", pane_id_u64))
         .absolute()
         .right(px(16.0))
         .bottom(px(36.0))
-        .w(px(stack_width))
-        .max_h(px(max_stack_h))
+        .w(stack_width)
+        .max_h(max_stack_h)
         .overflow_hidden()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .children(items);
 
     if interactive {

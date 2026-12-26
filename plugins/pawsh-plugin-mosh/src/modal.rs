@@ -8,17 +8,19 @@ use crate::model::{MoshPluginConfig, MoshPredictMode, MoshProfile};
 use crate::ui_plugin::{MoshDraftField, MoshUiMsg, MoshUiState};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    div, px,
+    div,
 };
 use pawsh_core::CoreKey;
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::{HostAction, PluginActions};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, ControlSize, Divider, IconButton, Modal,
-    SectionHeader, SegmentedControl, SegmentedItem, TextInput, Tone,
+    SectionHeader, SegmentedControl, SegmentedItem, TextInput, Tone, labeled_field, labeled_input,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{GlassTokens, HostActionSink, ICON_SM, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, ICON_SM, IconName, WorkspaceRenderView};
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Renders the centered Mosh Quick Connect & Profile Editor modal.
 pub fn render_mosh_connect_modal(
@@ -30,7 +32,6 @@ pub fn render_mosh_connect_modal(
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
     let draft = &ui_state.draft;
     let is_editing = draft.editing_id.is_some();
@@ -47,7 +48,7 @@ pub fn render_mosh_connect_modal(
     });
 
     // Saved profiles section
-    let mut saved_section = div().flex().flex_col().gap(px(6.0)).child(
+    let mut saved_section = div().flex().flex_col().gap(ui_rem(6.0)).child(
         SectionHeader::new(view.msg(MoshKey::ModalSectionSaved), ct)
             .trailing(config.profiles.len().to_string()),
     );
@@ -60,11 +61,9 @@ pub fn render_mosh_connect_modal(
                 .child(view.msg(MoshKey::ModalNoSaved)),
         );
     } else {
-        let mut list_col = div().flex().flex_col().gap(px(4.0));
+        let mut list_col = div().flex().flex_col().gap(ui_rem(4.0));
         for (idx, profile) in config.profiles.iter().enumerate() {
-            list_col = list_col.child(render_saved_profile_row(
-                profile, idx, view, &glass, motion, sink,
-            ));
+            list_col = list_col.child(render_saved_profile_row(profile, idx, view, motion, sink));
         }
         saved_section = saved_section.child(list_col);
     }
@@ -85,11 +84,7 @@ pub fn render_mosh_connect_modal(
                 .size(ControlSize::Xs)
                 .motion(motion)
                 .on_click(move |window, cx| {
-                    new_btn_sink(
-                        HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ResetDraft),
-                        window,
-                        cx,
-                    );
+                    new_btn_sink(ACTIONS.message(MoshUiMsg::ResetDraft), window, cx);
                 }),
         );
     }
@@ -112,11 +107,7 @@ pub fn render_mosh_connect_modal(
     .motion(motion)
     .on_change(move |idx, window, cx| {
         if let Some(&mode) = MoshPredictMode::ALL.get(idx) {
-            predict_sink(
-                HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::SetDraftPredict(mode)),
-                window,
-                cx,
-            );
+            predict_sink(ACTIONS.message(MoshUiMsg::SetDraftPredict(mode)), window, cx);
         }
     });
 
@@ -124,7 +115,7 @@ pub fn render_mosh_connect_modal(
     let mut form_col = div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(editor_header)
         .child(render_field(
             view.msg(MoshKey::ModalFieldName),
@@ -187,20 +178,11 @@ pub fn render_mosh_connect_modal(
                     sink,
                 ))),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .text_size(ui_rem(11.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(view.msg(MoshKey::ModalFieldPredict)),
-                )
-                .child(predict_seg),
-        )
+        .child(labeled_field(
+            view.msg(MoshKey::ModalFieldPredict),
+            predict_seg,
+            ct,
+        ))
         .child(render_field(
             view.msg(MoshKey::ModalFieldServerPath),
             MoshDraftField::ServerPath,
@@ -215,8 +197,8 @@ pub fn render_mosh_connect_modal(
                 .w_full()
                 .flex()
                 .flex_row()
-                .gap(px(8.0))
-                .child(div().flex_1().min_w(px(0.0)).child(render_field(
+                .gap(ui_rem(8.0))
+                .child(div().flex_1().min_w(ui_rem(0.0)).child(render_field(
                     view.msg(MoshKey::ModalFieldIdentity),
                     MoshDraftField::IdentityFile,
                     view.msg(MoshKey::ModalPlaceholderIdentity),
@@ -225,7 +207,7 @@ pub fn render_mosh_connect_modal(
                     motion,
                     sink,
                 )))
-                .child(div().flex_1().min_w(px(0.0)).child(render_field(
+                .child(div().flex_1().min_w(ui_rem(0.0)).child(render_field(
                     view.msg(MoshKey::ModalFieldProxyJump),
                     MoshDraftField::ProxyJump,
                     view.msg(MoshKey::ModalPlaceholderProxyJump),
@@ -240,11 +222,7 @@ pub fn render_mosh_connect_modal(
                 .label(view.msg(MoshKey::ModalFieldUseWsl))
                 .motion(motion)
                 .on_toggle(move |window, cx| {
-                    wsl_sink(
-                        HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ToggleDraftUseWsl),
-                        window,
-                        cx,
-                    );
+                    wsl_sink(ACTIONS.message(MoshUiMsg::ToggleDraftUseWsl), window, cx);
                 }),
         );
 
@@ -297,11 +275,7 @@ pub fn render_mosh_connect_modal(
                         .size(ControlSize::Sm)
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            cancel_sink(
-                                HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::CloseModal),
-                                window,
-                                cx,
-                            );
+                            cancel_sink(ACTIONS.message(MoshUiMsg::CloseModal), window, cx);
                         }),
                 )
                 .child(
@@ -311,10 +285,7 @@ pub fn render_mosh_connect_modal(
                         .motion(motion)
                         .on_click(move |window, cx| {
                             save_only_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    MoshUiMsg::SaveDraft { connect: false },
-                                ),
+                                ACTIONS.message(MoshUiMsg::SaveDraft { connect: false }),
                                 window,
                                 cx,
                             );
@@ -326,11 +297,7 @@ pub fn render_mosh_connect_modal(
                         .size(ControlSize::Sm)
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            connect_sink(
-                                HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ConnectDraft),
-                                window,
-                                cx,
-                            );
+                            connect_sink(ACTIONS.message(MoshUiMsg::ConnectDraft), window, cx);
                         }),
                 )
                 .child(
@@ -345,10 +312,7 @@ pub fn render_mosh_connect_modal(
                     .motion(motion)
                     .on_click(move |window, cx| {
                         save_connect_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                MoshUiMsg::SaveDraft { connect: true },
-                            ),
+                            ACTIONS.message(MoshUiMsg::SaveDraft { connect: true }),
                             window,
                             cx,
                         );
@@ -367,11 +331,7 @@ pub fn render_mosh_connect_modal(
         .footer(footer)
         .motion(motion)
         .on_dismiss(move |window, cx| {
-            dismiss_sink(
-                HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::CloseModal),
-                window,
-                cx,
-            );
+            dismiss_sink(ACTIONS.message(MoshUiMsg::CloseModal), window, cx);
         });
     if let Some(banner) = env_banner {
         modal = modal.child(banner);
@@ -387,7 +347,6 @@ fn render_saved_profile_row(
     profile: &MoshProfile,
     idx: usize,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     motion: pawsh_ui::MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -405,30 +364,30 @@ fn render_saved_profile_row(
 
     div()
         .id(("mosh-saved-row", idx))
-        .px(px(10.0))
-        .py(px(7.0))
-        .rounded(px(ct.radius_sm))
-        .bg(glass.control_bg)
+        .px(ui_rem(10.0))
+        .py(ui_rem(7.0))
+        .rounded(ui_rem(ct.radius_sm))
+        .bg(theme.control_bg)
         .border_1()
         .border_color(ct.border_subtle)
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(2.0))
+                .gap(ui_rem(2.0))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(ui_rem(6.0))
                         .child(
                             div()
                                 .min_w_0()
@@ -462,7 +421,7 @@ fn render_saved_profile_row(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.0))
+                .gap(ui_rem(4.0))
                 .child(
                     IconButton::new(("mosh-fav", idx), IconName::Star, ct)
                         .variant(ButtonVariant::Ghost)
@@ -473,10 +432,7 @@ fn render_saved_profile_row(
                         .motion(motion)
                         .on_click(move |window, cx| {
                             fav_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    MoshUiMsg::ToggleFavorite(fav_id.clone()),
-                                ),
+                                ACTIONS.message(MoshUiMsg::ToggleFavorite(fav_id.clone())),
                                 window,
                                 cx,
                             );
@@ -491,10 +447,7 @@ fn render_saved_profile_row(
                         .motion(motion)
                         .on_click(move |window, cx| {
                             edit_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    MoshUiMsg::EditProfile(edit_id.clone()),
-                                ),
+                                ACTIONS.message(MoshUiMsg::EditProfile(edit_id.clone())),
                                 window,
                                 cx,
                             );
@@ -509,10 +462,7 @@ fn render_saved_profile_row(
                         .motion(motion)
                         .on_click(move |window, cx| {
                             del_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    MoshUiMsg::DeleteProfile(del_id.clone()),
-                                ),
+                                ACTIONS.message(MoshUiMsg::DeleteProfile(del_id.clone())),
                                 window,
                                 cx,
                             );
@@ -542,53 +492,34 @@ fn render_field(
     motion: pawsh_ui::MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme;
-    let ct = &theme.components;
+    let ct = &view.theme.components;
     let state = ui_state.draft.field_state(field);
     let focused = ui_state.focused_field == Some(field);
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(label.into()),
-        )
-        .child(
-            TextInput::new(field.element_id(), state.text().to_string(), ct)
-                .selection(state.selection_anchor(), state.cursor())
-                .placeholder(placeholder)
-                .focused(focused)
-                .size(ControlSize::Sm)
-                .motion(motion)
-                .on_focus(move |window, cx| {
-                    focus_sink(
-                        HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::FocusField(field)),
-                        window,
-                        cx,
-                    );
-                })
-                .on_selection_change(move |anchor, cursor, window, cx| {
-                    sel_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            MoshUiMsg::SetFieldSelection {
-                                field,
-                                anchor,
-                                cursor,
-                            },
-                        ),
-                        window,
-                        cx,
-                    );
-                }),
-        )
-        .into_any_element()
+    labeled_input(
+        label,
+        TextInput::from_state(field.element_id(), state, ct)
+            .placeholder(placeholder)
+            .focused(focused)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_focus(move |window, cx| {
+                focus_sink(ACTIONS.message(MoshUiMsg::FocusField(field)), window, cx);
+            })
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                sel_sink(
+                    ACTIONS.message(MoshUiMsg::SetFieldSelection {
+                        field,
+                        anchor,
+                        cursor,
+                    }),
+                    window,
+                    cx,
+                );
+            }),
+        ct,
+    )
+    .into_any_element()
 }

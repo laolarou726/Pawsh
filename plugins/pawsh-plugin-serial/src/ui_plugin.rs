@@ -18,14 +18,14 @@ use crate::{
     ICON_SERIAL_PATH, OVERLAY_SERIAL_PANEL, PLUGIN_ID, TAB_SERIAL,
 };
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
-    ParentElement, SharedString, Styled, Window, div, px,
+    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
+    SharedString, Styled, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{CoreKey, PluginId, SessionId};
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign, TerminalBarDock,
+    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginActions, PluginCapabilities,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
@@ -33,11 +33,22 @@ use pawsh_ui::components::{
     TextEditOutcome, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    FormField, FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin,
+    WorkspaceRenderView, labeled_field, labeled_input,
+};
 use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 use uuid::Uuid;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+const DRAFT_FIELDS: &[SerialInputFocus] = &[
+    SerialInputFocus::DraftPort,
+    SerialInputFocus::DraftBaud,
+    SerialInputFocus::DraftName,
+];
 
 /// Identifies which text input inside `pawsh.serial` owns keyboard focus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -241,10 +252,7 @@ impl SerialUiPlugin {
 
     fn persist_config_action(&self) -> HostAction {
         let cfg = self.shared.read().config.clone();
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml_value(),
-        }
+        ACTIONS.save_config(cfg.to_toml_value())
     }
 
     fn focused_edit_mut(&mut self) -> Option<&mut TextEditState> {
@@ -278,7 +286,7 @@ impl SerialUiPlugin {
                 }
                 self.focused_input = Some(SerialInputFocus::DraftPort);
                 vec![
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_SERIAL_PANEL)),
+                    ACTIONS.open_overlay(OVERLAY_SERIAL_PANEL),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -947,14 +955,14 @@ impl SerialUiPlugin {
                     .flex()
                     .flex_wrap()
                     .gap(ui_rem(10.0))
-                    .child(div().flex_1().min_w(ui_rem(180.0)).child(labeled_box(
+                    .child(div().flex_1().min_w(ui_rem(180.0)).child(labeled_field(
                         view.msg(SerialKey::PanelFieldDataBits),
-                        data_bits_seg.into_any_element(),
+                        data_bits_seg,
                         ct,
                     )))
-                    .child(div().flex_1().min_w(ui_rem(140.0)).child(labeled_box(
+                    .child(div().flex_1().min_w(ui_rem(140.0)).child(labeled_field(
                         view.msg(SerialKey::PanelFieldStopBits),
-                        stop_bits_seg.into_any_element(),
+                        stop_bits_seg,
                         ct,
                     ))),
             )
@@ -964,20 +972,20 @@ impl SerialUiPlugin {
                     .flex()
                     .flex_wrap()
                     .gap(ui_rem(10.0))
-                    .child(div().flex_1().min_w(ui_rem(200.0)).child(labeled_box(
+                    .child(div().flex_1().min_w(ui_rem(200.0)).child(labeled_field(
                         view.msg(SerialKey::PanelFieldParity),
-                        parity_seg.into_any_element(),
+                        parity_seg,
                         ct,
                     )))
-                    .child(div().flex_1().min_w(ui_rem(220.0)).child(labeled_box(
+                    .child(div().flex_1().min_w(ui_rem(220.0)).child(labeled_field(
                         view.msg(SerialKey::PanelFieldLineEnding),
-                        eol_seg.into_any_element(),
+                        eol_seg,
                         ct,
                     ))),
             )
-            .child(labeled_box(
+            .child(labeled_field(
                 view.msg(SerialKey::PanelFieldFlow),
-                flow_seg.into_any_element(),
+                flow_seg,
                 ct,
             ))
             .child(Divider::horizontal(ct))
@@ -1201,50 +1209,64 @@ impl UiPlugin for SerialUiPlugin {
             .is_some_and(|id| id.as_str() == OVERLAY_SERIAL_PANEL);
 
         if modal_open {
-            match keystroke.key.as_str() {
-                "escape" => return Some(self.handle_ui_msg(SerialUiMsg::ClosePanel)),
-                "enter" => return Some(self.handle_ui_msg(SerialUiMsg::ConnectDraft)),
-                "tab" => {
-                    self.focused_input = Some(match self.focused_input {
-                        Some(SerialInputFocus::DraftPort) => SerialInputFocus::DraftBaud,
-                        Some(SerialInputFocus::DraftBaud) => SerialInputFocus::DraftName,
-                        _ => SerialInputFocus::DraftPort,
-                    });
-                    return Some(vec![HostAction::NotifyPluginUi]);
+            return match FormKeyDispatch::dispatch_keystroke(
+                keystroke,
+                self.focused_edit_mut(),
+                false,
+                cx,
+            ) {
+                FormKeyAction::Dismiss => Some(self.handle_ui_msg(SerialUiMsg::ClosePanel)),
+                FormKeyAction::Submit => Some(self.handle_ui_msg(SerialUiMsg::ConnectDraft)),
+                FormKeyAction::FocusNext => {
+                    self.focused_input =
+                        FormKeyDispatch::cycle_focus(DRAFT_FIELDS, self.focused_input, false);
+                    Some(vec![HostAction::NotifyPluginUi])
                 }
-                _ => {
-                    if let Some(edit) = self.focused_edit_mut() {
-                        let outcome = edit.handle_keystroke(keystroke, cx, false);
-                        if outcome != TextEditOutcome::Ignored {
-                            self.draft.validation_error = None;
-                            return Some(vec![HostAction::NotifyPluginUi]);
-                        }
-                    }
-                    return Some(Vec::new());
+                FormKeyAction::FocusPrev => {
+                    self.focused_input =
+                        FormKeyDispatch::cycle_focus(DRAFT_FIELDS, self.focused_input, true);
+                    Some(vec![HostAction::NotifyPluginUi])
                 }
-            }
+                FormKeyAction::Edited(
+                    TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged,
+                ) => {
+                    self.draft.validation_error = None;
+                    Some(vec![HostAction::NotifyPluginUi])
+                }
+                FormKeyAction::Edited(TextEditOutcome::Ignored) | FormKeyAction::Consumed => {
+                    Some(Vec::new())
+                }
+            };
         }
 
         // Bottom Hex Send bar keyboard handling when focused
         if self.focused_input == Some(SerialInputFocus::HexSend)
             && let Some(session_id) = Self::active_serial_session_id(view)
         {
-            match keystroke.key.as_str() {
-                "escape" => {
+            return match FormKeyDispatch::dispatch_keystroke(
+                keystroke,
+                Some(&mut self.hex_send_input),
+                false,
+                cx,
+            ) {
+                FormKeyAction::Dismiss => {
                     self.focused_input = None;
-                    return Some(vec![HostAction::NotifyPluginUi]);
+                    Some(vec![HostAction::NotifyPluginUi])
                 }
-                "enter" => {
-                    return Some(self.handle_ui_msg(SerialUiMsg::SubmitHexSend { session_id }));
+                FormKeyAction::Submit => {
+                    Some(self.handle_ui_msg(SerialUiMsg::SubmitHexSend { session_id }))
                 }
-                _ => {
-                    let outcome = self.hex_send_input.handle_keystroke(keystroke, cx, false);
-                    if outcome != TextEditOutcome::Ignored {
-                        self.hex_send_error = None;
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
+                FormKeyAction::Edited(
+                    TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged,
+                ) => {
+                    self.hex_send_error = None;
+                    Some(vec![HostAction::NotifyPluginUi])
                 }
-            }
+                FormKeyAction::FocusNext
+                | FormKeyAction::FocusPrev
+                | FormKeyAction::Edited(TextEditOutcome::Ignored)
+                | FormKeyAction::Consumed => None,
+            };
         }
 
         None
@@ -1265,7 +1287,7 @@ impl UiPlugin for SerialUiPlugin {
             return None;
         }
         let edit = self.focused_edit_mut()?;
-        if edit.insert_single_line(text) {
+        if FormKeyDispatch::handle_paste(edit, text) {
             self.draft.validation_error = None;
             self.hex_send_error = None;
             Some(vec![HostAction::NotifyPluginUi])
@@ -1284,7 +1306,7 @@ impl UiPlugin for SerialUiPlugin {
             return None;
         }
         let edit = self.focused_edit()?;
-        Some(edit.copy_text(false).unwrap_or_default())
+        Some(FormKeyDispatch::handle_copy(edit, false))
     }
 
     fn render_overlay(
@@ -2015,28 +2037,6 @@ impl UiPlugin for SerialUiPlugin {
     }
 }
 
-fn labeled_box(
-    label: impl Into<SharedString>,
-    child: AnyElement,
-    ct: &pawsh_ui::ComponentTheme,
-) -> AnyElement {
-    div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ct.text_muted)
-                .child(label.into()),
-        )
-        .child(child)
-        .into_any_element()
-}
-
 #[allow(
     clippy::too_many_arguments,
     reason = "internal serial form helper binds label, edit state, focus, validation, render view, and action sink"
@@ -2052,12 +2052,12 @@ fn render_labeled_input(
     invalid: bool,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
-) -> AnyElement {
+) -> FormField {
     let ct = &view.theme.components;
     let motion = view.effective_motion();
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
-    labeled_box(
+    labeled_input(
         label,
         TextInput::from_state(id, state, ct)
             .size(ControlSize::Sm)
@@ -2067,27 +2067,19 @@ fn render_labeled_input(
             .placeholder(placeholder)
             .motion(motion)
             .on_focus(move |w, cx| {
-                focus_sink(
-                    HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::FocusInput(Some(focus))),
-                    w,
-                    cx,
-                );
+                focus_sink(ACTIONS.message(SerialUiMsg::FocusInput(Some(focus))), w, cx);
             })
             .on_selection_change(move |anchor, cursor, w, cx| {
                 sel_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SerialUiMsg::SetSelection {
-                            focus,
-                            anchor,
-                            cursor,
-                        },
-                    ),
+                    ACTIONS.message(SerialUiMsg::SetSelection {
+                        focus,
+                        anchor,
+                        cursor,
+                    }),
                     w,
                     cx,
                 );
-            })
-            .into_any_element(),
+            }),
         ct,
     )
 }

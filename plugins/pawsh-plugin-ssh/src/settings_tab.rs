@@ -23,7 +23,7 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SECTION, ICON_SM, IconName, WorkspaceRenderView, render_icon,
+    HostActionSink, ICON_SECTION, ICON_SM, IconName, WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
 
@@ -75,7 +75,6 @@ pub fn render_ssh_settings_tab(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
     let refresh_sink = Rc::clone(sink);
     let agents_refresh_sink = Rc::clone(sink);
@@ -229,7 +228,7 @@ pub fn render_ssh_settings_tab(
                     .px(px(8.0))
                     .py(px(6.0))
                     .rounded(px(ct.radius_sm))
-                    .bg(glass.control_bg)
+                    .bg(theme.control_bg)
                     .border_1()
                     .border_color(ct.border_subtle)
                     .flex()

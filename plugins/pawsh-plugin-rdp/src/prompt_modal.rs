@@ -9,14 +9,16 @@ use crate::rdp::tls::{TlsCertPromptInfo, TlsTrustDecision};
 use crate::ui_plugin::{RdpInputFocus, RdpPromptInputState, RdpUiMsg};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div,
 };
 use pawsh_core::CoreKey;
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{Banner, Button, ButtonVariant, Card, ControlSize, Modal, Tone};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Renders the currently queued interactive RDP prompt (Credentials or TLS TOFU certificate check).
 pub fn render_rdp_prompt_modal(
@@ -56,11 +58,7 @@ fn render_credentials_modal(
         .subtitle(view.fmt(RdpKey::prompt_cred_subtitle(endpoint)))
         .motion(motion)
         .on_dismiss(move |w, cx| {
-            dismiss_sink(
-                HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::CancelPrompt),
-                w,
-                cx,
-            );
+            dismiss_sink(ACTIONS.message(RdpUiMsg::CancelPrompt), w, cx);
         })
         .footer(
             div()
@@ -76,11 +74,7 @@ fn render_credentials_modal(
                         .size(ControlSize::Sm)
                         .motion(motion)
                         .on_click(move |w, cx| {
-                            cancel_sink(
-                                HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::CancelPrompt),
-                                w,
-                                cx,
-                            );
+                            cancel_sink(ACTIONS.message(RdpUiMsg::CancelPrompt), w, cx);
                         }),
                 )
                 .child(
@@ -89,14 +83,7 @@ fn render_credentials_modal(
                         .size(ControlSize::Sm)
                         .motion(motion)
                         .on_click(move |w, cx| {
-                            submit_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    RdpUiMsg::SubmitCredentialsPrompt,
-                                ),
-                                w,
-                                cx,
-                            );
+                            submit_sink(ACTIONS.message(RdpUiMsg::SubmitCredentialsPrompt), w, cx);
                         }),
                 ),
         )
@@ -174,7 +161,7 @@ fn render_tls_cert_modal(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .text_size(ui_rem(11.0))
@@ -241,10 +228,7 @@ fn render_tls_cert_modal(
         .motion(motion)
         .on_dismiss(move |w, cx| {
             dismiss_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    RdpUiMsg::ResolveTlsPrompt(TlsTrustDecision::Reject),
-                ),
+                ACTIONS.message(RdpUiMsg::ResolveTlsPrompt(TlsTrustDecision::Reject)),
                 w,
                 cx,
             );
@@ -264,10 +248,9 @@ fn render_tls_cert_modal(
                         .motion(motion)
                         .on_click(move |w, cx| {
                             reject_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    RdpUiMsg::ResolveTlsPrompt(TlsTrustDecision::Reject),
-                                ),
+                                ACTIONS.message(RdpUiMsg::ResolveTlsPrompt(
+                                    TlsTrustDecision::Reject,
+                                )),
                                 w,
                                 cx,
                             );
@@ -286,10 +269,9 @@ fn render_tls_cert_modal(
                                 .motion(motion)
                                 .on_click(move |w, cx| {
                                     once_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            RdpUiMsg::ResolveTlsPrompt(TlsTrustDecision::TrustOnce),
-                                        ),
+                                        ACTIONS.message(RdpUiMsg::ResolveTlsPrompt(
+                                            TlsTrustDecision::TrustOnce,
+                                        )),
                                         w,
                                         cx,
                                     );
@@ -302,12 +284,9 @@ fn render_tls_cert_modal(
                                 .motion(motion)
                                 .on_click(move |w, cx| {
                                     save_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            RdpUiMsg::ResolveTlsPrompt(
-                                                TlsTrustDecision::TrustAndSave,
-                                            ),
-                                        ),
+                                        ACTIONS.message(RdpUiMsg::ResolveTlsPrompt(
+                                            TlsTrustDecision::TrustAndSave,
+                                        )),
                                         w,
                                         cx,
                                     );

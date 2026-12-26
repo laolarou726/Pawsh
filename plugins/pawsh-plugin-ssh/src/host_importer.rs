@@ -27,7 +27,7 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::ui_rem;
-use pawsh_ui::{GlassTokens, HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -563,16 +563,9 @@ fn generate_unique_host_name(base: &str, used_lower: &HashSet<String>) -> String
 }
 
 fn expand_tilde_path(raw: &str) -> PathBuf {
-    let trimmed = raw.trim().trim_matches('"');
-    if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-        && let Some(home) = SshConfigLoader::default_path()
-            .and_then(|p| p.parent()?.parent().map(Path::to_path_buf))
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(trimmed)
+    let home = SshConfigLoader::default_path()
+        .and_then(|p| p.parent()?.parent().map(Path::to_path_buf));
+    pawsh_core::fs::expand_tilde_with_home(raw.trim().trim_matches('"'), home.as_deref())
 }
 
 fn format_imported_address(host: &ImportedHost, default_user: &str) -> String {
@@ -608,7 +601,6 @@ pub fn render_host_importer_modal(
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
     let imp = &ui_state.host_importer;
 
@@ -669,7 +661,7 @@ pub fn render_host_importer_modal(
     // 3. Input control area
     let input_area: AnyElement = match imp.input_mode {
         ImportInputMode::Path => render_path_input(ui_state, theme, view, motion, sink),
-        ImportInputMode::Paste => render_paste_input(ui_state, theme, &glass, view, motion, sink),
+        ImportInputMode::Paste => render_paste_input(ui_state, theme, view, motion, sink),
     };
 
     // Action row: Preview + optional Windows Registry reader + live detected format badge
@@ -784,7 +776,7 @@ pub fn render_host_importer_modal(
     if imp.has_previewed {
         body = body
             .child(Divider::horizontal(ct))
-            .child(render_preview_section(imp, view, &glass, motion, sink));
+            .child(render_preview_section(imp, view, motion, sink));
     }
 
     // Footer
@@ -941,7 +933,6 @@ fn render_path_input(
 fn render_paste_input(
     ui_state: &SshUiState,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -1080,7 +1071,7 @@ fn render_paste_input(
                 .overflow_y_scroll()
                 .p(px(8.0))
                 .rounded(px(ct.radius_sm))
-                .bg(glass.control_bg)
+                .bg(theme.control_bg)
                 .border_1()
                 .border_color(border_color)
                 .cursor_text()
@@ -1111,7 +1102,6 @@ fn render_paste_input(
 fn render_preview_section(
     imp: &HostImporterUiState,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -1280,7 +1270,7 @@ fn render_preview_section(
                 .px(px(9.0))
                 .py(px(7.0))
                 .rounded(px(ct.radius_sm))
-                .bg(glass.control_bg)
+                .bg(theme.control_bg)
                 .border_1()
                 .border_color(if entry.selected {
                     theme.accent.alpha(0.35)

@@ -2,7 +2,7 @@
 //! - Full dual-pane file manager (`render_workspace_view`) for Workspace Tabs & Standalone OS Windows
 //! - Streamlined right-docked browser (`render_right_drawer`) bound to the active SSH window/session
 
-use crate::PLUGIN_ID;
+use crate::ACTIONS;
 use crate::conflict::{ConflictPromptSnapshot, conflict_policy_key};
 use crate::i18n::SftpKey;
 use crate::modals::{
@@ -14,15 +14,14 @@ use crate::state::{
     SftpUiMsg, SortColumn,
 };
 use crate::transfers::{
-    TransferDirection, TransferItem, TransferStatus, format_bytes, format_mtime,
-    format_permissions_octal, format_permissions_rwx, format_rate, remote_breadcrumbs,
+    TransferDirection, TransferItem, TransferStatus, format_mtime, format_permissions_octal,
+    format_permissions_rwx, remote_breadcrumbs,
 };
 use gpui_kit::{
     AnyElement, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_core::{CoreKey, SessionId};
-use pawsh_plugin_api::HostAction;
+use pawsh_core::{CoreKey, SessionId, format_bytes, format_rate};
 use pawsh_ssh::{SftpDirEntry, SftpFileKind, SshProfile};
 use pawsh_ui::components::{
     Badge, Banner, BreadcrumbBar, Button, ButtonVariant, Chip, DrawerContainer, DrawerDock,
@@ -35,8 +34,8 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone, WorkspaceRenderView,
-    render_icon,
+    BASE_UI_REM_PX, ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone,
+    WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
 
@@ -67,11 +66,7 @@ fn dispatch(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -240,19 +235,16 @@ pub fn render_drawer(
                 ),
         );
 
-    let scale = view.ui_scale();
-    let viewport_w = f32::from(view.viewport_size.width);
-    let viewport_h = f32::from(view.viewport_size.height);
-    let logical_vw = if viewport_w.is_finite() && viewport_w > 0.0 {
-        viewport_w / scale
-    } else {
-        viewport_w
-    };
-    let effective_drawer_w = if logical_vw.is_finite() && logical_vw > 0.0 {
-        if logical_vw > 480.0 {
-            (drawer_width_px as f32).min((logical_vw * 0.45).max(260.0))
+    let metrics = view.viewport_metrics();
+    let effective_drawer_w = if metrics.has_valid_width() {
+        let design_vw = metrics.design_width();
+        if design_vw > 480.0 {
+            metrics
+                .clamp_drawer_width_rems(drawer_width_px as f32, 0.45, 260.0)
+                .0
+                * BASE_UI_REM_PX
         } else {
-            (drawer_width_px as f32).min((logical_vw - 40.0).max(220.0))
+            (drawer_width_px as f32).min((design_vw - 40.0).max(220.0))
         }
     } else {
         drawer_width_px as f32
@@ -313,8 +305,7 @@ pub fn render_drawer(
         sink,
     ));
 
-    let portal_modal =
-        viewport_w.is_finite() && viewport_w > 1.0 && viewport_h.is_finite() && viewport_h > 1.0;
+    let portal_modal = metrics.has_valid_width() && metrics.has_valid_height();
     let mut modal_overlays: Vec<AnyElement> = Vec::new();
     if let Some(ref preview) = snap.preview {
         let el = render_preview_modal(snap, preview, view, sink);
@@ -575,14 +566,11 @@ pub fn render_workspace_view(
         })
         .on_drop::<RemoteDragPayload>(move |payload, window, cx| {
             sink_local_drop(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    SftpUiMsg::DropRemoteToLocalDir {
-                        source_key: payload.source_key,
-                        entries: payload.entries.clone(),
-                        target_dir: local_drop_dir.clone(),
-                    },
-                ),
+                ACTIONS.message(SftpUiMsg::DropRemoteToLocalDir {
+                    source_key: payload.source_key,
+                    entries: payload.entries.clone(),
+                    target_dir: local_drop_dir.clone(),
+                }),
                 window,
                 cx,
             );
@@ -715,7 +703,7 @@ fn render_connection_strip(
     let mut row = div()
         .w_full()
         .flex_shrink_0()
-        .px(px(if compact { 10.0 } else { 14.0 }))
+        .px(ui_rem(if compact { 10.0 } else { 14.0 }))
         .py(px(6.0))
         .bg(theme.control_bg)
         .border_b_1()
@@ -957,14 +945,11 @@ fn render_active_input_bar(
                     .motion(motion)
                     .on_selection_change(move |anchor, cursor, window, cx| {
                         sel_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SftpUiMsg::SetInputSelection {
-                                    key,
-                                    anchor,
-                                    cursor,
-                                },
-                            ),
+                            ACTIONS.message(SftpUiMsg::SetInputSelection {
+                                key,
+                                anchor,
+                                cursor,
+                            }),
                             window,
                             cx,
                         );
@@ -1690,7 +1675,7 @@ fn render_remote_nav_bar(
                     initial: current_remote_for_crumb.clone(),
                 },
             };
-            sink_crumb(HostAction::plugin_message(PLUGIN_ID, msg), window, cx);
+            sink_crumb(ACTIONS.message(msg), window, cx);
         }
     });
 
@@ -1846,7 +1831,7 @@ fn render_remote_nav_bar(
         .w_full()
         .h(px(36.0))
         .flex_shrink_0()
-        .px(px(if compact { 8.0 } else { 10.0 }))
+        .px(ui_rem(if compact { 8.0 } else { 10.0 }))
         .bg(theme.pane_header_bg)
         .border_b_1()
         .border_color(theme.divider_hairline)
@@ -1867,8 +1852,7 @@ fn render_local_file_list(
     let theme = view.theme.as_ref();
     let key = snap.key;
     let slug = key.id_slug();
-    let pane_w = f32::from(view.viewport_size.width) * 0.5;
-    let show_modified = pane_w <= 0.0 || pane_w >= 330.0;
+    let show_modified = view.viewport_metrics().is_at_least_design_width(660.0);
 
     let mut header = div()
         .w_full()
@@ -2110,14 +2094,11 @@ fn render_local_row(
             .on_drop::<RemoteDragPayload>(move |payload, window, cx| {
                 cx.stop_propagation();
                 sink_drop(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        SftpUiMsg::DropRemoteToLocalDir {
-                            source_key: payload.source_key,
-                            entries: payload.entries.clone(),
-                            target_dir: drop_target.clone(),
-                        },
-                    ),
+                    ACTIONS.message(SftpUiMsg::DropRemoteToLocalDir {
+                        source_key: payload.source_key,
+                        entries: payload.entries.clone(),
+                        target_dir: drop_target.clone(),
+                    }),
                     window,
                     cx,
                 );
@@ -2138,13 +2119,9 @@ fn render_remote_file_list(
     let theme = view.theme.as_ref();
     let key = snap.key;
     let slug = key.id_slug();
-    let pane_w = if compact {
-        0.0
-    } else {
-        f32::from(view.viewport_size.width) * 0.5
-    };
-    let show_perms = !compact && (pane_w <= 0.0 || pane_w >= 430.0);
-    let show_modified = !compact && (pane_w <= 0.0 || pane_w >= 330.0);
+    let metrics = view.viewport_metrics();
+    let show_perms = !compact && metrics.is_at_least_design_width(860.0);
+    let show_modified = !compact && metrics.is_at_least_design_width(660.0);
 
     let mut header = div()
         .w_full()
@@ -2766,7 +2743,7 @@ fn render_transfer_queue(
                                     .flex_shrink_0()
                                     .child(
                                         div()
-                                            .max_w(px(if compact { 130.0 } else { 220.0 }))
+                                            .max_w(ui_rem(if compact { 130.0 } else { 220.0 }))
                                             .font_family(platform_mono_font())
                                             .text_size(ui_rem(10.5))
                                             .text_color(status_color)

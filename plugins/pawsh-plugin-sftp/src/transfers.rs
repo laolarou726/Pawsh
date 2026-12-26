@@ -471,32 +471,6 @@ pub fn parse_octal_mode(input: &str) -> Option<u32> {
     (val <= 0o7777).then_some(val)
 }
 
-/// Formats a byte count compactly (`"0 B"`, `"1.4 KB"`, `"24.6 MB"`, `"2.1 GB"`).
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = KB * 1024.0;
-    const GB: f64 = MB * 1024.0;
-    const TB: f64 = GB * 1024.0;
-
-    let b = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else if b < TB {
-        format!("{:.2} GB", b / GB)
-    } else {
-        format!("{:.2} TB", b / TB)
-    }
-}
-
-/// Formats a byte transfer speed (`"1.8 MB/s"`).
-pub fn format_rate(bytes_per_sec: u64) -> String {
-    format!("{}/s", format_bytes(bytes_per_sec))
-}
-
 /// Formats a Unix epoch timestamp (seconds) as compact UTC `YYYY-MM-DD HH:MM`.
 pub fn format_mtime(mtime_secs: Option<u64>) -> String {
     let Some(secs) = mtime_secs else {
@@ -506,27 +480,8 @@ pub fn format_mtime(mtime_secs: Option<u64>) -> String {
     let rem = secs % 86_400;
     let hour = rem / 3_600;
     let minute = (rem % 3_600) / 60;
-    let (year, month, day) = civil_from_days(days);
+    let (year, month, day) = pawsh_core::civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
-}
-
-/// Howard Hinnant's civil-from-days conversion (days since 1970-01-01 -> (Y, M, D)).
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097).cast_unsigned();
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (
-        y,
-        u32::try_from(m).unwrap_or(1),
-        u32::try_from(d).unwrap_or(1),
-    )
 }
 
 /// Extracts Unix seconds from `SystemTime`.

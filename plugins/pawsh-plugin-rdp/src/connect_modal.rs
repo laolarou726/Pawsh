@@ -8,17 +8,19 @@ use crate::config::{
 };
 use crate::i18n::RdpKey;
 use crate::ui_plugin::{RdpInputFocus, RdpProfileDraft, RdpUiMsg};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
 use pawsh_core::{CoreKey, DesktopClipboardMode};
-use pawsh_plugin_api::HostAction;
+use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
     ListRow, Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, TextEditState,
-    TextInput, Tone,
+    TextInput, Tone, labeled_field, labeled_input,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView};
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Renders the centered Z5 RDP Connection & Profile Manager modal.
 pub fn render_rdp_connect_modal(
@@ -28,8 +30,7 @@ pub fn render_rdp_connect_modal(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme;
-    let ct = &theme.components;
+    let ct = &view.theme.components;
     let motion = view.effective_motion();
 
     let card_w = 640.0_f32;
@@ -47,11 +48,7 @@ pub fn render_rdp_connect_modal(
                 .size(ControlSize::Xs)
                 .motion(motion)
                 .on_click(move |w, cx| {
-                    sec_sink(
-                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftSecurity(proto)),
-                        w,
-                        cx,
-                    );
+                    sec_sink(ACTIONS.message(RdpUiMsg::SetDraftSecurity(proto)), w, cx);
                 }),
         );
     }
@@ -70,10 +67,9 @@ pub fn render_rdp_connect_modal(
     .motion(motion)
     .on_change(move |idx, w, cx| {
         cert_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDraftCertPolicy(RdpTlsCertPolicy::from_index(idx)),
-            ),
+            ACTIONS.message(RdpUiMsg::SetDraftCertPolicy(RdpTlsCertPolicy::from_index(
+                idx,
+            ))),
             w,
             cx,
         );
@@ -130,7 +126,7 @@ pub fn render_rdp_connect_modal(
                 .size(ControlSize::Xs)
                 .motion(motion)
                 .on_click(move |w, cx| {
-                    res_sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), w, cx);
+                    res_sink(ACTIONS.message(msg.clone()), w, cx);
                 }),
         );
     }
@@ -153,11 +149,7 @@ pub fn render_rdp_connect_modal(
     .motion(motion)
     .on_change(move |idx, w, cx| {
         if let Some(&dpi) = DPI_SCALE_PRESETS.get(idx) {
-            dpi_sink(
-                HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftDpiScale(dpi)),
-                w,
-                cx,
-            );
+            dpi_sink(ACTIONS.message(RdpUiMsg::SetDraftDpiScale(dpi)), w, cx);
         }
     });
 
@@ -175,10 +167,7 @@ pub fn render_rdp_connect_modal(
     .motion(motion)
     .on_change(move |idx, w, cx| {
         bpp_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDraftColorDepth(RdpColorDepth::from_index(idx)),
-            ),
+            ACTIONS.message(RdpUiMsg::SetDraftColorDepth(RdpColorDepth::from_index(idx))),
             w,
             cx,
         );
@@ -197,10 +186,7 @@ pub fn render_rdp_connect_modal(
                 .motion(motion)
                 .on_click(move |w, cx| {
                     preset_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            RdpUiMsg::SetDraftNetworkPreset(preset),
-                        ),
+                        ACTIONS.message(RdpUiMsg::SetDraftNetworkPreset(preset)),
                         w,
                         cx,
                     );
@@ -219,11 +205,7 @@ pub fn render_rdp_connect_modal(
                 .size(ControlSize::Xs)
                 .motion(motion)
                 .on_click(move |w, cx| {
-                    gfx_sink(
-                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftGraphics(gfx)),
-                        w,
-                        cx,
-                    );
+                    gfx_sink(ACTIONS.message(RdpUiMsg::SetDraftGraphics(gfx)), w, cx);
                 }),
         );
     }
@@ -239,11 +221,7 @@ pub fn render_rdp_connect_modal(
                 .size(ControlSize::Xs)
                 .motion(motion)
                 .on_click(move |w, cx| {
-                    comp_sink(
-                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftCompression(comp)),
-                        w,
-                        cx,
-                    );
+                    comp_sink(ACTIONS.message(RdpUiMsg::SetDraftCompression(comp)), w, cx);
                 }),
         );
     }
@@ -266,11 +244,7 @@ pub fn render_rdp_connect_modal(
     .motion(motion)
     .on_change(move |idx, w, cx| {
         if let Some(&fps) = FPS_PRESETS.get(idx) {
-            fps_sink(
-                HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftTargetFps(fps)),
-                w,
-                cx,
-            );
+            fps_sink(ACTIONS.message(RdpUiMsg::SetDraftTargetFps(fps)), w, cx);
         }
     });
 
@@ -302,11 +276,7 @@ pub fn render_rdp_connect_modal(
             3 => DesktopClipboardMode::Disabled,
             _ => DesktopClipboardMode::Bidirectional,
         };
-        clip_sink(
-            HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::SetDraftClipboard(mode)),
-            w,
-            cx,
-        );
+        clip_sink(ACTIONS.message(RdpUiMsg::SetDraftClipboard(mode)), w, cx);
     });
 
     let audio_sink = Rc::clone(sink);
@@ -323,10 +293,7 @@ pub fn render_rdp_connect_modal(
     .motion(motion)
     .on_change(move |idx, w, cx| {
         audio_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDraftAudio(RdpAudioMode::from_index(idx)),
-            ),
+            ACTIONS.message(RdpUiMsg::SetDraftAudio(RdpAudioMode::from_index(idx))),
             w,
             cx,
         );
@@ -346,17 +313,14 @@ pub fn render_rdp_connect_modal(
     .motion(motion)
     .on_change(move |idx, w, cx| {
         kb_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                RdpUiMsg::SetDraftKeyboard(RdpKeyboardMode::from_index(idx)),
-            ),
+            ACTIONS.message(RdpUiMsg::SetDraftKeyboard(RdpKeyboardMode::from_index(idx))),
             w,
             cx,
         );
     });
 
     // --- Saved profiles list ---
-    let mut saved_col = div().w_full().flex().flex_col().gap(px(4.0));
+    let mut saved_col = div().w_full().flex().flex_col().gap(ui_rem(4.0));
     if config.profiles.is_empty() {
         saved_col = saved_col.child(
             div()
@@ -379,20 +343,13 @@ pub fn render_rdp_connect_modal(
                     .icon(IconName::Monitor.asset_path())
                     .motion(motion)
                     .on_click(move |w, cx| {
-                        c_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                RdpUiMsg::ConnectProfile(p_conn.clone()),
-                            ),
-                            w,
-                            cx,
-                        );
+                        c_sink(ACTIONS.message(RdpUiMsg::ConnectProfile(p_conn.clone())), w, cx);
                     })
                     .trailing(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(ui_rem(4.0))
                             .child(
                                 Badge::new(view.msg(profile.security_protocol.message_key()), ct)
                                     .tone(Tone::Neutral),
@@ -406,10 +363,7 @@ pub fn render_rdp_connect_modal(
                                     .motion(motion)
                                     .on_click(move |w, cx| {
                                         e_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                RdpUiMsg::EditProfile(p_edit.clone()),
-                                            ),
+                                            ACTIONS.message(RdpUiMsg::EditProfile(p_edit.clone())),
                                             w,
                                             cx,
                                         );
@@ -424,10 +378,7 @@ pub fn render_rdp_connect_modal(
                                     .motion(motion)
                                     .on_click(move |w, cx| {
                                         d_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                RdpUiMsg::DeleteProfile(p_del.clone()),
-                                            ),
+                                            ACTIONS.message(RdpUiMsg::DeleteProfile(p_del.clone())),
                                             w,
                                             cx,
                                         );
@@ -454,11 +405,7 @@ pub fn render_rdp_connect_modal(
         .close_tooltip(view.msg(CoreKey::CommonClose))
         .motion(motion)
         .on_dismiss(move |w, cx| {
-            dismiss_sink(
-                HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::CloseConnectModal),
-                w,
-                cx,
-            );
+            dismiss_sink(ACTIONS.message(RdpUiMsg::CloseConnectModal), w, cx);
         })
         .footer(
             div()
@@ -484,14 +431,7 @@ pub fn render_rdp_connect_modal(
                             .size(ControlSize::Sm)
                             .motion(motion)
                             .on_click(move |w, cx| {
-                                cancel_sink(
-                                    HostAction::plugin_message(
-                                        PLUGIN_ID,
-                                        RdpUiMsg::CloseConnectModal,
-                                    ),
-                                    w,
-                                    cx,
-                                );
+                                cancel_sink(ACTIONS.message(RdpUiMsg::CloseConnectModal), w, cx);
                             }),
                         )
                         .child(
@@ -501,10 +441,7 @@ pub fn render_rdp_connect_modal(
                                 .motion(motion)
                                 .on_click(move |w, cx| {
                                     save_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            RdpUiMsg::SaveDraft { connect: false },
-                                        ),
+                                        ACTIONS.message(RdpUiMsg::SaveDraft { connect: false }),
                                         w,
                                         cx,
                                     );
@@ -521,11 +458,7 @@ pub fn render_rdp_connect_modal(
                             .icon(IconName::Monitor)
                             .motion(motion)
                             .on_click(move |w, cx| {
-                                connect_sink(
-                                    HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::ConnectDraft),
-                                    w,
-                                    cx,
-                                );
+                                connect_sink(ACTIONS.message(RdpUiMsg::ConnectDraft), w, cx);
                             }),
                         ),
                 ),
@@ -637,15 +570,15 @@ pub fn render_rdp_connect_modal(
         // 2. Security & TLS Verification
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(view.msg(RdpKey::DialogSecSecurity), ct))
-        .child(labeled_block(
+        .child(labeled_field(
             view.msg(RdpKey::DialogFieldSecurity),
-            sec_seg.into_any_element(),
-            theme.text,
+            sec_seg,
+            ct,
         ))
-        .child(labeled_block(
+        .child(labeled_field(
             view.msg(RdpKey::DialogFieldCertPolicy),
-            cert_seg.into_any_element(),
-            theme.text,
+            cert_seg,
+            ct,
         ));
 
     if draft.tls_cert_policy == RdpTlsCertPolicy::AcceptInvalid {
@@ -675,10 +608,10 @@ pub fn render_rdp_connect_modal(
     modal = modal
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(view.msg(RdpKey::DialogSecDisplay), ct))
-        .child(labeled_block(
+        .child(labeled_field(
             view.msg(RdpKey::DialogFieldResolution),
-            res_seg.into_any_element(),
-            theme.text,
+            res_seg,
+            ct,
         ));
 
     if matches!(draft.resolution_mode, RdpResolutionMode::Custom { .. }) {
@@ -686,7 +619,7 @@ pub fn render_rdp_connect_modal(
             div()
                 .w_full()
                 .flex()
-                .gap(px(10.0))
+                .gap(ui_rem(10.0))
                 .child(div().flex_1().min_w_0().child(render_text_field(
                     view.msg(RdpKey::DialogFieldWidth),
                     &draft.custom_width,
@@ -719,39 +652,39 @@ pub fn render_rdp_connect_modal(
                 .flex()
                 .flex_wrap()
                 .gap(ui_rem(10.0))
-                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_block(
+                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_field(
                     view.msg(RdpKey::DialogFieldDpiScale),
-                    dpi_seg.into_any_element(),
-                    theme.text,
+                    dpi_seg,
+                    ct,
                 )))
-                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_block(
+                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_field(
                     view.msg(RdpKey::DialogFieldColorDepth),
-                    bpp_seg.into_any_element(),
-                    theme.text,
+                    bpp_seg,
+                    ct,
                 ))),
         )
         // 4. Performance & Experience Flags
         .child(Divider::horizontal(ct))
         .child(SectionHeader::new(view.msg(RdpKey::DialogSecPerf), ct))
-        .child(labeled_block(
+        .child(labeled_field(
             view.msg(RdpKey::DialogFieldNetworkPreset),
-            preset_seg.into_any_element(),
-            theme.text,
+            preset_seg,
+            ct,
         ))
-        .child(labeled_block(
+        .child(labeled_field(
             view.msg(RdpKey::DialogFieldGraphics),
-            gfx_seg.into_any_element(),
-            theme.text,
+            gfx_seg,
+            ct,
         ))
-        .child(labeled_block(
+        .child(labeled_field(
             view.msg(RdpKey::DialogFieldCompression),
-            comp_seg.into_any_element(),
-            theme.text,
+            comp_seg,
+            ct,
         ))
-        .child(labeled_block(
+        .child(labeled_field(
             view.msg(RdpKey::DialogFieldTargetFps),
-            fps_seg.into_any_element(),
-            theme.text,
+            fps_seg,
+            ct,
         ))
         .child(render_experience_checkboxes(draft, view, motion, sink))
         // 5. Input & Redirection
@@ -763,21 +696,21 @@ pub fn render_rdp_connect_modal(
                 .flex()
                 .flex_wrap()
                 .gap(ui_rem(10.0))
-                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_block(
+                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_field(
                     view.msg(RdpKey::DialogFieldClipboard),
-                    clip_seg.into_any_element(),
-                    theme.text,
+                    clip_seg,
+                    ct,
                 )))
-                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_block(
+                .child(div().flex_1().min_w(ui_rem(240.0)).child(labeled_field(
                     view.msg(RdpKey::DialogFieldAudio),
-                    audio_seg.into_any_element(),
-                    theme.text,
+                    audio_seg,
+                    ct,
                 ))),
         )
-        .child(labeled_block(
+        .child(labeled_field(
             view.msg(RdpKey::DialogFieldKeyboard),
-            kb_seg.into_any_element(),
-            theme.text,
+            kb_seg,
+            ct,
         ))
         .child(render_checkbox(
             "rdp-draft-view-only",
@@ -818,7 +751,7 @@ fn render_experience_checkboxes(
         .w_full()
         .flex()
         .flex_wrap()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(render_checkbox(
             "rdp-draft-bitmap-cache",
             draft.bitmap_caching,
@@ -899,30 +832,8 @@ fn render_checkbox(
         .label(label)
         .motion(motion)
         .on_toggle(move |w, cx| {
-            cb_sink(HostAction::plugin_message(PLUGIN_ID, msg.clone()), w, cx);
+            cb_sink(ACTIONS.message(msg.clone()), w, cx);
         })
-        .into_any_element()
-}
-
-fn labeled_block(
-    label: SharedString,
-    control: AnyElement,
-    text_color: gpui_kit::Hsla,
-) -> AnyElement {
-    div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(text_color)
-                .child(label),
-        )
-        .child(control)
         .into_any_element()
 }
 
@@ -941,54 +852,35 @@ pub fn render_text_field(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme;
-    let ct = &theme.components;
+    let ct = &view.theme.components;
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(label.into()),
-        )
-        .child(
-            TextInput::new(focus.element_id(), state.text().to_string(), ct)
-                .selection(state.selection_anchor(), state.cursor())
-                .placeholder(placeholder)
-                .focused(active_focus == Some(focus))
-                .invalid(invalid)
-                .size(ControlSize::Sm)
-                .motion(motion)
-                .on_focus(move |w, cx| {
-                    focus_sink(
-                        HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::FocusInput(Some(focus))),
-                        w,
-                        cx,
-                    );
-                })
-                .on_selection_change(move |anchor, cursor, w, cx| {
-                    sel_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            RdpUiMsg::SetSelection {
-                                focus,
-                                anchor,
-                                cursor,
-                            },
-                        ),
-                        w,
-                        cx,
-                    );
-                }),
-        )
-        .into_any_element()
+    labeled_input(
+        label,
+        TextInput::from_state(focus.element_id(), state, ct)
+            .placeholder(placeholder)
+            .focused(active_focus == Some(focus))
+            .invalid(invalid)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_focus(move |w, cx| {
+                focus_sink(ACTIONS.message(RdpUiMsg::FocusInput(Some(focus))), w, cx);
+            })
+            .on_selection_change(move |anchor, cursor, w, cx| {
+                sel_sink(
+                    ACTIONS.message(RdpUiMsg::SetSelection {
+                        focus,
+                        anchor,
+                        cursor,
+                    }),
+                    w,
+                    cx,
+                );
+            }),
+        ct,
+    )
+    .into_any_element()
 }
 
 #[allow(
@@ -1007,66 +899,44 @@ pub fn render_secret_field(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme;
-    let ct = &theme.components;
+    let ct = &view.theme.components;
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
     let toggle_sink = Rc::clone(sink);
 
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(label.into()),
+    labeled_field(
+        label,
+        SecretInput::new(
+            focus.element_id(),
+            state.text().to_string(),
+            revealed,
+            IconName::Eye,
+            IconName::EyeOff,
+            ct,
         )
-        .child(
-            SecretInput::new(
-                focus.element_id(),
-                state.text().to_string(),
-                revealed,
-                IconName::Eye,
-                IconName::EyeOff,
-                ct,
-            )
-            .selection(state.selection_anchor(), state.cursor())
-            .placeholder(placeholder)
-            .focused(active_focus == Some(focus))
-            .size(ControlSize::Sm)
-            .motion(motion)
-            .on_focus(move |w, cx| {
-                focus_sink(
-                    HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::FocusInput(Some(focus))),
-                    w,
-                    cx,
-                );
-            })
-            .on_selection_change(move |anchor, cursor, w, cx| {
-                sel_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        RdpUiMsg::SetSelection {
-                            focus,
-                            anchor,
-                            cursor,
-                        },
-                    ),
-                    w,
-                    cx,
-                );
-            })
-            .on_toggle_reveal(move |w, cx| {
-                toggle_sink(
-                    HostAction::plugin_message(PLUGIN_ID, toggle_msg.clone()),
-                    w,
-                    cx,
-                );
-            }),
-        )
-        .into_any_element()
+        .selection(state.selection_anchor(), state.cursor())
+        .placeholder(placeholder)
+        .focused(active_focus == Some(focus))
+        .size(ControlSize::Sm)
+        .motion(motion)
+        .on_focus(move |w, cx| {
+            focus_sink(ACTIONS.message(RdpUiMsg::FocusInput(Some(focus))), w, cx);
+        })
+        .on_selection_change(move |anchor, cursor, w, cx| {
+            sel_sink(
+                ACTIONS.message(RdpUiMsg::SetSelection {
+                    focus,
+                    anchor,
+                    cursor,
+                }),
+                w,
+                cx,
+            );
+        })
+        .on_toggle_reveal(move |w, cx| {
+            toggle_sink(ACTIONS.message(toggle_msg.clone()), w, cx);
+        }),
+        ct,
+    )
+    .into_any_element()
 }

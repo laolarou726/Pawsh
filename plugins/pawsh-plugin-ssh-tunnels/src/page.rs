@@ -4,15 +4,15 @@
 use crate::i18n::SshTunnelsKey;
 use crate::state::{
     TunnelDraftField, TunnelEditorDraft, TunnelFilter, TunnelModeChoice, TunnelTrafficView,
-    TunnelsSharedState, TunnelsUiState, format_bytes, format_endpoint_diagram, format_rate,
+    TunnelsSharedState, TunnelsUiState, format_endpoint_diagram,
 };
 use crate::{PLUGIN_ID, TunnelsUiMsg, VIEW_TUNNELS};
 use gpui_kit::{
     AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_core::{PluginId, SessionId};
-use pawsh_plugin_api::HostAction;
+use pawsh_core::{SessionId, format_bytes, format_rate};
+use pawsh_plugin_api::{HostAction, PluginActions};
 use pawsh_ssh::{PortConflictHint, TunnelConfig, TunnelSpec, TunnelState};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, DrawerContainer,
@@ -25,10 +25,12 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
-    TextEditState, Tone, WorkspaceRenderView, render_icon,
+    BASE_UI_REM_PX, ControlSize, HostActionSink, ICON_SECTION, ICON_SM, ICON_TOOLBAR, IconName,
+    ResolvedTheme, TextEditState, Tone, WorkspaceRenderView, labeled_input, render_icon,
 };
 use std::rc::Rc;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 #[inline]
 const fn platform_mono_font() -> &'static str {
@@ -52,17 +54,13 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
 fn open_tunnels_tab_action(view: &WorkspaceRenderView<'_>) -> HostAction {
     HostAction::OpenPluginTab {
-        plugin_id: PluginId::from(PLUGIN_ID),
+        plugin_id: ACTIONS.id(),
         view_id: VIEW_TUNNELS.to_string(),
         title: view.msg(SshTunnelsKey::Title).to_string(),
         icon_path: Some(IconName::Route.asset_path().to_string()),
@@ -109,6 +107,7 @@ pub fn render_titlebar_button(
 
     let tip = view.msg(SshTunnelsKey::Title);
     let comp_copy = theme.components;
+    let pill_h = view.chrome_metrics().titlebar_pill_h;
     with_hover_motion(
         "ssh-tunnels-titlebar-hover",
         true,
@@ -116,14 +115,14 @@ pub fn render_titlebar_button(
         move |hover_t| {
             let mut btn = div()
                 .id("ssh-tunnels-titlebar-btn")
-                .h(px(26.0))
-                .px(px(7.0))
-                .rounded(px(6.0))
+                .h(ui_rem(pill_h))
+                .px(ui_rem(7.0))
+                .rounded(ui_rem(comp_copy.radius_sm))
                 .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(ui_rem(5.0))
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .active(move |s| s.bg(active_bg))
@@ -134,7 +133,7 @@ pub fn render_titlebar_button(
                 .on_click(move |_, window, cx| {
                     sink(
                         HostAction::OpenPluginTab {
-                            plugin_id: PluginId::from(PLUGIN_ID),
+                            plugin_id: ACTIONS.id(),
                             view_id: VIEW_TUNNELS.to_string(),
                             title: match &open_action {
                                 HostAction::OpenPluginTab { title, .. } => title.clone(),
@@ -213,6 +212,7 @@ pub fn render_status_segment(
 
     let tip = view.msg(SshTunnelsKey::ActionOpenPage);
     let comp_copy = theme.components;
+    let seg_h = view.chrome_metrics().status_segment_h;
     let text_fg = theme.text;
     let muted_fg = theme.text_muted;
     let is_pulsing = agg.active_count > 0 && agg.conflict_count == 0;
@@ -222,14 +222,14 @@ pub fn render_status_segment(
         with_hover_motion("ssh-tunnels-status-hover", true, &motion, move |hover_t| {
             let mut seg = div()
                 .id("ssh-tunnels-status-segment")
-                .h(px(22.0))
-                .px(px(7.0))
-                .rounded(px(5.0))
+                .h(ui_rem(seg_h))
+                .px(ui_rem(7.0))
+                .rounded(ui_rem(comp_copy.radius_xs))
                 .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(ui_rem(5.0))
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .active(move |s| s.bg(active_bg))
@@ -237,7 +237,7 @@ pub fn render_status_segment(
                 .on_click(move |_, window, cx| {
                     sink(
                         HostAction::OpenPluginTab {
-                            plugin_id: PluginId::from(PLUGIN_ID),
+                            plugin_id: ACTIONS.id(),
                             view_id: VIEW_TUNNELS.to_string(),
                             title: title.to_string(),
                             icon_path: Some(IconName::Route.asset_path().to_string()),
@@ -293,22 +293,19 @@ pub fn render_tunnels_page(
     let cfg = shared.config();
     let agg = shared.aggregate_stats();
     let drawer_open = ui.draft.is_some();
-    let scale = view.ui_scale();
-    let viewport_w = f32::from(view.viewport_size.width);
-    let logical_vw = if viewport_w.is_finite() && viewport_w > 0.0 {
-        viewport_w / scale
-    } else {
-        viewport_w
-    };
-    let drawer_w = if logical_vw.is_finite() && logical_vw > 520.0 {
-        410.0f32.min((logical_vw * 0.45).max(320.0))
-    } else if logical_vw.is_finite() && logical_vw > 0.0 {
-        (logical_vw - 32.0).clamp(260.0, 380.0)
+    let metrics = view.viewport_metrics();
+    let drawer_w = if metrics.has_valid_width() {
+        let design_vw = metrics.design_width();
+        if design_vw > 520.0 {
+            metrics.clamp_drawer_width_rems(410.0, 0.45, 320.0).0 * BASE_UI_REM_PX
+        } else {
+            (design_vw - 32.0).clamp(260.0, 380.0)
+        }
     } else {
         380.0
     };
-    let effective_page_w = if logical_vw.is_finite() && logical_vw > 0.0 {
-        (logical_vw - if drawer_open { drawer_w } else { 0.0 }).max(240.0)
+    let effective_page_w = if metrics.has_valid_width() {
+        (metrics.design_width() - if drawer_open { drawer_w } else { 0.0 }).max(240.0)
     } else {
         960.0
     };
@@ -541,11 +538,7 @@ pub fn render_tunnels_page(
             .motion(motion)
             .on_change(move |idx, window, cx| {
                 if let Some(&f) = TunnelFilter::ALL.get(idx) {
-                    sink_filter(
-                        HostAction::plugin_message(PLUGIN_ID, TunnelsUiMsg::SetFilter(f)),
-                        window,
-                        cx,
-                    );
+                    sink_filter(ACTIONS.message(TunnelsUiMsg::SetFilter(f)), window, cx);
                 }
             }),
         )
@@ -1181,11 +1174,7 @@ fn render_editor_drawer(
             .motion(motion)
             .on_change(move |idx, window, cx| {
                 if let Some(&mode) = TunnelModeChoice::ALL.get(idx) {
-                    sink_mode(
-                        HostAction::plugin_message(PLUGIN_ID, TunnelsUiMsg::DraftSetMode(mode)),
-                        window,
-                        cx,
-                    );
+                    sink_mode(ACTIONS.message(TunnelsUiMsg::DraftSetMode(mode)), window, cx);
                 }
             });
 
@@ -1538,14 +1527,11 @@ fn render_text_input(
         .on_focus(dispatch_msg(sink, TunnelsUiMsg::DraftFocusField(field)))
         .on_selection_change(move |anchor, cursor, window, cx| {
             sel_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TunnelsUiMsg::DraftSetSelection {
-                        field,
-                        anchor,
-                        cursor,
-                    },
-                ),
+                ACTIONS.message(TunnelsUiMsg::DraftSetSelection {
+                    field,
+                    anchor,
+                    cursor,
+                }),
                 window,
                 cx,
             );
@@ -1556,31 +1542,7 @@ fn render_text_input(
         input = input.placeholder(ph);
     }
 
-    let label_color = if invalid {
-        theme.danger
-    } else if focused {
-        theme.accent
-    } else {
-        theme.text_muted
-    };
-
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .min_w_0()
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(label_color)
-                .whitespace_nowrap()
-                .truncate()
-                .child(label.into()),
-        )
-        .child(input)
+    labeled_input(label, input, &theme.components)
 }
 
 /// Renders the Preferences -> `SSH Tunnels` tab.
@@ -1616,7 +1578,7 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         if let Some(&(ms, _)) = intervals.get(idx) {
             sink_interval(
-                HostAction::plugin_message(PLUGIN_ID, TunnelsUiMsg::SetStatsIntervalMs(ms)),
+                ACTIONS.message(TunnelsUiMsg::SetStatsIntervalMs(ms)),
                 window,
                 cx,
             );
@@ -1709,7 +1671,7 @@ pub fn render_settings_tab(
                     .on_click(move |window, cx| {
                         open_sink(
                             HostAction::OpenPluginTab {
-                                plugin_id: PluginId::from(PLUGIN_ID),
+                                plugin_id: ACTIONS.id(),
                                 view_id: VIEW_TUNNELS.to_string(),
                                 title: title.to_string(),
                                 icon_path: Some(IconName::Route.asset_path().to_string()),

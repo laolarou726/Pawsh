@@ -25,8 +25,8 @@ use crate::{
     PLUGIN_ID, TAB_VNC,
 };
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{
@@ -34,8 +34,8 @@ use pawsh_core::{
     PluginId, SecretString, SessionId, SessionTarget,
 };
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign,
+    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginActions, PluginCapabilities,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
@@ -43,13 +43,28 @@ use pawsh_ui::components::{
     SettingsGroup, Switch, TextEditOutcome, TextEditState, TextInput, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    FormField, FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin,
+    WorkspaceRenderView, labeled_field, labeled_input,
+};
 use std::any::Any;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+const DRAFT_FIELDS: &[VncInputFocus] = &[
+    VncInputFocus::DraftHost,
+    VncInputFocus::DraftPort,
+    VncInputFocus::DraftName,
+    VncInputFocus::DraftUsername,
+    VncInputFocus::DraftPassword,
+];
+
+const AUTH_FIELDS: &[VncInputFocus] = &[VncInputFocus::AuthUsername, VncInputFocus::AuthPassword];
 
 const FPS_OPTIONS: [(u16, Option<&str>); 5] = [
     (15, Some("15")),
@@ -285,10 +300,7 @@ impl VncUiPlugin {
 
     fn persist_config_action(&self) -> HostAction {
         let cfg = self.shared.read().config.clone();
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg.to_toml_value(),
-        }
+        ACTIONS.save_config(cfg.to_toml_value())
     }
 
     fn focused_edit_mut(&mut self) -> Option<&mut TextEditState> {
@@ -336,7 +348,7 @@ impl VncUiPlugin {
                 self.draft = VncDraftState::from_defaults(&cfg);
                 self.focused_input = Some(VncInputFocus::DraftHost);
                 vec![
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_VNC_CONNECT)),
+                    ACTIONS.open_overlay(OVERLAY_VNC_CONNECT),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -719,7 +731,7 @@ impl VncUiPlugin {
             );
         });
 
-        let pw_input = labeled_box(
+        let pw_input = labeled_field(
             view.msg(VncKey::DialogFieldPassword),
             SecretInput::new(
                 "vnc-input-password",
@@ -736,36 +748,25 @@ impl VncUiPlugin {
             .motion(motion)
             .on_focus(move |w, cx| {
                 pw_focus_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        VncUiMsg::FocusInput(Some(VncInputFocus::DraftPassword)),
-                    ),
+                    ACTIONS.message(VncUiMsg::FocusInput(Some(VncInputFocus::DraftPassword))),
                     w,
                     cx,
                 );
             })
             .on_toggle_reveal(move |w, cx| {
-                pw_reveal_sink(
-                    HostAction::plugin_message(PLUGIN_ID, VncUiMsg::ToggleDraftPasswordReveal),
-                    w,
-                    cx,
-                );
+                pw_reveal_sink(ACTIONS.message(VncUiMsg::ToggleDraftPasswordReveal), w, cx);
             })
             .on_selection_change(move |anchor, cursor, w, cx| {
                 pw_sel_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        VncUiMsg::SetSelection {
-                            focus: VncInputFocus::DraftPassword,
-                            anchor,
-                            cursor,
-                        },
-                    ),
+                    ACTIONS.message(VncUiMsg::SetSelection {
+                        focus: VncInputFocus::DraftPassword,
+                        anchor,
+                        cursor,
+                    }),
                     w,
                     cx,
                 );
-            })
-            .into_any_element(),
+            }),
             ct,
         );
 
@@ -1029,14 +1030,14 @@ impl VncUiPlugin {
                     ),
             )
             .child(pw_input)
-            .child(labeled_box(
+            .child(labeled_field(
                 view.msg(VncKey::DialogFieldSecurity),
-                sec_seg.into_any_element(),
+                sec_seg,
                 ct,
             ))
-            .child(labeled_box(
+            .child(labeled_field(
                 view.msg(VncKey::DialogFieldTlsPolicy),
-                tls_seg.into_any_element(),
+                tls_seg,
                 ct,
             ));
 
@@ -1057,14 +1058,14 @@ impl VncUiPlugin {
                 view.msg(VncKey::DialogSecPerformance),
                 ct,
             ))
-            .child(labeled_box(
+            .child(labeled_field(
                 view.msg(VncKey::DialogFieldEncoding),
-                enc_seg.into_any_element(),
+                enc_seg,
                 ct,
             ))
-            .child(labeled_box(
+            .child(labeled_field(
                 view.msg(VncKey::DialogFieldDepth),
-                depth_seg.into_any_element(),
+                depth_seg,
                 ct,
             ))
             .child(
@@ -1261,7 +1262,7 @@ impl VncUiPlugin {
             ));
         }
 
-        modal = modal.child(labeled_box(
+        modal = modal.child(labeled_field(
             view.msg(VncKey::DialogFieldPassword),
             SecretInput::new(
                 "vnc-auth-pass",
@@ -1277,36 +1278,25 @@ impl VncUiPlugin {
             .motion(motion)
             .on_focus(move |w, cx| {
                 pw_focus_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        VncUiMsg::FocusInput(Some(VncInputFocus::AuthPassword)),
-                    ),
+                    ACTIONS.message(VncUiMsg::FocusInput(Some(VncInputFocus::AuthPassword))),
                     w,
                     cx,
                 );
             })
             .on_toggle_reveal(move |w, cx| {
-                pw_reveal_sink(
-                    HostAction::plugin_message(PLUGIN_ID, VncUiMsg::ToggleAuthPasswordReveal),
-                    w,
-                    cx,
-                );
+                pw_reveal_sink(ACTIONS.message(VncUiMsg::ToggleAuthPasswordReveal), w, cx);
             })
             .on_selection_change(move |anchor, cursor, w, cx| {
                 pw_sel_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        VncUiMsg::SetSelection {
-                            focus: VncInputFocus::AuthPassword,
-                            anchor,
-                            cursor,
-                        },
-                    ),
+                    ACTIONS.message(VncUiMsg::SetSelection {
+                        focus: VncInputFocus::AuthPassword,
+                        anchor,
+                        cursor,
+                    }),
                     w,
                     cx,
                 );
-            })
-            .into_any_element(),
+            }),
             ct,
         ));
 
@@ -1422,7 +1412,7 @@ impl VncUiPlugin {
                 .motion(motion),
             );
             if let Some(ref prev_fp) = req.expected_fingerprint {
-                modal = modal.child(labeled_box(
+                modal = modal.child(labeled_field(
                     view.msg(VncKey::CertExpectedLabel),
                     div()
                         .id("vnc-cert-expected-fp")
@@ -1435,8 +1425,7 @@ impl VncUiPlugin {
                         .bg(ct.surface)
                         .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
-                        .child(prev_fp.clone())
-                        .into_any_element(),
+                        .child(prev_fp.clone()),
                     ct,
                 ));
             }
@@ -1449,7 +1438,7 @@ impl VncUiPlugin {
             );
         }
 
-        modal = modal.child(labeled_box(
+        modal = modal.child(labeled_field(
             view.msg(VncKey::CertReceivedLabel),
             div()
                 .id("vnc-cert-received-fp")
@@ -1462,8 +1451,7 @@ impl VncUiPlugin {
                 .bg(ct.surface)
                 .text_size(ui_rem(11.0))
                 .text_color(ct.text)
-                .child(req.fingerprint.clone())
-                .into_any_element(),
+                .child(req.fingerprint.clone()),
             ct,
         ));
 
@@ -1621,7 +1609,7 @@ impl UiPlugin for VncUiPlugin {
     ) -> Vec<HostAction> {
         match command_id.as_str() {
             CMD_OPEN_CONNECT => self.handle_ui_msg(VncUiMsg::OpenConnectDialog),
-            CMD_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_VNC.to_string())],
+            CMD_SETTINGS => vec![HostAction::open_settings_tab(TAB_VNC)],
             _ => Vec::new(),
         }
     }
@@ -1635,63 +1623,88 @@ impl UiPlugin for VncUiPlugin {
     ) -> Option<Vec<HostAction>> {
         let overlay = view.active_overlay.map(OverlayId::as_str)?;
         match overlay {
-            OVERLAY_VNC_CONNECT => match keystroke.key.as_str() {
-                "escape" => Some(self.handle_ui_msg(VncUiMsg::CloseModal)),
-                "enter" => Some(self.handle_ui_msg(VncUiMsg::ConnectDraft)),
-                "tab" => {
-                    self.focused_input = Some(match self.focused_input {
-                        Some(VncInputFocus::DraftHost) => VncInputFocus::DraftPort,
-                        Some(VncInputFocus::DraftPort) => VncInputFocus::DraftName,
-                        Some(VncInputFocus::DraftName) => VncInputFocus::DraftUsername,
-                        Some(VncInputFocus::DraftUsername) => VncInputFocus::DraftPassword,
-                        _ => VncInputFocus::DraftHost,
-                    });
-                    Some(vec![HostAction::NotifyPluginUi])
+            OVERLAY_VNC_CONNECT => {
+                let masked = self.is_secret_focus();
+                match FormKeyDispatch::dispatch_keystroke(
+                    keystroke,
+                    self.focused_edit_mut(),
+                    masked,
+                    cx,
+                ) {
+                    FormKeyAction::Dismiss => Some(self.handle_ui_msg(VncUiMsg::CloseModal)),
+                    FormKeyAction::Submit => Some(self.handle_ui_msg(VncUiMsg::ConnectDraft)),
+                    FormKeyAction::FocusNext => {
+                        self.focused_input =
+                            FormKeyDispatch::cycle_focus(DRAFT_FIELDS, self.focused_input, false);
+                        Some(vec![HostAction::NotifyPluginUi])
+                    }
+                    FormKeyAction::FocusPrev => {
+                        self.focused_input =
+                            FormKeyDispatch::cycle_focus(DRAFT_FIELDS, self.focused_input, true);
+                        Some(vec![HostAction::NotifyPluginUi])
+                    }
+                    FormKeyAction::Edited(
+                        TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged,
+                    ) => {
+                        self.draft.validation_error = None;
+                        Some(vec![HostAction::NotifyPluginUi])
+                    }
+                    FormKeyAction::Edited(TextEditOutcome::Ignored) | FormKeyAction::Consumed => {
+                        Some(Vec::new())
+                    }
                 }
-                _ => {
-                    if let Some(edit) = self.focused_edit_mut() {
-                        let outcome = edit.handle_keystroke(keystroke, cx, false);
-                        if outcome != TextEditOutcome::Ignored {
-                            self.draft.validation_error = None;
-                            return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            OVERLAY_VNC_AUTH => {
+                let masked = self.is_secret_focus();
+                let requires_username = self
+                    .active_auth_prompt
+                    .as_ref()
+                    .is_some_and(|r| r.requires_username);
+                match FormKeyDispatch::dispatch_keystroke(
+                    keystroke,
+                    self.focused_edit_mut(),
+                    masked,
+                    cx,
+                ) {
+                    FormKeyAction::Dismiss => Some(self.handle_ui_msg(VncUiMsg::CancelAuthPrompt)),
+                    FormKeyAction::Submit => Some(self.handle_ui_msg(VncUiMsg::SubmitAuthPrompt)),
+                    FormKeyAction::FocusNext => {
+                        if requires_username {
+                            self.focused_input = FormKeyDispatch::cycle_focus(
+                                AUTH_FIELDS,
+                                self.focused_input,
+                                false,
+                            );
+                            Some(vec![HostAction::NotifyPluginUi])
+                        } else {
+                            Some(Vec::new())
                         }
                     }
-                    Some(Vec::new())
-                }
-            },
-            OVERLAY_VNC_AUTH => match keystroke.key.as_str() {
-                "escape" => Some(self.handle_ui_msg(VncUiMsg::CancelAuthPrompt)),
-                "enter" => Some(self.handle_ui_msg(VncUiMsg::SubmitAuthPrompt)),
-                "tab" => {
-                    if self
-                        .active_auth_prompt
-                        .as_ref()
-                        .is_some_and(|r| r.requires_username)
-                    {
-                        self.focused_input = Some(match self.focused_input {
-                            Some(VncInputFocus::AuthUsername) => VncInputFocus::AuthPassword,
-                            _ => VncInputFocus::AuthUsername,
-                        });
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    Some(Vec::new())
-                }
-                _ => {
-                    if let Some(edit) = self.focused_edit_mut() {
-                        let outcome = edit.handle_keystroke(keystroke, cx, false);
-                        if outcome != TextEditOutcome::Ignored {
-                            return Some(vec![HostAction::NotifyPluginUi]);
+                    FormKeyAction::FocusPrev => {
+                        if requires_username {
+                            self.focused_input =
+                                FormKeyDispatch::cycle_focus(AUTH_FIELDS, self.focused_input, true);
+                            Some(vec![HostAction::NotifyPluginUi])
+                        } else {
+                            Some(Vec::new())
                         }
                     }
-                    Some(Vec::new())
+                    FormKeyAction::Edited(
+                        TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged,
+                    ) => Some(vec![HostAction::NotifyPluginUi]),
+                    FormKeyAction::Edited(TextEditOutcome::Ignored) | FormKeyAction::Consumed => {
+                        Some(Vec::new())
+                    }
                 }
-            },
-            OVERLAY_VNC_TLS_CERT => match keystroke.key.as_str() {
-                "escape" => {
-                    Some(self.handle_ui_msg(VncUiMsg::ResolveTlsPrompt(TlsTrustDecision::Reject)))
+            }
+            OVERLAY_VNC_TLS_CERT => {
+                match FormKeyDispatch::dispatch_keystroke(keystroke, None, false, cx) {
+                    FormKeyAction::Dismiss => Some(
+                        self.handle_ui_msg(VncUiMsg::ResolveTlsPrompt(TlsTrustDecision::Reject)),
+                    ),
+                    _ => Some(Vec::new()),
                 }
-                _ => Some(Vec::new()),
-            },
+            }
             _ => None,
         }
     }
@@ -1705,7 +1718,7 @@ impl UiPlugin for VncUiPlugin {
             return None;
         }
         let edit = self.focused_edit_mut()?;
-        if edit.insert_single_line(text) {
+        if FormKeyDispatch::handle_paste(edit, text) {
             self.draft.validation_error = None;
             Some(vec![HostAction::NotifyPluginUi])
         } else {
@@ -1717,12 +1730,9 @@ impl UiPlugin for VncUiPlugin {
         if !self.wants_input(view) {
             return None;
         }
-        // Never allow copying masked secret password inputs!
-        if self.is_secret_focus() {
-            return Some(String::new());
-        }
+        let masked = self.is_secret_focus();
         let edit = self.focused_edit()?;
-        Some(edit.copy_text(false).unwrap_or_default())
+        Some(FormKeyDispatch::handle_copy(edit, masked))
     }
 
     fn render_overlay(
@@ -1836,7 +1846,7 @@ impl UiPlugin for VncUiPlugin {
             .gap(px(8.0))
             .child(SectionHeader::new(view.msg(VncKey::LiveSecProtocol), ct))
             .child(badges)
-            .child(labeled_box(
+            .child(labeled_field(
                 view.msg(VncKey::LiveEncoding),
                 {
                     let mut enc_chips = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
@@ -1867,11 +1877,11 @@ impl UiPlugin for VncUiPlugin {
                                 }),
                         );
                     }
-                    enc_chips.into_any_element()
+                    enc_chips
                 },
                 ct,
             ))
-            .child(labeled_box(
+            .child(labeled_field(
                 view.msg(VncKey::LiveColorDepth),
                 SegmentedControl::new(
                     "vnc-live-depth",
@@ -1901,8 +1911,7 @@ impl UiPlugin for VncUiPlugin {
                         w,
                         cx,
                     );
-                })
-                .into_any_element(),
+                }),
                 ct,
             ))
             .child(
@@ -1977,7 +1986,7 @@ impl UiPlugin for VncUiPlugin {
                             }),
                     ),
             )
-            .child(labeled_box(
+            .child(labeled_field(
                 view.msg(VncKey::LiveKeyboardMode),
                 SegmentedControl::new(
                     "vnc-live-kb",
@@ -2007,8 +2016,7 @@ impl UiPlugin for VncUiPlugin {
                         w,
                         cx,
                     );
-                })
-                .into_any_element(),
+                }),
                 ct,
             ));
 
@@ -2669,28 +2677,6 @@ impl UiPlugin for VncUiPlugin {
     }
 }
 
-fn labeled_box(
-    label: impl Into<SharedString>,
-    child: AnyElement,
-    ct: &pawsh_ui::ComponentTheme,
-) -> AnyElement {
-    div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(4.0))
-        .child(
-            div()
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(ct.text_muted)
-                .child(label.into()),
-        )
-        .child(child)
-        .into_any_element()
-}
-
 #[allow(
     clippy::too_many_arguments,
     reason = "labeled text input helper threads id, label, edit state, placeholder, focus state, style flags, view, and action sink"
@@ -2706,12 +2692,12 @@ fn render_labeled_input(
     invalid: bool,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
-) -> AnyElement {
+) -> FormField {
     let ct = &view.theme.components;
     let motion = view.effective_motion();
     let focus_sink = Rc::clone(sink);
     let sel_sink = Rc::clone(sink);
-    labeled_box(
+    labeled_input(
         label,
         TextInput::from_state(id, state, ct)
             .size(ControlSize::Sm)
@@ -2721,27 +2707,19 @@ fn render_labeled_input(
             .placeholder(placeholder)
             .motion(motion)
             .on_focus(move |w, cx| {
-                focus_sink(
-                    HostAction::plugin_message(PLUGIN_ID, VncUiMsg::FocusInput(Some(focus))),
-                    w,
-                    cx,
-                );
+                focus_sink(ACTIONS.message(VncUiMsg::FocusInput(Some(focus))), w, cx);
             })
             .on_selection_change(move |anchor, cursor, w, cx| {
                 sel_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        VncUiMsg::SetSelection {
-                            focus,
-                            anchor,
-                            cursor,
-                        },
-                    ),
+                    ACTIONS.message(VncUiMsg::SetSelection {
+                        focus,
+                        anchor,
+                        cursor,
+                    }),
                     w,
                     cx,
                 );
-            })
-            .into_any_element(),
+            }),
         ct,
     )
 }
@@ -2813,5 +2791,111 @@ mod tests {
         let tabs = ui.settings_tabs();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_VNC);
+    }
+
+    #[gpui_kit::test]
+    fn vnc_form_key_dispatch_supports_shift_tab_modifier_guards_and_masked_copy(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext, Modifiers, Render, size};
+
+        struct EmptyView;
+        impl Render for EmptyView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let make_key = |key: &str, shift: bool, control: bool, platform: bool| Keystroke {
+            modifiers: Modifiers {
+                shift,
+                control,
+                platform,
+                ..Modifiers::default()
+            },
+            key: key.to_string(),
+            key_char: None,
+        };
+
+        let (_domain, mut ui) = crate::create_plugin_pair();
+        ui.handle_ui_msg(VncUiMsg::OpenConnectDialog);
+        ui.draft.host.set_text("10.0.0.5");
+        ui.draft.password.set_text("SecretVncPw!");
+        ui.draft.password.select_all();
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let connect_overlay = OverlayId::new(OVERLAY_VNC_CONNECT);
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: Some(&connect_overlay),
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let win = cx.open_window(size(px(320.0), px(120.0)), |_, _| EmptyView);
+        cx.update_window(win.into(), |_, window, cx| {
+            // Shift+Tab from DraftHost wraps cleanly backward to DraftPassword.
+            assert_eq!(ui.focused_input, Some(VncInputFocus::DraftHost));
+            let _ = ui.handle_key_down(&make_key("tab", true, false, false), &view, window, cx);
+            assert_eq!(ui.focused_input, Some(VncInputFocus::DraftPassword));
+
+            // Ctrl+Enter must NOT submit/connect.
+            let actions =
+                ui.handle_key_down(&make_key("enter", false, true, false), &view, window, cx);
+            assert!(
+                actions
+                    .as_deref()
+                    .is_some_and(|a| !a.iter().any(|x| matches!(x, HostAction::OpenTab(_))))
+            );
+
+            // Ctrl+C / Cmd+C on masked DraftPassword must NOT write password to clipboard.
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".to_string()));
+            let copy_key = if cfg!(target_os = "macos") {
+                make_key("c", false, false, true)
+            } else {
+                make_key("c", false, true, false)
+            };
+            let _ = ui.handle_key_down(&copy_key, &view, window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()),
+                Some("sentinel".to_string())
+            );
+            assert_eq!(ui.handle_copy(&view), Some(String::new()));
+        })
+        .unwrap();
     }
 }

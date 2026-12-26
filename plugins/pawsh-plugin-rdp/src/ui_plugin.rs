@@ -28,7 +28,7 @@ use crate::{
 };
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement, Styled,
-    Window, div, px,
+    Window, div,
 };
 use parking_lot::RwLock;
 use pawsh_core::{
@@ -36,15 +36,45 @@ use pawsh_core::{
     SessionTarget,
 };
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, OverlayId, PluginCapabilities, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign,
+    CommandId, HookFlags, HostAction, OverlayId, PluginActions, PluginCapabilities,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{Badge, StatusDot, TextEditOutcome, TextEditState, Tone};
 use pawsh_ui::ui_rem;
-use pawsh_ui::{GlassTokens, HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
+use pawsh_ui::{
+    FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin, WorkspaceRenderView,
+};
 use std::any::Any;
 use std::sync::Arc;
 use uuid::Uuid;
+
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+const DRAFT_FIELDS: &[RdpInputFocus] = &[
+    RdpInputFocus::DraftHost,
+    RdpInputFocus::DraftPort,
+    RdpInputFocus::DraftUsername,
+    RdpInputFocus::DraftDomain,
+    RdpInputFocus::DraftPassword,
+    RdpInputFocus::DraftName,
+];
+
+const DRAFT_FIELDS_CUSTOM_RES: &[RdpInputFocus] = &[
+    RdpInputFocus::DraftHost,
+    RdpInputFocus::DraftPort,
+    RdpInputFocus::DraftUsername,
+    RdpInputFocus::DraftDomain,
+    RdpInputFocus::DraftPassword,
+    RdpInputFocus::DraftName,
+    RdpInputFocus::DraftCustomWidth,
+    RdpInputFocus::DraftCustomHeight,
+];
+
+const PROMPT_FIELDS: &[RdpInputFocus] = &[
+    RdpInputFocus::PromptUsername,
+    RdpInputFocus::PromptDomain,
+    RdpInputFocus::PromptPassword,
+];
 
 /// Focusable text input fields inside the RDP modals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -484,14 +514,6 @@ impl RdpUiPlugin {
         }
     }
 
-    fn save_config_action(&self) -> HostAction {
-        let cfg = self.shared.read().config.to_toml_value();
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: cfg,
-        }
-    }
-
     fn focused_edit_mut(&mut self) -> Option<&mut TextEditState> {
         match self.focused_input? {
             RdpInputFocus::DraftName => Some(&mut self.draft.name),
@@ -528,15 +550,8 @@ impl RdpUiPlugin {
     /// clipboard copy from masked secret password fields.
     pub fn copy_focused_text(&self) -> Option<String> {
         let focus = self.focused_input?;
-        if focus.is_secret() {
-            return Some(String::new());
-        }
-        Some(
-            self.focused_edit()?
-                .selected_text()
-                .unwrap_or_default()
-                .to_string(),
-        )
+        let edit = self.focused_edit()?;
+        Some(FormKeyDispatch::handle_copy(edit, focus.is_secret()))
     }
 
     fn sync_prompt_input_fields(&mut self) {
@@ -574,7 +589,7 @@ impl RdpUiPlugin {
                 self.draft = RdpProfileDraft::from_defaults(&cfg);
                 self.focused_input = Some(RdpInputFocus::DraftHost);
                 vec![
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RDP_CONNECT)),
+                    ACTIONS.open_overlay(OVERLAY_RDP_CONNECT),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -760,7 +775,7 @@ impl RdpUiPlugin {
                         self.shared.write().upsert_profile(profile);
                         let cfg = self.shared.read().config.clone();
                         self.draft = RdpProfileDraft::from_defaults(&cfg);
-                        let mut actions = vec![self.save_config_action()];
+                        let mut actions = vec![ACTIONS.save_config(self.shared.read().config.to_toml_value())];
                         if connect {
                             self.focused_input = None;
                             actions.push(HostAction::CloseOverlay);
@@ -803,14 +818,14 @@ impl RdpUiPlugin {
                     self.draft = RdpProfileDraft::from_defaults(&cfg);
                 }
                 if removed {
-                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
                 } else {
                     vec![HostAction::NotifyPluginUi]
                 }
             }
             RdpUiMsg::ToggleFavorite(id) => {
                 if self.shared.write().toggle_favorite(&id) {
-                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
                 } else {
                     Vec::new()
                 }
@@ -879,11 +894,11 @@ impl RdpUiPlugin {
             }
             RdpUiMsg::SetDefaultSecurity(sec) => {
                 self.shared.write().config.default_security_protocol = sec;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultCertPolicy(policy) => {
                 self.shared.write().config.default_tls_cert_policy = policy;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultNetworkPreset(preset) => {
                 {
@@ -894,43 +909,43 @@ impl RdpUiPlugin {
                             RdpExperienceFlags::for_network_preset(preset);
                     }
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultGraphics(gfx) => {
                 self.shared.write().config.default_graphics_pipeline = gfx;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultCompression(comp) => {
                 self.shared.write().config.default_bulk_compression = comp;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultColorDepth(depth) => {
                 self.shared.write().config.default_color_depth = depth;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultTargetFps(fps) => {
                 self.shared.write().config.default_target_fps =
                     if fps == 0 { 0 } else { fps.clamp(5, 120) };
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultDpiScale(dpi) => {
                 self.shared.write().config.default_dpi_scale_percent = dpi.clamp(100, 500);
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultAudio(mode) => {
                 self.shared.write().config.default_audio_mode = mode;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::SetDefaultKeyboard(mode) => {
                 self.shared.write().config.default_keyboard_mode = mode;
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::ToggleDefaultBitmapCaching => {
                 {
                     let mut st = self.shared.write();
                     st.config.default_bitmap_caching = !st.config.default_bitmap_caching;
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::ToggleDefaultSuppressHidden => {
                 {
@@ -938,7 +953,7 @@ impl RdpUiPlugin {
                     st.config.default_suppress_output_when_hidden =
                         !st.config.default_suppress_output_when_hidden;
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::ToggleDefaultFontSmoothing => {
                 {
@@ -946,7 +961,7 @@ impl RdpUiPlugin {
                     st.config.default_experience.font_smoothing =
                         !st.config.default_experience.font_smoothing;
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::ToggleDefaultWallpaper => {
                 {
@@ -954,7 +969,7 @@ impl RdpUiPlugin {
                     st.config.default_experience.show_wallpaper =
                         !st.config.default_experience.show_wallpaper;
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::ToggleDefaultComposition => {
                 {
@@ -962,11 +977,11 @@ impl RdpUiPlugin {
                     st.config.default_experience.desktop_composition =
                         !st.config.default_experience.desktop_composition;
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
             RdpUiMsg::RevokeKnownHost(endpoint) => {
                 if self.shared.write().config.revoke_known_host(&endpoint) {
-                    vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                    ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
                 } else {
                     Vec::new()
                 }
@@ -976,7 +991,7 @@ impl RdpUiPlugin {
                     let mut st = self.shared.write();
                     st.config.known_hosts.clear();
                 }
-                vec![self.save_config_action(), HostAction::NotifyPluginUi]
+                ACTIONS.save_config_and_notify(self.shared.read().config.to_toml_value())
             }
         }
     }
@@ -1045,7 +1060,7 @@ impl UiPlugin for RdpUiPlugin {
     ) -> Vec<HostAction> {
         match command_id.as_str() {
             CMD_OPEN_CONNECT => self.process_message(RdpUiMsg::OpenConnectModal),
-            CMD_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_RDP.to_string())],
+            CMD_SETTINGS => vec![HostAction::open_settings_tab(TAB_RDP)],
             _ => Vec::new(),
         }
     }
@@ -1059,51 +1074,89 @@ impl UiPlugin for RdpUiPlugin {
     ) -> Option<Vec<HostAction>> {
         let overlay = view.active_overlay.map(OverlayId::as_str)?;
         if overlay == OVERLAY_RDP_CONNECT {
-            match keystroke.key.as_str() {
-                "escape" => return Some(self.process_message(RdpUiMsg::CloseConnectModal)),
-                "enter" => return Some(self.process_message(RdpUiMsg::ConnectDraft)),
-                "tab" => {
-                    let cur = self.focused_input.unwrap_or(RdpInputFocus::DraftHost);
-                    let custom =
-                        matches!(self.draft.resolution_mode, RdpResolutionMode::Custom { .. });
-                    self.focused_input = Some(cur.next_draft(custom));
-                    return Some(vec![HostAction::NotifyPluginUi]);
+            let masked = self.focused_input.is_some_and(RdpInputFocus::is_secret);
+            let custom_res =
+                matches!(self.draft.resolution_mode, RdpResolutionMode::Custom { .. });
+            let fields = if custom_res {
+                DRAFT_FIELDS_CUSTOM_RES
+            } else {
+                DRAFT_FIELDS
+            };
+            let edit = self.focused_edit_mut();
+            return match FormKeyDispatch::dispatch_keystroke(keystroke, edit, masked, cx) {
+                FormKeyAction::Dismiss => Some(self.process_message(RdpUiMsg::CloseConnectModal)),
+                FormKeyAction::Submit => Some(self.process_message(RdpUiMsg::ConnectDraft)),
+                FormKeyAction::FocusNext => {
+                    self.focused_input =
+                        FormKeyDispatch::cycle_focus(fields, self.focused_input, false);
+                    Some(vec![HostAction::NotifyPluginUi])
                 }
-                _ => {}
-            }
-        } else if overlay == OVERLAY_RDP_PROMPT {
-            self.sync_prompt_input_fields();
-            match keystroke.key.as_str() {
-                "escape" => return Some(self.process_message(RdpUiMsg::CancelPrompt)),
-                "enter" => {
-                    let is_creds = matches!(
-                        self.shared.read().prompt_queue.lock().front(),
-                        Some(ActiveRdpPrompt::Credentials { .. })
-                    );
-                    if is_creds {
-                        return Some(self.process_message(RdpUiMsg::SubmitCredentialsPrompt));
-                    }
-                    return Some(Vec::new());
+                FormKeyAction::FocusPrev => {
+                    self.focused_input =
+                        FormKeyDispatch::cycle_focus(fields, self.focused_input, true);
+                    Some(vec![HostAction::NotifyPluginUi])
                 }
-                "tab" => {
-                    let cur = self.focused_input.unwrap_or(RdpInputFocus::PromptUsername);
-                    self.focused_input = Some(cur.next_prompt());
-                    return Some(vec![HostAction::NotifyPluginUi]);
+                FormKeyAction::Edited(
+                    TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged,
+                ) => {
+                    self.draft.validation_error = None;
+                    Some(vec![HostAction::NotifyPluginUi])
                 }
-                _ => {}
-            }
-        } else {
-            return None;
+                FormKeyAction::Edited(TextEditOutcome::Ignored) | FormKeyAction::Consumed => {
+                    Some(Vec::new())
+                }
+            };
         }
 
-        let edit = self.focused_edit_mut()?;
-        match edit.handle_keystroke(keystroke, cx, false) {
-            TextEditOutcome::Ignored => Some(Vec::new()),
-            TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged => {
-                self.draft.validation_error = None;
-                Some(vec![HostAction::NotifyPluginUi])
-            }
+        if overlay == OVERLAY_RDP_PROMPT {
+            self.sync_prompt_input_fields();
+            let is_creds = matches!(
+                self.shared.read().prompt_queue.lock().front(),
+                Some(ActiveRdpPrompt::Credentials { .. })
+            );
+            let masked = self.focused_input.is_some_and(RdpInputFocus::is_secret);
+            let edit = if is_creds {
+                self.focused_edit_mut()
+            } else {
+                None
+            };
+            return match FormKeyDispatch::dispatch_keystroke(keystroke, edit, masked, cx) {
+                FormKeyAction::Dismiss => Some(self.process_message(RdpUiMsg::CancelPrompt)),
+                FormKeyAction::Submit => {
+                    if is_creds {
+                        Some(self.process_message(RdpUiMsg::SubmitCredentialsPrompt))
+                    } else {
+                        Some(Vec::new())
+                    }
+                }
+                FormKeyAction::FocusNext => {
+                    if is_creds {
+                        self.focused_input =
+                            FormKeyDispatch::cycle_focus(PROMPT_FIELDS, self.focused_input, false);
+                        Some(vec![HostAction::NotifyPluginUi])
+                    } else {
+                        Some(Vec::new())
+                    }
+                }
+                FormKeyAction::FocusPrev => {
+                    if is_creds {
+                        self.focused_input =
+                            FormKeyDispatch::cycle_focus(PROMPT_FIELDS, self.focused_input, true);
+                        Some(vec![HostAction::NotifyPluginUi])
+                    } else {
+                        Some(Vec::new())
+                    }
+                }
+                FormKeyAction::Edited(
+                    TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged,
+                ) => Some(vec![HostAction::NotifyPluginUi]),
+                FormKeyAction::Edited(TextEditOutcome::Ignored) | FormKeyAction::Consumed => {
+                    Some(Vec::new())
+                }
+            };
         }
+
+        None
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
@@ -1122,9 +1175,12 @@ impl UiPlugin for RdpUiPlugin {
             return None;
         }
         let edit = self.focused_edit_mut()?;
-        edit.insert_single_line(text);
-        self.draft.validation_error = None;
-        Some(vec![HostAction::NotifyPluginUi])
+        if FormKeyDispatch::handle_paste(edit, text) {
+            self.draft.validation_error = None;
+            Some(vec![HostAction::NotifyPluginUi])
+        } else {
+            Some(Vec::new())
+        }
     }
 
     fn render_overlay(
@@ -1216,19 +1272,18 @@ impl UiPlugin for RdpUiPlugin {
 
         let theme = view.theme;
         let ct = &theme.components;
-        let glass = GlassTokens::from_theme(theme);
 
         let mut pill = div()
             .id("rdp-status-pill")
-            .h(ui_rem(22.0))
+            .h(ui_rem(view.chrome_metrics().status_segment_h))
             .px(ui_rem(7.0))
             .rounded(ui_rem(ct.radius_sm))
-            .bg(glass.control_bg)
+            .bg(theme.control_bg)
             .flex_shrink_0()
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
+            .gap(ui_rem(5.0))
             .whitespace_nowrap()
             .text_size(ui_rem(11.0))
             .font_weight(FontWeight::MEDIUM)
@@ -1496,5 +1551,115 @@ mod tests {
         assert_eq!(shared.read().config.known_hosts.len(), 1);
         let _ = ui.process_message(RdpUiMsg::ClearAllKnownHosts);
         assert_eq!(shared.read().config.known_hosts.len(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn rdp_form_key_dispatch_supports_shift_tab_modifier_guards_and_masked_copy(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext, Modifiers, Render, px, size};
+
+        struct EmptyView;
+        impl Render for EmptyView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let make_key = |key: &str, shift: bool, control: bool, platform: bool| Keystroke {
+            modifiers: Modifiers {
+                shift,
+                control,
+                platform,
+                ..Modifiers::default()
+            },
+            key: key.to_string(),
+            key_char: None,
+        };
+
+        let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let mut ui = RdpUiPlugin::new(Arc::clone(&shared));
+        ui.process_message(RdpUiMsg::OpenConnectModal);
+        ui.draft.host.set_text("rdp.corp.lan");
+        ui.draft.password.set_text("TopSecretRdp!");
+        ui.draft.password.select_all();
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let connect_overlay = OverlayId::new(OVERLAY_RDP_CONNECT);
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: Some(&connect_overlay),
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let win = cx.open_window(size(px(320.0), px(120.0)), |_, _| EmptyView);
+        cx.update_window(win.into(), |_, window, cx| {
+            // Shift+Tab from DraftHost reverse-cycles to DraftName (wrap-around).
+            assert_eq!(ui.focused_input, Some(RdpInputFocus::DraftHost));
+            let _ = ui.handle_key_down(&make_key("tab", true, false, false), &view, window, cx);
+            assert_eq!(ui.focused_input, Some(RdpInputFocus::DraftName));
+
+            // Shift+Tab again moves to DraftPassword.
+            let _ = ui.handle_key_down(&make_key("tab", true, false, false), &view, window, cx);
+            assert_eq!(ui.focused_input, Some(RdpInputFocus::DraftPassword));
+
+            // Ctrl+Enter / Shift+Enter must NOT submit the connect form.
+            let actions =
+                ui.handle_key_down(&make_key("enter", false, true, false), &view, window, cx);
+            assert!(
+                actions
+                    .as_deref()
+                    .is_some_and(|a| !a.iter().any(|x| matches!(x, HostAction::OpenTab(_))))
+            );
+
+            // Ctrl+C / Cmd+C on masked password field must NOT leak password to clipboard!
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("sentinel".to_string()));
+            let copy_key = if cfg!(target_os = "macos") {
+                make_key("c", false, false, true)
+            } else {
+                make_key("c", false, true, false)
+            };
+            let _ = ui.handle_key_down(&copy_key, &view, window, cx);
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()),
+                Some("sentinel".to_string())
+            );
+        })
+        .unwrap();
     }
 }

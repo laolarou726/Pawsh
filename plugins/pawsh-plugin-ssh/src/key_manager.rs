@@ -29,9 +29,7 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
-use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
-};
+use pawsh_ui::{HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -544,7 +542,6 @@ pub fn render_key_manager_modal(
 ) -> AnyElement {
     let theme = view.theme;
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
     let motion = view.effective_motion();
     let km = &ui_state.key_manager;
     let ssh_dir = runtime.effective_ssh_dir();
@@ -582,7 +579,7 @@ pub fn render_key_manager_modal(
     });
 
     let tab_content: AnyElement = match km.active_tab {
-        KeyManagerTab::Keys => render_keys_tab(km, runtime, &ssh_dir, view, &glass, motion, sink),
+        KeyManagerTab::Keys => render_keys_tab(km, runtime, &ssh_dir, view, motion, sink),
         KeyManagerTab::Generate => render_generate_tab(
             ui_state,
             runtime,
@@ -600,7 +597,6 @@ pub fn render_key_manager_modal(
             imported_profiles,
             live_sessions,
             view,
-            &glass,
             motion,
             sink,
         ),
@@ -773,14 +769,13 @@ pub fn render_key_manager_modal(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "keys tab renderer accepts key manager state, runtime, ssh dir, view, glass tokens, motion, and sink"
+    reason = "keys tab renderer accepts key manager state, runtime, ssh dir, view, motion, and sink"
 )]
 fn render_keys_tab(
     km: &KeyManagerUiState,
     runtime: &KeyManagerRuntime,
     ssh_dir: &Path,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -987,9 +982,9 @@ fn render_keys_tab(
             .w_full()
             .p(px(6.0))
             .rounded(px(5.0))
-            .bg(glass.pill_bg)
+            .bg(theme.pill_bg)
             .border_1()
-            .border_color(glass.subtle_border)
+            .border_color(theme.subtle_border)
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -1267,7 +1262,7 @@ fn render_generate_tab(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "copy-id tab renderer accepts key manager state, runtime, profiles, live sessions, view, glass tokens, motion, and sink"
+    reason = "copy-id tab renderer accepts key manager state, runtime, profiles, live sessions, view, motion, and sink"
 )]
 fn render_copy_id_tab(
     km: &KeyManagerUiState,
@@ -1276,7 +1271,6 @@ fn render_copy_id_tab(
     imported_profiles: &[Arc<SshProfile>],
     live_sessions: &[LiveSshSession],
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -1565,7 +1559,6 @@ fn render_copy_id_tab(
         }
     }
 
-    let _ = glass;
     col.into_any_element()
 }
 
