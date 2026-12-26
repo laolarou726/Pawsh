@@ -5,7 +5,7 @@
 //! folders alongside any user-starred (pinned) folders so users can quickly reopen or split into
 //! previous workspaces from the New Local Session dropdown menu.
 
-use crate::store::{ConfigError, atomic_write};
+use crate::store::ConfigError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -495,7 +495,10 @@ impl RecentWorkspacesStore {
     pub fn save(&self, state: &RecentWorkspacesState) -> Result<(), ConfigError> {
         let normalized = state.normalized();
         let bytes = serde_json::to_vec_pretty(&normalized)?;
-        atomic_write(&self.path, &bytes)
+        pawsh_core::fs::atomic_write(&self.path, &bytes).map_err(|source| ConfigError::Io {
+            path: self.path.clone(),
+            source,
+        })
     }
 
     /// Removes the persisted recent workspaces file if it exists.

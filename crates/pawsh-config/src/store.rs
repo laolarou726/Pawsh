@@ -3,16 +3,12 @@ use crate::recent_workspaces::{RecentWorkspacesState, RecentWorkspacesStore};
 use crate::workspace::{WorkspaceState, WorkspaceStore};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
-
-static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Safety window for filesystem `mtime` granularity (analogous to Git's racy-stat check).
 ///
@@ -297,7 +293,10 @@ impl ConfigStore {
             prev
         };
 
-        if let Err(err) = atomic_write(&path, bytes) {
+        if let Err(err) = pawsh_core::fs::atomic_write(&path, bytes).map_err(|source| ConfigError::Io {
+            path: path.clone(),
+            source,
+        }) {
             tracing::error!(path = %path.display(), %err, "failed to write config.toml");
             let mut tracker = lock_unpoisoned(&self.self_writes);
             tracker.config_write_generation = previous.0;
@@ -325,7 +324,10 @@ impl ConfigStore {
             (prev_gen, prev_entry)
         };
 
-        if let Err(err) = atomic_write(&target, bytes) {
+        if let Err(err) = pawsh_core::fs::atomic_write(&target, bytes).map_err(|source| ConfigError::Io {
+            path: target.clone(),
+            source,
+        }) {
             tracing::error!(path = %target.display(), %err, "failed to write custom theme file");
             let mut tracker = lock_unpoisoned(&self.self_writes);
             tracker.theme_write_generation = prev.0;
@@ -395,7 +397,10 @@ impl ConfigStore {
 
     /// Exposes atomic file writes for plugin stores (e.g. `themes/*.toml`).
     pub fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
-        atomic_write(target, bytes)
+        pawsh_core::fs::atomic_write(target, bytes).map_err(|source| ConfigError::Io {
+            path: target.to_path_buf(),
+            source,
+        })
     }
 }
 
@@ -1055,74 +1060,11 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
-/// Atomically writes `bytes` to `target` by creating a unique sibling temp file,
-/// flushing with `sync_all`, and renaming it into place.
-pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
-
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("config");
-    let pid = std::process::id();
-    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
-
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(source) = write_result {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(ConfigError::Io {
-            path: tmp_path,
-            source,
-        });
-    }
-
-    if let Err(err) = rename_replacing(&tmp_path, target) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(ConfigError::Io {
-            path: target.to_path_buf(),
-            source: err,
-        });
-    }
-
-    Ok(())
-}
-
-fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        match std::fs::rename(from, to) {
-            Ok(()) => Ok(()),
-            Err(_) if to.exists() => {
-                std::fs::remove_file(to)?;
-                std::fs::rename(from, to)
-            }
-            Err(err) => Err(err),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(from, to)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::terminal::CursorStyle;
+    use std::fs::OpenOptions;
     use tempfile::TempDir;
 
     fn hex_digest(bytes: &[u8]) -> String {

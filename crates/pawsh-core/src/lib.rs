@@ -12,16 +12,21 @@ pub use tracing as __tracing;
 pub mod color;
 pub mod desktop;
 pub mod environment;
+pub mod fmt;
+pub mod fs;
 pub mod glob;
 pub mod graphics;
+pub mod hex_dump;
 pub mod highlight;
 pub mod i18n;
 pub mod id;
 pub mod layout;
 pub mod logging;
+pub mod num;
 pub mod palette;
 pub mod session;
 pub mod terminal;
+pub mod time;
 pub mod transport;
 
 pub use color::{
@@ -45,12 +50,23 @@ pub use environment::{
     EnvironmentVisualStyle, RemoteCommandContext, SessionWatermark,
     foreground_process_matches_remote_tool, parse_interactive_remote_command,
 };
+pub use fmt::{
+    clamp_char_boundary, format_bytes, format_bytes_into, format_duration_ms, format_rate,
+    truncate_chars,
+};
+pub use fs::{
+    atomic_write, atomic_write_with_mode, env_home_dir, expand_tilde, expand_tilde_with_home,
+};
 pub use glob::{glob_match_bytes, glob_match_ci};
 pub use graphics::{
     DEFAULT_GRAPHICS_MEMORY_BUDGET, ImagePlacement, ImageSourceRect, InlineImageData,
     InlineImageFormat, MAX_GRAPHICS_PAYLOAD_BYTES, MAX_INLINE_IMAGE_BYTES,
     MAX_INLINE_IMAGE_DIMENSION, MAX_INLINE_PLACEMENTS, VisibleImageClip, VisibleImagePlacement,
     empty_visible_images, validate_image_dimensions,
+};
+pub use hex_dump::{
+    HEX_DUMP_ROW_BYTES, HexDumpFormatter, HexParseError, encode_hex_lower, format_hex_row,
+    hex_nibble, parse_hex_send,
 };
 pub use highlight::{HighlightSpan, HighlightStyle, RowHighlighter};
 pub use i18n::{
@@ -72,10 +88,15 @@ pub use logging::{
     format_utc_timestamp_iso, is_in_isolated_panic_scope, list_crash_files, prune_crash_files,
     utc_date_tag, validate_writable_log_dir,
 };
+pub use num::{
+    clamp_finite, f32_to_i32_clamped, f32_to_u8_clamped, f32_to_u16_clamped, f32_to_u32_clamped,
+    f32_to_usize_clamped, u64_to_i64_sat, u64_to_usize_sat, usize_to_i32_sat, usize_to_i64_sat,
+    usize_to_u16_sat,
+};
 pub use palette::{
     AnsiPalette, BackdropMode, DARK_ACCENT_LUMINANCE_FLOOR, LIGHT_ACCENT_LUMINANCE_CEILING,
-    SurfaceStyle, ThemeColorGroup, ThemeColorSlot, ThemeColors, ThemePalette, ThemeTone,
-    adapt_accent_for_tone, is_valid_theme_id, slugify_theme_id,
+    SurfaceStyle, SystemHighContrast, ThemeColorGroup, ThemeColorSlot, ThemeColors, ThemePalette,
+    ThemeTone, adapt_accent_for_tone, is_valid_theme_id, slugify_theme_id,
 };
 pub use session::{
     CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
@@ -97,5 +118,9 @@ pub use terminal::{
     TerminalInputEvent, TerminalKeyEvent, TerminalModeFlags, TerminalNotification,
     TerminalNotificationUrgency, TerminalProgress, TerminalProgressState, TerminalRow,
     TerminalSelection, TerminalSize, TerminalSnapshot, empty_visible_blocks,
+};
+pub use time::{
+    civil_from_days, format_epoch_utc_date, format_epoch_utc_hm, unix_epoch_ms, unix_epoch_ms_from,
+    unix_epoch_secs, unix_epoch_secs_from,
 };
 pub use transport::{SessionTransport, TransportError};

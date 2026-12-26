@@ -74,6 +74,64 @@ impl ActiveSessionsDisplay {
     }
 }
 
+/// Overall chrome and control spacing density style (`Comfortable` vs `Compact`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    /// Standard spacious chrome and control padding (default).
+    #[default]
+    Comfortable,
+    /// Tighter high-density chrome bars, rows, and controls for extra terminal viewport area.
+    Compact,
+}
+
+impl UiDensity {
+    pub const ALL: [Self; 2] = [Self::Comfortable, Self::Compact];
+
+    /// Returns `true` when compact high-density UI styling is active.
+    #[inline]
+    pub const fn is_compact(self) -> bool {
+        matches!(self, Self::Compact)
+    }
+
+    /// Maps this density mode to a stable 0-based segmented-control index (`0 = Comfortable`, `1 = Compact`).
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::Comfortable => 0,
+            Self::Compact => 1,
+        }
+    }
+
+    /// Maps a segmented-control index back to [`UiDensity`].
+    #[inline]
+    pub const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Compact,
+            _ => Self::Comfortable,
+        }
+    }
+
+    /// Canonical snake_case identifier used in config files and Core commands.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Compact => "compact",
+        }
+    }
+
+    /// Toggles between `Comfortable` and `Compact`.
+    #[inline]
+    #[must_use]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Comfortable => Self::Compact,
+            Self::Compact => Self::Comfortable,
+        }
+    }
+}
+
 const fn default_ui_scale() -> f32 {
     UiSettings::DEFAULT_UI_SCALE
 }
@@ -105,6 +163,9 @@ pub struct UiSettings {
     /// bar, tooltips, and terminal command block pills independently of terminal font size.
     #[serde(default = "default_ui_scale")]
     pub ui_scale: f32,
+    /// Chrome and control spacing density (`comfortable` vs `compact`).
+    #[serde(default)]
+    pub ui_density: UiDensity,
 }
 
 impl Default for UiSettings {
@@ -116,6 +177,7 @@ impl Default for UiSettings {
             window_close_behavior: WindowCloseBehavior::default(),
             active_sessions_display: ActiveSessionsDisplay::default(),
             ui_scale: Self::DEFAULT_UI_SCALE,
+            ui_density: UiDensity::default(),
         }
     }
 }
@@ -176,6 +238,7 @@ impl UiSettings {
             window_close_behavior: self.window_close_behavior,
             active_sessions_display: self.active_sessions_display,
             ui_scale: self.resolved_ui_scale(),
+            ui_density: self.ui_density,
         }
     }
 
@@ -215,6 +278,7 @@ mod tests {
             WindowCloseBehavior::ConfirmWhenActive
         );
         assert_eq!(def.active_sessions_display, ActiveSessionsDisplay::TopTab);
+        assert_eq!(def.ui_density, UiDensity::Comfortable);
         assert!(def.is_first_run());
 
         let zh = UiSettings {
@@ -224,6 +288,7 @@ mod tests {
             window_close_behavior: WindowCloseBehavior::ExitImmediately,
             active_sessions_display: ActiveSessionsDisplay::LeftList,
             ui_scale: 1.25,
+            ui_density: UiDensity::Compact,
         };
         let toml_str = toml::to_string(&zh).unwrap();
         assert!(toml_str.contains("zh-CN"));
@@ -232,6 +297,7 @@ mod tests {
         assert!(toml_str.contains("window_close_behavior = \"exit_immediately\""));
         assert!(toml_str.contains("active_sessions_display = \"left_list\""));
         assert!(toml_str.contains("ui_scale = 1.25"));
+        assert!(toml_str.contains("ui_density = \"compact\""));
         let parsed: UiSettings = toml::from_str(&toml_str).unwrap();
         assert_eq!(parsed, zh);
         assert_eq!(parsed.resolved_locale(), Locale::ZhCn);
@@ -246,6 +312,27 @@ mod tests {
             ActiveSessionsDisplay::LeftList
         );
         assert_eq!(parsed.ui_scale_percent(), 125);
+        assert_eq!(parsed.ui_density, UiDensity::Compact);
+    }
+
+    #[test]
+    fn ui_density_defaults_comfortable_and_roundtrips() {
+        let legacy: AppConfig = toml::from_str("[ui]\nlocale = \"en\"\n").unwrap();
+        assert_eq!(legacy.ui.ui_density, UiDensity::Comfortable);
+        assert!(!legacy.ui.ui_density.is_compact());
+        assert_eq!(UiDensity::Comfortable.toggle(), UiDensity::Compact);
+        assert_eq!(UiDensity::Compact.toggle(), UiDensity::Comfortable);
+        assert_eq!(UiDensity::from_index(0), UiDensity::Comfortable);
+        assert_eq!(UiDensity::from_index(1), UiDensity::Compact);
+        assert_eq!(UiDensity::Comfortable.as_str(), "comfortable");
+        assert_eq!(UiDensity::Compact.as_str(), "compact");
+
+        let mut cfg = legacy;
+        cfg.ui.ui_density = UiDensity::Compact;
+        let encoded = toml::to_string(&cfg).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.ui.ui_density, UiDensity::Compact);
+        assert!(decoded.ui.ui_density.is_compact());
     }
 
     #[test]

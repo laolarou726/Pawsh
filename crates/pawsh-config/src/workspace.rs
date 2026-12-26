@@ -2,7 +2,7 @@
 //! serializable multi-window/tab/split-pane persistence schema ([`WorkspaceState`]),
 //! closed-tab history entry type ([`ClosedTabEntry`]), and atomic [`WorkspaceStore`].
 
-use crate::store::{ConfigError, atomic_write};
+use crate::store::ConfigError;
 use pawsh_core::{LayoutNode, SessionTarget, SplitDirection};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -488,7 +488,10 @@ impl WorkspaceStore {
     pub fn save(&self, state: &WorkspaceState) -> Result<(), ConfigError> {
         let sanitized = state.sanitized(WorkspaceSettings::MAX_CLOSED_TAB_HISTORY_LIMIT);
         let bytes = serde_json::to_vec_pretty(&sanitized)?;
-        atomic_write(&self.path, &bytes)
+        pawsh_core::fs::atomic_write(&self.path, &bytes).map_err(|source| ConfigError::Io {
+            path: self.path.clone(),
+            source,
+        })
     }
 
     /// Removes the persisted workspace state file if it exists.

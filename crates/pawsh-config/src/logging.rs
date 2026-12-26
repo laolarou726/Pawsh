@@ -1,6 +1,8 @@
 //! Core application logging settings persisted under `[logging]` in `config.toml`.
 
-use pawsh_core::{DEFAULT_LOG_CHANNEL_CAPACITY, LogLevel, LogRotationConfig};
+use pawsh_core::{
+    DEFAULT_LOG_CHANNEL_CAPACITY, LogLevel, LogRotationConfig, expand_tilde_with_home,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -36,26 +38,6 @@ where
 {
     let raw = Option::<PathBuf>::deserialize(deserializer)?;
     Ok(raw.as_deref().and_then(normalize_log_dir_path))
-}
-
-fn expand_tilde_with_home(path: &Path, home_dir: Option<&Path>) -> PathBuf {
-    let Some(home) = home_dir else {
-        return path.to_path_buf();
-    };
-    let Some(raw) = path.to_str() else {
-        return path.to_path_buf();
-    };
-    if raw == "~" {
-        return home.to_path_buf();
-    }
-    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        return if rest.is_empty() {
-            home.to_path_buf()
-        } else {
-            home.join(rest)
-        };
-    }
-    path.to_path_buf()
 }
 
 /// Persisted configuration for Pawsh's non-blocking rotating file logger.

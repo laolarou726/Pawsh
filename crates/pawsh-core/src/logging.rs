@@ -958,53 +958,17 @@ fn prune_old_log_files(dir: &Path, prefix: &str, max_files: usize) {
 /// Converts a [`SystemTime`] into a UTC `"YYYY-MM-DD"` date tag using Howard Hinnant's
 /// civil-from-days algorithm (zero external date/time crate dependencies).
 pub fn utc_date_tag(now: SystemTime) -> String {
-    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let days = (secs / 86_400).cast_signed();
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}")
+    crate::time::utc_date_tag(now)
 }
 
 /// Converts a [`SystemTime`] into a compact UTC timestamp (`"YYYYMMDD-HHMMSS"`).
 pub fn format_utc_timestamp_compact(now: SystemTime) -> String {
-    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let days = (secs / 86_400).cast_signed();
-    let day_secs = secs % 86_400;
-    let hour = day_secs / 3600;
-    let min = (day_secs % 3600) / 60;
-    let sec = day_secs % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}{month:02}{day:02}-{hour:02}{min:02}{sec:02}")
+    crate::time::format_utc_timestamp_compact(now)
 }
 
 /// Converts a [`SystemTime`] into an ISO-8601 UTC timestamp (`"YYYY-MM-DDTHH:MM:SSZ"`).
 pub fn format_utc_timestamp_iso(now: SystemTime) -> String {
-    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let days = (secs / 86_400).cast_signed();
-    let day_secs = secs % 86_400;
-    let hour = day_secs / 3600;
-    let min = (day_secs % 3600) / 60;
-    let sec = day_secs % 60;
-    let (year, month, day) = civil_from_days(days);
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}Z")
-}
-
-#[inline]
-fn civil_from_days(days_since_unix_epoch: i64) -> (i64, u32, u32) {
-    let z = days_since_unix_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097).cast_unsigned(); // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
-    let y = yoe.cast_signed() + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
-    let year = y + i64::from(m <= 2);
-    (
-        year,
-        u32::try_from(m).unwrap_or(1),
-        u32::try_from(d).unwrap_or(1),
-    )
+    crate::time::format_utc_timestamp_iso(now)
 }
 
 #[cfg(test)]

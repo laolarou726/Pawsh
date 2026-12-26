@@ -268,25 +268,7 @@ fn normalize_working_dir_path(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn expand_tilde_with_home(path: &Path, home_dir: Option<&Path>) -> PathBuf {
-    let Some(home) = home_dir else {
-        return path.to_path_buf();
-    };
-    let Some(raw) = path.to_str() else {
-        return path.to_path_buf();
-    };
-    if raw == "~" {
-        return home.to_path_buf();
-    }
-    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-        return if rest.is_empty() {
-            home.to_path_buf()
-        } else {
-            home.join(rest)
-        };
-    }
-    path.to_path_buf()
-}
+use pawsh_core::{clamp_finite, expand_tilde_with_home};
 
 /// Core terminal typography, cursor, scrollback, and emulation preferences.
 ///
@@ -847,15 +829,6 @@ fn normalize_font_list(entries: Vec<String>) -> Vec<String> {
         }
     }
     out
-}
-
-#[inline]
-fn clamp_finite(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(min, max)
-    } else {
-        fallback.clamp(min, max)
-    }
 }
 
 #[cfg(test)]

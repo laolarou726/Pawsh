@@ -1,18 +1,8 @@
+use crate::num::f32_to_u8_clamped;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::str::FromStr;
 use thiserror::Error;
-
-/// Converts a scaled float channel into an 8-bit sRGB channel (`0..=255`).
-#[inline]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "value is rounded and clamped to 0.0..=255.0 before narrowing to u8"
-)]
-fn f32_to_u8_clamped(v: f32) -> u8 {
-    v.round().clamp(0.0, 255.0) as u8
-}
 
 /// Error returned when parsing a hex color string into [`RgbColor`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -135,11 +125,11 @@ impl RgbColor {
         }
     }
 
-    /// WCAG 2.1 relative luminance in `0.0..=1.0`.
+    /// WCAG 2.1 relative luminance in `0.0..=1.0` (IEC 61966-2-1 sRGB threshold `0.04045`).
     pub fn relative_luminance(self) -> f32 {
         fn channel(v: u8) -> f32 {
             let s = f32::from(v) / 255.0;
-            if s <= 0.03928 {
+            if s <= 0.04045 {
                 s / 12.92
             } else {
                 ((s + 0.055) / 1.055).powf(2.4)

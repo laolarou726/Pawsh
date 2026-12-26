@@ -221,14 +221,7 @@ impl SessionWatermark {
     }
 }
 
-#[inline]
-fn clamp_finite(v: f32, fallback: f32, min: f32, max: f32) -> f32 {
-    if v.is_finite() {
-        v.clamp(min, max)
-    } else {
-        fallback.clamp(min, max)
-    }
-}
+use crate::num::clamp_finite;
 
 /// Structured target metadata extracted from an interactive remote command line
 /// (`ssh`, `mosh`, `telnet`, `kubectl exec/attach/debug`, `docker/podman exec/attach`).

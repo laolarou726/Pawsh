@@ -29,6 +29,42 @@ impl ThemeTone {
     }
 }
 
+/// Operating system high-contrast accessibility state with optional tone preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SystemHighContrast {
+    pub active: bool,
+    pub preferred_tone: Option<ThemeTone>,
+}
+
+impl SystemHighContrast {
+    /// Returns an inactive high-contrast state.
+    #[inline]
+    pub const fn inactive() -> Self {
+        Self {
+            active: false,
+            preferred_tone: None,
+        }
+    }
+
+    /// Returns an active high-contrast state with an optional preferred tone.
+    #[inline]
+    pub const fn active_with_tone(tone: Option<ThemeTone>) -> Self {
+        Self {
+            active: true,
+            preferred_tone: tone,
+        }
+    }
+
+    /// Resolves the effective tone, preferring `self.preferred_tone` over `fallback_tone`.
+    #[inline]
+    pub const fn effective_tone(self, fallback_tone: ThemeTone) -> ThemeTone {
+        match self.preferred_tone {
+            Some(tone) => tone,
+            None => fallback_tone,
+        }
+    }
+}
+
 /// Window backdrop compositing mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -597,6 +633,8 @@ pub struct ThemePalette {
     #[serde(default)]
     pub is_light: bool,
     #[serde(default)]
+    pub high_contrast: bool,
+    #[serde(default)]
     pub builtin: bool,
     #[serde(default = "default_palette_window_opacity")]
     pub default_window_opacity: f32,
@@ -619,6 +657,7 @@ impl ThemePalette {
             id: "pawsh-core-default".to_string(),
             name: "Core Dark".to_string(),
             is_light: false,
+            high_contrast: false,
             builtin: true,
             default_window_opacity: 1.0,
             default_chrome_opacity: 1.0,
@@ -668,6 +707,7 @@ impl ThemePalette {
             id: "pawsh-core-light".to_string(),
             name: "Core Light".to_string(),
             is_light: true,
+            high_contrast: false,
             builtin: true,
             default_window_opacity: 1.0,
             default_chrome_opacity: 1.0,
@@ -710,9 +750,124 @@ impl ThemePalette {
         }
     }
 
+    /// High-contrast dark opaque core fallback palette (WCAG AAA) used when OS High Contrast
+    /// is active without `pawsh.themes` enabled.
+    pub fn core_high_contrast_dark() -> Self {
+        Self {
+            id: "pawsh-core-hc-dark".to_string(),
+            name: "Core High Contrast Dark".to_string(),
+            is_light: false,
+            high_contrast: true,
+            builtin: true,
+            default_window_opacity: 1.0,
+            default_chrome_opacity: 1.0,
+            colors: ThemeColors {
+                bg: RgbColor::from_u32(0x000000),
+                surface: RgbColor::from_u32(0x0A0A0A),
+                elevated: RgbColor::from_u32(0x161616),
+                border: RgbColor::from_u32(0xA3BDD9),
+                text: RgbColor::from_u32(0xFFFFFF),
+                text_muted: RgbColor::from_u32(0xD8E2F0),
+                accent: RgbColor::from_u32(0x5CE1FF),
+                success: RgbColor::from_u32(0x4ADE80),
+                warning: RgbColor::from_u32(0xFFE042),
+                danger: RgbColor::from_u32(0xFF7070),
+                term_bg: RgbColor::from_u32(0x000000),
+                term_fg: RgbColor::from_u32(0xFFFFFF),
+                cursor: RgbColor::from_u32(0xFFE042),
+                cursor_text: RgbColor::from_u32(0x000000),
+                selection_bg: RgbColor::from_u32(0x163FA8),
+                selection_fg: RgbColor::from_u32(0xFFFFFF),
+            },
+            ansi: AnsiPalette {
+                black: RgbColor::from_u32(0x000000),
+                red: RgbColor::from_u32(0xFF7070),
+                green: RgbColor::from_u32(0x4ADE80),
+                yellow: RgbColor::from_u32(0xFFE042),
+                blue: RgbColor::from_u32(0x66B3FF),
+                magenta: RgbColor::from_u32(0xE892FF),
+                cyan: RgbColor::from_u32(0x47F0FF),
+                white: RgbColor::from_u32(0xE5E7EB),
+                bright_black: RgbColor::from_u32(0x9CA3AF),
+                bright_red: RgbColor::from_u32(0xFF9999),
+                bright_green: RgbColor::from_u32(0x86EFAC),
+                bright_yellow: RgbColor::from_u32(0xFFF08A),
+                bright_blue: RgbColor::from_u32(0x99CCFF),
+                bright_magenta: RgbColor::from_u32(0xF3B8FF),
+                bright_cyan: RgbColor::from_u32(0x8CF7FF),
+                bright_white: RgbColor::from_u32(0xFFFFFF),
+            },
+        }
+    }
+
+    /// High-contrast light opaque core fallback palette (WCAG AAA) used when OS High Contrast
+    /// light mode is active without `pawsh.themes` enabled.
+    pub fn core_high_contrast_light() -> Self {
+        Self {
+            id: "pawsh-core-hc-light".to_string(),
+            name: "Core High Contrast Light".to_string(),
+            is_light: true,
+            high_contrast: true,
+            builtin: true,
+            default_window_opacity: 1.0,
+            default_chrome_opacity: 1.0,
+            colors: ThemeColors {
+                bg: RgbColor::from_u32(0xFFFFFF),
+                surface: RgbColor::from_u32(0xF4F5F7),
+                elevated: RgbColor::from_u32(0xE5E7EB),
+                border: RgbColor::from_u32(0x1F2328),
+                text: RgbColor::from_u32(0x000000),
+                text_muted: RgbColor::from_u32(0x24292F),
+                accent: RgbColor::from_u32(0x0044CC),
+                success: RgbColor::from_u32(0x006122),
+                warning: RgbColor::from_u32(0x784400),
+                danger: RgbColor::from_u32(0xB30000),
+                term_bg: RgbColor::from_u32(0xFFFFFF),
+                term_fg: RgbColor::from_u32(0x000000),
+                cursor: RgbColor::from_u32(0x0044CC),
+                cursor_text: RgbColor::from_u32(0xFFFFFF),
+                selection_bg: RgbColor::from_u32(0x0044CC),
+                selection_fg: RgbColor::from_u32(0xFFFFFF),
+            },
+            ansi: AnsiPalette {
+                black: RgbColor::from_u32(0x000000),
+                red: RgbColor::from_u32(0xB30000),
+                green: RgbColor::from_u32(0x006122),
+                yellow: RgbColor::from_u32(0x784400),
+                blue: RgbColor::from_u32(0x0044CC),
+                magenta: RgbColor::from_u32(0x7A0099),
+                cyan: RgbColor::from_u32(0x005A70),
+                white: RgbColor::from_u32(0x4B5563),
+                bright_black: RgbColor::from_u32(0x374151),
+                bright_red: RgbColor::from_u32(0x990000),
+                bright_green: RgbColor::from_u32(0x00521C),
+                bright_yellow: RgbColor::from_u32(0x663800),
+                bright_blue: RgbColor::from_u32(0x0033A0),
+                bright_magenta: RgbColor::from_u32(0x61007A),
+                bright_cyan: RgbColor::from_u32(0x004A5E),
+                bright_white: RgbColor::from_u32(0x111827),
+            },
+        }
+    }
+
+    /// Returns the Core fallback palette matching `(tone, high_contrast)`.
+    pub fn core_default_for(tone: ThemeTone, high_contrast: bool) -> Self {
+        match (tone, high_contrast) {
+            (ThemeTone::Dark, false) => Self::core_default(),
+            (ThemeTone::Light, false) => Self::core_light_default(),
+            (ThemeTone::Dark, true) => Self::core_high_contrast_dark(),
+            (ThemeTone::Light, true) => Self::core_high_contrast_light(),
+        }
+    }
+
     #[inline]
     pub const fn tone(&self) -> ThemeTone {
         ThemeTone::from_is_light(self.is_light)
+    }
+
+    #[inline]
+    pub const fn is_high_contrast(&self) -> bool {
+        self.high_contrast
     }
 
     pub fn get_color(&self, slot: ThemeColorSlot) -> Option<RgbColor> {
@@ -840,6 +995,7 @@ impl ThemePalette {
     pub fn visual_eq(&self, other: &Self) -> bool {
         self.name == other.name
             && self.is_light == other.is_light
+            && self.high_contrast == other.high_contrast
             && (self.default_window_opacity - other.default_window_opacity).abs() < 1e-5
             && (self.default_chrome_opacity - other.default_chrome_opacity).abs() < 1e-5
             && self.colors == other.colors
@@ -960,14 +1116,7 @@ pub fn slugify_theme_id(name: &str) -> String {
     }
 }
 
-#[inline]
-fn clamp_finite(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(min, max)
-    } else {
-        fallback.clamp(min, max)
-    }
-}
+use crate::num::clamp_finite;
 
 #[cfg(test)]
 mod tests {
@@ -986,6 +1135,67 @@ mod tests {
         assert!(light.is_light);
         assert!(light.terminal_contrast_ratio() >= 7.0);
         assert!(light.ui_contrast_ratio() >= 7.0);
+    }
+
+    #[test]
+    fn system_high_contrast_effective_tone_and_core_hc_palettes_meet_wcag_aaa() {
+        let inactive = SystemHighContrast::inactive();
+        assert!(!inactive.active);
+        assert_eq!(inactive.effective_tone(ThemeTone::Dark), ThemeTone::Dark);
+        assert_eq!(inactive.effective_tone(ThemeTone::Light), ThemeTone::Light);
+
+        let hc_none = SystemHighContrast::active_with_tone(None);
+        assert!(hc_none.active);
+        assert_eq!(hc_none.effective_tone(ThemeTone::Light), ThemeTone::Light);
+
+        let hc_dark = SystemHighContrast::active_with_tone(Some(ThemeTone::Dark));
+        assert_eq!(hc_dark.effective_tone(ThemeTone::Light), ThemeTone::Dark);
+
+        for p in [
+            ThemePalette::core_default_for(ThemeTone::Dark, true),
+            ThemePalette::core_default_for(ThemeTone::Light, true),
+        ] {
+            p.validate().unwrap();
+            assert!(p.is_high_contrast());
+            assert_eq!(p.default_window_opacity, 1.0);
+            assert_eq!(p.default_chrome_opacity, 1.0);
+            let c = &p.colors;
+            assert!(contrast_ratio(c.text, c.bg) >= 7.0, "{} text", p.id);
+            assert!(
+                contrast_ratio(c.text_muted, c.bg) >= 7.0,
+                "{} text_muted",
+                p.id
+            );
+            assert!(contrast_ratio(c.border, c.bg) >= 7.0, "{} border", p.id);
+            assert!(contrast_ratio(c.accent, c.bg) >= 7.0, "{} accent", p.id);
+            assert!(contrast_ratio(c.success, c.bg) >= 7.0, "{} success", p.id);
+            assert!(contrast_ratio(c.warning, c.bg) >= 7.0, "{} warning", p.id);
+            assert!(contrast_ratio(c.danger, c.bg) >= 7.0, "{} danger", p.id);
+            assert!(
+                contrast_ratio(c.term_fg, c.term_bg) >= 7.0,
+                "{} term_fg",
+                p.id
+            );
+            assert!(
+                contrast_ratio(c.cursor_text, c.cursor) >= 7.0,
+                "{} cursor_text",
+                p.id
+            );
+            assert!(
+                contrast_ratio(c.selection_fg, c.selection_bg) >= 7.0,
+                "{} selection_fg",
+                p.id
+            );
+            let ansi = p.ansi.as_array();
+            for idx in [1usize, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14] {
+                assert!(
+                    contrast_ratio(ansi[idx], c.term_bg) >= 7.0,
+                    "{} ansi[{idx}] contrast {:.2} < 7.0",
+                    p.id,
+                    contrast_ratio(ansi[idx], c.term_bg)
+                );
+            }
+        }
     }
 
     #[test]

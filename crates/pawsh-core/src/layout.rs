@@ -508,34 +508,42 @@ impl LayoutNode {
     /// same-axis ancestor where `target` resides in `second` (moving its left/top border).
     /// Returns `true` if a matching split boundary was found and its ratio changed.
     pub fn resize_pane(&mut self, target: PaneId, direction: SpatialDirection, delta: f32) -> bool {
+        self.resize_pane_with_path(target, direction, delta)
+            .is_some()
+    }
+
+    /// Shifts the active split boundary associated with `target` toward `direction` by `delta`,
+    /// returning the mutated `(path, new_ratio)` pair if a matching split boundary changed.
+    pub fn resize_pane_with_path(
+        &mut self,
+        target: PaneId,
+        direction: SpatialDirection,
+        delta: f32,
+    ) -> Option<(Vec<bool>, f32)> {
         if !delta.is_finite() || delta.abs() <= f32::EPSILON {
-            return false;
+            return None;
         }
         let axis = direction.split_axis();
-        let Some(ancestors) = self.collect_axis_ancestors(target, axis) else {
-            return false;
-        };
+        let ancestors = self.collect_axis_ancestors(target, axis)?;
         if ancestors.is_empty() {
-            return false;
+            return None;
         }
 
         // Prefer the nearest ancestor where `target` is in `first` (`go_second == false`);
         // otherwise use the nearest same-axis ancestor (`go_second == true`).
-        let chosen_path = ancestors
+        let path = ancestors
             .iter()
             .rev()
             .find(|(_, go_second)| !*go_second)
             .or_else(|| ancestors.last())
-            .map(|(path, _)| path.clone());
+            .map(|(p, _)| p.clone())?;
 
-        let Some(path) = chosen_path else {
-            return false;
-        };
         let signed = match direction {
             SpatialDirection::Right | SpatialDirection::Down => delta.abs(),
             SpatialDirection::Left | SpatialDirection::Up => -delta.abs(),
         };
-        self.adjust_ratio_at_path(&path, signed)
+        let next = self.adjust_ratio_at_path(&path, signed)?;
+        Some((path, next))
     }
 
     /// Grows (`delta > 0.0`) or shrinks (`delta < 0.0`) `target` along `axis` by adjusting
@@ -543,18 +551,28 @@ impl LayoutNode {
     ///
     /// Returns `true` if a matching split ancestor was found and its ratio changed.
     pub fn resize_pane_axis(&mut self, target: PaneId, axis: SplitDirection, delta: f32) -> bool {
+        self.resize_pane_axis_with_path(target, axis, delta)
+            .is_some()
+    }
+
+    /// Grows (`delta > 0.0`) or shrinks (`delta < 0.0`) `target` along `axis`, returning the
+    /// mutated `(path, new_ratio)` pair if a matching split ancestor changed.
+    pub fn resize_pane_axis_with_path(
+        &mut self,
+        target: PaneId,
+        axis: SplitDirection,
+        delta: f32,
+    ) -> Option<(Vec<bool>, f32)> {
         if !delta.is_finite() || delta.abs() <= f32::EPSILON {
-            return false;
+            return None;
         }
-        let Some(ancestors) = self.collect_axis_ancestors(target, axis) else {
-            return false;
-        };
-        let Some((path, go_second)) = ancestors.last() else {
-            return false;
-        };
+        let ancestors = self.collect_axis_ancestors(target, axis)?;
+        let (path, go_second) = ancestors.last()?;
         // Growing `first` increases `ratio`; growing `second` decreases `ratio`.
         let signed = if *go_second { -delta } else { delta };
-        self.adjust_ratio_at_path(path, signed)
+        let path = path.clone();
+        let next = self.adjust_ratio_at_path(&path, signed)?;
+        Some((path, next))
     }
 
     fn collect_axis_ancestors(
@@ -586,13 +604,13 @@ impl LayoutNode {
         Some(out)
     }
 
-    fn adjust_ratio_at_path(&mut self, path: &[bool], signed_delta: f32) -> bool {
+    fn adjust_ratio_at_path(&mut self, path: &[bool], signed_delta: f32) -> Option<f32> {
         match (self, path.split_first()) {
             (Self::Split { ratio, .. }, None) => {
                 let prev = *ratio;
                 let next = (*ratio + signed_delta).clamp(Self::MIN_RATIO, Self::MAX_RATIO);
                 *ratio = next;
-                (next - prev).abs() > f32::EPSILON
+                ((next - prev).abs() > f32::EPSILON).then_some(next)
             }
             (Self::Split { first, second, .. }, Some((go_second, rest))) => {
                 if *go_second {
@@ -601,13 +619,26 @@ impl LayoutNode {
                     first.adjust_ratio_at_path(rest, signed_delta)
                 }
             }
-            _ => false,
+            _ => None,
         }
     }
 
     /// Recursively equalizes split ratios so sibling panes stacked or placed side-by-side
     /// along each split axis receive equal proportional widths/heights.
     pub fn equalize(&mut self) {
+        let _ = self.equalize_with_changes();
+    }
+
+    /// Recursively equalizes split ratios and returns every mutated `(path, new_ratio)` pair
+    /// in a single tree traversal (avoiding redundant pre/post tree diff walks).
+    pub fn equalize_with_changes(&mut self) -> Vec<(Vec<bool>, f32)> {
+        let mut path = Vec::new();
+        let mut changed = Vec::new();
+        self.equalize_walk(&mut path, &mut changed);
+        changed
+    }
+
+    fn equalize_walk(&mut self, path: &mut Vec<bool>, changed: &mut Vec<(Vec<bool>, f32)>) {
         if let Self::Split {
             direction,
             ratio,
@@ -618,9 +649,18 @@ impl LayoutNode {
             let w1 = first.count_along_axis(*direction) as f32;
             let w2 = second.count_along_axis(*direction) as f32;
             let total = (w1 + w2).max(1.0);
-            *ratio = (w1 / total).clamp(Self::MIN_RATIO, Self::MAX_RATIO);
-            first.equalize();
-            second.equalize();
+            let prev = *ratio;
+            let next = (w1 / total).clamp(Self::MIN_RATIO, Self::MAX_RATIO);
+            *ratio = next;
+            if (next - prev).abs() > 1e-6 {
+                changed.push((path.clone(), next));
+            }
+            path.push(false);
+            first.equalize_walk(path, changed);
+            path.pop();
+            path.push(true);
+            second.equalize_walk(path, changed);
+            path.pop();
         }
     }
 
@@ -886,5 +926,37 @@ mod tests {
         );
         let remaining = remaining.unwrap();
         assert_eq!(remaining.pane_ids(), vec![p3, p1]);
+    }
+
+    #[test]
+    fn resize_with_path_and_equalize_with_changes_report_exact_mutations() {
+        let p1 = PaneId::new();
+        let p2 = PaneId::new();
+        let p3 = PaneId::new();
+        let mut tree = LayoutNode::leaf(p1, SessionId::new());
+        tree.split_pane(p1, SplitDirection::Horizontal, p2, SessionId::new());
+        tree.split_pane(p2, SplitDirection::Horizontal, p3, SessionId::new());
+
+        let (path, next_ratio) = tree
+            .resize_pane_with_path(p1, SpatialDirection::Right, 0.1)
+            .expect("root split should resize");
+        assert_eq!(path, Vec::<bool>::new());
+        assert!((next_ratio - 0.6).abs() < 1e-5);
+
+        let (axis_path, axis_ratio) = tree
+            .resize_pane_axis_with_path(p3, SplitDirection::Horizontal, 0.1)
+            .expect("nested split should resize");
+        assert_eq!(axis_path, vec![true]);
+        assert!((axis_ratio - 0.4).abs() < 1e-5);
+
+        let changes = tree.equalize_with_changes();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].0, Vec::<bool>::new());
+        assert!((changes[0].1 - (1.0 / 3.0)).abs() < 1e-5);
+        assert_eq!(changes[1].0, vec![true]);
+        assert!((changes[1].1 - 0.5).abs() < 1e-5);
+
+        // Second equalize is a no-op with zero reported mutations.
+        assert_eq!(tree.equalize_with_changes(), Vec::<(Vec<bool>, f32)>::new());
     }
 }
