@@ -1769,3 +1769,363 @@ fn toggle_row_switch_and_passive_chip_click_and_cursor_behavior(cx: &mut TestApp
     click_at(cx, passive_chip_pt);
     assert_eq!(passive_chip_parent_clicks.get(), 1);
 }
+
+#[test]
+fn tab_and_segmented_hover_and_selected_colors_meet_wcag_and_never_invert() {
+    use gpui_kit::rgba;
+
+    // Verify scale_hsla_alpha scales existing alpha multiplicatively rather than overwriting it.
+    let translucent = ComponentTheme::dark_default().control_hover;
+    let scaled = scale_hsla_alpha(translucent, 0.5);
+    assert!(
+        (scaled.a - translucent.a * 0.5).abs() < 1e-4,
+        "scale_hsla_alpha must multiply existing alpha ({} * 0.5), got {}",
+        translucent.a,
+        scaled.a
+    );
+
+    let mut light_bright_accent = ComponentTheme::light_default();
+    light_bright_accent.accent = rgba(0x38BDF8FF).into();
+    light_bright_accent.accent_subtle = light_bright_accent.accent.alpha(0.16);
+
+    let mut dark_deep_accent = ComponentTheme::dark_default();
+    dark_deep_accent.accent = rgba(0x1D4ED8FF).into();
+    dark_deep_accent.accent_subtle = dark_deep_accent.accent.alpha(0.18);
+
+    let cases: [(&str, ComponentTheme); 6] = [
+        ("dark_default", ComponentTheme::dark_default()),
+        ("light_default", ComponentTheme::light_default()),
+        (
+            "high_contrast_dark_default",
+            ComponentTheme::high_contrast_dark_default(),
+        ),
+        (
+            "high_contrast_light_default",
+            ComponentTheme::high_contrast_light_default(),
+        ),
+        ("light_bright_accent", light_bright_accent),
+        ("dark_deep_accent", dark_deep_accent),
+    ];
+
+    for (name, theme) in cases {
+        let min_ratio = if theme.high_contrast { 7.0 } else { 4.5 };
+        let backdrops = [
+            ("surface", theme.surface.alpha(1.0)),
+            ("bg", theme.bg.alpha(1.0)),
+        ];
+
+        for pill_style in [SegmentedPillStyle::Elevated, SegmentedPillStyle::Accent] {
+            let colors = resolve_segmented_colors(&theme, pill_style, false);
+
+            // Guard directly against the `.alpha(0.85)` inverted/opaque hover fill regression.
+            if !theme.high_contrast {
+                assert!(
+                    colors.unselected_hover_bg.a <= 0.25,
+                    "[{name} {pill_style:?}] unselected hover bg alpha {} is too opaque (inverted fg-on-fg risk)",
+                    colors.unselected_hover_bg.a
+                );
+            }
+
+            for (bd_name, backdrop) in backdrops {
+                let track_bg = composite_hsla_over(colors.track_bg, backdrop);
+                let hover_bg = composite_hsla_over(colors.unselected_hover_bg, track_bg);
+                let pressed_bg = composite_hsla_over(colors.unselected_pressed_bg, track_bg);
+                let pill_bg = composite_hsla_over(colors.pill_bg, track_bg);
+
+                // Hover background must stay on the theme's light/dark side (never bright white in
+                // dark mode or dark charcoal in light mode).
+                let hover_lum = hsla_relative_luminance(hover_bg);
+                if theme.is_light {
+                    assert!(
+                        hover_lum > 0.50,
+                        "[{name} {pill_style:?} {bd_name}] light hover bg luminance {hover_lum:.3} inverted dark"
+                    );
+                } else {
+                    assert!(
+                        hover_lum < 0.30,
+                        "[{name} {pill_style:?} {bd_name}] dark hover bg luminance {hover_lum:.3} inverted bright"
+                    );
+                }
+
+                let hover_ratio = hsla_contrast_ratio(
+                    composite_hsla_over(colors.unselected_hover_fg, hover_bg),
+                    hover_bg,
+                );
+                assert!(
+                    hover_ratio >= min_ratio,
+                    "[{name} {pill_style:?} {bd_name}] unselected hover contrast {hover_ratio:.2} < {min_ratio}"
+                );
+
+                let pressed_ratio = hsla_contrast_ratio(
+                    composite_hsla_over(colors.unselected_hover_fg, pressed_bg),
+                    pressed_bg,
+                );
+                assert!(
+                    pressed_ratio >= min_ratio,
+                    "[{name} {pill_style:?} {bd_name}] unselected pressed contrast {pressed_ratio:.2} < {min_ratio}"
+                );
+
+                let selected_ratio =
+                    hsla_contrast_ratio(composite_hsla_over(colors.selected_fg, pill_bg), pill_bg);
+                assert!(
+                    selected_ratio >= min_ratio,
+                    "[{name} {pill_style:?} {bd_name}] selected contrast {selected_ratio:.2} < {min_ratio}"
+                );
+
+                let selected_hover_bg = composite_hsla_over(colors.selected_hover_bg, pill_bg);
+                let selected_hover_ratio = hsla_contrast_ratio(
+                    composite_hsla_over(colors.selected_hover_fg, selected_hover_bg),
+                    selected_hover_bg,
+                );
+                assert!(
+                    selected_hover_ratio >= min_ratio,
+                    "[{name} {pill_style:?} {bd_name}] selected hover contrast {selected_hover_ratio:.2} < {min_ratio}"
+                );
+
+                if theme.high_contrast {
+                    let unsel_ratio = hsla_contrast_ratio(
+                        composite_hsla_over(colors.unselected_fg, track_bg),
+                        track_bg,
+                    );
+                    assert!(
+                        unsel_ratio >= 7.0,
+                        "[{name} {pill_style:?} {bd_name}] HC unselected contrast {unsel_ratio:.2} < 7.0"
+                    );
+                }
+            }
+        }
+
+        // SegmentedOption contrast verification
+        let opt = resolve_segmented_option_colors(&theme, false);
+        if !theme.high_contrast {
+            assert!(opt.unselected_hover_bg.a <= 0.25);
+        }
+        for (bd_name, backdrop) in backdrops {
+            let hover_bg = composite_hsla_over(opt.unselected_hover_bg, backdrop);
+            let sel_bg = composite_hsla_over(opt.selected_bg, backdrop);
+            let hover_ratio = hsla_contrast_ratio(
+                composite_hsla_over(opt.unselected_hover_fg, hover_bg),
+                hover_bg,
+            );
+            let sel_ratio =
+                hsla_contrast_ratio(composite_hsla_over(opt.selected_fg, sel_bg), sel_bg);
+            assert!(
+                hover_ratio >= min_ratio,
+                "[{name} {bd_name}] SegmentedOption hover contrast {hover_ratio:.2} < {min_ratio}"
+            );
+            assert!(
+                sel_ratio >= min_ratio,
+                "[{name} {bd_name}] SegmentedOption selected contrast {sel_ratio:.2} < {min_ratio}"
+            );
+            if theme.high_contrast {
+                let unsel_ratio =
+                    hsla_contrast_ratio(composite_hsla_over(opt.unselected_fg, backdrop), backdrop);
+                assert!(
+                    unsel_ratio >= 7.0,
+                    "[{name} {bd_name}] HC SegmentedOption unselected contrast {unsel_ratio:.2} < 7.0"
+                );
+            }
+        }
+
+        // TabPill contrast verification
+        let tab = resolve_tab_pill_colors(&theme);
+        if !theme.high_contrast {
+            assert!(tab.unselected_hover_bg.a <= 0.25);
+        }
+        for (bd_name, backdrop) in backdrops {
+            let hover_bg = composite_hsla_over(tab.unselected_hover_bg, backdrop);
+            let pressed_bg = composite_hsla_over(tab.unselected_pressed_bg, backdrop);
+            let sel_bg = composite_hsla_over(tab.selected_bg, backdrop);
+            let hover_ratio = hsla_contrast_ratio(
+                composite_hsla_over(tab.unselected_hover_fg, hover_bg),
+                hover_bg,
+            );
+            let pressed_ratio = hsla_contrast_ratio(
+                composite_hsla_over(tab.unselected_hover_fg, pressed_bg),
+                pressed_bg,
+            );
+            let sel_ratio =
+                hsla_contrast_ratio(composite_hsla_over(tab.selected_fg, sel_bg), sel_bg);
+            assert!(
+                hover_ratio >= min_ratio,
+                "[{name} {bd_name}] TabPill hover contrast {hover_ratio:.2} < {min_ratio}"
+            );
+            assert!(
+                pressed_ratio >= min_ratio,
+                "[{name} {bd_name}] TabPill pressed contrast {pressed_ratio:.2} < {min_ratio}"
+            );
+            assert!(
+                sel_ratio >= min_ratio,
+                "[{name} {bd_name}] TabPill selected contrast {sel_ratio:.2} < {min_ratio}"
+            );
+            if theme.high_contrast {
+                let unsel_ratio =
+                    hsla_contrast_ratio(composite_hsla_over(tab.unselected_fg, backdrop), backdrop);
+                assert!(
+                    unsel_ratio >= 7.0,
+                    "[{name} {bd_name}] HC TabPill unselected contrast {unsel_ratio:.2} < 7.0"
+                );
+            }
+        }
+
+        // NavRailItem contrast verification
+        let nav = resolve_nav_rail_colors(&theme, false);
+        if !theme.high_contrast {
+            assert!(nav.unselected_hover_bg.a <= 0.25);
+        }
+        for (bd_name, backdrop) in backdrops {
+            let hover_bg = composite_hsla_over(nav.unselected_hover_bg, backdrop);
+            let sel_bg = composite_hsla_over(nav.selected_bg, backdrop);
+            let sel_hover_bg = composite_hsla_over(nav.selected_hover_bg, backdrop);
+            assert!(
+                hsla_contrast_ratio(
+                    composite_hsla_over(nav.unselected_hover_fg, hover_bg),
+                    hover_bg
+                ) >= min_ratio,
+                "[{name} {bd_name}] NavRailItem hover contrast < {min_ratio}"
+            );
+            assert!(
+                hsla_contrast_ratio(composite_hsla_over(nav.selected_fg, sel_bg), sel_bg)
+                    >= min_ratio,
+                "[{name} {bd_name}] NavRailItem selected contrast < {min_ratio}"
+            );
+            assert!(
+                hsla_contrast_ratio(
+                    composite_hsla_over(nav.selected_fg, sel_hover_bg),
+                    sel_hover_bg
+                ) >= min_ratio,
+                "[{name} {bd_name}] NavRailItem selected hover contrast < {min_ratio}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn segmented_and_tab_hover_animates_on_ultra_and_snaps_with_zero_frames_on_low_end_and_off(
+    cx: &mut TestAppContext,
+) {
+    struct HoverSegTabView {
+        theme: ComponentTheme,
+        policy: MotionPolicy,
+    }
+
+    impl Render for HoverSegTabView {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            window.set_rem_size(self.theme.scale().rem_size());
+            let t = &self.theme;
+            let p = self.policy;
+            div()
+                .size_full()
+                .bg(t.surface)
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(16.0))
+                        .w(px(300.0))
+                        .child(
+                            SegmentedControl::new(
+                                "hover-seg-accent",
+                                vec![
+                                    SegmentedItem::new("Overview"),
+                                    SegmentedItem::new("Terminal"),
+                                    SegmentedItem::new("Remote"),
+                                ],
+                                2,
+                                t,
+                            )
+                            .size(ControlSize::Sm)
+                            .pill_style(SegmentedPillStyle::Accent)
+                            .motion(p),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(64.0))
+                        .w(px(200.0))
+                        .flex()
+                        .gap(px(4.0))
+                        .child(
+                            SegmentedOption::new("hover-opt-a", "A", false, t)
+                                .size(ControlSize::Sm)
+                                .motion(p),
+                        )
+                        .child(
+                            SegmentedOption::new("hover-opt-b", "B", true, t)
+                                .size(ControlSize::Sm)
+                                .motion(p),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(16.0))
+                        .top(px(110.0))
+                        .flex()
+                        .gap(px(6.0))
+                        .child(TabPill::new("hover-tab-0", "zsh", false, t).motion(p))
+                        .child(TabPill::new("hover-tab-1", "prod", true, t).motion(p)),
+                )
+        }
+    }
+
+    // Ultra: hovering the middle unselected segment ("Terminal") triggers hover transition frames.
+    let ultra_win = cx.open_window(size(px(380.0), px(180.0)), |_, _| HoverSegTabView {
+        theme: ComponentTheme::dark_default(),
+        policy: MotionPolicy::ultra(),
+    });
+    cx.run_until_parked();
+    ultra_win
+        .update(cx, |_, window, cx| {
+            window.simulate_mouse_move(gpui_kit::point(px(166.0), px(28.0)), cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(32));
+    let ultra_frames = ultra_win
+        .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+        .unwrap();
+    assert!(
+        ultra_frames > 0,
+        "expected hover animation frames on unselected SegmentedControl item under Ultra"
+    );
+
+    // LowEnd and Off across Dark, Light, High-Contrast, Compact, and 1.5x scale:
+    // hovering schedules zero animation frames while using zero-frame `.hover(...)` styling.
+    let variants = [
+        ComponentTheme::dark_default(),
+        ComponentTheme::light_default().with_density(DensityMode::Compact),
+        ComponentTheme::high_contrast_dark_default(),
+        {
+            let mut hc_light =
+                ComponentTheme::high_contrast_light_default().with_density(DensityMode::Compact);
+            hc_light.ui_scale = 1.5;
+            hc_light
+        },
+    ];
+    for theme in variants {
+        for policy in [MotionPolicy::low_end(), MotionPolicy::instant()] {
+            let win = cx.open_window(size(px(460.0), px(220.0)), move |_, _| HoverSegTabView {
+                theme,
+                policy,
+            });
+            cx.run_until_parked();
+            win.update(cx, |_, window, cx| {
+                window.simulate_mouse_move(gpui_kit::point(px(166.0), px(30.0)), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let raf = win
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            assert_eq!(
+                raf, 0,
+                "expected zero hover frames under {:?} policy (light={}, hc={}, compact={}, scale={})",
+                policy.preset, theme.is_light, theme.high_contrast, theme.compact, theme.ui_scale
+            );
+        }
+    }
+}

@@ -16,8 +16,9 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | P1.4 | SFTP concurrency and timeouts | `done` | `3661862` | Lock-free `Arc<SftpClient>` multiplexing, `&self` reopen, configurable 5–300s per-request timeout + pending cleanup, non-blocking `tokio::fs`/`spawn_blocking` I/O (`sftp-async`) |
 | P1.5 | Redact secrets before sending to the AI | `done` | `2c987ec` | Shared `pawsh_core::redaction::SecretRedactor` across AI & recorder; pre-send redaction, count badge, preview disclosure, allowlist/denylist regexes (`secret-redaction`) |
 | P1.6 | VNC cleartext-auth guard | `done` | `c83cb2d` | Prefer TLS VeNCrypt subtypes; gate cleartext `VncAuth`/`Plain` behind timed bilingual modal & per-profile `allow_insecure_auth` (`vnc-auth`) |
-| P1.7 | Surface silent failures | `done` | *(recorded next)* | Recorder write/flush error toast+indicator, SSH `want_reply=true` & keychain-save warnings, SSH/RDP async prompt timeout+cancel, WebDAV `MKCOL` & cloud-sync corruption checks, bounded terminal worker command channel (`silent-failures`) |
+| P1.7 | Surface silent failures | `done` | `985f166` | Recorder write/flush error toast+indicator, SSH `want_reply=true` & keychain-save warnings, SSH/RDP async prompt timeout+cancel, WebDAV `MKCOL` & cloud-sync corruption checks, bounded terminal worker command channel (`silent-failures`) |
 | P1.8 | Remove or wire dead config | `done` | `681f276` | Wired motion-aware/reduced-motion/WCAG-AAA `terminal.visual_bell` + Preferences toggle & search; audited all 80 `AppConfig` leaf fields (0 remaining dead keys) (`visual-bell`) |
+| P1.9-hotfix | Fix tab / segmented control hover readability | `done` | *(recorded next)* | Fixed `Hsla::alpha` replacement bug in `SegmentedControl`, OOBE, titlebar, and Tabs sidebar; WCAG AA (`>= 4.5:1`) & AAA (`>= 7.0:1`) verified across all 14 built-in themes (`tab-hover-fix`) |
 
 ---
 
@@ -25,9 +26,9 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P2.1 | Prompt navigation and command actions | `pending` | — | |
-| P2.2 | Automatic shell-integration injection | `pending` | — | |
-| P2.3 | Per-profile and per-host appearance | `pending` | — | |
+| P2.1 | Prompt navigation and command actions | `in_progress` | — | Approved (`p2-prompt-nav`); queued after `v1.8.1` |
+| P2.2 | Automatic shell-integration injection | `in_progress` | — | Assigned (`p2-shell-integ`) |
+| P2.3 | Per-profile and per-host appearance | `in_progress` | — | Assigned (`p2-profile-look`) |
 | P2.4 | Pawsh-owned command history, ghost text, and Ctrl+R | `pending` | — | |
 | P2.5 | Search and terminal-emulation polish | `pending` | — | |
 

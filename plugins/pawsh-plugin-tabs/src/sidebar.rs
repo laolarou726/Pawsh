@@ -19,11 +19,12 @@ use gpui_kit::{
 use pawsh_core::TabId;
 use pawsh_plugin_api::{HostAction, WorkspaceHub};
 use pawsh_ui::components::{ButtonVariant, IconButton, SectionHeader, TooltipView};
-use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
+use pawsh_ui::motion::{MotionPolicy, MotionTokens, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ActiveSessionSummary, HostActionSink, ICON_SM, IconName, ResolvedTheme, TabSummary,
-    WorkspaceRenderView, render_icon, render_icon_path, resolve_color_tag, status_dot_color,
+    ActiveSessionSummary, HostActionSink, ICON_SM, IconName, ResolvedTheme, TabSummary, WhenExt,
+    WorkspaceRenderView, render_icon, render_icon_path, resolve_color_tag, resolve_tab_pill_colors,
+    status_dot_color,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -542,9 +543,15 @@ fn render_sidebar_tab_node(
     let accent = resolve_color_tag(tab.color_tag.as_deref(), theme)
         .or(group_color)
         .unwrap_or(theme.accent);
-    let hover_bg = ct.control_hover;
+    let tab_colors = resolve_tab_pill_colors(ct);
+    let hover_bg = if tab.is_active {
+        tab_colors.selected_hover_bg
+    } else {
+        tab_colors.unselected_hover_bg
+    };
+    let pressed_bg = tab_colors.unselected_pressed_bg;
     let row_bg = if tab.is_active {
-        ct.elevated
+        tab_colors.selected_bg
     } else {
         gpui_kit::transparent_black()
     };
@@ -672,10 +679,23 @@ fn render_sidebar_tab_node(
     let tab_title = tab.title.clone();
     let tab_is_active = tab.is_active;
     let tab_text_col = if tab_is_active {
-        ct.text
+        tab_colors.selected_fg
     } else {
-        ct.text_muted
+        tab_colors.unselected_fg
     };
+    let tab_hover_text_col = if tab_is_active {
+        tab_colors.selected_fg
+    } else {
+        tab_colors.unselected_hover_fg
+    };
+    let animated_hover = motion.enabled
+        && motion.control_transitions
+        && (!motion
+            .scale_duration(MotionTokens::DEFAULT.hover_enter)
+            .is_zero()
+            || !motion
+                .scale_duration(MotionTokens::DEFAULT.hover_exit)
+                .is_zero());
     let unread_tip = has_unread.then(|| view.msg(TabsKey::TabUnreadTooltip));
     let unread_ct = *ct;
     let accent_col = theme.accent;
@@ -690,9 +710,10 @@ fn render_sidebar_tab_node(
     let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
     let row = with_hover_motion(
         ("tabs-sb-tab-hover", tab_num),
-        true,
+        !tab_is_active,
         &motion,
         move |hover_t| {
+            let label_col = lerp_hsla(tab_text_col, tab_hover_text_col, hover_t);
             let mut row = div()
                 .id(ElementId::from(("tabs-sb-tab", tab_num)))
                 .group(grp_name)
@@ -702,6 +723,7 @@ fn render_sidebar_tab_node(
                 .py(ui_rem(row_py))
                 .rounded(ui_rem(radius_sm))
                 .bg(lerp_hsla(row_bg, hover_bg, hover_t))
+                .text_color(label_col)
                 .border_1()
                 .border_color(border_col)
                 .flex()
@@ -709,6 +731,12 @@ fn render_sidebar_tab_node(
                 .items_center()
                 .gap(ui_rem(6.0))
                 .cursor_pointer()
+                .when(!tab_is_active && !animated_hover, |d| {
+                    d.hover(move |s| s.bg(hover_bg).text_color(tab_hover_text_col))
+                })
+                .when(!tab_is_active, |d| {
+                    d.active(move |s| s.bg(pressed_bg).text_color(tab_hover_text_col))
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                     cx.stop_propagation();
@@ -812,7 +840,6 @@ fn render_sidebar_tab_node(
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(tab_text_col)
                     .whitespace_nowrap()
                     .truncate()
                     .child(tab_title),

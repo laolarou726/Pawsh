@@ -1730,4 +1730,243 @@ base0F: "be5046"
             "deleting a file must not re-read remaining unchanged files"
         );
     }
+
+    #[test]
+    fn all_builtin_themes_tab_and_segmented_hover_states_meet_wcag_contrast() {
+        use pawsh_core::SurfaceStyle;
+        use pawsh_ui::components::SegmentedPillStyle;
+        use pawsh_ui::{
+            ResolvedTheme, composite_hsla_over, hsla_contrast_ratio, hsla_relative_luminance,
+            resolve_nav_rail_colors, resolve_segmented_colors, resolve_segmented_option_colors,
+            resolve_tab_pill_colors,
+        };
+
+        let builtins = all_builtins();
+        assert_eq!(builtins.len(), BUILTIN_THEME_IDS.len());
+
+        let mut hc_names: Vec<String> = builtins
+            .iter()
+            .filter(|t| t.high_contrast)
+            .map(|t| t.name.clone())
+            .collect();
+        hc_names.sort();
+        assert_eq!(
+            hc_names,
+            vec![
+                "High Contrast Amber",
+                "High Contrast Dark",
+                "High Contrast Desert",
+                "High Contrast Light",
+            ],
+            "expected all 4 WCAG AAA High-Contrast built-in themes"
+        );
+
+        let surfaces = [
+            ("opaque", SurfaceStyle::core_opaque()),
+            ("acrylic", SurfaceStyle::acrylic_default()),
+        ];
+
+        for palette in &builtins {
+            let min_ratio = if palette.high_contrast { 7.0 } else { 4.5 };
+
+            for (surf_label, surf_style) in &surfaces {
+                let resolved = ResolvedTheme::resolve(palette, surf_style);
+                let ct = &resolved.components;
+                let backdrops = [("surface", ct.surface.alpha(1.0)), ("bg", ct.bg.alpha(1.0))];
+
+                for pill_style in [SegmentedPillStyle::Elevated, SegmentedPillStyle::Accent] {
+                    let seg = resolve_segmented_colors(ct, pill_style, false);
+
+                    // Guard against opaque fg-on-fg hover fills like `.alpha(0.85)` on translucent
+                    // white/dark ink tokens.
+                    if !palette.high_contrast {
+                        assert!(
+                            seg.unselected_hover_bg.a <= 0.25,
+                            "[{} {surf_label} {pill_style:?}] hover bg alpha {} too opaque",
+                            palette.name,
+                            seg.unselected_hover_bg.a
+                        );
+                    }
+
+                    for (bd_name, backdrop) in backdrops {
+                        let track_bg = composite_hsla_over(seg.track_bg, backdrop);
+                        let hover_bg = composite_hsla_over(seg.unselected_hover_bg, track_bg);
+                        let pressed_bg = composite_hsla_over(seg.unselected_pressed_bg, track_bg);
+                        let pill_bg = composite_hsla_over(seg.pill_bg, track_bg);
+                        let hover_lum = hsla_relative_luminance(hover_bg);
+
+                        if palette.is_light {
+                            assert!(
+                                hover_lum > 0.50,
+                                "[{} {surf_label} {pill_style:?} {bd_name}] light hover bg inverted dark (lum={hover_lum:.3})",
+                                palette.name
+                            );
+                        } else {
+                            assert!(
+                                hover_lum < 0.30,
+                                "[{} {surf_label} {pill_style:?} {bd_name}] dark hover bg inverted bright (lum={hover_lum:.3})",
+                                palette.name
+                            );
+                        }
+
+                        let hover_c = hsla_contrast_ratio(
+                            composite_hsla_over(seg.unselected_hover_fg, hover_bg),
+                            hover_bg,
+                        );
+                        assert!(
+                            hover_c >= min_ratio,
+                            "[{} {surf_label} {pill_style:?} {bd_name}] unselected hover contrast {hover_c:.2} < {min_ratio}",
+                            palette.name
+                        );
+
+                        let pressed_c = hsla_contrast_ratio(
+                            composite_hsla_over(seg.unselected_hover_fg, pressed_bg),
+                            pressed_bg,
+                        );
+                        assert!(
+                            pressed_c >= min_ratio,
+                            "[{} {surf_label} {pill_style:?} {bd_name}] unselected pressed contrast {pressed_c:.2} < {min_ratio}",
+                            palette.name
+                        );
+
+                        let sel_c = hsla_contrast_ratio(
+                            composite_hsla_over(seg.selected_fg, pill_bg),
+                            pill_bg,
+                        );
+                        assert!(
+                            sel_c >= min_ratio,
+                            "[{} {surf_label} {pill_style:?} {bd_name}] selected contrast {sel_c:.2} < {min_ratio}",
+                            palette.name
+                        );
+
+                        let sel_hover_bg = composite_hsla_over(seg.selected_hover_bg, pill_bg);
+                        let sel_hover_c = hsla_contrast_ratio(
+                            composite_hsla_over(seg.selected_hover_fg, sel_hover_bg),
+                            sel_hover_bg,
+                        );
+                        assert!(
+                            sel_hover_c >= min_ratio,
+                            "[{} {surf_label} {pill_style:?} {bd_name}] selected hover contrast {sel_hover_c:.2} < {min_ratio}",
+                            palette.name
+                        );
+
+                        if palette.high_contrast {
+                            let unsel_c = hsla_contrast_ratio(
+                                composite_hsla_over(seg.unselected_fg, track_bg),
+                                track_bg,
+                            );
+                            assert!(
+                                unsel_c >= 7.0,
+                                "[{} {surf_label} {pill_style:?} {bd_name}] HC unselected contrast {unsel_c:.2} < 7.0",
+                                palette.name
+                            );
+                        }
+                    }
+                }
+
+                // SegmentedOption, TabPill, and NavRailItem across all 14 built-in themes
+                let opt = resolve_segmented_option_colors(ct, false);
+                let tab = resolve_tab_pill_colors(ct);
+                let nav = resolve_nav_rail_colors(ct, false);
+
+                for (bd_name, backdrop) in backdrops {
+                    let opt_hov = composite_hsla_over(opt.unselected_hover_bg, backdrop);
+                    let opt_sel = composite_hsla_over(opt.selected_bg, backdrop);
+                    assert!(
+                        hsla_contrast_ratio(
+                            composite_hsla_over(opt.unselected_hover_fg, opt_hov),
+                            opt_hov
+                        ) >= min_ratio,
+                        "[{} {surf_label} {bd_name}] SegmentedOption hover < {min_ratio}",
+                        palette.name
+                    );
+                    assert!(
+                        hsla_contrast_ratio(composite_hsla_over(opt.selected_fg, opt_sel), opt_sel)
+                            >= min_ratio,
+                        "[{} {surf_label} {bd_name}] SegmentedOption selected < {min_ratio}",
+                        palette.name
+                    );
+
+                    let tab_hov = composite_hsla_over(tab.unselected_hover_bg, backdrop);
+                    let tab_prs = composite_hsla_over(tab.unselected_pressed_bg, backdrop);
+                    let tab_sel = composite_hsla_over(tab.selected_bg, backdrop);
+                    assert!(
+                        hsla_contrast_ratio(
+                            composite_hsla_over(tab.unselected_hover_fg, tab_hov),
+                            tab_hov
+                        ) >= min_ratio,
+                        "[{} {surf_label} {bd_name}] TabPill hover < {min_ratio}",
+                        palette.name
+                    );
+                    assert!(
+                        hsla_contrast_ratio(
+                            composite_hsla_over(tab.unselected_hover_fg, tab_prs),
+                            tab_prs
+                        ) >= min_ratio,
+                        "[{} {surf_label} {bd_name}] TabPill pressed < {min_ratio}",
+                        palette.name
+                    );
+                    assert!(
+                        hsla_contrast_ratio(composite_hsla_over(tab.selected_fg, tab_sel), tab_sel)
+                            >= min_ratio,
+                        "[{} {surf_label} {bd_name}] TabPill selected < {min_ratio}",
+                        palette.name
+                    );
+
+                    let nav_hov = composite_hsla_over(nav.unselected_hover_bg, backdrop);
+                    let nav_sel = composite_hsla_over(nav.selected_bg, backdrop);
+                    let nav_sel_hov = composite_hsla_over(nav.selected_hover_bg, backdrop);
+                    assert!(
+                        hsla_contrast_ratio(
+                            composite_hsla_over(nav.unselected_hover_fg, nav_hov),
+                            nav_hov
+                        ) >= min_ratio,
+                        "[{} {surf_label} {bd_name}] NavRailItem hover < {min_ratio}",
+                        palette.name
+                    );
+                    assert!(
+                        hsla_contrast_ratio(composite_hsla_over(nav.selected_fg, nav_sel), nav_sel)
+                            >= min_ratio,
+                        "[{} {surf_label} {bd_name}] NavRailItem selected < {min_ratio}",
+                        palette.name
+                    );
+                    assert!(
+                        hsla_contrast_ratio(
+                            composite_hsla_over(nav.selected_fg, nav_sel_hov),
+                            nav_sel_hov
+                        ) >= min_ratio,
+                        "[{} {surf_label} {bd_name}] NavRailItem selected hover < {min_ratio}",
+                        palette.name
+                    );
+
+                    if palette.high_contrast {
+                        assert!(
+                            hsla_contrast_ratio(
+                                composite_hsla_over(opt.unselected_fg, backdrop),
+                                backdrop
+                            ) >= 7.0,
+                            "[{} {surf_label} {bd_name}] HC SegmentedOption unselected < 7.0",
+                            palette.name
+                        );
+                        assert!(
+                            hsla_contrast_ratio(
+                                composite_hsla_over(tab.unselected_fg, backdrop),
+                                backdrop
+                            ) >= 7.0,
+                            "[{} {surf_label} {bd_name}] HC TabPill unselected < 7.0",
+                            palette.name
+                        );
+                        assert!(
+                            hsla_contrast_ratio(
+                                composite_hsla_over(nav.unselected_fg, backdrop),
+                                backdrop
+                            ) >= 7.0,
+                            "[{} {surf_label} {bd_name}] HC NavRailItem unselected < 7.0",
+                            palette.name
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

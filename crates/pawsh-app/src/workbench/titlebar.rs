@@ -949,7 +949,7 @@ fn render_tab_pill(
                 .bottom(px(1.0))
                 .h(px(2.0))
                 .rounded_full()
-                .bg(theme.components.border_subtle.alpha(0.35))
+                .bg(theme.components.border_subtle)
                 .overflow_hidden()
                 .child(
                     div()

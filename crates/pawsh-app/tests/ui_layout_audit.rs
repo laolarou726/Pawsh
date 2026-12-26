@@ -3092,4 +3092,349 @@ mod tests {
             }
         }
     }
+
+    #[gpui_kit::test]
+    fn tab_and_segmented_hover_readability_and_bounds_across_themes_densities_and_scales(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_components::{
+            SegmentedOption, TabPill, composite_hsla_over, hsla_contrast_ratio,
+            hsla_relative_luminance, resolve_segmented_colors, resolve_segmented_option_colors,
+            resolve_tab_pill_colors, ui_rem,
+        };
+        use pawsh_core::{RgbColor, SurfaceStyle, ThemeColors, ThemePalette};
+
+        struct TabSegHoverHarness {
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            accent_seg_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            elev_seg_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            tab_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for TabSegHoverHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(UiScale::new(self.ui_scale).rem_size());
+                let ct = &self.theme.components;
+                let policy = MotionPolicy::instant();
+                let acc_probe = Rc::clone(&self.accent_seg_bounds);
+                let elev_probe = Rc::clone(&self.elev_seg_bounds);
+                let tab_probe = Rc::clone(&self.tab_bounds);
+
+                div()
+                    .size_full()
+                    .bg(ct.surface)
+                    .p(ui_rem(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(12.0))
+                    .child(
+                        div()
+                            .relative()
+                            .w(ui_rem(320.0))
+                            .child(
+                                SegmentedControl::new(
+                                    "audit-motion-preview-seg",
+                                    vec![
+                                        SegmentedItem::new("概览"),
+                                        SegmentedItem::new("终端"),
+                                        SegmentedItem::new("远程"),
+                                    ],
+                                    2,
+                                    ct,
+                                )
+                                .size(ControlSize::Sm)
+                                .pill_style(SegmentedPillStyle::Accent)
+                                .motion(policy),
+                            )
+                            .child(
+                                canvas(
+                                    move |b, _, _| *acc_probe.borrow_mut() = Some(b),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(ui_rem(320.0))
+                            .child(
+                                SegmentedControl::new(
+                                    "audit-elev-seg",
+                                    vec![
+                                        SegmentedItem::new("Overview"),
+                                        SegmentedItem::new("Terminal"),
+                                        SegmentedItem::new("Remote"),
+                                    ],
+                                    0,
+                                    ct,
+                                )
+                                .size(ControlSize::Sm)
+                                .pill_style(SegmentedPillStyle::Elevated)
+                                .motion(policy),
+                            )
+                            .child(
+                                canvas(
+                                    move |b, _, _| *elev_probe.borrow_mut() = Some(b),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(ui_rem(240.0))
+                            .flex()
+                            .gap(ui_rem(4.0))
+                            .child(
+                                SegmentedOption::new("audit-opt-0", "Local", false, ct)
+                                    .size(ControlSize::Sm)
+                                    .motion(policy),
+                            )
+                            .child(
+                                SegmentedOption::new("audit-opt-1", "SSH", true, ct)
+                                    .size(ControlSize::Sm)
+                                    .motion(policy),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .gap(ui_rem(6.0))
+                            .child(TabPill::new("audit-tab-0", "zsh", false, ct).motion(policy))
+                            .child(TabPill::new("audit-tab-1", "prod-api", true, ct).motion(policy))
+                            .child(
+                                canvas(
+                                    move |b, _, _| *tab_probe.borrow_mut() = Some(b),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+            }
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "High Contrast Dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "High Contrast Light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "High Contrast Amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "High Contrast Desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        for (name, base_theme) in themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme =
+                        Arc::new((*base_theme).clone().with_ui_preferences(ui_scale, compact));
+                    let ct = &theme.components;
+                    let min_ratio = if ct.high_contrast { 7.0 } else { 4.5 };
+                    let surface = ct.surface.alpha(1.0);
+
+                    for pill_style in [SegmentedPillStyle::Elevated, SegmentedPillStyle::Accent] {
+                        let c = resolve_segmented_colors(ct, pill_style, false);
+                        if !ct.high_contrast {
+                            assert!(c.unselected_hover_bg.a <= 0.25);
+                        }
+                        let track = composite_hsla_over(c.track_bg, surface);
+                        let hov = composite_hsla_over(c.unselected_hover_bg, track);
+                        let pill = composite_hsla_over(c.pill_bg, track);
+                        let lum = hsla_relative_luminance(hov);
+                        assert!(
+                            if ct.is_light { lum > 0.50 } else { lum < 0.30 },
+                            "[{name} {pill_style:?}] hover fill luminance inverted: {lum:.3}"
+                        );
+                        assert!(
+                            hsla_contrast_ratio(
+                                composite_hsla_over(c.unselected_hover_fg, hov),
+                                hov
+                            ) >= min_ratio,
+                            "[{name} {pill_style:?}] hover contrast below {min_ratio}"
+                        );
+                        assert!(
+                            hsla_contrast_ratio(composite_hsla_over(c.selected_fg, pill), pill)
+                                >= min_ratio,
+                            "[{name} {pill_style:?}] selected contrast below {min_ratio}"
+                        );
+                        if ct.high_contrast {
+                            assert!(
+                                hsla_contrast_ratio(
+                                    composite_hsla_over(c.unselected_fg, track),
+                                    track
+                                ) >= 7.0
+                            );
+                        }
+                    }
+
+                    let opt = resolve_segmented_option_colors(ct, false);
+                    let opt_hov = composite_hsla_over(opt.unselected_hover_bg, surface);
+                    assert!(
+                        hsla_contrast_ratio(
+                            composite_hsla_over(opt.unselected_hover_fg, opt_hov),
+                            opt_hov
+                        ) >= min_ratio
+                    );
+                    let tab = resolve_tab_pill_colors(ct);
+                    let tab_hov = composite_hsla_over(tab.unselected_hover_bg, surface);
+                    assert!(
+                        hsla_contrast_ratio(
+                            composite_hsla_over(tab.unselected_hover_fg, tab_hov),
+                            tab_hov
+                        ) >= min_ratio
+                    );
+
+                    let accent_seg_bounds = Rc::new(RefCell::new(None));
+                    let elev_seg_bounds = Rc::new(RefCell::new(None));
+                    let tab_bounds = Rc::new(RefCell::new(None));
+                    let win = cx.open_window(size(px(640.0), px(340.0)), {
+                        let theme = Arc::clone(&theme);
+                        let accent_seg_bounds = Rc::clone(&accent_seg_bounds);
+                        let elev_seg_bounds = Rc::clone(&elev_seg_bounds);
+                        let tab_bounds = Rc::clone(&tab_bounds);
+                        move |_, _| TabSegHoverHarness {
+                            theme,
+                            ui_scale,
+                            accent_seg_bounds,
+                            elev_seg_bounds,
+                            tab_bounds,
+                        }
+                    });
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
+
+                    let acc_b = accent_seg_bounds.borrow().expect("accent seg bounds");
+                    let elev_b = elev_seg_bounds.borrow().expect("elevated seg bounds");
+                    let tb = tab_bounds.borrow().expect("tab bounds");
+                    let expected_h = ct.metrics.control(ControlSize::Sm).height * ui_scale;
+                    assert!(
+                        (f32::from(acc_b.size.height) - expected_h).abs() <= 1.0,
+                        "[{name} scale={ui_scale} compact={compact}] accent seg height {} != {expected_h}",
+                        f32::from(acc_b.size.height)
+                    );
+                    assert!(
+                        (f32::from(elev_b.size.height) - expected_h).abs() <= 1.0,
+                        "[{name} scale={ui_scale} compact={compact}] elevated seg height {} != {expected_h}",
+                        f32::from(elev_b.size.height)
+                    );
+                    assert!(
+                        f32::from(tb.size.height) >= expected_h - 1.0,
+                        "[{name} scale={ui_scale} compact={compact}] tab row height {} < {expected_h}",
+                        f32::from(tb.size.height)
+                    );
+
+                    // Hover middle unselected segment ("终端") and verify clean paint.
+                    let hover_pt = gpui_kit::point(
+                        acc_b.origin.x + px(f32::from(acc_b.size.width) * 0.5),
+                        acc_b.origin.y + px(f32::from(acc_b.size.height) * 0.5),
+                    );
+                    win.update(cx, |_, window, cx| {
+                        window.simulate_mouse_move(hover_pt, cx);
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                        .unwrap();
+                }
+            }
+        }
+    }
 }

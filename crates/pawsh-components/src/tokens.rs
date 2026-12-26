@@ -4,11 +4,12 @@
 //! Zero coupling to `pawsh-core`, `pawsh-config`, or `pawsh-plugin-api` — depends strictly
 //! on GPUI color/geometry primitives and [`pawsh_motion::MotionPolicy`].
 
+use crate::a11y::hsla_contrast_ratio;
 pub use crate::acrylic::BackdropQualityTier;
 use crate::density::{DensityMetrics, DensityMode};
 pub use crate::scale::{BASE_UI_REM_PX, UiScale, ui_rem};
 use gpui_kit::{BoxShadow, Global, Hsla, Rgba, Window, point, px, rgba};
-use pawsh_motion::MotionPolicy;
+use pawsh_motion::{MotionPolicy, MotionTokens};
 use std::rc::Rc;
 
 /// Computes WCAG 2.1 relative luminance (`0.0..=1.0`) for an [`Hsla`] color by converting to sRGB.
@@ -27,6 +28,35 @@ pub fn hsla_relative_luminance(color: Hsla) -> f32 {
     0.2126 * linearize(rgb.r) + 0.7152 * linearize(rgb.g) + 0.0722 * linearize(rgb.b)
 }
 
+/// Composites semi-transparent `fg` over `bg` (treated as an opaque backdrop) using Porter-Duff
+/// source-over blending in sRGB space, returning an opaque [`Hsla`] color.
+#[inline]
+#[must_use]
+pub fn composite_hsla_over(fg: Hsla, bg: Hsla) -> Hsla {
+    let fg_rgb = Rgba::from(fg);
+    let bg_rgb = Rgba::from(bg);
+    let a = fg_rgb.a.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    Rgba {
+        r: (fg_rgb.r * a + bg_rgb.r * inv).clamp(0.0, 1.0),
+        g: (fg_rgb.g * a + bg_rgb.g * inv).clamp(0.0, 1.0),
+        b: (fg_rgb.b * a + bg_rgb.b * inv).clamp(0.0, 1.0),
+        a: 1.0,
+    }
+    .into()
+}
+
+/// Scales `color`'s existing alpha channel multiplicatively by `factor` (`0.0..=1.0`).
+///
+/// Prefer this over [`Hsla::alpha`] whenever attenuating a color token that may already carry
+/// translucency (such as `control_hover`, `control_bg`, `accent_subtle`, or `border_subtle`),
+/// because `Hsla::alpha` replaces the alpha channel outright rather than scaling it.
+#[inline]
+#[must_use]
+pub fn scale_hsla_alpha(color: Hsla, factor: f32) -> Hsla {
+    color.alpha((color.a * factor.clamp(0.0, 1.0)).clamp(0.0, 1.0))
+}
+
 /// Returns crisp WCAG AA (`>= 4.5:1`) foreground ink (`#FFFFFF` or `#0B0E14`) over solid `bg`.
 #[inline]
 #[must_use]
@@ -37,6 +67,38 @@ pub fn contrast_fg_for(bg: Hsla) -> Hsla {
     } else {
         rgba(0x0B0E14FF).into()
     }
+}
+
+/// Selects the highest-priority foreground color that satisfies `min_ratio` contrast against both
+/// opaque `bg_surface` and `bg_canvas`: `preferred` -> `fallback` -> pure white or pure black.
+#[inline]
+#[must_use]
+pub(crate) fn ensure_readable_fg(
+    preferred: Hsla,
+    fallback: Hsla,
+    bg_surface: Hsla,
+    bg_canvas: Hsla,
+    min_ratio: f32,
+) -> Hsla {
+    let meets = |fg: Hsla| {
+        let fg_on_surface = composite_hsla_over(fg, bg_surface);
+        let fg_on_canvas = composite_hsla_over(fg, bg_canvas);
+        hsla_contrast_ratio(fg_on_surface, bg_surface) >= min_ratio
+            && hsla_contrast_ratio(fg_on_canvas, bg_canvas) >= min_ratio
+    };
+    if meets(preferred) {
+        return preferred;
+    }
+    if meets(fallback) {
+        return fallback;
+    }
+    let white: Hsla = rgba(0xFFFFFFFF).into();
+    let black: Hsla = rgba(0x000000FF).into();
+    let white_min =
+        hsla_contrast_ratio(white, bg_surface).min(hsla_contrast_ratio(white, bg_canvas));
+    let black_min =
+        hsla_contrast_ratio(black, bg_surface).min(hsla_contrast_ratio(black, bg_canvas));
+    if white_min >= black_min { white } else { black }
 }
 
 /// Shared click callback type used by interactive components.
@@ -801,6 +863,19 @@ pub(crate) fn resolve_motion(
         }
         None => MotionPolicy::from_cx(cx),
     }
+}
+
+/// Returns `true` when `with_hover_motion` installs live hover animation listeners for `policy`
+/// (already resolved via [`resolve_motion`]). When `false` (`LowEnd`, `Minimal`, `Off`, or OS
+/// reduced motion), controls attach a zero-animation-frame GPUI `.hover(...)` fallback instead.
+#[inline]
+#[must_use]
+pub(crate) fn hover_motion_is_animated(policy: &MotionPolicy) -> bool {
+    let tokens = MotionTokens::DEFAULT;
+    policy.enabled
+        && policy.control_transitions
+        && (!policy.scale_duration(tokens.hover_enter).is_zero()
+            || !policy.scale_duration(tokens.hover_exit).is_zero())
 }
 
 /// Standalone helper mirroring `pawsh_ui::overlay_shadow` for full-depth popovers/panels.

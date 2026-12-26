@@ -12,7 +12,10 @@ use crate::a11y::{
 };
 use crate::icon::{IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
-use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion, ui_rem};
+use crate::tokens::{
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, composite_hsla_over, ensure_readable_fg,
+    hover_motion_is_animated, resolve_motion, ui_rem,
+};
 use gpui_kit::{
     AnyElement, App, AppContext, BorderStyle, Bounds, BoxShadow, Corners, Edges, Element,
     ElementId, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
@@ -172,8 +175,254 @@ pub enum SegmentedPillStyle {
     /// Quiet native elevated pill (`theme.elevated` + subtle specular hairline + shadow).
     #[default]
     Elevated,
-    /// Accent-tinted pill (`theme.accent_subtle` + accent ring + accent text).
+    /// Accent-tinted pill (`theme.accent_subtle` + accent ring + readable foreground).
     Accent,
+}
+
+/// Resolved color palette for [`SegmentedControl`] across rest, hover, pressed, and active states.
+///
+/// Exposed as a pure helper via [`resolve_segmented_colors`] so rendering and automated WCAG
+/// contrast regression tests evaluate the exact same foreground/background pairs across standard
+/// dark, light, and high-contrast themes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentedColors {
+    pub track_bg: Hsla,
+    pub track_border: Hsla,
+    pub pill_bg: Hsla,
+    pub pill_border: Hsla,
+    pub unselected_fg: Hsla,
+    pub unselected_icon_fg: Hsla,
+    pub unselected_hover_bg: Hsla,
+    pub unselected_hover_fg: Hsla,
+    pub unselected_hover_icon_fg: Hsla,
+    pub unselected_pressed_bg: Hsla,
+    pub selected_fg: Hsla,
+    pub selected_icon_fg: Hsla,
+    pub selected_hover_bg: Hsla,
+    pub selected_hover_fg: Hsla,
+}
+
+/// Resolves all track, pill, hover, pressed, and text colors for [`SegmentedControl`] while
+/// guaranteeing WCAG AA (`>= 4.5:1`) on standard themes and WCAG AAA (`>= 7.0:1`) on high-contrast
+/// themes.
+#[must_use]
+pub fn resolve_segmented_colors(
+    theme: &ComponentTheme,
+    pill_style: SegmentedPillStyle,
+    disabled: bool,
+) -> SegmentedColors {
+    let track_bg = theme.control_bg;
+    let track_border = theme.border_subtle;
+    let unselected_hover_bg = theme.control_hover;
+    let unselected_pressed_bg = theme.control_active;
+
+    if disabled {
+        let muted = theme.disabled_text();
+        return SegmentedColors {
+            track_bg,
+            track_border,
+            pill_bg: theme.control_bg,
+            pill_border: theme.border_subtle,
+            unselected_fg: muted,
+            unselected_icon_fg: muted,
+            unselected_hover_bg: transparent_black(),
+            unselected_hover_fg: muted,
+            unselected_hover_icon_fg: muted,
+            unselected_pressed_bg: transparent_black(),
+            selected_fg: muted,
+            selected_icon_fg: muted,
+            selected_hover_bg: transparent_black(),
+            selected_hover_fg: muted,
+        };
+    }
+
+    let min_contrast = if theme.high_contrast { 7.0 } else { 4.5 };
+    let track_over_surface = composite_hsla_over(track_bg, theme.surface);
+    let track_over_bg = composite_hsla_over(track_bg, theme.bg);
+    let hover_over_surface = composite_hsla_over(unselected_hover_bg, track_over_surface);
+    let hover_over_bg = composite_hsla_over(unselected_hover_bg, track_over_bg);
+    let pressed_over_surface = composite_hsla_over(unselected_pressed_bg, track_over_surface);
+    let pressed_over_bg = composite_hsla_over(unselected_pressed_bg, track_over_bg);
+
+    let (pill_bg, pill_border, preferred_selected_fg, preferred_selected_icon_fg) = match pill_style
+    {
+        SegmentedPillStyle::Elevated => {
+            if theme.high_contrast {
+                (theme.elevated, theme.accent, theme.text, theme.accent)
+            } else if theme.is_light {
+                (theme.surface, theme.border_subtle, theme.text, theme.accent)
+            } else {
+                (theme.elevated, theme.specular_rim, theme.text, theme.accent)
+            }
+        }
+        SegmentedPillStyle::Accent => (
+            theme.accent_subtle,
+            theme.accent.alpha(if theme.high_contrast {
+                1.0
+            } else if theme.is_light {
+                0.42
+            } else {
+                0.46
+            }),
+            theme.accent,
+            theme.accent,
+        ),
+    };
+
+    let pill_over_surface = composite_hsla_over(pill_bg, track_over_surface);
+    let pill_over_bg = composite_hsla_over(pill_bg, track_over_bg);
+
+    let selected_fg = ensure_readable_fg(
+        preferred_selected_fg,
+        theme.text,
+        pill_over_surface,
+        pill_over_bg,
+        min_contrast,
+    );
+    let selected_icon_fg = match pill_style {
+        SegmentedPillStyle::Accent => selected_fg,
+        SegmentedPillStyle::Elevated => ensure_readable_fg(
+            preferred_selected_icon_fg,
+            selected_fg,
+            pill_over_surface,
+            pill_over_bg,
+            if theme.high_contrast { 7.0 } else { 3.0 },
+        ),
+    };
+
+    let unselected_fg = if theme.high_contrast {
+        ensure_readable_fg(
+            theme.text_muted,
+            theme.text,
+            track_over_surface,
+            track_over_bg,
+            min_contrast,
+        )
+    } else {
+        theme.text_muted
+    };
+
+    // Ensure hover/pressed foreground satisfies contrast against BOTH hover and pressed fills.
+    let unselected_hover_fg = ensure_readable_fg(
+        ensure_readable_fg(
+            theme.text,
+            theme.text,
+            hover_over_surface,
+            hover_over_bg,
+            min_contrast,
+        ),
+        theme.text,
+        pressed_over_surface,
+        pressed_over_bg,
+        min_contrast,
+    );
+
+    SegmentedColors {
+        track_bg,
+        track_border,
+        pill_bg,
+        pill_border,
+        unselected_fg,
+        unselected_icon_fg: unselected_fg,
+        unselected_hover_bg,
+        unselected_hover_fg,
+        unselected_hover_icon_fg: unselected_hover_fg,
+        unselected_pressed_bg,
+        selected_fg,
+        selected_icon_fg,
+        selected_hover_bg: transparent_black(),
+        selected_hover_fg: selected_fg,
+    }
+}
+
+/// Resolved color palette for standalone [`SegmentedOption`] pills across rest, hover, pressed,
+/// and selected states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentedOptionColors {
+    pub unselected_fg: Hsla,
+    pub unselected_hover_bg: Hsla,
+    pub unselected_hover_fg: Hsla,
+    pub unselected_pressed_bg: Hsla,
+    pub selected_bg: Hsla,
+    pub selected_hover_bg: Hsla,
+    pub selected_fg: Hsla,
+    pub selected_icon_fg: Hsla,
+}
+
+/// Resolves rest, hover, pressed, and active colors for [`SegmentedOption`] while meeting WCAG
+/// AA (`>= 4.5:1`) on standard themes and WCAG AAA (`>= 7.0:1`) on high-contrast themes.
+#[must_use]
+pub fn resolve_segmented_option_colors(
+    theme: &ComponentTheme,
+    disabled: bool,
+) -> SegmentedOptionColors {
+    if disabled {
+        let muted = theme.disabled_text();
+        return SegmentedOptionColors {
+            unselected_fg: muted,
+            unselected_hover_bg: transparent_black(),
+            unselected_hover_fg: muted,
+            unselected_pressed_bg: transparent_black(),
+            selected_bg: theme.control_active,
+            selected_hover_bg: theme.control_active,
+            selected_fg: muted,
+            selected_icon_fg: muted,
+        };
+    }
+
+    let min_contrast = if theme.high_contrast { 7.0 } else { 4.5 };
+    let unselected_hover_bg = theme.control_hover;
+    let selected_bg = theme.control_active;
+    let surface_opaque = theme.surface.alpha(1.0);
+    let bg_opaque = theme.bg.alpha(1.0);
+    let hover_over_surface = composite_hsla_over(unselected_hover_bg, surface_opaque);
+    let hover_over_bg = composite_hsla_over(unselected_hover_bg, bg_opaque);
+    let selected_over_surface = composite_hsla_over(selected_bg, surface_opaque);
+    let selected_over_bg = composite_hsla_over(selected_bg, bg_opaque);
+
+    let unselected_fg = if theme.high_contrast {
+        ensure_readable_fg(
+            theme.text_muted,
+            theme.text,
+            surface_opaque,
+            bg_opaque,
+            min_contrast,
+        )
+    } else {
+        theme.text_muted
+    };
+    let unselected_hover_fg = ensure_readable_fg(
+        theme.text,
+        theme.text,
+        hover_over_surface,
+        hover_over_bg,
+        min_contrast,
+    );
+    let selected_fg = ensure_readable_fg(
+        theme.text,
+        theme.text,
+        selected_over_surface,
+        selected_over_bg,
+        min_contrast,
+    );
+    let selected_icon_fg = ensure_readable_fg(
+        theme.accent,
+        selected_fg,
+        selected_over_surface,
+        selected_over_bg,
+        if theme.high_contrast { 7.0 } else { 3.0 },
+    );
+
+    SegmentedOptionColors {
+        unselected_fg,
+        unselected_hover_bg,
+        unselected_hover_fg,
+        unselected_pressed_bg: selected_bg,
+        selected_bg,
+        selected_hover_bg: selected_bg,
+        selected_fg,
+        selected_icon_fg,
+    }
 }
 
 /// Single segment item descriptor passed to [`SegmentedControl`].
@@ -388,44 +637,13 @@ impl RenderOnce for SegmentedControl {
         let outer_radius = ctrl.radius;
         let inner_radius = (outer_radius - 2.0).max(3.0);
 
-        let (pill_bg, pill_border, active_text, active_icon) = if all_disabled {
-            (
-                theme.control_bg,
-                theme.border_subtle,
-                theme.disabled_text(),
-                theme.disabled_text(),
-            )
-        } else {
-            match pill_style {
-                SegmentedPillStyle::Elevated => {
-                    if theme.high_contrast {
-                        (theme.elevated, theme.accent, theme.text, theme.accent)
-                    } else if theme.is_light {
-                        (theme.surface, theme.border_subtle, theme.text, theme.accent)
-                    } else {
-                        (theme.elevated, theme.specular_rim, theme.text, theme.accent)
-                    }
-                }
-                SegmentedPillStyle::Accent => (
-                    theme.accent_subtle,
-                    theme.accent.alpha(if theme.high_contrast {
-                        1.0
-                    } else if theme.is_light {
-                        0.42
-                    } else {
-                        0.46
-                    }),
-                    theme.accent,
-                    theme.accent,
-                ),
-            }
-        };
+        let colors = resolve_segmented_colors(&theme, pill_style, all_disabled);
+        let animated_hover = hover_motion_is_animated(&policy);
         let pill_shadow = if all_disabled {
             Vec::new()
         } else {
             theme.control_shadow()
         };
-        let hover_bg = theme.control_hover.alpha(0.85);
         let seg_pad_x = if full_width {
             theme.metrics.segmented_full_pad_x
         } else {
@@ -460,12 +678,12 @@ impl RenderOnce for SegmentedControl {
                     let base_fg = if item_disabled {
                         theme.disabled_text()
                     } else {
-                        lerp_hsla(theme.text_muted, active_text, focus)
+                        lerp_hsla(colors.unselected_fg, colors.selected_fg, focus)
                     };
                     let base_icon_fg = if item_disabled {
                         theme.disabled_text()
                     } else {
-                        lerp_hsla(theme.text_muted, active_icon, focus)
+                        lerp_hsla(colors.unselected_icon_fg, colors.selected_icon_fg, focus)
                     };
                     let hover_enabled = !item_disabled && !is_active;
                     let on_select = item.on_select;
@@ -481,14 +699,15 @@ impl RenderOnce for SegmentedControl {
                         hover_enabled,
                         &policy,
                         move |hover_t| {
-                            let bg = lerp_hsla(transparent_black(), hover_bg, hover_t);
+                            let bg =
+                                lerp_hsla(transparent_black(), colors.unselected_hover_bg, hover_t);
                             let fg = if hover_enabled {
-                                lerp_hsla(base_fg, theme.text, hover_t)
+                                lerp_hsla(base_fg, colors.unselected_hover_fg, hover_t)
                             } else {
                                 base_fg
                             };
                             let icon_fg = if hover_enabled {
-                                lerp_hsla(base_icon_fg, theme.text, hover_t)
+                                lerp_hsla(base_icon_fg, colors.unselected_hover_icon_fg, hover_t)
                             } else {
                                 base_icon_fg
                             };
@@ -551,14 +770,28 @@ impl RenderOnce for SegmentedControl {
                             }
 
                             if !item_disabled {
-                                seg = seg.cursor_pointer().on_click(move |_, window, cx| {
-                                    if let Some(ref f) = on_select {
-                                        f(window, cx);
-                                    }
-                                    if let Some(ref f) = on_change {
-                                        f(idx, window, cx);
-                                    }
-                                });
+                                let hover_bg_snap = colors.unselected_hover_bg;
+                                let hover_fg_snap = colors.unselected_hover_fg;
+                                let pressed_bg = colors.unselected_pressed_bg;
+                                let pressed_fg = colors.unselected_hover_fg;
+                                seg = seg
+                                    .cursor_pointer()
+                                    .when(hover_enabled && !animated_hover, |d| {
+                                        d.hover(move |s| {
+                                            s.bg(hover_bg_snap).text_color(hover_fg_snap)
+                                        })
+                                    })
+                                    .when(hover_enabled, |d| {
+                                        d.active(move |s| s.bg(pressed_bg).text_color(pressed_fg))
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(ref f) = on_select {
+                                            f(window, cx);
+                                        }
+                                        if let Some(ref f) = on_change {
+                                            f(idx, window, cx);
+                                        }
+                                    });
                             }
 
                             seg
@@ -573,8 +806,8 @@ impl RenderOnce for SegmentedControl {
                     seg_bounds,
                     animated_idx: pos,
                     count,
-                    pill_bg,
-                    pill_border,
+                    pill_bg: colors.pill_bg,
+                    pill_border: colors.pill_border,
                     pill_radius: inner_radius,
                     pill_shadow,
                     #[cfg(test)]
@@ -585,9 +818,9 @@ impl RenderOnce for SegmentedControl {
                     .h(ui_rem(outer_h))
                     .p(ui_rem(2.0))
                     .rounded(ui_rem(outer_radius))
-                    .bg(theme.control_bg)
+                    .bg(colors.track_bg)
                     .border_1()
-                    .border_color(theme.border_subtle)
+                    .border_color(colors.track_border)
                     .when(full_width, |d| d.w_full().min_w(ui_rem(0.0)))
                     .when(!full_width, Styled::flex_shrink_0)
                     .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
@@ -757,8 +990,8 @@ impl RenderOnce for SegmentedOption {
                 || focus_handle
                     .as_ref()
                     .is_some_and(|fh| fh.is_focused(window)));
-        let hover_bg = theme.control_hover;
-        let active_bg = theme.control_active;
+        let colors = resolve_segmented_option_colors(&theme, disabled);
+        let animated_hover = hover_motion_is_animated(&policy);
         let size = self.size;
         let ctrl = theme.metrics.control(size);
         let height_px = ctrl.height;
@@ -776,19 +1009,14 @@ impl RenderOnce for SegmentedOption {
             MotionTokens::DEFAULT.micro,
             move |root, t| {
                 let t = t.clamp(0.0, 1.0);
-                let base_bg = lerp_hsla(transparent_black(), active_bg, t);
-                let base_fg = if disabled {
-                    theme.disabled_text()
-                } else {
-                    lerp_hsla(theme.text_muted, theme.text, t)
-                };
-                let base_icon_fg = if disabled {
-                    theme.disabled_text()
-                } else {
-                    lerp_hsla(theme.text_muted, theme.accent, t)
-                };
-                let hover_bg_target = lerp_hsla(hover_bg, active_bg, t);
-                let hover_icon_target = lerp_hsla(theme.text, theme.accent, t);
+                let base_bg = lerp_hsla(transparent_black(), colors.selected_bg, t);
+                let base_fg = lerp_hsla(colors.unselected_fg, colors.selected_fg, t);
+                let base_icon_fg = lerp_hsla(colors.unselected_fg, colors.selected_icon_fg, t);
+                let hover_bg_target =
+                    lerp_hsla(colors.unselected_hover_bg, colors.selected_hover_bg, t);
+                let hover_fg_target = lerp_hsla(colors.unselected_hover_fg, colors.selected_fg, t);
+                let hover_icon_target =
+                    lerp_hsla(colors.unselected_hover_fg, colors.selected_icon_fg, t);
 
                 let opt_el =
                     with_hover_motion("seg-opt-hover", !disabled, &policy, move |hover_t| {
@@ -796,7 +1024,7 @@ impl RenderOnce for SegmentedOption {
                         let fg = if disabled {
                             base_fg
                         } else {
-                            lerp_hsla(base_fg, theme.text, hover_t)
+                            lerp_hsla(base_fg, hover_fg_target, hover_t)
                         };
                         let icon_fg = if disabled {
                             base_icon_fg
@@ -837,8 +1065,18 @@ impl RenderOnce for SegmentedOption {
                         if !disabled {
                             let key_select = on_select.clone();
                             let key_roving = on_roving_key;
+                            let pressed_bg = colors.unselected_pressed_bg;
+                            let pressed_fg = colors.selected_fg;
                             el = el
                                 .cursor_pointer()
+                                .when(!animated_hover, |d| {
+                                    d.hover(move |s| {
+                                        s.bg(hover_bg_target).text_color(hover_fg_target)
+                                    })
+                                })
+                                .when(!active, |d| {
+                                    d.active(move |s| s.bg(pressed_bg).text_color(pressed_fg))
+                                })
                                 .when_some(focus_handle, |d, fh| {
                                     d.track_focus(&fh).on_key_down(
                                         move |ev: &KeyDownEvent, window, cx| {

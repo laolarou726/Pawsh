@@ -15,7 +15,8 @@ use crate::a11y::{
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::tokens::{
-    ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion, ui_rem,
+    ClickHandler, ComponentTheme, ControlSize, WhenExt, composite_hsla_over, element_group_name,
+    ensure_readable_fg, hover_motion_is_animated, resolve_motion, ui_rem,
 };
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::{
@@ -31,6 +32,196 @@ use std::rc::Rc;
 
 /// Callback taking a selected item/step index.
 pub type IndexClickHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Resolved color palette for [`TabPill`] across rest, hover, pressed, and active states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TabPillColors {
+    pub unselected_fg: Hsla,
+    pub unselected_hover_bg: Hsla,
+    pub unselected_hover_fg: Hsla,
+    pub unselected_pressed_bg: Hsla,
+    pub selected_bg: Hsla,
+    pub selected_hover_bg: Hsla,
+    pub selected_fg: Hsla,
+    pub selected_icon_fg: Hsla,
+    pub selected_border: Hsla,
+}
+
+/// Resolves all background and foreground tokens for [`TabPill`] while guaranteeing WCAG AA
+/// (`>= 4.5:1`) on focused standard themes and WCAG AAA (`>= 7.0:1`) on high-contrast themes.
+#[must_use]
+pub fn resolve_tab_pill_colors(theme: &ComponentTheme) -> TabPillColors {
+    // Preserve intentional unfocused-window titlebar dimming (`text.a < 0.99`) on standard themes
+    // while still enforcing a >= 3.0:1 floor; full AA/AAA thresholds apply to all focused themes.
+    let min_contrast = if theme.high_contrast {
+        7.0
+    } else if theme.text.a < 0.99 {
+        3.0
+    } else {
+        4.5
+    };
+
+    let surface_opaque = theme.surface.alpha(1.0);
+    let bg_opaque = theme.bg.alpha(1.0);
+    let unselected_hover_bg = theme.control_hover;
+    let unselected_pressed_bg = theme.control_active;
+    let selected_bg = theme.elevated;
+
+    let hover_over_surface = composite_hsla_over(unselected_hover_bg, surface_opaque);
+    let hover_over_bg = composite_hsla_over(unselected_hover_bg, bg_opaque);
+    let pressed_over_surface = composite_hsla_over(unselected_pressed_bg, surface_opaque);
+    let pressed_over_bg = composite_hsla_over(unselected_pressed_bg, bg_opaque);
+    let selected_over_surface = composite_hsla_over(selected_bg, surface_opaque);
+    let selected_over_bg = composite_hsla_over(selected_bg, bg_opaque);
+
+    let unselected_fg = if theme.high_contrast {
+        ensure_readable_fg(
+            theme.text_muted,
+            theme.text,
+            surface_opaque,
+            bg_opaque,
+            min_contrast,
+        )
+    } else {
+        theme.text_muted
+    };
+    let unselected_hover_fg = ensure_readable_fg(
+        ensure_readable_fg(
+            theme.text,
+            theme.text,
+            hover_over_surface,
+            hover_over_bg,
+            min_contrast,
+        ),
+        theme.text,
+        pressed_over_surface,
+        pressed_over_bg,
+        min_contrast,
+    );
+    let selected_fg = ensure_readable_fg(
+        theme.text,
+        theme.text,
+        selected_over_surface,
+        selected_over_bg,
+        min_contrast,
+    );
+    let selected_icon_fg = ensure_readable_fg(
+        theme.accent,
+        selected_fg,
+        selected_over_surface,
+        selected_over_bg,
+        if theme.high_contrast { 7.0 } else { 3.0 },
+    );
+    let selected_border = if theme.high_contrast {
+        theme.border_overlay
+    } else {
+        theme.border_subtle
+    };
+
+    TabPillColors {
+        unselected_fg,
+        unselected_hover_bg,
+        unselected_hover_fg,
+        unselected_pressed_bg,
+        selected_bg,
+        selected_hover_bg: selected_bg,
+        selected_fg,
+        selected_icon_fg,
+        selected_border,
+    }
+}
+
+/// Resolved color palette for [`NavRailItem`] across rest, hover, and selected states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NavRailColors {
+    pub unselected_fg: Hsla,
+    pub unselected_hover_bg: Hsla,
+    pub unselected_hover_fg: Hsla,
+    pub selected_bg: Hsla,
+    pub selected_hover_bg: Hsla,
+    pub selected_fg: Hsla,
+    pub selected_icon_fg: Hsla,
+}
+
+/// Resolves background and foreground tokens for [`NavRailItem`] with WCAG contrast guarantees.
+#[must_use]
+pub fn resolve_nav_rail_colors(theme: &ComponentTheme, disabled: bool) -> NavRailColors {
+    if disabled {
+        let muted = theme.disabled_text();
+        return NavRailColors {
+            unselected_fg: muted,
+            unselected_hover_bg: transparent_black(),
+            unselected_hover_fg: muted,
+            selected_bg: theme.accent_subtle,
+            selected_hover_bg: theme.accent_subtle,
+            selected_fg: muted,
+            selected_icon_fg: muted,
+        };
+    }
+
+    let min_contrast = if theme.high_contrast { 7.0 } else { 4.5 };
+    let surface_opaque = theme.surface.alpha(1.0);
+    let bg_opaque = theme.bg.alpha(1.0);
+    let unselected_hover_bg = theme.control_hover;
+    let selected_bg = theme.accent_subtle;
+    let selected_hover_bg = theme.accent_subtle_hover();
+
+    let hover_over_surface = composite_hsla_over(unselected_hover_bg, surface_opaque);
+    let hover_over_bg = composite_hsla_over(unselected_hover_bg, bg_opaque);
+    let sel_over_surface = composite_hsla_over(selected_bg, surface_opaque);
+    let sel_over_bg = composite_hsla_over(selected_bg, bg_opaque);
+    let sel_hover_over_surface = composite_hsla_over(selected_hover_bg, surface_opaque);
+    let sel_hover_over_bg = composite_hsla_over(selected_hover_bg, bg_opaque);
+
+    let unselected_fg = if theme.high_contrast {
+        ensure_readable_fg(
+            theme.text_muted,
+            theme.text,
+            surface_opaque,
+            bg_opaque,
+            min_contrast,
+        )
+    } else {
+        theme.text_muted
+    };
+    let unselected_hover_fg = ensure_readable_fg(
+        theme.text,
+        theme.text,
+        hover_over_surface,
+        hover_over_bg,
+        min_contrast,
+    );
+    let selected_fg = ensure_readable_fg(
+        ensure_readable_fg(
+            theme.text,
+            theme.text,
+            sel_over_surface,
+            sel_over_bg,
+            min_contrast,
+        ),
+        theme.text,
+        sel_hover_over_surface,
+        sel_hover_over_bg,
+        min_contrast,
+    );
+    let selected_icon_fg = ensure_readable_fg(
+        theme.accent,
+        selected_fg,
+        sel_hover_over_surface,
+        sel_hover_over_bg,
+        if theme.high_contrast { 7.0 } else { 3.0 },
+    );
+
+    NavRailColors {
+        unselected_fg,
+        unselected_hover_bg,
+        unselected_hover_fg,
+        selected_bg,
+        selected_hover_bg,
+        selected_fg,
+        selected_icon_fg,
+    }
+}
 
 /// Titlebar/workbench tab pill with animated bottom accent underline, active specular top hairline,
 /// optional status dot, hover-revealed close button, and optional `TabEnter` mount reveal.
@@ -234,6 +425,8 @@ impl RenderOnce for TabPill {
                 .as_ref()
                 .is_some_and(|fh| fh.is_focused(window));
         let allow_detent = !policy.effective_reduced_motion();
+        let animated_hover = hover_motion_is_animated(&policy);
+        let colors = resolve_tab_pill_colors(&theme);
         let target = if active { 1.0 } else { 0.0 };
         let enter_id = self.id.clone();
         let close_btn_id = element_group_name("tab-close", &self.id);
@@ -247,25 +440,27 @@ impl RenderOnce for TabPill {
             MotionTokens::DEFAULT.fast,
             move |root, t| {
                 let clamped = t.clamp(0.0, 1.0);
-                let base_bg = lerp_hsla(transparent_black(), theme.elevated, clamped);
-                let base_fg = lerp_hsla(theme.text_muted, theme.text, clamped);
-                let base_icon_fg = lerp_hsla(theme.text_muted, theme.accent, clamped);
-                let border = lerp_hsla(
-                    transparent_black(),
-                    if theme.high_contrast {
-                        theme.border_overlay
-                    } else {
-                        theme.border_subtle
-                    },
+                let base_bg = lerp_hsla(transparent_black(), colors.selected_bg, clamped);
+                let base_fg = lerp_hsla(colors.unselected_fg, colors.selected_fg, clamped);
+                let base_icon_fg =
+                    lerp_hsla(colors.unselected_fg, colors.selected_icon_fg, clamped);
+                let border = lerp_hsla(transparent_black(), colors.selected_border, clamped);
+                let hover_bg_target = lerp_hsla(
+                    colors.unselected_hover_bg,
+                    colors.selected_hover_bg,
                     clamped,
                 );
-                let hover_bg_target = lerp_hsla(theme.control_hover, theme.elevated, clamped);
-                let hover_icon_target = lerp_hsla(theme.text, theme.accent, clamped);
+                let hover_fg_target =
+                    lerp_hsla(colors.unselected_hover_fg, colors.selected_fg, clamped);
+                let hover_icon_target =
+                    lerp_hsla(colors.unselected_hover_fg, colors.selected_icon_fg, clamped);
 
                 let tab_el = with_hover_motion("tab-pill-hover", true, &policy, move |hover_t| {
                     let bg = lerp_hsla(base_bg, hover_bg_target, hover_t);
-                    let fg = lerp_hsla(base_fg, theme.text, hover_t);
+                    let fg = lerp_hsla(base_fg, hover_fg_target, hover_t);
                     let icon_fg = lerp_hsla(base_icon_fg, hover_icon_target, hover_t);
+                    let pressed_bg = colors.unselected_pressed_bg;
+                    let pressed_fg = colors.unselected_hover_fg;
 
                     let mut el = root
                         .id("tab-pill-body")
@@ -283,6 +478,9 @@ impl RenderOnce for TabPill {
                         .items_center()
                         .gap(ui_rem(theme.metrics.tab_pill_gap))
                         .cursor_pointer()
+                        .when(!animated_hover && !active, |d| {
+                            d.hover(move |s| s.bg(hover_bg_target).text_color(hover_fg_target))
+                        })
                         .when(show_focus_ring, |d| {
                             let mut shadows = if active {
                                 theme.control_shadow()
@@ -316,6 +514,11 @@ impl RenderOnce for TabPill {
                                 })
                         })
                         .active(move |s| {
+                            let s = if active {
+                                s
+                            } else {
+                                s.bg(pressed_bg).text_color(pressed_fg)
+                            };
                             if allow_detent {
                                 s.relative().top(ui_rem(0.5))
                             } else {
@@ -606,6 +809,8 @@ impl RenderOnce for NavRailItem {
                     .as_ref()
                     .is_some_and(|fh| fh.is_focused(window)));
         let allow_detent = !disabled && !policy.effective_reduced_motion();
+        let animated_hover = hover_motion_is_animated(&policy);
+        let colors = resolve_nav_rail_colors(&theme, disabled);
         let target = if active && !disabled { 1.0 } else { 0.0 };
 
         with_motion_value(
@@ -617,23 +822,22 @@ impl RenderOnce for NavRailItem {
             MotionTokens::DEFAULT.fast,
             move |root, t| {
                 let clamped = t.clamp(0.0, 1.0);
-                let base_bg = lerp_hsla(transparent_black(), theme.accent_subtle, clamped);
-                let base_fg = if disabled {
-                    theme.disabled_text()
-                } else {
-                    lerp_hsla(theme.text_muted, theme.text, clamped)
-                };
-                let base_icon_fg = if disabled {
-                    theme.disabled_text()
-                } else {
-                    lerp_hsla(theme.text_muted, theme.accent, clamped)
-                };
+                let base_bg = lerp_hsla(transparent_black(), colors.selected_bg, clamped);
+                let base_fg = lerp_hsla(colors.unselected_fg, colors.selected_fg, clamped);
+                let base_icon_fg =
+                    lerp_hsla(colors.unselected_fg, colors.selected_icon_fg, clamped);
                 let m = theme.metrics;
                 let row_h = m.nav_item_h;
                 let bar_h = lerp_f32(0.0, m.nav_item_bar_h, clamped);
-                let hover_bg_target =
-                    lerp_hsla(theme.control_hover, theme.accent_subtle_hover(), clamped);
-                let hover_icon_target = lerp_hsla(theme.text, theme.accent, clamped);
+                let hover_bg_target = lerp_hsla(
+                    colors.unselected_hover_bg,
+                    colors.selected_hover_bg,
+                    clamped,
+                );
+                let hover_fg_target =
+                    lerp_hsla(colors.unselected_hover_fg, colors.selected_fg, clamped);
+                let hover_icon_target =
+                    lerp_hsla(colors.unselected_hover_fg, colors.selected_icon_fg, clamped);
 
                 let nav_el =
                     with_hover_motion("nav-rail-hover", !disabled, &policy, move |hover_t| {
@@ -641,7 +845,7 @@ impl RenderOnce for NavRailItem {
                         let fg = if disabled {
                             base_fg
                         } else {
-                            lerp_hsla(base_fg, theme.text, hover_t)
+                            lerp_hsla(base_fg, hover_fg_target, hover_t)
                         };
                         let icon_fg = if disabled {
                             base_icon_fg
@@ -661,6 +865,9 @@ impl RenderOnce for NavRailItem {
                             .rounded(ui_rem(theme.radius_sm))
                             .bg(bg)
                             .text_color(fg)
+                            .when(!disabled && !animated_hover, |d| {
+                                d.hover(move |s| s.bg(hover_bg_target).text_color(hover_fg_target))
+                            })
                             .flex()
                             .items_center()
                             .gap(ui_rem(m.nav_item_gap))

@@ -57,8 +57,8 @@ pub use kit_theme::{
     sync_kit_theme_from_component_theme,
 };
 pub use navigation::{
-    BreadcrumbBar, IndexClickHandler, NavGroupHeader, NavRailItem, StepDots, StepItem, Stepper,
-    TabPill,
+    BreadcrumbBar, IndexClickHandler, NavGroupHeader, NavRailColors, NavRailItem, StepDots,
+    StepItem, Stepper, TabPill, TabPillColors, resolve_nav_rail_colors, resolve_tab_pill_colors,
 };
 pub use overlay::{
     CollapsibleSection, DrawerContainer, DrawerDock, ListRow, Modal, Popover, Toast, Tooltip,
@@ -66,7 +66,9 @@ pub use overlay::{
 };
 pub use scale::{AnchoredOverlayRect, BASE_UI_REM_PX, UiScale, ViewportScaleMetrics, ui_rem};
 pub use segmented::{
-    SegmentChangeHandler, SegmentedControl, SegmentedItem, SegmentedOption, SegmentedPillStyle,
+    SegmentChangeHandler, SegmentedColors, SegmentedControl, SegmentedItem, SegmentedOption,
+    SegmentedOptionColors, SegmentedPillStyle, resolve_segmented_colors,
+    resolve_segmented_option_colors,
 };
 pub use slider::{
     GradientSlider, NumericStepper, SLIDER_THUMB_HIT_SLOP_PX, Slider, SliderPickHandler,
@@ -78,8 +80,8 @@ pub use surface::{
 };
 pub use toggle::{Checkbox, Switch, ToggleRow};
 pub use tokens::{
-    ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, contrast_fg_for,
-    hsla_relative_luminance, overlay_shadow,
+    ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, composite_hsla_over,
+    contrast_fg_for, hsla_relative_luminance, overlay_shadow, scale_hsla_alpha,
 };
 
 #[cfg(test)]

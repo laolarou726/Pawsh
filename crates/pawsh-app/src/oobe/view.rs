@@ -1152,7 +1152,7 @@ impl OobeWindowView {
         let policy = self.motion;
         let text_color = theme.text;
         let muted = theme.text_muted;
-        let hover_bg = theme.components.control_hover.alpha(0.55);
+        let hover_bg = theme.components.control_hover;
         let radius_sm = theme.components.radius_sm;
         let rot_target = if open { 90.0 } else { 0.0 };
         let weak = cx.weak_entity();
@@ -1297,16 +1297,12 @@ impl OobeWindowView {
         for (idx, (choice, slug, title)) in options.into_iter().enumerate() {
             let selected = self.state.locale == choice;
             let rest_bg = if selected {
-                theme
-                    .accent_subtle_bg
-                    .alpha(if theme.palette.is_light { 0.55 } else { 0.42 })
+                theme.accent_subtle_bg
             } else {
                 theme.components.control_bg
             };
             let hover_bg = if selected {
-                theme
-                    .accent_subtle_bg
-                    .alpha(if theme.palette.is_light { 0.72 } else { 0.56 })
+                theme.components.accent_subtle_hover()
             } else {
                 theme.components.control_hover
             };
@@ -1720,19 +1716,23 @@ impl OobeWindowView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.as_ref();
+        let ct = &theme.components;
         let bg = if active {
-            theme
-                .accent_subtle_bg
-                .alpha(if theme.palette.is_light { 0.70 } else { 0.55 })
+            theme.accent_subtle_bg
         } else {
             rgba(0x00000000).into()
         };
         let border = if active {
-            theme.accent.alpha(0.42)
+            theme
+                .accent
+                .alpha(if ct.high_contrast { 1.0 } else { 0.42 })
         } else {
             theme.subtle_border
         };
         let fg = if active { theme.text } else { theme.text_muted };
+        let hover_bg = ct.control_hover;
+        let pressed_bg = ct.control_active;
+        let hover_fg = ct.text;
 
         let mut el = div()
             .id(id)
@@ -1756,9 +1756,15 @@ impl OobeWindowView {
 
         if interactive {
             let weak = cx.weak_entity();
-            el = el.cursor_pointer().on_click(move |_, _, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_follow_preview_tone(tone, cx));
-            });
+            el = el
+                .cursor_pointer()
+                .when(!active, |d| {
+                    d.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                        .active(move |s| s.bg(pressed_bg).text_color(hover_fg))
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_follow_preview_tone(tone, cx));
+                });
         }
         el.into_any_element()
     }
@@ -2351,16 +2357,12 @@ impl OobeWindowView {
                 .count();
             let count_text = format!("{preset_count} / {total}");
             let rest_bg = if is_active {
-                theme
-                    .accent_subtle_bg
-                    .alpha(if theme.palette.is_light { 0.50 } else { 0.36 })
+                theme.accent_subtle_bg
             } else {
                 theme.components.control_bg
             };
             let hover_bg = if is_active {
-                theme
-                    .accent_subtle_bg
-                    .alpha(if theme.palette.is_light { 0.65 } else { 0.48 })
+                theme.components.accent_subtle_hover()
             } else {
                 theme.components.control_hover
             };
@@ -2709,7 +2711,7 @@ impl OobeWindowView {
             let weak = cx.weak_entity();
             row = row
                 .cursor_pointer()
-                .hover(|s| s.bg(ct.control_hover.alpha(0.45)))
+                .hover(|s| s.bg(ct.control_hover))
                 .on_click(move |_, _, cx| {
                     let _ = weak.update(cx, |this, cx| this.toggle_plugin(&plugin_id, cx));
                 });
