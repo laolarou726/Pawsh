@@ -49,9 +49,9 @@ use parking_lot::Mutex;
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionTarget, global_i18n};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
-    PluginActions, PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext,
-    PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActions,
+    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
+    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -518,7 +518,9 @@ impl QuickLaunchUiPlugin {
             QuickLaunchMessage::TogglePinEntry(entry_id) => {
                 let changed = {
                     let mut guard = self.shared.write();
-                    let toggled = guard.toggle_pin(entry_id, pawsh_core::time::unix_epoch_ms()).is_some();
+                    let toggled = guard
+                        .toggle_pin(entry_id, pawsh_core::time::unix_epoch_ms())
+                        .is_some();
                     if toggled {
                         guard.last_synced_fingerprint = None;
                         persist_history_locked(&mut guard, &HashSet::new(), true);
@@ -650,7 +652,11 @@ impl UiPlugin for QuickLaunchUiPlugin {
             HostEvent::SessionOpened { session_id, target } => {
                 let recorded = {
                     let mut guard = self.shared.write();
-                    let entry = guard.record_session_opened(*session_id, target, pawsh_core::time::unix_epoch_ms());
+                    let entry = guard.record_session_opened(
+                        *session_id,
+                        target,
+                        pawsh_core::time::unix_epoch_ms(),
+                    );
                     if entry.is_some() {
                         persist_history_locked(&mut guard, &HashSet::new(), false);
                     }

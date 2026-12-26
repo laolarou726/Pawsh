@@ -2009,7 +2009,10 @@ impl UiExtensionRegistry {
             && self.active_surface.is_empty()
             && (appearance.high_contrast.active || appearance.accent.is_none())
         {
-            return ResolvedTheme::core_default_for(effective_tone, appearance.high_contrast.active);
+            return ResolvedTheme::core_default_for(
+                effective_tone,
+                appearance.high_contrast.active,
+            );
         }
         let palette = self
             .active_theme
@@ -2020,10 +2023,8 @@ impl UiExtensionRegistry {
                     .provide_theme_palette_for_system_appearance(appearance)
             })
             .unwrap_or_else(|| {
-                let base = ThemePalette::core_default_for(
-                    effective_tone,
-                    appearance.high_contrast.active,
-                );
+                let base =
+                    ThemePalette::core_default_for(effective_tone, appearance.high_contrast.active);
                 if base.high_contrast {
                     base
                 } else {
@@ -2042,7 +2043,11 @@ impl UiExtensionRegistry {
 
     /// Applies OS window backdrop via active surface decorator plugins, or resets to Core opaque.
     pub fn apply_window_surface(&self, window: &mut Window, is_light: bool) {
-        self.apply_window_surface_with_tier(window, is_light, pawsh_components::BackdropQualityTier::Full);
+        self.apply_window_surface_with_tier(
+            window,
+            is_light,
+            pawsh_components::BackdropQualityTier::Full,
+        );
     }
 
     /// Applies hardware-tier-aware OS window backdrop via active surface decorator plugins,
@@ -3157,7 +3162,10 @@ mod tests {
             services: &services,
         };
         assert_eq!(view.scale(), pawsh_components::UiScale::new(1.5));
-        assert_eq!(view.density(), &pawsh_components::DensityMetrics::COMFORTABLE);
+        assert_eq!(
+            view.density(),
+            &pawsh_components::DensityMetrics::COMFORTABLE
+        );
         assert_eq!(view.chrome_metrics(), &crate::ChromeMetrics::COMFORTABLE);
         let metrics = view.viewport_metrics();
         assert!((metrics.design_width() - 600.0).abs() < 0.05);
@@ -3174,7 +3182,10 @@ mod tests {
             },
             ..view
         };
-        assert_eq!(quake_view.density(), &pawsh_components::DensityMetrics::COMFORTABLE);
+        assert_eq!(
+            quake_view.density(),
+            &pawsh_components::DensityMetrics::COMFORTABLE
+        );
         assert_eq!(quake_view.chrome_metrics(), &crate::ChromeMetrics::COMPACT);
     }
 }

@@ -563,8 +563,8 @@ fn generate_unique_host_name(base: &str, used_lower: &HashSet<String>) -> String
 }
 
 fn expand_tilde_path(raw: &str) -> PathBuf {
-    let home = SshConfigLoader::default_path()
-        .and_then(|p| p.parent()?.parent().map(Path::to_path_buf));
+    let home =
+        SshConfigLoader::default_path().and_then(|p| p.parent()?.parent().map(Path::to_path_buf));
     pawsh_core::fs::expand_tilde_with_home(raw.trim().trim_matches('"'), home.as_deref())
 }
 

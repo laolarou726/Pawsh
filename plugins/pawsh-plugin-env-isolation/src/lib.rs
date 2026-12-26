@@ -25,7 +25,7 @@ use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
     CommandExecutionContext, CommandId, CommandInterceptDecision, CommandSpec,
     EnvironmentStylePolicy, GuardSeverity, HookFlags, HostAction, HostEvent, PawshPlugin,
-    PluginActivateContext, PluginActions, PluginCapabilities, PluginCategory,
+    PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
     SettingsTabDescriptor,
 };

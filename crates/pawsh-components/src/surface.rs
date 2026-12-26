@@ -423,12 +423,10 @@ impl RenderOnce for SelectableCard {
                             .border_color(border)
                             .when(disabled, |d| d.opacity(0.55))
                             .when(policy.allows_animated_shadows() && clamped > 0.05, |d| {
-                                d.shadow(
-                                    theme.focus_halo_shadow_color(
-                                        theme.tone_color(tone),
-                                        clamped * 0.55,
-                                    ),
-                                )
+                                d.shadow(theme.focus_halo_shadow_color(
+                                    theme.tone_color(tone),
+                                    clamped * 0.55,
+                                ))
                             })
                             .children(children);
 
@@ -1155,7 +1153,9 @@ impl RenderOnce for StatusDot {
                 return dot.into_any_element();
             }
         };
-        let cap_fps = policy.max_fps().map_or(preset_cap, |fps| fps.min(preset_cap));
+        let cap_fps = policy
+            .max_fps()
+            .map_or(preset_cap, |fps| fps.min(preset_cap));
         let anim = Animation::new(Duration::from_millis(1400))
             .repeat_synced()
             .with_max_fps(cap_fps);

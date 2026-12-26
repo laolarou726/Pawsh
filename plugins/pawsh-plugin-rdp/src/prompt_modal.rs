@@ -248,9 +248,8 @@ fn render_tls_cert_modal(
                         .motion(motion)
                         .on_click(move |w, cx| {
                             reject_sink(
-                                ACTIONS.message(RdpUiMsg::ResolveTlsPrompt(
-                                    TlsTrustDecision::Reject,
-                                )),
+                                ACTIONS
+                                    .message(RdpUiMsg::ResolveTlsPrompt(TlsTrustDecision::Reject)),
                                 w,
                                 cx,
                             );

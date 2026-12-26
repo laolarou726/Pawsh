@@ -1,7 +1,5 @@
 use crate::*;
-use gpui_kit::{
-    Context, Hsla, Render, TestAppContext, Window, div, prelude::*, px, rgba, size,
-};
+use gpui_kit::{Context, Hsla, Render, TestAppContext, Window, div, prelude::*, px, rgba, size};
 use pawsh_motion::{MotionPolicy, PopoverEdge, PresencePhase};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -118,9 +116,7 @@ impl Render for DrawerBoundsHarness {
 }
 
 #[gpui_kit::test]
-fn drawer_container_paints_inner_flush_with_sliding_edge_for_both_docks(
-    cx: &mut TestAppContext,
-) {
+fn drawer_container_paints_inner_flush_with_sliding_edge_for_both_docks(cx: &mut TestAppContext) {
     // Left dock in 600px viewport with 200px drawer:
     // - progress 0.5 -> visible_w = 100, inner origin.x = -100, width = 200 (right edge at 100)
     // - progress 1.0 -> visible_w = 200, inner origin.x = 0, width = 200
@@ -298,9 +294,7 @@ impl Render for ControlsHarnessView {
                     .items_center()
                     .gap(px(6.0))
                     .child(SegmentedOption::new("seg-opt-a", "A", self.switch_on, t).motion(p))
-                    .child(
-                        SegmentedOption::new("seg-opt-b", "B", !self.switch_on, t).motion(p),
-                    ),
+                    .child(SegmentedOption::new("seg-opt-b", "B", !self.switch_on, t).motion(p)),
             )
             .child(Slider::new("slider-1", self.slider_val, t, Rc::clone(&pick)).motion(p))
             .child(
@@ -464,9 +458,7 @@ impl Render for ControlsHarnessView {
 }
 
 #[gpui_kit::test]
-fn full_component_gallery_renders_cleanly_across_ultra_low_end_and_off(
-    cx: &mut TestAppContext,
-) {
+fn full_component_gallery_renders_cleanly_across_ultra_low_end_and_off(cx: &mut TestAppContext) {
     for (policy, theme) in [
         (MotionPolicy::ultra(), ComponentTheme::dark_default()),
         (MotionPolicy::low_end(), ComponentTheme::light_default()),
@@ -571,9 +563,7 @@ impl Render for SwitchAndSegmentPolicyView {
 }
 
 #[gpui_kit::test]
-fn controls_animate_on_ultra_and_schedule_zero_frames_on_low_end_and_off(
-    cx: &mut TestAppContext,
-) {
+fn controls_animate_on_ultra_and_schedule_zero_frames_on_low_end_and_off(cx: &mut TestAppContext) {
     // Ultra: toggling Switch + SegmentedControl + Slider requests spring frames.
     let clicked = Rc::new(Cell::new(0));
     let ultra_win = cx.open_window(size(px(300.0), px(200.0)), {
@@ -632,20 +622,14 @@ fn controls_animate_on_ultra_and_schedule_zero_frames_on_low_end_and_off(
 }
 
 #[gpui_kit::test]
-fn acrylic_backdrop_renders_overlays_and_panels_cleanly_across_policies(
-    cx: &mut TestAppContext,
-) {
+fn acrylic_backdrop_renders_overlays_and_panels_cleanly_across_policies(cx: &mut TestAppContext) {
     struct AcrylicOverlayGallery {
         theme: ComponentTheme,
         policy: MotionPolicy,
     }
 
     impl Render for AcrylicOverlayGallery {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let t = &self.theme;
             let p = self.policy;
             div()
@@ -693,8 +677,7 @@ fn acrylic_backdrop_renders_overlays_and_panels_cleanly_across_policies(
         }
     }
 
-    let blur_img =
-        build_blurred_backdrop_image(16, 12, &[42u8; 16 * 12 * 3], 24.0, 6.0).unwrap();
+    let blur_img = build_blurred_backdrop_image(16, 12, &[42u8; 16 * 12 * 3], 24.0, 6.0).unwrap();
 
     for (mut theme, policy) in [
         (ComponentTheme::dark_default(), MotionPolicy::ultra()),
@@ -769,4 +752,3 @@ fn solid_tone_fg_meets_wcag_aa_on_bright_dark_theme_pastels() {
         );
     }
 }
-

@@ -251,8 +251,7 @@ fn resolve_vi_key_event_preserves_shifted_punctuation_and_ctrl_chords() {
     );
 
     // `^` with text only (no shifted_key) -> Char('^') with SHIFT cleared
-    let caret =
-        TerminalKeyEvent::press(KeyCode::Char('6'), TermModifiers::SHIFT).with_text("^");
+    let caret = TerminalKeyEvent::press(KeyCode::Char('6'), TermModifiers::SHIFT).with_text("^");
     assert_eq!(
         resolve_vi_key_event(&caret),
         (KeyCode::Char('^'), TermModifiers::empty())
@@ -266,8 +265,8 @@ fn resolve_vi_key_event_preserves_shifted_punctuation_and_ctrl_chords() {
     );
 
     // Unshifted digit stays digit even if alternate shifted_key metadata is present
-    let digit_4 = TerminalKeyEvent::press(KeyCode::Char('4'), TermModifiers::empty())
-        .with_shifted_key('$');
+    let digit_4 =
+        TerminalKeyEvent::press(KeyCode::Char('4'), TermModifiers::empty()).with_shifted_key('$');
     assert_eq!(
         resolve_vi_key_event(&digit_4),
         (KeyCode::Char('4'), TermModifiers::empty())
@@ -324,9 +323,7 @@ fn pane_handles_key_event_paste_modal_editing_and_vi_shifted_punctuation(
             _initial_size: TerminalSize,
         ) -> Pin<
             Box<
-                dyn Future<Output = Result<TransportStreams, TransportError>>
-                    + Send
-                    + 'async_trait,
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
             >,
         >
         where
@@ -609,8 +606,8 @@ fn pane_handles_osc52_policies_paste_guard_vi_mode_and_hints_end_to_end(
     use gpui_kit::size;
     use parking_lot::Mutex;
     use pawsh_core::{
-        ClipboardTarget, LocalShellConfig, SessionControlEvent, SessionTarget,
-        SessionTransport, TransportError, TransportStreams,
+        ClipboardTarget, LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport,
+        TransportError, TransportStreams,
     };
     use pawsh_term::worker::WorkerConfig;
     use std::future::Future;
@@ -638,9 +635,7 @@ fn pane_handles_osc52_policies_paste_guard_vi_mode_and_hints_end_to_end(
             _initial_size: TerminalSize,
         ) -> Pin<
             Box<
-                dyn Future<Output = Result<TransportStreams, TransportError>>
-                    + Send
-                    + 'async_trait,
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
             >,
         >
         where
@@ -777,10 +772,7 @@ fn pane_handles_osc52_policies_paste_guard_vi_mode_and_hints_end_to_end(
     pane_window
         .update(cx, |pane, _win, cx| {
             assert!(
-                pane.handle_protocol_event(
-                    &TerminalProtocolEvent::ClipboardLoad(req.clone()),
-                    cx,
-                )
+                pane.handle_protocol_event(&TerminalProtocolEvent::ClipboardLoad(req.clone()), cx,)
             );
             assert!(pane.has_pending_clipboard_load());
             assert!(pane.approve_pending_clipboard_load(cx));
@@ -1429,9 +1421,7 @@ fn terminal_pane_click_moves_cursor_without_breaking_drag_or_alt_block_selection
             _initial_size: TerminalSize,
         ) -> Pin<
             Box<
-                dyn Future<Output = Result<TransportStreams, TransportError>>
-                    + Send
-                    + 'async_trait,
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
             >,
         >
         where
@@ -1681,31 +1671,19 @@ fn context_menu_dimensions_scale_and_clamp_via_viewport_metrics() {
     use gpui_kit::size;
 
     // 1.0x on spacious pane: full 264px width, 232px height with search, +54px with link.
-    let (w_100, h_100) = context_menu_dimensions(
-        size(px(800.0), px(500.0)),
-        UiScale::new(1.0),
-        true,
-        false,
-    );
+    let (w_100, h_100) =
+        context_menu_dimensions(size(px(800.0), px(500.0)), UiScale::new(1.0), true, false);
     assert!((w_100 - 264.0).abs() < 0.01);
     assert!((h_100 - 232.0).abs() < 0.01);
 
-    let (w_link, h_link) = context_menu_dimensions(
-        size(px(800.0), px(500.0)),
-        UiScale::new(1.5),
-        true,
-        true,
-    );
+    let (w_link, h_link) =
+        context_menu_dimensions(size(px(800.0), px(500.0)), UiScale::new(1.5), true, true);
     assert!((w_link - 264.0 * 1.5).abs() < 0.01);
     assert!((h_link - (232.0 + 54.0) * 1.5).abs() < 0.01);
 
     // Narrow pane clamps menu width to (pane_w - 12px) while respecting the 180px floor.
-    let (w_narrow, h_no_search) = context_menu_dimensions(
-        size(px(260.0), px(300.0)),
-        UiScale::new(1.5),
-        false,
-        false,
-    );
+    let (w_narrow, h_no_search) =
+        context_menu_dimensions(size(px(260.0), px(300.0)), UiScale::new(1.5), false, false);
     assert!((w_narrow - 248.0).abs() < 0.01);
     assert!((h_no_search - 204.0 * 1.5).abs() < 0.01);
 }

@@ -217,17 +217,29 @@ pub fn render_enhanced_tab_strip(
         strip = strip
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
                 if !cx.has_active_drag() {
-                    up_sink(ACTIONS.message(TabsMessage::SetDragIndicator(None)), window, cx);
+                    up_sink(
+                        ACTIONS.message(TabsMessage::SetDragIndicator(None)),
+                        window,
+                        cx,
+                    );
                 }
             })
             .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
                 if !cx.has_active_drag() {
-                    out_sink(ACTIONS.message(TabsMessage::SetDragIndicator(None)), window, cx);
+                    out_sink(
+                        ACTIONS.message(TabsMessage::SetDragIndicator(None)),
+                        window,
+                        cx,
+                    );
                 }
             })
             .on_mouse_move(move |_, window, cx| {
                 if !cx.has_active_drag() {
-                    move_sink(ACTIONS.message(TabsMessage::SetDragIndicator(None)), window, cx);
+                    move_sink(
+                        ACTIONS.message(TabsMessage::SetDragIndicator(None)),
+                        window,
+                        cx,
+                    );
                 }
             });
     }
@@ -274,9 +286,8 @@ pub fn render_enhanced_tab_strip(
 
         if is_pinned {
             had_pinned = true;
-            let item = render_tab_item(
-                tab, true, None, badges, state, flip_dx, view, &policy, sink,
-            );
+            let item =
+                render_tab_item(tab, true, None, badges, state, flip_dx, view, &policy, sink);
             strip = strip.child(record_slot(tab.id, item));
             continue;
         }

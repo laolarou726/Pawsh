@@ -107,7 +107,11 @@ pub fn render_mosh_connect_modal(
     .motion(motion)
     .on_change(move |idx, window, cx| {
         if let Some(&mode) = MoshPredictMode::ALL.get(idx) {
-            predict_sink(ACTIONS.message(MoshUiMsg::SetDraftPredict(mode)), window, cx);
+            predict_sink(
+                ACTIONS.message(MoshUiMsg::SetDraftPredict(mode)),
+                window,
+                cx,
+            );
         }
     });
 

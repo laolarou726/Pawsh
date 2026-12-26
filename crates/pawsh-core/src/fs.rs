@@ -209,11 +209,17 @@ mod tests {
         let target = dir.path().join("nested").join("config.toml");
 
         atomic_write(&target, b"version = 1\n").expect("initial atomic write");
-        assert_eq!(fs::read_to_string(&target).expect("read v1"), "version = 1\n");
+        assert_eq!(
+            fs::read_to_string(&target).expect("read v1"),
+            "version = 1\n"
+        );
 
         atomic_write_with_mode(&target, b"version = 2\n", Some(0o600))
             .expect("replacement atomic write");
-        assert_eq!(fs::read_to_string(&target).expect("read v2"), "version = 2\n");
+        assert_eq!(
+            fs::read_to_string(&target).expect("read v2"),
+            "version = 2\n"
+        );
 
         let entries: Vec<_> = fs::read_dir(target.parent().expect("parent"))
             .expect("read_dir")
@@ -226,9 +232,18 @@ mod tests {
     #[test]
     fn expand_tilde_handles_bare_slash_backslash_and_non_tilde() {
         let home = Path::new("/home/alice");
-        assert_eq!(expand_tilde_with_home("~", Some(home)), PathBuf::from("/home/alice"));
-        assert_eq!(expand_tilde_with_home("~/", Some(home)), PathBuf::from("/home/alice"));
-        assert_eq!(expand_tilde_with_home("~\\", Some(home)), PathBuf::from("/home/alice"));
+        assert_eq!(
+            expand_tilde_with_home("~", Some(home)),
+            PathBuf::from("/home/alice")
+        );
+        assert_eq!(
+            expand_tilde_with_home("~/", Some(home)),
+            PathBuf::from("/home/alice")
+        );
+        assert_eq!(
+            expand_tilde_with_home("~\\", Some(home)),
+            PathBuf::from("/home/alice")
+        );
         assert_eq!(
             expand_tilde_with_home("~/.ssh/config", Some(home)),
             home.join(".ssh/config")

@@ -2,9 +2,7 @@
 //! `pawsh.quick_launch` (OS taskbar / dock right-click quick-launch history).
 
 use pawsh_config::{normalize_workspace_folder_path, workspace_folder_comparison_key};
-use pawsh_core::{
-    LOCAL_TRANSPORT_ID, LocalShellConfig, SessionId, SessionTarget, truncate_chars,
-};
+use pawsh_core::{LOCAL_TRANSPORT_ID, LocalShellConfig, SessionId, SessionTarget, truncate_chars};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

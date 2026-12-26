@@ -96,9 +96,9 @@ impl TabMotionState {
         let active_motion = animate_tabs && policy.should_animate_control();
         let next_positions = compute_tab_slot_positions(ordered_slots, chrome, scale);
         let pitch_key = (chrome.tab_default_pitch, scale.factor());
-        let pitch_changed = self
-            .last_pitch_key
-            .is_some_and(|prev| (prev.0 - pitch_key.0).abs() > 0.01 || (prev.1 - pitch_key.1).abs() > 0.001);
+        let pitch_changed = self.last_pitch_key.is_some_and(|prev| {
+            (prev.0 - pitch_key.0).abs() > 0.01 || (prev.1 - pitch_key.1).abs() > 0.001
+        });
         self.last_pitch_key = Some(pitch_key);
 
         // Remove stale entries for closed/hidden tabs
@@ -128,9 +128,7 @@ impl TabMotionState {
                 let delta = (old_x - new_x).clamp(-max_flip_delta, max_flip_delta);
                 if delta.abs() > 1.5 {
                     let current_offset = spring.advance_to(now, policy);
-                    spring.snap(
-                        (current_offset + delta).clamp(-max_flip_delta, max_flip_delta),
-                    );
+                    spring.snap((current_offset + delta).clamp(-max_flip_delta, max_flip_delta));
                     spring.set_target(0.0, policy, now);
                 }
             }
@@ -199,7 +197,11 @@ mod tests {
         let t_pinned = TabId::new();
         let t_grouped = TabId::new();
         let t_plain = TabId::new();
-        let slots = [(t_pinned, true, false), (t_grouped, false, true), (t_plain, false, false)];
+        let slots = [
+            (t_pinned, true, false),
+            (t_grouped, false, true),
+            (t_plain, false, false),
+        ];
 
         let comfortable_1x =
             compute_tab_slot_positions(&slots, &ChromeMetrics::COMFORTABLE, UiScale::default());

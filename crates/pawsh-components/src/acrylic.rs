@@ -223,11 +223,7 @@ const SRGB_UNIT_LUT: [f32; 256] = {
 /// Compiles to branchless `maxss` + `minss` + `sqrtss` / SIMD `vsqrtps` without LUT cache gathers.
 #[inline]
 fn linear_to_srgb_unit(v: f32) -> f32 {
-    if v > 0.0 {
-        v.min(1.0).sqrt()
-    } else {
-        0.0
-    }
+    if v > 0.0 { v.min(1.0).sqrt() } else { 0.0 }
 }
 
 /// Fills a packed RGB8 byte slice (`len` truncated to a multiple of 3) with a constant RGB color.

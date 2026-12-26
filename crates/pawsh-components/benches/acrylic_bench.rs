@@ -107,10 +107,7 @@ fn synthetic_terminal_rgb(width: u32, height: u32) -> Vec<u8> {
 }
 
 fn bench_acrylic_blur(c: &mut Criterion) {
-    let dims: [(&str, u32, u32, f32); 2] = [
-        ("320x200", 320, 200, 4.0),
-        ("640x400", 640, 400, 2.0),
-    ];
+    let dims: [(&str, u32, u32, f32); 2] = [("320x200", 320, 200, 4.0), ("640x400", 640, 400, 2.0)];
     let radii: [f32; 3] = [8.0, 18.0, 28.0];
 
     if !std::env::args().any(|a| a == "--list") {
@@ -153,7 +150,8 @@ fn bench_acrylic_blur(c: &mut Criterion) {
         // Reused scratch producing padded BGRA RenderImage across blur radii 8 / 18 / 28.
         for radius in radii {
             let mut scratch = AcrylicBlurScratch::new();
-            let _ = scratch.build_vibrant_backdrop_image_padded(w, h, &rgb, radius, downscale, false);
+            let _ =
+                scratch.build_vibrant_backdrop_image_padded(w, h, &rgb, radius, downscale, false);
             let id = BenchmarkId::new(
                 "vibrant_padded_reused_scratch",
                 format!("{dim_label}_r{radius:.0}"),
@@ -181,7 +179,14 @@ fn bench_acrylic_blur(c: &mut Criterion) {
             |b, src| {
                 b.iter(|| {
                     let len = zero_alloc_scratch
-                        .build_vibrant_bgra_padded(w, h, black_box(src), black_box(18.0), downscale, false)
+                        .build_vibrant_bgra_padded(
+                            w,
+                            h,
+                            black_box(src),
+                            black_box(18.0),
+                            downscale,
+                            false,
+                        )
                         .map(<[u8]>::len);
                     black_box(len)
                 });
@@ -213,7 +218,17 @@ fn bench_acrylic_blur(c: &mut Criterion) {
     group.bench_function("rgb_fill_pipeline/640x400_200_rects", |b| {
         b.iter(|| {
             if let Some(rgb) = fill_scratch.prepare_rgb(640, 400) {
-                fill_rgb_vertical_gradient(rgb, 640, 400, 0, 0, 640, 400, [18, 22, 32], [11, 14, 21]);
+                fill_rgb_vertical_gradient(
+                    rgb,
+                    640,
+                    400,
+                    0,
+                    0,
+                    640,
+                    400,
+                    [18, 22, 32],
+                    [11, 14, 21],
+                );
                 for i in 0..200usize {
                     let y0 = 20 + (i % 36) * 10;
                     let x0 = (i * 13) % 480;
@@ -244,19 +259,11 @@ struct AcrylicBenchView {
 
 impl Render for AcrylicBenchView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .relative()
-            .child(
-                div()
-                    .w(px(520.0))
-                    .h(px(360.0))
-                    .relative()
-                    .child(
-                        AcrylicBackdrop::new(self.kind, self.theme.modal_bg, &self.theme)
-                            .radius(12.0),
-                    ),
-            )
+        div().size_full().relative().child(
+            div().w(px(520.0)).h(px(360.0)).relative().child(
+                AcrylicBackdrop::new(self.kind, self.theme.modal_bg, &self.theme).radius(12.0),
+            ),
+        )
     }
 }
 
@@ -334,10 +341,7 @@ fn bench_acrylic_paint_plan(c: &mut Criterion) {
             win_id,
             BackdropBlurLayer {
                 image: Some(Arc::clone(&blurred_img)),
-                viewport_bounds: Bounds::new(
-                    point(px(-2.0), px(-2.0)),
-                    size(px(804.0), px(604.0)),
-                ),
+                viewport_bounds: Bounds::new(point(px(-2.0), px(-2.0)), size(px(804.0), px(604.0))),
                 blur_radius: 24.0,
             },
         );
@@ -346,11 +350,31 @@ fn bench_acrylic_paint_plan(c: &mut Criterion) {
     cx.run_until_parked();
 
     for (label, kind, theme) in [
-        ("floating_modal", AcrylicSurfaceKind::FloatingModal, dark_acrylic),
-        ("floating_popover", AcrylicSurfaceKind::FloatingPopover, dark_acrylic),
-        ("docked_panel", AcrylicSurfaceKind::DockedPanel, dark_acrylic),
-        ("card_surface", AcrylicSurfaceKind::CardSurface, dark_acrylic),
-        ("opaque_disabled", AcrylicSurfaceKind::FloatingModal, dark_opaque),
+        (
+            "floating_modal",
+            AcrylicSurfaceKind::FloatingModal,
+            dark_acrylic,
+        ),
+        (
+            "floating_popover",
+            AcrylicSurfaceKind::FloatingPopover,
+            dark_acrylic,
+        ),
+        (
+            "docked_panel",
+            AcrylicSurfaceKind::DockedPanel,
+            dark_acrylic,
+        ),
+        (
+            "card_surface",
+            AcrylicSurfaceKind::CardSurface,
+            dark_acrylic,
+        ),
+        (
+            "opaque_disabled",
+            AcrylicSurfaceKind::FloatingModal,
+            dark_opaque,
+        ),
     ] {
         let _ = window.update(&mut cx, |view, _, cx| {
             view.kind = kind;

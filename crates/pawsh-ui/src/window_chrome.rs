@@ -732,9 +732,10 @@ pub fn apply_surface_backdrop_with_tier(
             (BackdropMode::Transparent, _) | (BackdropMode::Acrylic, BackdropQualityTier::Flat) => {
                 WindowBackgroundAppearance::Transparent
             }
-            (BackdropMode::Acrylic, BackdropQualityTier::Full | BackdropQualityTier::BalancedLite) => {
-                gpui_background_appearance(key.mode)
-            }
+            (
+                BackdropMode::Acrylic,
+                BackdropQualityTier::Full | BackdropQualityTier::BalancedLite,
+            ) => gpui_background_appearance(key.mode),
         };
         window.set_background_appearance(appearance);
     }
@@ -1094,15 +1095,16 @@ impl RenderOnce for WindowControls {
 
         #[cfg(not(target_os = "macos"))]
         {
-            let policy = self
-                .motion
-                .map_or_else(|| MotionPolicy::from_cx(cx), |p| {
+            let policy = self.motion.map_or_else(
+                || MotionPolicy::from_cx(cx),
+                |p| {
                     if cx.reduce_motion() {
                         MotionPolicy::instant()
                     } else {
                         p
                     }
-                });
+                },
+            );
             let ct = self.components;
             let hover_bg = ct.control_hover;
             let active_bg = ct.control_active;
@@ -1456,7 +1458,11 @@ mod tests {
         }
 
         impl Render for ControlsHost {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 let theme = ResolvedTheme::core_default();
                 let mut controls = WindowControls::new("test-win", &theme)
                     .compact(self.compact)
@@ -1472,7 +1478,12 @@ mod tests {
                         .show_maximize(false)
                         .show_divider(false);
                 }
-                div().w(px(300.0)).h(ui_rem(TITLEBAR_HEIGHT)).flex().justify_end().child(controls)
+                div()
+                    .w(px(300.0))
+                    .h(ui_rem(TITLEBAR_HEIGHT))
+                    .flex()
+                    .justify_end()
+                    .child(controls)
             }
         }
 
@@ -1529,7 +1540,8 @@ mod tests {
             &quake,
             pawsh_config::UiDensity::Comfortable,
         );
-        let theme = ResolvedTheme::core_default().with_density(pawsh_config::UiDensity::Comfortable);
+        let theme =
+            ResolvedTheme::core_default().with_density(pawsh_config::UiDensity::Comfortable);
         assert_eq!(quake_chrome.metrics(), &ChromeMetrics::COMPACT);
         assert_eq!(
             theme.components.metrics,
@@ -1588,7 +1600,8 @@ mod tests {
                 WindowBackgroundAppearance::Transparent,
             ),
         ] {
-            let plan = resolve_windows_backdrop_plan(WIN11_SYSTEMBACKDROP_MIN_BUILD, mode, tier, false);
+            let plan =
+                resolve_windows_backdrop_plan(WIN11_SYSTEMBACKDROP_MIN_BUILD, mode, tier, false);
             assert_eq!(plan.gpui_appearance, expected_bg);
             assert_eq!(plan.dwm_system_backdrop, Some(DWMSBT_NONE));
         }
@@ -1615,7 +1628,11 @@ mod tests {
 
         struct EmptyWin;
         impl Render for EmptyWin {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 div()
             }
         }

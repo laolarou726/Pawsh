@@ -135,10 +135,16 @@ mod tests {
 
         let ts = UNIX_EPOCH + Duration::from_secs(1_767_225_600 + 3661);
         assert_eq!(utc_date_tag(ts), "2026-01-01");
-        assert_eq!(format_epoch_utc_hm(1_767_225_600 + 3661), "2026-01-01 01:01 UTC");
+        assert_eq!(
+            format_epoch_utc_hm(1_767_225_600 + 3661),
+            "2026-01-01 01:01 UTC"
+        );
         assert_eq!(format_utc_timestamp_compact(ts), "20260101-010101");
         assert_eq!(format_utc_timestamp_iso(ts), "2026-01-01T01:01:01Z");
-        assert_eq!(unix_epoch_ms_from(UNIX_EPOCH + Duration::from_millis(1234)), 1234);
+        assert_eq!(
+            unix_epoch_ms_from(UNIX_EPOCH + Duration::from_millis(1234)),
+            1234
+        );
         assert!(unix_epoch_ms() > 0);
         assert!(unix_epoch_secs() > 0);
     }

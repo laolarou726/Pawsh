@@ -1,7 +1,9 @@
 //! Mouse button routing, text/word/line/block selection, click-to-move-cursor,
 //! hyperlink hover/activation, and terminal mouse-reporting forwarding for [`TerminalPaneView`].
 
-use super::hyperlinks::{HoveredLink, format_link_target, is_link_activation_modifier, open_link_target};
+use super::hyperlinks::{
+    HoveredLink, format_link_target, is_link_activation_modifier, open_link_target,
+};
 use super::{TerminalPaneView, gpui_to_term_modifiers};
 use crate::i18n::WorkbenchKey;
 use gpui_kit::{
@@ -110,7 +112,11 @@ impl TerminalPaneView {
     ) {
         self.pending_click_cursor_move = None;
         let _ = self.close_context_menu(cx);
-        (self.action_sink)(pawsh_plugin_api::HostAction::FocusPane(self.pane_id), window, cx);
+        (self.action_sink)(
+            pawsh_plugin_api::HostAction::FocusPane(self.pane_id),
+            window,
+            cx,
+        );
         (self.action_sink)(pawsh_plugin_api::HostAction::ClosePopover, window, cx);
 
         let (col, row) = self.local_cell_for_window_pos(event.position);
@@ -222,7 +228,11 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         self.pending_click_cursor_move = None;
-        (self.action_sink)(pawsh_plugin_api::HostAction::FocusPane(self.pane_id), window, cx);
+        (self.action_sink)(
+            pawsh_plugin_api::HostAction::FocusPane(self.pane_id),
+            window,
+            cx,
+        );
         (self.action_sink)(pawsh_plugin_api::HostAction::ClosePopover, window, cx);
 
         let (col, row) = self.local_cell_for_window_pos(event.position);
@@ -293,7 +303,11 @@ impl TerminalPaneView {
     ) {
         self.pending_click_cursor_move = None;
         let _ = self.close_context_menu(cx);
-        (self.action_sink)(pawsh_plugin_api::HostAction::FocusPane(self.pane_id), window, cx);
+        (self.action_sink)(
+            pawsh_plugin_api::HostAction::FocusPane(self.pane_id),
+            window,
+            cx,
+        );
         (self.action_sink)(pawsh_plugin_api::HostAction::ClosePopover, window, cx);
 
         let (col, row) = self.local_cell_for_window_pos(event.position);

@@ -7,9 +7,7 @@
 //! - Terminal Audio Bell mode (`Off` / `System`)
 
 use crate::i18n::AppSettingsKey;
-use gpui_kit::{
-    AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div,
-};
+use gpui_kit::{AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div};
 use pawsh_components::{
     Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
     SegmentedPillStyle, SettingRow, SettingsGroup, Slider, TextEditState, TextInput, ToggleRow,
@@ -298,19 +296,24 @@ pub(crate) fn render_workspace_tab_with_highlight(
         .flex_row()
         .flex_wrap()
         .gap(ui_rem(6.0))
-        .children(UiScale::PRESETS.into_iter().enumerate().map(|(idx, preset)| {
-            let cb = Rc::clone(on_action);
-            let pct = UiScale::new(preset).percent();
-            let active = (resolved_ui_scale - preset).abs() < 0.005;
-            Chip::new(("ws-ui-scale-preset", idx), format!("{pct}%"), ct)
-                .size(ControlSize::Xs)
-                .bordered(true)
-                .active(active)
-                .motion(*motion)
-                .on_click(move |window, cx| {
-                    cb(CoreWorkspaceAction::SetUiScale(preset), window, cx);
-                })
-        }));
+        .children(
+            UiScale::PRESETS
+                .into_iter()
+                .enumerate()
+                .map(|(idx, preset)| {
+                    let cb = Rc::clone(on_action);
+                    let pct = UiScale::new(preset).percent();
+                    let active = (resolved_ui_scale - preset).abs() < 0.005;
+                    Chip::new(("ws-ui-scale-preset", idx), format!("{pct}%"), ct)
+                        .size(ControlSize::Xs)
+                        .bordered(true)
+                        .active(active)
+                        .motion(*motion)
+                        .on_click(move |window, cx| {
+                            cb(CoreWorkspaceAction::SetUiScale(preset), window, cx);
+                        })
+                }),
+        );
     let mut ui_scale_controls = div()
         .flex()
         .flex_row()

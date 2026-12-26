@@ -573,7 +573,10 @@ impl TerminalPaneView {
         }
     }
 
-    pub(super) fn render_hovered_link_tooltip(&self, hovered: &HoveredLink) -> gpui_kit::AnyElement {
+    pub(super) fn render_hovered_link_tooltip(
+        &self,
+        hovered: &HoveredLink,
+    ) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let i18n = global_i18n().snapshot();
@@ -640,7 +643,10 @@ impl TerminalPaneView {
         wrapper.child(pill).into_any_element()
     }
 
-    pub(super) fn render_osc52_prompt_banner(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+    pub(super) fn render_osc52_prompt_banner(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let theme = self.theme.as_ref();
         let ct = &theme.components;
         let i18n = global_i18n().snapshot();

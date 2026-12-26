@@ -22,7 +22,7 @@ use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
-    PluginActivateContext, PluginActions, PluginCapabilities, PluginCategory,
+    PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
     SettingsTabDescriptor,
 };

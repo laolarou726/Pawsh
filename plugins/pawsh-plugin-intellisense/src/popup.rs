@@ -183,12 +183,7 @@ fn clamp_popup_width_scaled(
 ) -> f32 {
     let clamped_design = desired_design.clamp(min_design, max_design);
     let hard_floor_px = min_design.min(POPUP_HARD_MIN_WIDTH);
-    f32::from(metrics.clamp_width_px(
-        clamped_design,
-        hard_floor_px,
-        max_design,
-        EDGE_MARGIN * 2.0,
-    ))
+    f32::from(metrics.clamp_width_px(clamped_design, hard_floor_px, max_design, EDGE_MARGIN * 2.0))
 }
 
 /// Strictly clamps popup horizontal origin so `left >= 0.0` and `left + width <= pane_w`.

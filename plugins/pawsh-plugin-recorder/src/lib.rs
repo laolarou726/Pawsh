@@ -868,9 +868,11 @@ impl UiPlugin for RecorderUiPlugin {
                         RecorderInputFocus::NewCustomRegex => {
                             self.process_message(RecorderMessage::AddCustomRegex, window, cx)
                         }
-                        RecorderInputFocus::ReplayFilePath => {
-                            self.process_message(RecorderMessage::LoadReplayFromPathInput, window, cx)
-                        }
+                        RecorderInputFocus::ReplayFilePath => self.process_message(
+                            RecorderMessage::LoadReplayFromPathInput,
+                            window,
+                            cx,
+                        ),
                         _ => self.flush_focused_config_input(),
                     });
                 }
@@ -887,22 +889,14 @@ impl UiPlugin for RecorderUiPlugin {
 
         if replay_open {
             if pawsh_ui::is_escape_key(keystroke) {
-                return Some(self.process_message(
-                    RecorderMessage::CloseReplayOverlay,
-                    window,
-                    cx,
-                ));
+                return Some(self.process_message(RecorderMessage::CloseReplayOverlay, window, cx));
             }
             if keystroke.key == "space"
                 && !keystroke.modifiers.control
                 && !keystroke.modifiers.alt
                 && !keystroke.modifiers.platform
             {
-                return Some(self.process_message(
-                    RecorderMessage::ReplayTogglePlay,
-                    window,
-                    cx,
-                ));
+                return Some(self.process_message(RecorderMessage::ReplayTogglePlay, window, cx));
             }
         }
         None

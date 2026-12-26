@@ -159,15 +159,16 @@ pub fn parse_kde_globals_high_contrast(contents: &str) -> Option<SystemHighContr
         }
         let scheme = value.trim().to_ascii_lowercase();
         if scheme.contains("highcontrast") || scheme.contains("high contrast") {
-            let preferred_tone =
-                if scheme.contains("dark") || scheme.contains("inverse") || scheme.contains("black")
-                {
-                    Some(ThemeTone::Dark)
-                } else if scheme.contains("light") || scheme.contains("white") {
-                    Some(ThemeTone::Light)
-                } else {
-                    None
-                };
+            let preferred_tone = if scheme.contains("dark")
+                || scheme.contains("inverse")
+                || scheme.contains("black")
+            {
+                Some(ThemeTone::Dark)
+            } else if scheme.contains("light") || scheme.contains("white") {
+                Some(ThemeTone::Light)
+            } else {
+                None
+            };
             return Some(SystemHighContrast::active_with_tone(preferred_tone));
         }
         return Some(SystemHighContrast::inactive());

@@ -1094,7 +1094,12 @@ impl SessionWorkerHandle {
             self.sync_if_stale_under_lock();
         }
 
-        if self.shared.minimap_requested_buckets.load(Ordering::Relaxed) != clamped {
+        if self
+            .shared
+            .minimap_requested_buckets
+            .load(Ordering::Relaxed)
+            != clamped
+        {
             self.shared
                 .minimap_requested_buckets
                 .store(clamped, Ordering::Release);
@@ -1120,12 +1125,14 @@ impl SessionWorkerHandle {
             if let Some(mut eng) = self.shared.engine.try_lock() {
                 let snap = eng.sample_minimap_with_highlighter(clamped, active_hl);
                 let cg = eng.content_generation();
-                self.shared.latest_minimap.store(Arc::new(Some(PublishedMinimap {
-                    max_buckets: clamped,
-                    highlight_rev,
-                    content_generation: cg,
-                    snapshot: Arc::clone(&snap),
-                })));
+                self.shared
+                    .latest_minimap
+                    .store(Arc::new(Some(PublishedMinimap {
+                        max_buckets: clamped,
+                        highlight_rev,
+                        content_generation: cg,
+                        snapshot: Arc::clone(&snap),
+                    })));
                 return snap;
             }
             return Arc::clone(&pub_mm.snapshot);
@@ -1138,12 +1145,14 @@ impl SessionWorkerHandle {
             if self.shared.content_generation.load(Ordering::Relaxed) != cg {
                 self.shared.content_generation.store(cg, Ordering::Release);
             }
-            self.shared.latest_minimap.store(Arc::new(Some(PublishedMinimap {
-                max_buckets: clamped,
-                highlight_rev,
-                content_generation: cg,
-                snapshot: Arc::clone(&snap),
-            })));
+            self.shared
+                .latest_minimap
+                .store(Arc::new(Some(PublishedMinimap {
+                    max_buckets: clamped,
+                    highlight_rev,
+                    content_generation: cg,
+                    snapshot: Arc::clone(&snap),
+                })));
             snap
         })
     }

@@ -238,7 +238,10 @@ fn form_key_dispatch_handles_escape_submit_tab_shift_tab_modifiers_copy_and_past
     // Secret-aware copy and paste
     assert_eq!(FormKeyDispatch::handle_copy(&edit, false), "secret-token");
     assert_eq!(FormKeyDispatch::handle_copy(&edit, true), "");
-    assert!(FormKeyDispatch::handle_paste(&mut edit, "new-value\nignored"));
+    assert!(FormKeyDispatch::handle_paste(
+        &mut edit,
+        "new-value\nignored"
+    ));
     assert_eq!(edit.text(), "new-valueignored");
 
     // Wrap-around focus cycling
@@ -296,18 +299,14 @@ fn text_input_scales_glyph_hit_geometry_and_form_field_with_ui_scale(cx: &mut Te
                     .required(true)
                     .description("Hostname or IP")
                     .child(
-                        div()
-                            .relative()
-                            .w(ui_rem(320.0))
-                            .child(input)
-                            .child(
-                                canvas(
-                                    move |bounds, _, _| box_bounds.set(Some(bounds)),
-                                    |_, (), _, _| {},
-                                )
-                                .absolute()
-                                .inset_0(),
-                            ),
+                        div().relative().w(ui_rem(320.0)).child(input).child(
+                            canvas(
+                                move |bounds, _, _| box_bounds.set(Some(bounds)),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
                     ),
             )
         }
@@ -363,9 +362,7 @@ fn text_input_scales_glyph_hit_geometry_and_form_field_with_ui_scale(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn acrylic_backdrop_and_focus_ring_overlay_scale_cleanly_at_high_ui_scale(
-    cx: &mut TestAppContext,
-) {
+fn acrylic_backdrop_and_focus_ring_overlay_scale_cleanly_at_high_ui_scale(cx: &mut TestAppContext) {
     struct ScaledAcrylicHarness {
         scale: UiScale,
     }

@@ -176,13 +176,10 @@ pub fn render_tabs_sidebar(
         .collect();
     if !pinned_tabs.is_empty() {
         let mut sec = div().flex().flex_col().gap(ui_rem(2.0)).child(
-            div()
-                .px(ui_rem(density.row_pad_x))
-                .py(ui_rem(2.0))
-                .child(
-                    SectionHeader::new(view.msg(TabsKey::SidebarPinned), ct)
-                        .trailing(pinned_tabs.len().to_string()),
-                ),
+            div().px(ui_rem(density.row_pad_x)).py(ui_rem(2.0)).child(
+                SectionHeader::new(view.msg(TabsKey::SidebarPinned), ct)
+                    .trailing(pinned_tabs.len().to_string()),
+            ),
         );
         for tab in pinned_tabs {
             let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
@@ -208,13 +205,10 @@ pub fn render_tabs_sidebar(
         if !rendered_any_group {
             rendered_any_group = true;
             groups_sec = groups_sec.child(
-                div()
-                    .px(ui_rem(density.row_pad_x))
-                    .py(ui_rem(2.0))
-                    .child(
-                        SectionHeader::new(view.msg(TabsKey::SidebarGroups), ct)
-                            .trailing(state.groups.len().to_string()),
-                    ),
+                div().px(ui_rem(density.row_pad_x)).py(ui_rem(2.0)).child(
+                    SectionHeader::new(view.msg(TabsKey::SidebarGroups), ct)
+                        .trailing(state.groups.len().to_string()),
+                ),
             );
         }
 
@@ -270,13 +264,10 @@ pub fn render_tabs_sidebar(
         .collect();
     if !ungrouped_tabs.is_empty() {
         let mut sec = div().flex().flex_col().gap(ui_rem(2.0)).child(
-            div()
-                .px(ui_rem(density.row_pad_x))
-                .py(ui_rem(2.0))
-                .child(
-                    SectionHeader::new(view.msg(TabsKey::SidebarUngrouped), ct)
-                        .trailing(ungrouped_tabs.len().to_string()),
-                ),
+            div().px(ui_rem(density.row_pad_x)).py(ui_rem(2.0)).child(
+                SectionHeader::new(view.msg(TabsKey::SidebarUngrouped), ct)
+                    .trailing(ungrouped_tabs.len().to_string()),
+            ),
         );
         for tab in ungrouped_tabs {
             let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
@@ -629,7 +620,11 @@ fn render_sidebar_tab_node(
         .motion(motion)
         .on_click(move |window, cx| {
             cx.stop_propagation();
-            pin_sink(ACTIONS.message(TabsMessage::TogglePinTab(tab_id)), window, cx);
+            pin_sink(
+                ACTIONS.message(TabsMessage::TogglePinTab(tab_id)),
+                window,
+                cx,
+            );
         }),
     );
 

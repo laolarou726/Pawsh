@@ -579,9 +579,9 @@ impl ThemesSharedState {
         if !self.active {
             return None;
         }
-        let palette = self.registry.get_or_default(
-            self.effective_theme_id_for_system(system_tone, system_high_contrast),
-        );
+        let palette = self
+            .registry
+            .get_or_default(self.effective_theme_id_for_system(system_tone, system_high_contrast));
         if self.use_system_accent
             && !palette.high_contrast
             && let Some(accent) = system_accent.or(self.system_accent)

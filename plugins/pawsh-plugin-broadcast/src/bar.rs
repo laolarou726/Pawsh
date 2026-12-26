@@ -150,11 +150,7 @@ pub fn render_titlebar_toggle(
             .tooltip(tooltip)
             .motion(motion)
             .on_click(move |window, cx| {
-                toggle_sink(
-                    HostAction::invoke_command(CMD_TOGGLE_BROADCAST),
-                    window,
-                    cx,
-                );
+                toggle_sink(HostAction::invoke_command(CMD_TOGGLE_BROADCAST), window, cx);
             })
             .into_any_element()
     } else {
@@ -167,11 +163,7 @@ pub fn render_titlebar_toggle(
             .tooltip(tooltip)
             .motion(motion)
             .on_click(move |window, cx| {
-                toggle_sink(
-                    HostAction::invoke_command(CMD_TOGGLE_BROADCAST),
-                    window,
-                    cx,
-                );
+                toggle_sink(HostAction::invoke_command(CMD_TOGGLE_BROADCAST), window, cx);
             })
             .into_any_element()
     };
@@ -215,8 +207,12 @@ pub fn render_broadcast_bar_with_presence(
                 } else {
                     0.0
                 };
-                PrepaintMotionElement::new(bar_div.opacity(p), point(px(0.0), scale.to_px(offset_y)), true)
-                    .into_any_element()
+                PrepaintMotionElement::new(
+                    bar_div.opacity(p),
+                    point(px(0.0), scale.to_px(offset_y)),
+                    true,
+                )
+                .into_any_element()
             })),
         }
         .into_any_element(),

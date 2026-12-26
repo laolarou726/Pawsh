@@ -121,7 +121,8 @@ impl Element for LiveElapsedDuration {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let global_id = global_id.expect("LiveElapsedDuration always has an ElementId");
         window.with_element_state(global_id, |state: Option<LiveElapsedState>, window| {
-            let elapsed_ms = pawsh_core::time::unix_epoch_ms().saturating_sub(self.started_at_unix_ms);
+            let elapsed_ms =
+                pawsh_core::time::unix_epoch_ms().saturating_sub(self.started_at_unix_ms);
             let now_mono = cx.background_executor().now();
 
             let next_state = match state {
@@ -285,8 +286,8 @@ pub(crate) fn resolve_pill_horizontal_budget_scaled(
         0.0
     };
     let pane_metrics = ViewportScaleMetrics::new(size(px(effective_pane_w), px(0.0)), scale);
-    let show_action_labels = scale.to_design(pill_h) >= 21.0
-        && (!has_pane_w || pane_metrics.design_width() >= 620.0);
+    let show_action_labels =
+        scale.to_design(pill_h) >= 21.0 && (!has_pane_w || pane_metrics.design_width() >= 620.0);
     let show_timestamp_compact =
         show_timestamp && (!has_pane_w || pane_metrics.design_width() >= 460.0);
     let max_pill_w = if has_pane_w {
@@ -470,15 +471,7 @@ pub fn render_command_blocks_overlay(
         last_pill_bottom = pill_top + pill_h;
 
         layer = layer.child(render_block_action_pill(
-            block,
-            pill_top,
-            pill_h,
-            accent,
-            config,
-            local_tz,
-            ctx,
-            view,
-            sink,
+            block, pill_top, pill_h, accent, config, local_tz, ctx, view, sink,
         ));
         has_children = true;
     }

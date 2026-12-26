@@ -186,7 +186,10 @@ impl PawshWorkbench {
             (Some(slot), TabDragVisualMode::DockIntoWindow, Some(preview))
         } else {
             let src_chrome = self.current_chrome_layout();
-            let src_tb_h = self.theme.ui_scale().to_px_f32(src_chrome.titlebar_height());
+            let src_tb_h = self
+                .theme
+                .ui_scale()
+                .to_px_f32(src_chrome.titlebar_height());
             let mode = if self.can_detach_payload_to_new_window(&payload)
                 && window_drag::should_tear_off_tab_drag_for_bar(
                     origin_pos,
@@ -295,7 +298,10 @@ impl PawshWorkbench {
         }
 
         let src_chrome = self.current_chrome_layout();
-        let src_tb_h = self.theme.ui_scale().to_px_f32(src_chrome.titlebar_height());
+        let src_tb_h = self
+            .theme
+            .ui_scale()
+            .to_px_f32(src_chrome.titlebar_height());
         if self.can_detach_payload_to_new_window(&session.payload)
             && window_drag::should_tear_off_tab_drag_for_bar(
                 session.origin_pos,

@@ -14,9 +14,9 @@ use pawsh_config::{
 };
 use pawsh_core::{SplitDirection, WindowId};
 use pawsh_plugin_api::{PluginCapabilities, TabDragPayload, WorkspaceHub};
+use pawsh_ui::UiPlugin;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
-use pawsh_ui::UiPlugin;
 
 struct StubMotionPlugin;
 
@@ -168,25 +168,21 @@ impl Render for AppChromeHarnessView {
         let win_cfg = pawsh_config::WindowSettings::default();
         let empty_progress = HashMap::new();
 
-        let mut root =
-            div()
-                .size_full()
-                .relative()
-                .flex()
-                .flex_col()
-                .child(titlebar::render_core_titlebar_with_drag(
-                    &view,
-                    &mut self.ui_ext,
-                    window,
-                    self.popover_slot.target().is_some(),
-                    false,
-                    false,
-                    false,
-                    &empty_progress,
-                    None,
-                    None,
-                    &sink,
-                ));
+        let mut root = div().size_full().relative().flex().flex_col().child(
+            titlebar::render_core_titlebar_with_drag(
+                &view,
+                &mut self.ui_ext,
+                window,
+                self.popover_slot.target().is_some(),
+                false,
+                false,
+                false,
+                &empty_progress,
+                None,
+                None,
+                &sink,
+            ),
+        );
 
         if settings_phase.is_mounted() {
             let modal_motion = SettingsModalMotion {

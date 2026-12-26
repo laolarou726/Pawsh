@@ -27,8 +27,8 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, ChromeLayoutState, ChromeMetrics, HostActionSink, ICON_SM,
-    I18nUiExt, IconName, ResolvedTheme, WorkspaceRenderView,
+    AcrylicBackdrop, AcrylicSurfaceKind, ChromeLayoutState, ChromeMetrics, HostActionSink,
+    I18nUiExt, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -211,7 +211,8 @@ impl Render for TelemetryBarLeafView {
         let cfg = self.shared.config();
         let snap = self.shared.current_snapshot();
         let env = ctx.as_env();
-        let should_show = ctx.should_show && cfg.enabled && cfg.position.as_dock() == Some(self.dock);
+        let should_show =
+            ctx.should_show && cfg.enabled && cfg.position.as_dock() == Some(self.dock);
         render_telemetry_bar_with_presence_env(
             self.dock,
             should_show,
@@ -416,7 +417,15 @@ pub fn render_telemetry_bar_with_presence(
     sink: &HostActionSink,
 ) -> Option<AnyElement> {
     let env = TelemetryRenderEnv::from_view(view);
-    render_telemetry_bar_with_presence_env(dock, should_show, presence, config, snapshot, &env, sink)
+    render_telemetry_bar_with_presence_env(
+        dock,
+        should_show,
+        presence,
+        config,
+        snapshot,
+        &env,
+        sink,
+    )
 }
 
 pub(crate) fn render_telemetry_bar_with_presence_env(
@@ -540,12 +549,7 @@ fn build_telemetry_bar_div(
 
     // Source badge (`LOCAL` / `SSH · host`)
     if config.style != TelemetryStyle::Minimal {
-        left = left.child(render_source_badge(
-            &snapshot.source,
-            config.style,
-            env,
-            ct,
-        ));
+        left = left.child(render_source_badge(&snapshot.source, config.style, env, ct));
     }
 
     match &snapshot.status {
@@ -1416,7 +1420,11 @@ mod tests {
             renders: Arc<AtomicUsize>,
         }
         impl Render for CachedSiblingPane {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 self.renders.fetch_add(1, Ordering::SeqCst);
                 div().size_full()
             }
@@ -1429,7 +1437,11 @@ mod tests {
             sibling_style: StyleRefinement,
         }
         impl Render for ParentHost {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 div()
                     .size_full()
                     .flex()
@@ -1440,7 +1452,10 @@ mod tests {
         }
 
         let i18n_reg = I18nRegistry::new();
-        i18n_reg.register_bundles(&pawsh_core::PluginId::from(PLUGIN_ID), crate::TELEMETRY_BUNDLES);
+        i18n_reg.register_bundles(
+            &pawsh_core::PluginId::from(PLUGIN_ID),
+            crate::TELEMETRY_BUNDLES,
+        );
         i18n_reg.set_locale(Locale::En);
         let i18n = i18n_reg.snapshot();
         let theme = Arc::new(ResolvedTheme::resolve(

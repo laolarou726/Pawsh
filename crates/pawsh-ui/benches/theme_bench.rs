@@ -49,7 +49,12 @@ fn bench_theme_resolve(c: &mut Criterion) {
         ("dark", SystemAppearance::dark()),
         (
             "light",
-            SystemAppearance::new(ThemeTone::Light, None, SystemHighContrast::inactive(), false),
+            SystemAppearance::new(
+                ThemeTone::Light,
+                None,
+                SystemHighContrast::inactive(),
+                false,
+            ),
         ),
         (
             "high_contrast_dark",
@@ -78,9 +83,14 @@ fn bench_theme_resolve(c: &mut Criterion) {
 }
 
 fn bench_theme_kit_sync(c: &mut Criterion) {
-    let dark = ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::acrylic_default());
-    let light =
-        ResolvedTheme::resolve(&ThemePalette::core_light_default(), &SurfaceStyle::acrylic_default());
+    let dark = ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::acrylic_default(),
+    );
+    let light = ResolvedTheme::resolve(
+        &ThemePalette::core_light_default(),
+        &SurfaceStyle::acrylic_default(),
+    );
     let ultra = MotionPolicy::ultra();
     let mut ultra_slow = ultra;
     ultra_slow.panel_duration = Duration::from_millis(320);
@@ -126,8 +136,10 @@ fn bench_theme_kit_sync(c: &mut Criterion) {
 }
 
 fn bench_theme_shadows_and_chrome(c: &mut Criterion) {
-    let dark_acrylic =
-        ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::acrylic_default());
+    let dark_acrylic = ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::acrylic_default(),
+    );
     let hc_dark = ResolvedTheme::resolve(
         &ThemePalette::core_high_contrast_dark(),
         &SurfaceStyle::acrylic_default(),
@@ -148,10 +160,19 @@ fn bench_theme_shadows_and_chrome(c: &mut Criterion) {
             BackdropMode::Opaque,
             "{name} must coerce backdrop_mode to Opaque"
         );
-        let total = hc.components.elevation_shadow(Elevation::Flat, &ultra).len()
-            + hc.components.elevation_shadow(Elevation::Control, &ultra).len()
-            + hc.components.elevation_shadow(Elevation::Popover, &ultra).len()
-            + hc.components.elevation_shadow(Elevation::Modal, &ultra).len()
+        let total = hc
+            .components
+            .elevation_shadow(Elevation::Flat, &ultra)
+            .len()
+            + hc.components
+                .elevation_shadow(Elevation::Control, &ultra)
+                .len()
+            + hc.components
+                .elevation_shadow(Elevation::Popover, &ultra)
+                .len()
+            + hc.components
+                .elevation_shadow(Elevation::Modal, &ultra)
+                .len()
             + hc.components.control_shadow().len()
             + hc.components.thumb_shadow().len()
             + hc.components.popover_shadow(&ultra).len()
@@ -182,16 +203,24 @@ fn bench_theme_shadows_and_chrome(c: &mut Criterion) {
     });
 
     for (label, policy) in [("ultra", ultra), ("low_end", low_end), ("off", off)] {
-        group.bench_function(BenchmarkId::new("shadow_allocation_dark_acrylic", label), |b| {
-            b.iter(|| {
-                let ct = black_box(&dark_acrylic.components);
-                let total = ct.elevation_shadow(Elevation::Flat, black_box(&policy)).len()
-                    + ct.elevation_shadow(Elevation::Control, black_box(&policy)).len()
-                    + ct.elevation_shadow(Elevation::Popover, black_box(&policy)).len()
-                    + ct.elevation_shadow(Elevation::Modal, black_box(&policy)).len();
-                black_box(total)
-            });
-        });
+        group.bench_function(
+            BenchmarkId::new("shadow_allocation_dark_acrylic", label),
+            |b| {
+                b.iter(|| {
+                    let ct = black_box(&dark_acrylic.components);
+                    let total = ct
+                        .elevation_shadow(Elevation::Flat, black_box(&policy))
+                        .len()
+                        + ct.elevation_shadow(Elevation::Control, black_box(&policy))
+                            .len()
+                        + ct.elevation_shadow(Elevation::Popover, black_box(&policy))
+                            .len()
+                        + ct.elevation_shadow(Elevation::Modal, black_box(&policy))
+                            .len();
+                    black_box(total)
+                });
+            },
+        );
     }
 
     // 100-tick opacity/blur slider drag sweep checking clamped style + DWM backdrop dedup.

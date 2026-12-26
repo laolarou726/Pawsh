@@ -343,7 +343,11 @@ pub fn render_rdp_connect_modal(
                     .icon(IconName::Monitor.asset_path())
                     .motion(motion)
                     .on_click(move |w, cx| {
-                        c_sink(ACTIONS.message(RdpUiMsg::ConnectProfile(p_conn.clone())), w, cx);
+                        c_sink(
+                            ACTIONS.message(RdpUiMsg::ConnectProfile(p_conn.clone())),
+                            w,
+                            cx,
+                        );
                     })
                     .trailing(
                         div()

@@ -344,7 +344,10 @@ impl UiPlugin for WindowEffectsUiPlugin {
             guard.deactivate();
         }
         apply_opaque_surface(window);
-        vec![HostAction::ClosePopover, HostAction::NotifyAppearanceChanged]
+        vec![
+            HostAction::ClosePopover,
+            HostAction::NotifyAppearanceChanged,
+        ]
     }
 
     fn decorate_surface(&self, style: &mut SurfaceStyle) {

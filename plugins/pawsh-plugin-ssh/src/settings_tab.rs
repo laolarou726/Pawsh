@@ -22,9 +22,7 @@ use pawsh_ui::components::{
     SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{
-    HostActionSink, ICON_SECTION, ICON_SM, IconName, WorkspaceRenderView, render_icon,
-};
+use pawsh_ui::{HostActionSink, ICON_SECTION, ICON_SM, IconName, WorkspaceRenderView, render_icon};
 use std::rc::Rc;
 
 #[inline]

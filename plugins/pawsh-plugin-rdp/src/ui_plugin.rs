@@ -775,7 +775,8 @@ impl RdpUiPlugin {
                         self.shared.write().upsert_profile(profile);
                         let cfg = self.shared.read().config.clone();
                         self.draft = RdpProfileDraft::from_defaults(&cfg);
-                        let mut actions = vec![ACTIONS.save_config(self.shared.read().config.to_toml_value())];
+                        let mut actions =
+                            vec![ACTIONS.save_config(self.shared.read().config.to_toml_value())];
                         if connect {
                             self.focused_input = None;
                             actions.push(HostAction::CloseOverlay);
@@ -1075,8 +1076,7 @@ impl UiPlugin for RdpUiPlugin {
         let overlay = view.active_overlay.map(OverlayId::as_str)?;
         if overlay == OVERLAY_RDP_CONNECT {
             let masked = self.focused_input.is_some_and(RdpInputFocus::is_secret);
-            let custom_res =
-                matches!(self.draft.resolution_mode, RdpResolutionMode::Custom { .. });
+            let custom_res = matches!(self.draft.resolution_mode, RdpResolutionMode::Custom { .. });
             let fields = if custom_res {
                 DRAFT_FIELDS_CUSTOM_RES
             } else {

@@ -59,9 +59,9 @@ pub fn render_settings_tab(
     .motion(motion)
     .on_change(move |idx, window, cx| {
         hint_sink(
-            ACTIONS.message(TabsMessage::SetUpdateHintStyle(UpdateHintStyle::from_index(
-                idx,
-            ))),
+            ACTIONS.message(TabsMessage::SetUpdateHintStyle(
+                UpdateHintStyle::from_index(idx),
+            )),
             window,
             cx,
         );

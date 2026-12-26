@@ -857,7 +857,11 @@ fn render_text_field(
         .size(ControlSize::Md)
         .motion(motion)
         .on_focus(move |window, cx| {
-            focus_sink(ACTIONS.message(SshUiMessage::FocusInput(Some(focus))), window, cx);
+            focus_sink(
+                ACTIONS.message(SshUiMessage::FocusInput(Some(focus))),
+                window,
+                cx,
+            );
         })
         .on_selection_change(move |anchor, cursor, window, cx| {
             sel_sink(
@@ -925,7 +929,11 @@ fn render_secret_field(
     )
     .motion(motion)
     .on_focus(move |window, cx| {
-        focus_sink(ACTIONS.message(SshUiMessage::FocusInput(Some(focus))), window, cx);
+        focus_sink(
+            ACTIONS.message(SshUiMessage::FocusInput(Some(focus))),
+            window,
+            cx,
+        );
     })
     .on_selection_change(move |anchor, cursor, window, cx| {
         sel_sink(

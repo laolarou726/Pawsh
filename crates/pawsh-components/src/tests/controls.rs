@@ -20,11 +20,7 @@ fn control_size_outer_heights_match_across_sibling_controls_and_slider_is_flex_c
     }
 
     impl Render for SizeParityView {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let t = ComponentTheme::dark_default();
             let p = MotionPolicy::instant();
             let sz = self.ctrl_size;
@@ -128,9 +124,7 @@ fn control_size_outer_heights_match_across_sibling_controls_and_slider_is_flex_c
                             div()
                                 .relative()
                                 .w_full()
-                                .child(
-                                    Slider::new("sl-col", 0.5, &t, Rc::clone(&pick)).motion(p),
-                                )
+                                .child(Slider::new("sl-col", 0.5, &t, Rc::clone(&pick)).motion(p))
                                 .child(
                                     canvas(
                                         move |b, _, _| *col_probe.borrow_mut() = b,
@@ -224,11 +218,7 @@ fn buttons_animate_hover_on_ultra_and_snap_with_zero_frames_on_low_end_and_off(
     }
 
     impl Render for HoverButtonsView {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let theme = ComponentTheme::dark_default();
             div()
                 .size_full()
@@ -240,12 +230,9 @@ fn buttons_animate_hover_on_ultra_and_snap_with_zero_frames_on_low_end_and_off(
                             .motion(self.policy),
                     ),
                 )
-                .child(
-                    div().absolute().left(px(140.0)).top(px(20.0)).child(
-                        IconButton::new("hover-ibtn", "icons/settings.svg", &theme)
-                            .motion(self.policy),
-                    ),
-                )
+                .child(div().absolute().left(px(140.0)).top(px(20.0)).child(
+                    IconButton::new("hover-ibtn", "icons/settings.svg", &theme).motion(self.policy),
+                ))
         }
     }
 
@@ -349,8 +336,8 @@ fn additive_a11y_builder_apis_and_focusable_control_metadata() {
     assert_eq!(input_props.label.as_deref(), Some("Command filter"));
     assert!(input_props.focus_ring);
 
-    let search = SearchInput::new("s1", "err", "icons/search.svg", &theme)
-        .placeholder("Search terminal");
+    let search =
+        SearchInput::new("s1", "err", "icons/search.svg", &theme).placeholder("Search terminal");
     assert_eq!(
         search.a11y_props().role,
         Some(ComponentA11yRole::SearchField)
@@ -393,11 +380,7 @@ fn components_handle_keyboard_activation_escape_and_roving_arrows(cx: &mut TestA
     }
 
     impl Render for KeyboardA11yHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let theme = ComponentTheme::dark_default();
             let p = MotionPolicy::instant();
             let btn_clicks = Rc::clone(&self.btn_clicks);
@@ -553,11 +536,7 @@ fn setting_row_with_compact_segmented_control_preserves_label_width(cx: &mut Tes
     }
 
     impl Render for RowHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let theme = ComponentTheme::dark_default();
             let policy = MotionPolicy::instant();
             let rb = Rc::clone(&self.row_bounds);
@@ -655,11 +634,7 @@ fn compact_segmented_control_aligns_pill_to_variable_width_segments(cx: &mut Tes
     }
 
     impl Render for SegHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let theme = ComponentTheme::dark_default();
             div().p(px(16.0)).flex().items_center().child(
                 SegmentedControl::new(
@@ -743,7 +718,6 @@ fn compact_segmented_control_aligns_pill_to_variable_width_segments(cx: &mut Tes
     );
 }
 
-
 #[gpui_kit::test]
 fn chip_button_and_badge_respect_compact_typography_scaling(cx: &mut TestAppContext) {
     use gpui_kit::{Bounds, Pixels, canvas};
@@ -756,11 +730,7 @@ fn chip_button_and_badge_respect_compact_typography_scaling(cx: &mut TestAppCont
     }
 
     impl Render for SizingProbeHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let t = ComponentTheme::dark_default();
             let p = MotionPolicy::instant();
             let sizes = [
@@ -904,11 +874,7 @@ fn breadcrumb_checkbox_and_empty_state_keep_compact_typography_and_clamping(
     }
 
     impl Render for KitWrappersHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let t = ComponentTheme::dark_default();
             let p = MotionPolicy::instant();
             let long_seg = SharedString::new_static(
@@ -940,12 +906,9 @@ fn breadcrumb_checkbox_and_empty_state_keep_compact_typography_and_clamping(
                             .motion(p),
                         )
                         .child(
-                            canvas(
-                                move |b, _, _| *c_clamped.borrow_mut() = b,
-                                |_, (), _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
+                            canvas(move |b, _, _| *c_clamped.borrow_mut() = b, |_, (), _, _| {})
+                                .absolute()
+                                .inset_0(),
                         ),
                 )
                 .child(
@@ -1049,8 +1012,8 @@ fn checkbox_stays_compact_hugs_content_and_toggles_via_pointer_and_keyboard(
     cx: &mut TestAppContext,
 ) {
     use gpui_kit::{
-        Bounds, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels,
-        PlatformInput, canvas, point,
+        Bounds, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Pixels, PlatformInput,
+        canvas, point,
     };
     use std::cell::RefCell;
 
@@ -1064,11 +1027,7 @@ fn checkbox_stays_compact_hugs_content_and_toggles_via_pointer_and_keyboard(
     }
 
     impl Render for CheckboxInteractionHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let theme = ComponentTheme::dark_default();
             let policy = MotionPolicy::instant();
             let toggles = Rc::clone(&self.toggles);
@@ -1263,7 +1222,6 @@ fn checkbox_stays_compact_hugs_content_and_toggles_via_pointer_and_keyboard(
     );
 }
 
-
 #[gpui_kit::test]
 fn mouse_clicking_switch_button_and_chip_preserves_parent_focus(cx: &mut TestAppContext) {
     use gpui_kit::{Bounds, FocusHandle, Modifiers, Pixels, canvas, point};
@@ -1414,8 +1372,7 @@ fn mouse_clicking_switch_button_and_chip_preserves_parent_focus(cx: &mut TestApp
 fn toggle_row_switch_and_passive_chip_click_and_cursor_behavior(cx: &mut TestAppContext) {
     use gpui_kit::{
         Bounds, FocusHandle, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-        MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, canvas,
-        point,
+        MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, canvas, point,
     };
     use std::cell::Cell;
 
@@ -1495,18 +1452,13 @@ fn toggle_row_switch_and_passive_chip_click_and_cursor_behavior(cx: &mut TestApp
                         .w(px(320.0))
                         .child(track(Rc::clone(&self.disabled_row_bounds)))
                         .child(
-                            ToggleRow::new(
-                                "audit-row-disabled",
-                                "Locked Feature",
-                                true,
-                                &theme,
-                            )
-                            .size(ControlSize::Sm)
-                            .disabled(true)
-                            .motion(policy)
-                            .on_toggle(move |_, _| {
-                                disabled_row_toggles.set(disabled_row_toggles.get() + 1);
-                            }),
+                            ToggleRow::new("audit-row-disabled", "Locked Feature", true, &theme)
+                                .size(ControlSize::Sm)
+                                .disabled(true)
+                                .motion(policy)
+                                .on_toggle(move |_, _| {
+                                    disabled_row_toggles.set(disabled_row_toggles.get() + 1);
+                                }),
                         ),
                 )
                 .child(
@@ -1583,8 +1535,7 @@ fn toggle_row_switch_and_passive_chip_click_and_cursor_behavior(cx: &mut TestApp
                         .items_center()
                         .gap(px(8.0))
                         .on_click(move |_, _, _| {
-                            passive_chip_parent_clicks
-                                .set(passive_chip_parent_clicks.get() + 1);
+                            passive_chip_parent_clicks.set(passive_chip_parent_clicks.get() + 1);
                         })
                         .child("Card")
                         .child(
@@ -1818,5 +1769,3 @@ fn toggle_row_switch_and_passive_chip_click_and_cursor_behavior(cx: &mut TestApp
     click_at(cx, passive_chip_pt);
     assert_eq!(passive_chip_parent_clicks.get(), 1);
 }
-
-

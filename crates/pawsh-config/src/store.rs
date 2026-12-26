@@ -293,10 +293,12 @@ impl ConfigStore {
             prev
         };
 
-        if let Err(err) = pawsh_core::fs::atomic_write(&path, bytes).map_err(|source| ConfigError::Io {
-            path: path.clone(),
-            source,
-        }) {
+        if let Err(err) =
+            pawsh_core::fs::atomic_write(&path, bytes).map_err(|source| ConfigError::Io {
+                path: path.clone(),
+                source,
+            })
+        {
             tracing::error!(path = %path.display(), %err, "failed to write config.toml");
             let mut tracker = lock_unpoisoned(&self.self_writes);
             tracker.config_write_generation = previous.0;
@@ -324,10 +326,12 @@ impl ConfigStore {
             (prev_gen, prev_entry)
         };
 
-        if let Err(err) = pawsh_core::fs::atomic_write(&target, bytes).map_err(|source| ConfigError::Io {
-            path: target.clone(),
-            source,
-        }) {
+        if let Err(err) =
+            pawsh_core::fs::atomic_write(&target, bytes).map_err(|source| ConfigError::Io {
+                path: target.clone(),
+                source,
+            })
+        {
             tracing::error!(path = %target.display(), %err, "failed to write custom theme file");
             let mut tracker = lock_unpoisoned(&self.self_writes);
             tracker.theme_write_generation = prev.0;

@@ -81,10 +81,7 @@ fn bench_motion_spring(c: &mut Criterion) {
             let mut toggle = true;
 
             group.bench_function(
-                BenchmarkId::new(
-                    format!("spring_value_advance_{count}"),
-                    preset_label,
-                ),
+                BenchmarkId::new(format!("spring_value_advance_{count}"), preset_label),
                 |b| {
                     b.iter(|| {
                         now += frame_step;
@@ -111,10 +108,7 @@ fn bench_motion_spring(c: &mut Criterion) {
             let mut open = true;
 
             group.bench_function(
-                BenchmarkId::new(
-                    format!("presence_advance_{count}"),
-                    preset_label,
-                ),
+                BenchmarkId::new(format!("presence_advance_{count}"), preset_label),
                 |b| {
                     b.iter(|| {
                         p_now += frame_step;

@@ -16,9 +16,7 @@ use pawsh_app::terminal_pane::prep::{FramePrepStats, is_pua_or_icon_glyph};
 use pawsh_app::terminal_pane::vector_glyphs::{
     VectorPrimitive, build_vector_glyph_primitives, horizontal_coalesce_strips,
 };
-use pawsh_components::acrylic::{
-    AcrylicBlurScratch, fill_rgb_rect, fill_rgb_vertical_gradient,
-};
+use pawsh_components::acrylic::{AcrylicBlurScratch, fill_rgb_rect, fill_rgb_vertical_gradient};
 use pawsh_core::{
     BackdropMode, CellFlags, ColorSpec, CompactCell, CursorState, HighlightSpan, HighlightStyle,
     PackedColor, RgbColor, RowFlags, RowHighlighter, SelectionPoint, SurfaceStyle,
@@ -1043,17 +1041,13 @@ fn rasterize_4pane_backdrop_rgb(
 
         for (r_idx, row) in snap.rows.iter().enumerate() {
             let ry0 = py0 + (r_idx * pane_h) / rows;
-            let ry1 = (py0 + ((r_idx + 1) * pane_h) / rows)
-                .max(ry0 + 1)
-                .min(py1);
+            let ry1 = (py0 + ((r_idx + 1) * pane_h) / rows).max(ry0 + 1).min(py1);
             let visible_end = row
                 .last_visible_col
                 .map_or(0, |last| (usize::from(last) + 1).min(row.cells.len()));
             for (c_idx, cell) in row.cells[..visible_end].iter().enumerate() {
                 let cx0 = px0 + (c_idx * pane_w) / cols;
-                let cx1 = (px0 + ((c_idx + 1) * pane_w) / cols)
-                    .max(cx0 + 1)
-                    .min(px1);
+                let cx1 = (px0 + ((c_idx + 1) * pane_w) / cols).max(cx0 + 1).min(px1);
                 let fg = match cell.fg.tag() {
                     PackedColor::TAG_RGB => RgbColor::from_u32(cell.fg.raw_bits() & 0x00FF_FFFF),
                     PackedColor::TAG_INDEXED => {
@@ -1094,12 +1088,20 @@ fn bench_backdrop_and_theme_cache(c: &mut Criterion) {
     let theme = ResolvedTheme::resolve(&palette, &acrylic_style);
 
     let panes_4: [TerminalSnapshot; 4] = std::array::from_fn(|p| {
-        build_snapshot(WorkloadKind::HeavyTruecolorBg, 100, 30, 1 + (p as u64) * 500)
+        build_snapshot(
+            WorkloadKind::HeavyTruecolorBg,
+            100,
+            30,
+            1 + (p as u64) * 500,
+        )
     });
 
     if !std::env::args().any(|a| a == "--list") {
         eprintln!("\n=== Backdrop Pipeline & Theme-Gen Invalidation Report ===");
-        for (label, bw, bh, scale) in [("640x400_2x", 640u32, 400u32, 2.0f32), ("320x200_4x", 320, 200, 4.0)] {
+        for (label, bw, bh, scale) in [
+            ("640x400_2x", 640u32, 400u32, 2.0f32),
+            ("320x200_4x", 320, 200, 4.0),
+        ] {
             let mut scratch = AcrylicBlurScratch::new();
             rasterize_4pane_backdrop_rgb(&mut scratch, bw, bh, &panes_4, &theme);
             let _ = scratch.build_vibrant_from_rgb_padded(24.0, scale, false);
@@ -1107,7 +1109,9 @@ fn bench_backdrop_and_theme_cache(c: &mut Criterion) {
                 rasterize_4pane_backdrop_rgb(&mut scratch, bw, bh, &panes_4, &theme);
                 scratch.build_vibrant_from_rgb_padded(24.0, scale, false)
             });
-            eprintln!("backdrop_pipeline/{label:<12} allocs/rebuild={allocs:>4}  bytes/rebuild={bytes:>9}");
+            eprintln!(
+                "backdrop_pipeline/{label:<12} allocs/rebuild={allocs:>4}  bytes/rebuild={bytes:>9}"
+            );
         }
         // Check current behavior: changing ONLY chrome_opacity bumps theme_gen and invalidates all rows.
         let snap_200x60 = build_snapshot(WorkloadKind::OneRowDirtyAscii, 200, 60, 1);
@@ -1125,9 +1129,18 @@ fn bench_backdrop_and_theme_cache(c: &mut Criterion) {
             "theme_gen_invalidation/chrome_opacity_drag_200x60 slot_hits={} tier1_builds={} allocs={} bytes={}",
             stats.slot_hits, stats.tier1_builds, allocs, bytes
         );
-        assert_eq!(stats.slot_hits, 60, "chrome_opacity drag must hit all 60 cached row slots");
-        assert_eq!(stats.tier1_builds, 0, "chrome_opacity drag must trigger 0 row rebuilds");
-        assert_eq!(allocs, 0, "chrome_opacity drag must allocate 0 bytes in terminal prep");
+        assert_eq!(
+            stats.slot_hits, 60,
+            "chrome_opacity drag must hit all 60 cached row slots"
+        );
+        assert_eq!(
+            stats.tier1_builds, 0,
+            "chrome_opacity drag must trigger 0 row rebuilds"
+        );
+        assert_eq!(
+            allocs, 0,
+            "chrome_opacity drag must allocate 0 bytes in terminal prep"
+        );
         eprintln!("=========================================================\n");
     }
 
@@ -1140,27 +1153,26 @@ fn bench_backdrop_and_theme_cache(c: &mut Criterion) {
         rasterize_4pane_backdrop_rgb(&mut scratch, bw, bh, &panes_4, &theme);
         let _ = scratch.build_vibrant_from_rgb_padded(24.0, downscale, false);
 
-        bd_group.bench_function(BenchmarkId::new("raster_plus_blur_4pane_dense", label), |b| {
-            b.iter(|| {
-                rasterize_4pane_backdrop_rgb(
-                    &mut scratch,
-                    bw,
-                    bh,
-                    black_box(&panes_4),
-                    black_box(&theme),
-                );
-                black_box(scratch.build_vibrant_from_rgb_padded(24.0, downscale, false))
-            });
-        });
+        bd_group.bench_function(
+            BenchmarkId::new("raster_plus_blur_4pane_dense", label),
+            |b| {
+                b.iter(|| {
+                    rasterize_4pane_backdrop_rgb(
+                        &mut scratch,
+                        bw,
+                        bh,
+                        black_box(&panes_4),
+                        black_box(&theme),
+                    );
+                    black_box(scratch.build_vibrant_from_rgb_padded(24.0, downscale, false))
+                });
+            },
+        );
 
         rasterize_4pane_backdrop_rgb(&mut scratch, bw, bh, &panes_4, &theme);
         bd_group.bench_function(BenchmarkId::new("blur_only_reused_scratch", label), |b| {
             b.iter(|| {
-                black_box(scratch.build_vibrant_from_rgb_padded(
-                    black_box(24.0),
-                    downscale,
-                    false,
-                ))
+                black_box(scratch.build_vibrant_from_rgb_padded(black_box(24.0), downscale, false))
             });
         });
     }

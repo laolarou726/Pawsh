@@ -247,11 +247,11 @@ pub fn render_settings_tab(
         .flex_wrap()
         .gap(ui_rem(6.0))
         .child(
-        Badge::new(view.msg(platform_label_key), ct)
-            .tone(platform_tone)
-            .max_width(170.0)
-            .size(ControlSize::Xs),
-    );
+            Badge::new(view.msg(platform_label_key), ct)
+                .tone(platform_tone)
+                .max_width(170.0)
+                .size(ControlSize::Xs),
+        );
     if state.sync_feedback_ok && state.last_sync_error.is_none() {
         header_badges = header_badges.child(
             Badge::new(view.msg(QuickLaunchKey::SettingsSyncedBadge), ct)

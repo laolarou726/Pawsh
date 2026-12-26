@@ -186,7 +186,8 @@ pub(crate) async fn authenticate_handle(
             path,
             passphrase_protected,
         } => {
-            let expanded = pawsh_core::fs::expand_tilde_with_home(path, dirs::home_dir().as_deref());
+            let expanded =
+                pawsh_core::fs::expand_tilde_with_home(path, dirs::home_dir().as_deref());
             let key = load_private_key_with_prompt(
                 &expanded,
                 *passphrase_protected,
@@ -623,7 +624,10 @@ pub(crate) fn load_matching_user_certificate(
     let expected_pubkey = key.public_key().key_data();
     let mut candidates: Vec<PathBuf> = Vec::with_capacity(explicit_cert_files.len() + 1);
     for cert_path in explicit_cert_files {
-        candidates.push(pawsh_core::fs::expand_tilde_with_home(cert_path, home.as_deref()));
+        candidates.push(pawsh_core::fs::expand_tilde_with_home(
+            cert_path,
+            home.as_deref(),
+        ));
     }
     candidates.push(crate::key_manager::certificate_path_for(key_path));
 

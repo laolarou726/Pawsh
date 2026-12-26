@@ -1177,14 +1177,16 @@ impl Element for TextInputDisplayElement {
                 let caret_pad = state.ui_scale.to_px_f32(6.0);
                 let caret_min = state.ui_scale.to_px_f32(10.0);
                 let caret_extra = state.ui_scale.to_px_f32(2.5);
-                let caret_h = (state.scaled_font_px + caret_extra)
-                    .min((bounds_h - caret_pad).max(caret_min));
+                let caret_h =
+                    (state.scaled_font_px + caret_extra).min((bounds_h - caret_pad).max(caret_min));
                 let caret_w = state.ui_scale.to_px_f32(1.5).max(1.0);
                 let caret_y = f32::from(bounds.origin.y) + ((bounds_h - caret_h) * 0.5).max(0.0);
                 let caret_x = (f32::from(bounds.origin.x) + cursor_x - scroll_x)
                     .max(f32::from(bounds.origin.x));
-                let caret_bounds =
-                    Bounds::new(point(px(caret_x), px(caret_y)), size(px(caret_w), px(caret_h)));
+                let caret_bounds = Bounds::new(
+                    point(px(caret_x), px(caret_y)),
+                    size(px(caret_w), px(caret_h)),
+                );
                 window.paint_quad(
                     fill(caret_bounds, self.theme.accent.alpha(state.caret_alpha))
                         .corner_radii(state.ui_scale.scale_corners(1.0)),
@@ -1632,7 +1634,9 @@ impl RenderOnce for TextInput {
         let is_empty = display_text.is_empty();
 
         let rest_border = if invalid {
-            theme.danger.alpha(if theme.high_contrast { 1.0 } else { 0.75 })
+            theme
+                .danger
+                .alpha(if theme.high_contrast { 1.0 } else { 0.75 })
         } else {
             theme.border_subtle
         };

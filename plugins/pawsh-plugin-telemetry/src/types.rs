@@ -248,11 +248,13 @@ impl TelemetrySnapshot {
         }
 
         if config.show_net
-            && (net_rate_changed_significantly(self.net_rx_bytes_per_sec, next.net_rx_bytes_per_sec)
-                || net_rate_changed_significantly(
-                    self.net_tx_bytes_per_sec,
-                    next.net_tx_bytes_per_sec,
-                ))
+            && (net_rate_changed_significantly(
+                self.net_rx_bytes_per_sec,
+                next.net_rx_bytes_per_sec,
+            ) || net_rate_changed_significantly(
+                self.net_tx_bytes_per_sec,
+                next.net_tx_bytes_per_sec,
+            ))
         {
             return true;
         }

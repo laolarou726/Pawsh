@@ -2,13 +2,13 @@
 //! sliders, before/after swatch, WCAG AA/AAA contrast pill, 16 curated harmony swatches) paired
 //! with 2×8 ANSI matrix, 6 Terminal Core tokens, and 10 UI Chrome tokens.
 
+use crate::PLUGIN_ID;
 use crate::color_math::{
     HslColor, contrasting_label_rgb, curated_swatches, hsl_to_rgb, rgb_to_hsl,
 };
 use crate::i18n::ThemesKey;
 use crate::state::{ColorSliderMode, ColorSlotId, ThemesMessage, ThemesSharedState, ThemesUiState};
 use crate::themes_tab::{render_system_accent_card, render_toast_banner};
-use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,

@@ -73,7 +73,9 @@ impl MoshTransport {
     }
 
     pub fn prediction_metrics(&self) -> PredictionMetrics {
-        self.predictor.lock().snapshot(pawsh_core::time::unix_epoch_ms())
+        self.predictor
+            .lock()
+            .snapshot(pawsh_core::time::unix_epoch_ms())
     }
 
     fn publish_metrics(&self, metrics: PredictionMetrics) {
@@ -199,7 +201,10 @@ impl SessionTransport for MoshTransport {
             ConnectionState::Connected,
         ));
 
-        let initial_metrics = self.predictor.lock().snapshot(pawsh_core::time::unix_epoch_ms());
+        let initial_metrics = self
+            .predictor
+            .lock()
+            .snapshot(pawsh_core::time::unix_epoch_ms());
         self.publish_metrics(initial_metrics);
 
         let child_arc = Arc::clone(&self.child);

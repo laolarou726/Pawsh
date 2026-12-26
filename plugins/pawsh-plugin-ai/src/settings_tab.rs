@@ -295,7 +295,11 @@ pub fn render_settings_tab(
             );
         });
 
-        cred_card = cred_card.child(labeled_field(view.msg(AiKey::FieldApiKey), secret_input, ct));
+        cred_card = cred_card.child(labeled_field(
+            view.msg(AiKey::FieldApiKey),
+            secret_input,
+            ct,
+        ));
     }
 
     let test_label = if snap.testing_connection {

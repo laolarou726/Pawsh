@@ -19,7 +19,9 @@ use pawsh_core::{
     ConnectionState, DesktopSize, EnvironmentVisualStyle, LayoutNode, PaneId, SessionId,
     SessionTarget, SpatialDirection, SplitDirection, TabId, TerminalInputEvent, TerminalSize,
 };
-use pawsh_plugin_api::{CommandInterceptDecision, HostEvent, ObserverInterest, TabOrganizationProvider};
+use pawsh_plugin_api::{
+    CommandInterceptDecision, HostEvent, ObserverInterest, TabOrganizationProvider,
+};
 use pawsh_ui::ModifierCancelReason;
 use std::collections::VecDeque;
 use std::rc::Rc;

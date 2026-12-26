@@ -139,7 +139,10 @@ impl BackdropBlurCache {
             || self.in_flight_task.is_some()
             || self.resize_settle_task.is_some()
             || self.last_overlay_active
-            || self.scratch.try_lock().is_some_and(|s| s.dimensions() != (0, 0))
+            || self
+                .scratch
+                .try_lock()
+                .is_some_and(|s| s.dimensions() != (0, 0))
     }
 
     /// Cancels any in-flight background blur, clears cached keys, scratch buffers & image, and
@@ -662,7 +665,10 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     cache.last_rebuild_at = Some(now);
     cache.pending_rebuild = false;
 
-    let job_gen = cache.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    let job_gen = cache
+        .generation
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
     let scratch_bg = Arc::clone(&cache.scratch);
     let gen_bg = Arc::clone(&cache.generation);
     let blur_radius = style.blur_radius;
@@ -685,11 +691,8 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 if gen_for_bg.load(Ordering::Acquire) != job_gen {
                     return None;
                 }
-                let img = scratch.build_vibrant_from_rgb_padded(
-                    blur_radius,
-                    effective_scale,
-                    is_light,
-                );
+                let img =
+                    scratch.build_vibrant_from_rgb_padded(blur_radius, effective_scale, is_light);
                 if gen_for_bg.load(Ordering::Acquire) != job_gen {
                     scratch.clear_buffers();
                     return None;
@@ -1062,7 +1065,11 @@ mod tests {
 
         struct DummyWin;
         impl Render for DummyWin {
-            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
                 gpui_kit::div()
             }
         }

@@ -2729,7 +2729,13 @@ fn render_cursor_style_section(
                     .flex_shrink_0()
                     .flex()
                     .items_end()
-                    .child(div().w_full().h(ui_rem(2.0)).rounded(ui_rem(1.0)).bg(glyph_color))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(ui_rem(2.0))
+                            .rounded(ui_rem(1.0))
+                            .bg(glyph_color),
+                    )
                     .into_any_element(),
             };
             SegmentedItem::new(label).leading(geometric_glyph)

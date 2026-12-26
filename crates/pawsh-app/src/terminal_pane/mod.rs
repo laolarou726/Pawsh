@@ -39,9 +39,7 @@ use gpui_kit::{
 use hyperlinks::HoveredLink;
 use input::{ScrollAccumulator, key_down_to_terminal_input, key_up_to_terminal_input};
 use modal_input::resolve_vi_key_event;
-use modes::{
-    is_hints_mode_toggle_shortcut, is_vi_mode_toggle_shortcut, vi_cursor_viewport_pos,
-};
+use modes::{is_hints_mode_toggle_shortcut, is_vi_mode_toggle_shortcut, vi_cursor_viewport_pos};
 use mouse::PendingClickCursorMove;
 use paste_guard::{PendingPastePrompt, is_protected_environment};
 use pawsh_config::{ClipboardReadPolicy, TerminalSettings};

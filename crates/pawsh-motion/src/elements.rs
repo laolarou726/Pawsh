@@ -675,10 +675,11 @@ impl Element for HoverMotionElement {
         // controls, or zero-duration hovers: skip element-state lookup, hitbox insertion, and
         // global window `MouseMoveEvent`/`MouseExitEvent` capture listeners completely.
         if !self.should_install_listeners(&policy, cx.reduce_motion()) {
-            let mut child = (self
-                .render_fn
-                .take()
-                .expect("HoverMotionElement::request_layout called once"))(0.0);
+            let mut child =
+                (self
+                    .render_fn
+                    .take()
+                    .expect("HoverMotionElement::request_layout called once"))(0.0);
             let layout_id = child.request_layout(window, cx);
             return (
                 layout_id,
@@ -769,10 +770,11 @@ impl Element for HoverMotionElement {
                 ((state.current, tracking), state)
             });
 
-        let mut child = (self
-            .render_fn
-            .take()
-            .expect("HoverMotionElement::request_layout called once"))(current);
+        let mut child =
+            (self
+                .render_fn
+                .take()
+                .expect("HoverMotionElement::request_layout called once"))(current);
         let layout_id = child.request_layout(window, cx);
         (
             layout_id,

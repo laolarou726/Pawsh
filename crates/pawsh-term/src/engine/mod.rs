@@ -39,10 +39,9 @@ use alacritty_terminal::vte::ansi::{ClearMode, Handler, NamedColor, Processor, R
 use parking_lot::Mutex;
 use pawsh_core::{
     ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId, CommandBlockState,
-    InlineImageData, KittyKeyboardFlags, ModifyOtherKeysMode, Osc133Marker,
-    RgbColor, SessionId, TerminalInputEvent, TerminalModeFlags, TerminalNotification,
-    TerminalProgress, TerminalRow, TerminalSize, TerminalSnapshot, ThemePalette,
-    VisibleImagePlacement, resolve_xterm_256,
+    InlineImageData, KittyKeyboardFlags, ModifyOtherKeysMode, Osc133Marker, RgbColor, SessionId,
+    TerminalInputEvent, TerminalModeFlags, TerminalNotification, TerminalProgress, TerminalRow,
+    TerminalSize, TerminalSnapshot, ThemePalette, VisibleImagePlacement, resolve_xterm_256,
 };
 
 pub use click_cursor::{ClickCursorMove, MAX_CLICK_CURSOR_STEPS};

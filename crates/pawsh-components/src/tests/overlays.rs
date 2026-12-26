@@ -15,11 +15,7 @@ fn modal_max_height_clamps_card_and_keeps_header_and_footer_intact(cx: &mut Test
     }
 
     impl Render for ModalClampHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let theme = ComponentTheme::dark_default();
             let hb = Rc::clone(&self.header_bounds);
             let fb = Rc::clone(&self.footer_bounds);
@@ -98,14 +94,10 @@ fn modal_max_height_clamps_card_and_keeps_header_and_footer_intact(cx: &mut Test
     );
 }
 
-
 #[gpui_kit::test]
-fn overlay_components_occlude_underlying_ibeam_cursor_and_release_on_exit(
-    cx: &mut TestAppContext,
-) {
+fn overlay_components_occlude_underlying_ibeam_cursor_and_release_on_exit(cx: &mut TestAppContext) {
     use gpui_kit::{
-        Bounds, CursorStyle, Modifiers, MouseMoveEvent, Pixels, PlatformInput, Point, canvas,
-        point,
+        Bounds, CursorStyle, Modifiers, MouseMoveEvent, Pixels, PlatformInput, Point, canvas, point,
     };
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -127,11 +119,7 @@ fn overlay_components_occlude_underlying_ibeam_cursor_and_release_on_exit(
     }
 
     impl Render for OverlayCursorHarness {
-        fn render(
-            &mut self,
-            _window: &mut Window,
-            _cx: &mut Context<Self>,
-        ) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let theme = ComponentTheme::dark_default();
             let policy = MotionPolicy::instant();
 
@@ -402,11 +390,8 @@ fn overlay_components_occlude_underlying_ibeam_cursor_and_release_on_exit(
     );
 }
 
-
 #[gpui_kit::test]
-fn modal_expands_to_requested_width_across_presence_and_focus_trap_modes(
-    cx: &mut TestAppContext,
-) {
+fn modal_expands_to_requested_width_across_presence_and_focus_trap_modes(cx: &mut TestAppContext) {
     use gpui_kit::{Bounds, FocusHandle, Pixels, canvas};
     use std::cell::Cell;
     use std::rc::Rc;
@@ -569,4 +554,3 @@ fn popover_clamps_width_and_height_to_viewport_under_ui_scale(cx: &mut TestAppCo
         "popover child probe prepainted cleanly"
     );
 }
-

@@ -785,14 +785,18 @@ impl UiPlugin for CommandPaletteUiPlugin {
                     let mut cfg = self.config.write();
                     cfg.toggle_pin(cmd_id.as_str()).map(|_| cfg.clone())
                 };
-                updated.map_or_else(Vec::new, |cfg| HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml_value()))
+                updated.map_or_else(Vec::new, |cfg| {
+                    HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml_value())
+                })
             }
             PaletteMsg::UnpinCommand(cmd_id) => {
                 let updated = {
                     let mut cfg = self.config.write();
                     cfg.unpin(cmd_id.as_str()).then(|| cfg.clone())
                 };
-                updated.map_or_else(Vec::new, |cfg| HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml_value()))
+                updated.map_or_else(Vec::new, |cfg| {
+                    HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml_value())
+                })
             }
             PaletteMsg::ExecuteOpenTab(target) => {
                 self.reset_closed();
@@ -860,7 +864,9 @@ impl UiPlugin for CommandPaletteUiPlugin {
                     let mut cfg = self.config.write();
                     cfg.clear_pinned().then(|| cfg.clone())
                 };
-                updated.map_or_else(Vec::new, |cfg| HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml_value()))
+                updated.map_or_else(Vec::new, |cfg| {
+                    HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml_value())
+                })
             }
             _ => Vec::new(),
         }

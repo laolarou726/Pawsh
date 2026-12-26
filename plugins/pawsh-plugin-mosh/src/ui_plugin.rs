@@ -464,7 +464,8 @@ impl MoshUiPlugin {
                     self.shared.write().upsert_profile(profile);
                     let cfg = self.shared.read().config.clone();
                     self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
-                    let mut actions = vec![ACTIONS.save_config(self.shared.read().config.to_toml())];
+                    let mut actions =
+                        vec![ACTIONS.save_config(self.shared.read().config.to_toml())];
                     if connect {
                         self.ui_state.focused_field = None;
                         actions.push(HostAction::CloseOverlay);

@@ -226,12 +226,18 @@ mod tests {
 
         let base = ResolvedTheme::core_default();
         assert_eq!(base.components.metrics, DensityMetrics::COMFORTABLE);
-        assert_eq!(base.components.radius_sm, DensityMetrics::COMFORTABLE.radius_sm);
+        assert_eq!(
+            base.components.radius_sm,
+            DensityMetrics::COMFORTABLE.radius_sm
+        );
 
         let dense = base.with_density(UiDensity::Compact);
         assert!(dense.theme_gen > base.theme_gen);
         assert_eq!(dense.components.metrics, DensityMetrics::COMPACT);
-        assert_eq!(dense.components.radius_sm, DensityMetrics::COMPACT.radius_sm);
+        assert_eq!(
+            dense.components.radius_sm,
+            DensityMetrics::COMPACT.radius_sm
+        );
         assert!(dense.components.is_compact());
     }
 

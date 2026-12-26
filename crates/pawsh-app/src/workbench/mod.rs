@@ -1168,8 +1168,10 @@ impl PawshWorkbench {
         cx.set_reduce_motion(self.motion.effective_reduced_motion);
         self.settings_motion.sync_overlay_policy(&self.motion);
         self.close_confirm_motion.sync_overlay_policy(&self.motion);
-        let backdrop_tier =
-            pawsh_ui::BackdropQualityTier::from_policy(&self.motion, self.theme.palette.high_contrast);
+        let backdrop_tier = pawsh_ui::BackdropQualityTier::from_policy(
+            &self.motion,
+            self.theme.palette.high_contrast,
+        );
         if self.theme.palette.high_contrast {
             pawsh_ui::apply_opaque_surface(window);
         } else {

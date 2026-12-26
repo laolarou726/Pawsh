@@ -579,7 +579,9 @@ impl RenderOnce for Popover {
         let exiting = matches!(self.presence, Some((PresencePhase::Exiting, _)));
         let interactive = self.interactive && !exiting;
         let metrics = ViewportScaleMetrics::from_window(window);
-        let clamped_w = self.width.map(|w| metrics.clamp_width_rems(w, 0.0, w, 16.0));
+        let clamped_w = self
+            .width
+            .map(|w| metrics.clamp_width_rems(w, 0.0, w, 16.0));
         let clamped_max_h = self
             .max_height
             .map(|h| metrics.clamp_height_rems(h, 0.0, h, 0.0, 16.0));
@@ -1147,7 +1149,10 @@ impl RenderOnce for DrawerContainer {
         }
         let policy = resolve_motion(self.motion, cx);
         let metrics = ViewportScaleMetrics::from_window(window);
-        let full_w = metrics.clamp_drawer_width_rems(self.width_px, 0.55, 120.0).0 * BASE_UI_REM_PX;
+        let full_w = metrics
+            .clamp_drawer_width_rems(self.width_px, 0.55, 120.0)
+            .0
+            * BASE_UI_REM_PX;
         let (visible_w, offset_x) = self.dock.slide_geometry(full_w, p);
 
         let inner = div()
@@ -1178,11 +1183,8 @@ impl RenderOnce for DrawerContainer {
             )
             .children(self.children);
 
-        let clipped = PrepaintMotionElement::new(
-            inner,
-            point(metrics.scale.to_px(offset_x), px(0.0)),
-            true,
-        );
+        let clipped =
+            PrepaintMotionElement::new(inner, point(metrics.scale.to_px(offset_x), px(0.0)), true);
 
         div()
             .w(ui_rem(visible_w))

@@ -20,19 +20,19 @@ pub use state::{
     TEST_NOTIFICATION_TAG, TerminalNotificationInput, bell_notification_tag,
     build_test_notification, command_notification_tag, default_ignored_commands, evaluate_bell,
     evaluate_command_finished, evaluate_terminal_notification, extract_command_program,
-    format_exit_code, format_ignored_commands_csv, is_command_ignored,
-    normalize_program_name, parse_ignored_commands_csv, sanitize_command_preview,
-    sanitize_notification_text, terminal_notification_tag, urgency_from_index, urgency_index,
-    urgency_rank,
+    format_exit_code, format_ignored_commands_csv, is_command_ignored, normalize_program_name,
+    parse_ignored_commands_csv, sanitize_command_preview, sanitize_notification_text,
+    terminal_notification_tag, urgency_from_index, urgency_index, urgency_rank,
 };
 
 use gpui_kit::{AnyElement, App, Keystroke, SharedString, SystemNotification, Window};
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
-    PluginActions, PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext,
-    PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor, WorkspaceHub,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActions,
+    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
+    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    WorkspaceHub,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{

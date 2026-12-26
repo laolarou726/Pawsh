@@ -569,10 +569,9 @@ impl UiPlugin for ThemesUiPlugin {
         system_accent: Option<RgbColor>,
         system_high_contrast: SystemHighContrast,
     ) -> Option<ThemePalette> {
-        self.shared
-            .read()
-            .ok()
-            .and_then(|g| g.active_palette_for_system(system_tone, system_accent, system_high_contrast))
+        self.shared.read().ok().and_then(|g| {
+            g.active_palette_for_system(system_tone, system_accent, system_high_contrast)
+        })
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
@@ -1638,8 +1637,8 @@ mod tests {
     use gpui_kit::px;
     use pawsh_config::PluginsConfig;
     use pawsh_core::ThemeColorSlot;
-    use pawsh_ui::MotionPolicy;
     use pawsh_plugin_api::PluginHost;
+    use pawsh_ui::MotionPolicy;
     use tempfile::TempDir;
 
     #[test]

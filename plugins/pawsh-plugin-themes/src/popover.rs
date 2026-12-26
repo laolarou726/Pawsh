@@ -1,8 +1,8 @@
 //! Compact Z4 Quick Theme Switcher popover anchored above the bottom status bar.
 
+use crate::ACTIONS;
 use crate::i18n::ThemesKey;
 use crate::state::{ThemesMessage, ThemesSharedState};
-use crate::ACTIONS;
 use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
     StatefulInteractiveElement, Styled, div, px,
@@ -167,7 +167,11 @@ pub fn render_theme_popover_with_scroll(
                 .trailing(trailing)
                 .motion(motion)
                 .on_click(move |window, cx| {
-                    sink_select(ACTIONS.message(ThemesMessage::SelectTheme(id.clone())), window, cx);
+                    sink_select(
+                        ACTIONS.message(ThemesMessage::SelectTheme(id.clone())),
+                        window,
+                        cx,
+                    );
                 }),
         );
     }

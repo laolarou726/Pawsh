@@ -990,7 +990,11 @@ pub fn render_ssh_sidebar(
                     .tooltip(filter_tip)
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        filter_sink(ACTIONS.message(SshUiMessage::ToggleTypeFilterMenu), window, cx);
+                        filter_sink(
+                            ACTIONS.message(SshUiMessage::ToggleTypeFilterMenu),
+                            window,
+                            cx,
+                        );
                     }),
             )
     });
@@ -1118,7 +1122,11 @@ pub fn render_ssh_sidebar(
                     .tone(Tone::Danger)
                     .motion(motion)
                     .dismiss(IconName::Close, move |window, cx| {
-                        dismiss_sink(ACTIONS.message(SshUiMessage::DismissSshSyncError), window, cx);
+                        dismiss_sink(
+                            ACTIONS.message(SshUiMessage::DismissSshSyncError),
+                            window,
+                            cx,
+                        );
                     }),
             ),
         );
@@ -1712,7 +1720,11 @@ pub fn render_ssh_sidebar(
                     .tooltip(view.msg(SshKey::TooltipKeyManager))
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        keymgr_footer_sink(ACTIONS.message(SshUiMessage::OpenKeyManager), window, cx);
+                        keymgr_footer_sink(
+                            ACTIONS.message(SshUiMessage::OpenKeyManager),
+                            window,
+                            cx,
+                        );
                     }),
             )
             .child(

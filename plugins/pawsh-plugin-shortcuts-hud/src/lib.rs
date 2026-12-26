@@ -523,7 +523,8 @@ impl UiPlugin for ShortcutsHudUiPlugin {
                 if was_preview {
                     st.close();
                 }
-                let mut actions = HostAction::save_plugin_config_and_notify(PLUGIN_ID, st.config.to_toml());
+                let mut actions =
+                    HostAction::save_plugin_config_and_notify(PLUGIN_ID, st.config.to_toml());
                 drop(st);
                 if !enabled {
                     self.cancel_pending_timer(true);

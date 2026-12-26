@@ -6,8 +6,7 @@ use super::{PawshWorkbench, a11y, backdrop_blur, window_modes};
 use gpui_kit::{ClipboardItem, Context, Window};
 use pawsh_core::{
     ConnectionState, NotificationProtocol, Osc133Marker, SessionControlEvent, SessionId,
-    TerminalNotificationUrgency, TerminalProgressState as CoreProgressState,
-    TerminalProtocolEvent,
+    TerminalNotificationUrgency, TerminalProgressState as CoreProgressState, TerminalProtocolEvent,
 };
 use pawsh_plugin_api::{
     HookFlags, HostAction, HostEvent, NotificationUrgency, SessionCwdUpdate,

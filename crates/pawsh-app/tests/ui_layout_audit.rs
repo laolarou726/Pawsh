@@ -2363,8 +2363,10 @@ mod tests {
                                                 "audit-density-seg",
                                                 vec![
                                                     SegmentedItem::new(
-                                                        i18n.t("core.workspace.ui_density.comfortable")
-                                                            .into_owned(),
+                                                        i18n.t(
+                                                            "core.workspace.ui_density.comfortable",
+                                                        )
+                                                        .into_owned(),
                                                     ),
                                                     SegmentedItem::new(
                                                         i18n.t("core.workspace.ui_density.compact")
@@ -2443,14 +2445,13 @@ mod tests {
                 let rb = Rc::clone(&row_bounds);
                 let sb = Rc::clone(&seg_bounds);
                 let t = Arc::clone(&theme);
-                let win = cx.open_window(size(px(720.0), px(900.0)), move |_, _| {
-                    CompactTabHarness {
+                let win =
+                    cx.open_window(size(px(720.0), px(900.0)), move |_, _| CompactTabHarness {
                         locale,
                         theme: t,
                         row_bounds: rb,
                         seg_bounds: sb,
-                    }
-                });
+                    });
                 cx.run_until_parked();
                 cx.update_window(win.into(), |_, window, cx| {
                     window.draw(cx).clear(cx);

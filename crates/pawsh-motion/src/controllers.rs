@@ -230,7 +230,11 @@ impl PresenceController {
             self.last_step_at = Some(now);
 
             let reached_closed = !self.target_open && next.position <= 0.0;
-            if reached_closed || self.spring.is_settled_preset(next, target, PRESENCE_EPSILON) {
+            if reached_closed
+                || self
+                    .spring
+                    .is_settled_preset(next, target, PRESENCE_EPSILON)
+            {
                 self.progress = target;
                 self.velocity = 0.0;
                 self.started_at = None;

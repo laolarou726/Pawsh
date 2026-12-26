@@ -2,12 +2,12 @@
 //! OSC 9;4 terminal progress pills, and plugin-contributed left/right status segments.
 
 use crate::i18n::StatusBarKey;
+#[cfg(target_os = "macos")]
+use gpui_kit::px;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
 };
-#[cfg(target_os = "macos")]
-use gpui_kit::px;
 use pawsh_core::{ConnectionState, I18nSnapshot, TerminalSize};
 use pawsh_plugin_api::{HostAction, TerminalProgressState, TerminalProgressUpdate};
 use pawsh_ui::components::{

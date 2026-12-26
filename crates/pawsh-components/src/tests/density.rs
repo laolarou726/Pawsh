@@ -181,11 +181,15 @@ fn icon_button_split_button_chip_input_and_tab_pill_match_density_control_height
                 ))
                 .child(probe(
                     5,
-                    IconButton::new("d-ibtn-override", IconSource::new("icons/close.svg"), &theme)
-                        .size(sz)
-                        .box_size(20.0)
-                        .motion(p)
-                        .into_any_element(),
+                    IconButton::new(
+                        "d-ibtn-override",
+                        IconSource::new("icons/close.svg"),
+                        &theme,
+                    )
+                    .size(sz)
+                    .box_size(20.0)
+                    .motion(p)
+                    .into_any_element(),
                 ))
                 .child(probe(
                     6,
@@ -273,7 +277,11 @@ fn modal_settings_rows_and_list_row_compact_cleanly_across_scales(cx: &mut TestA
                 .child(
                     SettingRow::new("s-row", "Primary Setting", &theme)
                         .subtitle("Helpful description")
-                        .control(Button::new("s-btn", "Edit", &theme).size(ControlSize::Sm).motion(p))
+                        .control(
+                            Button::new("s-btn", "Edit", &theme)
+                                .size(ControlSize::Sm)
+                                .motion(p),
+                        )
                         .motion(p),
                 )
                 .child(
@@ -303,12 +311,9 @@ fn modal_settings_rows_and_list_row_compact_cleanly_across_scales(cx: &mut TestA
                 .child(SectionHeader::new("SECTION", &theme))
                 .child(
                     div().relative().w(ui_rem(420.0)).child(group).child(
-                        canvas(
-                            move |b, _, _| group_bounds.set(Some(b)),
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
+                        canvas(move |b, _, _| group_bounds.set(Some(b)), |_, (), _, _| {})
+                            .absolute()
+                            .inset_0(),
                     ),
                 )
                 .child(

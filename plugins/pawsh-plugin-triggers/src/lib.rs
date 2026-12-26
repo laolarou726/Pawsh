@@ -52,7 +52,7 @@ use gpui_kit::{
 use pawsh_core::{EnvironmentVisualStyle, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, EnvironmentStylePolicy, HookFlags, HostAction, HostEvent,
-    KeybindingSpec, NotificationUrgency, PawshPlugin, PluginActivateContext, PluginActions,
+    KeybindingSpec, NotificationUrgency, PawshPlugin, PluginActions, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
     PluginResult, SettingsSearchItem, SettingsTabDescriptor, SyncContributor,
     TerminalOutputObserver, TerminalOutputObserverRegistry,

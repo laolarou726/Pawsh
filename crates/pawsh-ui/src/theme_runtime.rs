@@ -442,7 +442,10 @@ impl ResolvedTheme {
             transparent_black()
         };
         let modal_scrim = if is_light {
-            rgb_to_hsla(RgbColor::new(24, 28, 42), if high_contrast { 0.40 } else { 0.24 })
+            rgb_to_hsla(
+                RgbColor::new(24, 28, 42),
+                if high_contrast { 0.40 } else { 0.24 },
+            )
         } else {
             rgb_to_hsla(RgbColor::BLACK, if high_contrast { 0.70 } else { 0.44 })
         };
@@ -524,8 +527,7 @@ impl ResolvedTheme {
             metrics: DensityMetrics::COMFORTABLE,
         };
 
-        let terminal_theme_gen =
-            compute_terminal_theme_gen(palette, &ansi_rgb, eff_window_opacity);
+        let terminal_theme_gen = compute_terminal_theme_gen(palette, &ansi_rgb, eff_window_opacity);
 
         Self {
             theme_gen,
@@ -957,7 +959,10 @@ mod tests {
             hc_dark.elevation_shadow(Elevation::Control, &ultra).len(),
             0
         );
-        assert_eq!(swatch_dot_border(RgbColor::WHITE, &hc_dark), hc_dark.elevated_border);
+        assert_eq!(
+            swatch_dot_border(RgbColor::WHITE, &hc_dark),
+            hc_dark.elevated_border
+        );
 
         // Normal themes produce contrast-aware swatch borders and tier-capped elevation shadows
         // (Full: 2 passes, BalancedLite [animated_shadows=false]: 1 pass, Flat [LowEnd]: 0 passes).
@@ -976,8 +981,14 @@ mod tests {
                 .len(),
             0
         );
-        assert!(swatch_dot_border(RgbColor::BLACK, &dark).a > swatch_dot_border(RgbColor::WHITE, &dark).a);
-        assert!(swatch_dot_border(RgbColor::WHITE, &light).a > swatch_dot_border(RgbColor::BLACK, &light).a);
+        assert!(
+            swatch_dot_border(RgbColor::BLACK, &dark).a
+                > swatch_dot_border(RgbColor::WHITE, &dark).a
+        );
+        assert!(
+            swatch_dot_border(RgbColor::WHITE, &light).a
+                > swatch_dot_border(RgbColor::BLACK, &light).a
+        );
     }
 
     #[test]

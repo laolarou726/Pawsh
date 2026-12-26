@@ -1174,7 +1174,11 @@ fn render_editor_drawer(
             .motion(motion)
             .on_change(move |idx, window, cx| {
                 if let Some(&mode) = TunnelModeChoice::ALL.get(idx) {
-                    sink_mode(ACTIONS.message(TunnelsUiMsg::DraftSetMode(mode)), window, cx);
+                    sink_mode(
+                        ACTIONS.message(TunnelsUiMsg::DraftSetMode(mode)),
+                        window,
+                        cx,
+                    );
                 }
             });
 

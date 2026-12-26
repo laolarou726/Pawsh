@@ -276,8 +276,9 @@ pub(crate) fn render_settings_tab_with_live_slot(
         );
     });
 
-    let live_section = live_slot
-        .unwrap_or_else(|| render_live_snapshot_section(snapshot, &TelemetryRenderEnv::from_view(view)));
+    let live_section = live_slot.unwrap_or_else(|| {
+        render_live_snapshot_section(snapshot, &TelemetryRenderEnv::from_view(view))
+    });
 
     let display_group = SettingsGroup::new(ct)
         .motion(motion)

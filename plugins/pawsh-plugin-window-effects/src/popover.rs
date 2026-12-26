@@ -1,9 +1,9 @@
 //! Compact Z4 Quick Acrylic & Opacity popover anchored above the bottom status bar.
 
+use crate::ACTIONS;
 use crate::acrylic_tab::{backdrop_mode_index, render_opacity_control};
 use crate::i18n::WindowEffectsKey;
 use crate::state::{WindowEffectsConfig, WindowEffectsMessage};
-use crate::ACTIONS;
 use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
 };

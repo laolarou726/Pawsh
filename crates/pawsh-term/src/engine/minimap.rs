@@ -158,12 +158,7 @@ pub(crate) struct CachedMinimap {
 /// in-bounds) while keeping ~99.5% of scrollback bucket `abs_line`s invariant across 1-line
 /// appends so incremental updates reuse cached immutable scrollback buckets in O(1).
 #[inline]
-fn minimap_bucket_offset(
-    b: usize,
-    bucket_count: usize,
-    total_lines: usize,
-    abs_top: u64,
-) -> usize {
+fn minimap_bucket_offset(b: usize, bucket_count: usize, total_lines: usize, abs_top: u64) -> usize {
     if b == 0 || total_lines <= bucket_count {
         return b;
     }
@@ -351,7 +346,8 @@ impl TerminalEngine {
 
             let grid_line = Line(super::usize_to_i32_sat(line_offset) - history_i32);
             let row = &grid[grid_line];
-            let scratch_ref = active_hl.map(|_| scratch.get_or_insert_with(|| HighlightScratch::new(cols)));
+            let scratch_ref =
+                active_hl.map(|_| scratch.get_or_insert_with(|| HighlightScratch::new(cols)));
             buckets.push(summarize_row(row, cols, abs_line, active_hl, scratch_ref));
         }
 

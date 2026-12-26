@@ -648,7 +648,8 @@ impl UiPlugin for TelemetryUiPlugin {
             return Vec::new();
         }
         if let Some(leaf) = self.status_entity.as_ref() {
-            *self.status_ctx.borrow_mut() = Some(bar::TelemetryLeafCtx::from_view(view, sink, true));
+            *self.status_ctx.borrow_mut() =
+                Some(bar::TelemetryLeafCtx::from_view(view, sink, true));
             return vec![leaf.clone().into_any_element()];
         }
         let snapshot = self.shared.current_snapshot();

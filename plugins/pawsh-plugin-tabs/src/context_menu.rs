@@ -113,13 +113,8 @@ pub fn render_context_menu_popover(
                 });
             let wm_enabled = current_wm.as_ref().is_some_and(|w| w.enabled);
 
-            let rect = compute_context_menu_rect(
-                vp,
-                chrome,
-                *anchor_x,
-                *anchor_y,
-                TAB_MENU_EST_HEIGHT_PX,
-            );
+            let rect =
+                compute_context_menu_rect(vp, chrome, *anchor_x, *anchor_y, TAB_MENU_EST_HEIGHT_PX);
 
             let mut pop = Popover::new("tabs-context-menu-popover", ct)
                 .edge(if bar_bottom {
@@ -1226,7 +1221,10 @@ mod tests {
         // Normal comfortable layout at 2.0x: titlebar=38*2=76, statusbar=26*2=52
         let normal = ChromeLayoutState::default();
         let tab_top = compute_context_menu_rect(vp_2x, normal, 100.0, 10.0, TAB_MENU_EST_HEIGHT_PX);
-        assert_eq!(f32::from(tab_top.top), 38.0 * 2.0 + CONTEXT_MENU_EDGE_MARGIN_PX);
+        assert_eq!(
+            f32::from(tab_top.top),
+            38.0 * 2.0 + CONTEXT_MENU_EDGE_MARGIN_PX
+        );
 
         let grp_bottom =
             compute_context_menu_rect(vp_2x, normal, 100.0, 700.0, GROUP_MENU_EST_HEIGHT_PX);

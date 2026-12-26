@@ -71,7 +71,11 @@ pub fn render_search_bar(
     .size(ControlSize::Sm)
     .motion(motion)
     .on_focus(move |window, cx| {
-        focus_sink(ACTIONS.message(SearchMessage::FocusInput(session_id)), window, cx);
+        focus_sink(
+            ACTIONS.message(SearchMessage::FocusInput(session_id)),
+            window,
+            cx,
+        );
     })
     .on_selection_change(move |a, c, window, cx| {
         sel_sink(
@@ -85,7 +89,11 @@ pub fn render_search_bar(
         );
     })
     .on_clear(move |window, cx| {
-        clear_sink(ACTIONS.message(SearchMessage::ClearQuery(session_id)), window, cx);
+        clear_sink(
+            ACTIONS.message(SearchMessage::ClearQuery(session_id)),
+            window,
+            cx,
+        );
     });
 
     // Status badge: regex error / searching / "3 / 128" / "No results".
@@ -161,7 +169,11 @@ pub fn render_search_bar(
     .tooltip(view.msg(SearchKey::BarPrevTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
-        prev_sink(ACTIONS.message(SearchMessage::PrevMatch(session_id)), window, cx);
+        prev_sink(
+            ACTIONS.message(SearchMessage::PrevMatch(session_id)),
+            window,
+            cx,
+        );
     });
 
     let next_sink = Rc::clone(sink);
@@ -177,7 +189,11 @@ pub fn render_search_bar(
     .tooltip(view.msg(SearchKey::BarNextTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
-        next_sink(ACTIONS.message(SearchMessage::NextMatch(session_id)), window, cx);
+        next_sink(
+            ACTIONS.message(SearchMessage::NextMatch(session_id)),
+            window,
+            cx,
+        );
     });
 
     let close_sink = Rc::clone(sink);
@@ -192,7 +208,11 @@ pub fn render_search_bar(
     .tooltip(view.msg(SearchKey::BarCloseTooltip))
     .motion(motion)
     .on_click(move |window, cx| {
-        close_sink(ACTIONS.message(SearchMessage::Close(session_id)), window, cx);
+        close_sink(
+            ACTIONS.message(SearchMessage::Close(session_id)),
+            window,
+            cx,
+        );
     });
 
     let border_col = if has_error {
@@ -361,7 +381,10 @@ mod tests {
 
         // Unset / tiny pane width falls back to scaled design width instead of raw 480px.
         assert_eq!(f32::from(compute_search_bar_max_width(0.0, 0.0, s1)), 520.0);
-        assert_eq!(f32::from(compute_search_bar_max_width(0.0, 0.0, s2)), 1040.0);
+        assert_eq!(
+            f32::from(compute_search_bar_max_width(0.0, 0.0, s2)),
+            1040.0
+        );
 
         // At 2.0x on a 700px pane with 18px scrollbar inset, clamps inside pane minus scaled margin.
         assert_eq!(

@@ -136,7 +136,11 @@ pub fn render_containers_sidebar(
     .size(ControlSize::Sm)
     .motion(motion)
     .on_focus(move |window, cx| {
-        focus_sink(ACTIONS.message(ContainersUiMsg::FocusSearch(true)), window, cx);
+        focus_sink(
+            ACTIONS.message(ContainersUiMsg::FocusSearch(true)),
+            window,
+            cx,
+        );
     })
     .on_selection_change(move |anchor, cursor, window, cx| {
         sel_sink(
@@ -435,7 +439,11 @@ fn render_source_switcher(
                 .tone(Tone::Neutral)
                 .motion(motion)
                 .on_click(move |window, cx| {
-                    auto_sink(ACTIONS.message(ContainersUiMsg::FollowActiveSource), window, cx);
+                    auto_sink(
+                        ACTIONS.message(ContainersUiMsg::FollowActiveSource),
+                        window,
+                        cx,
+                    );
                 }),
         );
     }
@@ -489,7 +497,11 @@ fn render_runtime_filter_chips(
                 })
                 .motion(motion)
                 .on_click(move |window, cx| {
-                    chip_sink(ACTIONS.message(ContainersUiMsg::SetRuntimeFilter(filter)), window, cx);
+                    chip_sink(
+                        ACTIONS.message(ContainersUiMsg::SetRuntimeFilter(filter)),
+                        window,
+                        cx,
+                    );
                 }),
         );
     }
@@ -967,9 +979,8 @@ fn render_kubernetes_section(
                 .motion(motion)
                 .on_click(move |window, cx| {
                     ns_sink(
-                        ACTIONS.message(ContainersUiMsg::SelectKubeNamespace(Some(
-                            ns_clone.clone(),
-                        ))),
+                        ACTIONS
+                            .message(ContainersUiMsg::SelectKubeNamespace(Some(ns_clone.clone()))),
                         window,
                         cx,
                     );

@@ -167,7 +167,10 @@ mod core_tests {
                 preferred_tone: Some(ThemeTone::Dark),
             },
         );
-        assert_eq!(hc_dark.palette.id, ThemePalette::core_high_contrast_dark().id);
+        assert_eq!(
+            hc_dark.palette.id,
+            ThemePalette::core_high_contrast_dark().id
+        );
         assert!(hc_dark.palette.high_contrast);
         assert_eq!(hc_dark.surface_style.backdrop_mode, BackdropMode::Opaque);
         assert_eq!(hc_dark.components.shadow_alpha, 0.0);
@@ -2265,7 +2268,9 @@ max_fuel = 1000
             AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, size,
         };
         use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER};
-        use pawsh_app::workbench::titlebar::{render_core_titlebar_with_drag, should_show_top_tabs};
+        use pawsh_app::workbench::titlebar::{
+            render_core_titlebar_with_drag, should_show_top_tabs,
+        };
         use pawsh_config::{ActiveSessionsDisplay, PluginsConfig, UiSettings};
         use pawsh_core::{I18nRegistry, Locale, PluginId, SurfaceStyle};
         use pawsh_plugin_api::{CommandId, TabDropIndicator, TabOrganizationProvider};
@@ -2707,7 +2712,8 @@ chrome_opacity = 0.65
             let fx_id = PluginId::from("pawsh.window_effects");
             host.activate_plugin(&themes_id, &config.plugins, &root)
                 .unwrap();
-            host.activate_plugin(&fx_id, &config.plugins, &root).unwrap();
+            host.activate_plugin(&fx_id, &config.plugins, &root)
+                .unwrap();
             ui_ext.activate(
                 &themes_id,
                 config.plugins.raw_settings("pawsh.themes"),

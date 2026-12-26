@@ -9,9 +9,7 @@ use super::actions::{
 use super::close_confirm::render_close_confirm_modal;
 use super::command_guard::render_command_guard_modal;
 use super::services::resolve_titlebar_update_badge;
-use super::{
-    PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes,
-};
+use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
     SettingsModalMotion, TAB_ABOUT, render_core_settings_modal, resolve_active_settings_tab,
 };

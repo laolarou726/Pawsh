@@ -157,7 +157,10 @@ mod tests {
         let ratio =
             pawsh_core::contrast_ratio(RgbColor::from_u32(0xE6EDF7), RgbColor::from_u32(0x0B0E14));
         assert!(ratio > 14.0, "expected AAA contrast, got {ratio}");
-        assert_eq!(pawsh_core::wcag_contrast_level(ratio), pawsh_core::WcagLevel::Aaa);
+        assert_eq!(
+            pawsh_core::wcag_contrast_level(ratio),
+            pawsh_core::WcagLevel::Aaa
+        );
     }
 
     #[test]

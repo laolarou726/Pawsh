@@ -179,7 +179,11 @@ pub fn render_snippets_drawer(
 
     let drawer_w = view
         .viewport_metrics()
-        .clamp_drawer_width_rems(state.config.drawer_width_px.clamp(240.0, 520.0), 0.45, 240.0)
+        .clamp_drawer_width_rems(
+            state.config.drawer_width_px.clamp(240.0, 520.0),
+            0.45,
+            240.0,
+        )
         .0
         * BASE_UI_REM_PX;
 

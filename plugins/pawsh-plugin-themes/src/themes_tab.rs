@@ -2,11 +2,11 @@
 //! category filters (`All`, `Dark`, `Light`, `Custom`), and duplicate/reset/TOML/JSON
 //! clipboard export & import actions.
 
+use crate::ACTIONS;
 use crate::i18n::ThemesKey;
 use crate::importers::{ContrastWarningKind, ThemeImportFormat};
 use crate::registry::ThemeRegistry;
 use crate::state::{ThemeFilter, ThemesMessage, ThemesSharedState, ThemesUiState};
-use crate::ACTIONS;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
 use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone};
 use pawsh_ui::components::{
@@ -958,7 +958,11 @@ fn render_theme_card(
         .check_icon(IconName::Check)
         .motion(motion)
         .on_click(move |window, cx| {
-            sink_click(ACTIONS.message(ThemesMessage::SelectTheme(preset_id.clone())), window, cx);
+            sink_click(
+                ACTIONS.message(ThemesMessage::SelectTheme(preset_id.clone())),
+                window,
+                cx,
+            );
         })
         .child(
             div()

@@ -3,12 +3,12 @@
 //! focus glow / unfocused pane dimming switches, custom background wallpaper configuration,
 //! and visual shader preset studio with live preview cards.
 
+use crate::ACTIONS;
 use crate::i18n::WindowEffectsKey;
 use crate::state::{
     BackgroundFitMode, MAX_BACKGROUND_OPACITY, MAX_SHADER_INTENSITY, MIN_BACKGROUND_OPACITY,
     MIN_SHADER_INTENSITY, VisualShaderPreset, WindowEffectsConfig, WindowEffectsMessage,
 };
-use crate::ACTIONS;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::{BackdropMode, CoreKey, I18nSnapshot, RgbColor, SurfaceStyle};
 use pawsh_ui::components::{

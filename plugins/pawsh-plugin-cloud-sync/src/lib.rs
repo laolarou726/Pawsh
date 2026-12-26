@@ -759,7 +759,10 @@ impl CloudSyncUiPlugin {
                     let persist = removed_pass
                         && st.is_unlocked()
                         && st.config.remember_encrypted_credentials;
-                    (HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml()), persist)
+                    (
+                        HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml()),
+                        persist,
+                    )
                 };
                 if should_persist {
                     self.coordinator.persist_credentials_quietly();

@@ -1093,7 +1093,10 @@ pub trait SessionExporter: Send + Sync {
     ) -> Result<PathBuf, String>;
 
     /// Fallback export using captured session output buffers when no live engine is available.
-    fn export_captured_session(&self, _ctx: &TranscriptExportContext<'_>) -> Result<PathBuf, String> {
+    fn export_captured_session(
+        &self,
+        _ctx: &TranscriptExportContext<'_>,
+    ) -> Result<PathBuf, String> {
         Err("captured session export is not supported by this exporter".to_string())
     }
 }
@@ -1495,7 +1498,10 @@ mod tests {
         }
 
         fn build_launch_actions(&self, req: SnippetLaunchContext) -> Option<Vec<HostAction>> {
-            Some(vec![HostAction::plugin_message("pawsh.snippets", req.snippet_id)])
+            Some(vec![HostAction::plugin_message(
+                "pawsh.snippets",
+                req.snippet_id,
+            )])
         }
     }
 

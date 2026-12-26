@@ -1843,19 +1843,24 @@ fn score_record(
             } else if is_word_boundary_byte(&rec.title_lower, pos) {
                 score += 35;
             }
-        } else if let Some((alt_s, alt_disp)) = rec.alt_titles.iter().filter_map(|(disp, low)| {
-            low.find(t).map(|pos| {
-                let s = 210
-                    + if pos == 0 {
-                        55
-                    } else if is_word_boundary_byte(low, pos) {
-                        30
-                    } else {
-                        0
-                    };
-                (s, disp.as_str())
+        } else if let Some((alt_s, alt_disp)) = rec
+            .alt_titles
+            .iter()
+            .filter_map(|(disp, low)| {
+                low.find(t).map(|pos| {
+                    let s = 210
+                        + if pos == 0 {
+                            55
+                        } else if is_word_boundary_byte(low, pos) {
+                            30
+                        } else {
+                            0
+                        };
+                    (s, disp.as_str())
+                })
             })
-        }).max_by_key(|(s, _)| *s) {
+            .max_by_key(|(s, _)| *s)
+        {
             alt_title_hits += 1;
             score += alt_s;
             if best_alt.is_none_or(|(b, _)| alt_s > b) {
@@ -2324,15 +2329,20 @@ pub fn render_settings_search_pane(
                             .text_color(theme.text_muted.alpha(0.80))
                             .child(i18n.msg_shared(AppSettingsKey::SettingsSearchMatchedPrefix)),
                     )
-                    .child(div().flex_1().min_w(ui_rem(0.0)).child(render_highlighted_text(
-                        snippet.clone(),
-                        tokens,
-                        theme.text_muted,
-                        theme.accent,
-                        highlight_bg,
-                        10.5,
-                        FontWeight::NORMAL,
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui_rem(0.0))
+                            .child(render_highlighted_text(
+                                snippet.clone(),
+                                tokens,
+                                theme.text_muted,
+                                theme.accent,
+                                highlight_bg,
+                                10.5,
+                                FontWeight::NORMAL,
+                            )),
+                    )
                     .into_any_element(),
             )
         } else {
@@ -2979,9 +2989,13 @@ mod tests {
         // #1 over the "Clear Scrollback" keybinding in BOTH English and Chinese locales.
         let mut sb_commands = CommandRegistry::new();
         sb_commands.register(
-            CommandSpec::new("terminal.clear_scrollback", "pawsh.core", "Clear Scrollback")
-                .with_description("Clear scrollback buffer")
-                .with_category("Terminal"),
+            CommandSpec::new(
+                "terminal.clear_scrollback",
+                "pawsh.core",
+                "Clear Scrollback",
+            )
+            .with_description("Clear scrollback buffer")
+            .with_category("Terminal"),
         );
         for locale in [Locale::En, Locale::ZhCn] {
             let i18n_loc = test_snapshot_for_locale(locale);
@@ -3012,7 +3026,8 @@ mod tests {
                 .first()
                 .expect("scrollback search should return hits");
             assert_eq!(
-                top.tab_id, TAB_TERMINAL,
+                top.tab_id,
+                TAB_TERMINAL,
                 "expected 'scrollback' top hit to be terminal tab in {locale:?}, got {:?}",
                 r_sb.displayed.iter().take(3).collect::<Vec<_>>()
             );
