@@ -155,6 +155,51 @@ mod core_tests {
     }
 
     #[test]
+    fn core_only_resolve_appearance_for_system_applies_and_reverts_high_contrast() {
+        let ui_ext = UiExtensionRegistry::new();
+        let accent = RgbColor::from_u32(0xFF2D55);
+
+        let hc_dark = ui_ext.resolve_appearance_for_system(
+            ThemeTone::Dark,
+            Some(accent),
+            pawsh_core::SystemHighContrast {
+                active: true,
+                preferred_tone: Some(ThemeTone::Dark),
+            },
+        );
+        assert_eq!(hc_dark.palette.id, ThemePalette::core_high_contrast_dark().id);
+        assert!(hc_dark.palette.high_contrast);
+        assert_eq!(hc_dark.surface_style.backdrop_mode, BackdropMode::Opaque);
+        assert_eq!(hc_dark.components.shadow_alpha, 0.0);
+        assert_ne!(hc_dark.palette.colors.accent, accent);
+
+        let hc_light = ui_ext.resolve_appearance_for_system(
+            ThemeTone::Dark,
+            Some(accent),
+            pawsh_core::SystemHighContrast {
+                active: true,
+                preferred_tone: Some(ThemeTone::Light),
+            },
+        );
+        assert_eq!(
+            hc_light.palette.id,
+            ThemePalette::core_high_contrast_light().id
+        );
+        assert!(hc_light.palette.high_contrast);
+        assert!(hc_light.palette.is_light);
+        assert_eq!(hc_light.surface_style.backdrop_mode, BackdropMode::Opaque);
+
+        let normal_dark = ui_ext.resolve_appearance_for_system(
+            ThemeTone::Dark,
+            Some(accent),
+            pawsh_core::SystemHighContrast::inactive(),
+        );
+        assert_eq!(normal_dark.palette.id, ThemePalette::core_default().id);
+        assert!(!normal_dark.palette.high_contrast);
+        assert_eq!(normal_dark.palette.colors.accent, accent);
+    }
+
+    #[test]
     fn legacy_v0_config_auto_migrates_to_namespaced_plugin_settings() {
         let root = temp_config_dir("legacy-v0");
         let store = ConfigStore::at_dir(&root);
@@ -2220,7 +2265,7 @@ max_fuel = 1000
             AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, size,
         };
         use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER};
-        use pawsh_app::workbench::titlebar::{render_core_titlebar, should_show_top_tabs};
+        use pawsh_app::workbench::titlebar::{render_core_titlebar_with_drag, should_show_top_tabs};
         use pawsh_config::{ActiveSessionsDisplay, PluginsConfig, UiSettings};
         use pawsh_core::{I18nRegistry, Locale, PluginId, SurfaceStyle};
         use pawsh_plugin_api::{CommandId, TabDropIndicator, TabOrganizationProvider};
@@ -2281,7 +2326,7 @@ max_fuel = 1000
                 };
                 let sink = host_action_sink(|_, _, _| {});
                 let empty_prog = HashMap::new();
-                let titlebar = render_core_titlebar(
+                let titlebar = render_core_titlebar_with_drag(
                     &view,
                     &mut self.ui_ext,
                     window,
@@ -2290,6 +2335,7 @@ max_fuel = 1000
                     false,
                     false,
                     &empty_prog,
+                    None,
                     None,
                     &sink,
                 );
@@ -2601,5 +2647,149 @@ max_fuel = 1000
             cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
                 .unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(all(feature = "plugin-themes", feature = "plugin-window-effects"))]
+mod high_contrast_integration_tests {
+    use super::*;
+    use pawsh_core::{PluginId, SystemHighContrast};
+    use pawsh_plugin_api::HostEvent;
+
+    #[gpui_kit::test]
+    fn system_high_contrast_overrides_acrylic_and_accent_and_reverts_cleanly(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{px, size};
+
+        let root = temp_config_dir("auto-hc-acrylic");
+        let mut config = AppConfig::default();
+        config.plugins.set_enabled("pawsh.themes", true);
+        config.plugins.set_enabled("pawsh.window_effects", true);
+        config.plugins.set_raw(
+            "pawsh.themes",
+            toml::from_str(
+                r#"
+active_theme = "pawsh-obsidian"
+follow_system = true
+use_system_accent = true
+auto_high_contrast = true
+"#,
+            )
+            .unwrap(),
+        );
+        config.plugins.set_raw(
+            "pawsh.window_effects",
+            toml::from_str(
+                r#"
+backdrop_mode = "acrylic"
+window_opacity = 0.72
+chrome_opacity = 0.65
+"#,
+            )
+            .unwrap(),
+        );
+
+        let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
+        let mut host = PluginHost::new();
+        for p in domain_plugins {
+            let _ = host.register(p);
+        }
+        let mut ui_ext = UiExtensionRegistry::new();
+        for p in ui_plugins {
+            ui_ext.register(p);
+        }
+
+        let win = cx.open_window(size(px(800.0), px(600.0)), |_, _| gpui_kit::Empty);
+        win.update(cx, |_, window, cx| {
+            let themes_id = PluginId::from("pawsh.themes");
+            let fx_id = PluginId::from("pawsh.window_effects");
+            host.activate_plugin(&themes_id, &config.plugins, &root)
+                .unwrap();
+            host.activate_plugin(&fx_id, &config.plugins, &root).unwrap();
+            ui_ext.activate(
+                &themes_id,
+                config.plugins.raw_settings("pawsh.themes"),
+                &root,
+                window,
+                cx,
+            );
+            ui_ext.activate(
+                &fx_id,
+                config.plugins.raw_settings("pawsh.window_effects"),
+                &root,
+                window,
+                cx,
+            );
+
+            let sys_accent = RgbColor::from_u32(0xFF2D55);
+            let _ = host.dispatch_host_event(&HostEvent::SystemAccentChanged {
+                accent: Some(sys_accent),
+            });
+
+            // Before OS HC: Acrylic active & OS accent applied
+            let normal = ui_ext.resolve_appearance_for_system(
+                ThemeTone::Dark,
+                Some(sys_accent),
+                SystemHighContrast::inactive(),
+            );
+            assert_eq!(normal.palette.id, "pawsh-obsidian");
+            assert_eq!(normal.surface_style.backdrop_mode, BackdropMode::Acrylic);
+            assert_eq!(normal.palette.colors.accent, sys_accent);
+
+            // OS HC Dark: auto-switches to pawsh-hc-dark, forces Opaque, zero shadows, ignores OS accent
+            let hc_dark_state = SystemHighContrast {
+                active: true,
+                preferred_tone: Some(ThemeTone::Dark),
+            };
+            let _ = host.dispatch_host_event(&HostEvent::SystemHighContrastChanged {
+                state: hc_dark_state,
+            });
+            let hc_dark = ui_ext.resolve_appearance_for_system(
+                ThemeTone::Dark,
+                Some(sys_accent),
+                hc_dark_state,
+            );
+            assert_eq!(hc_dark.palette.id, "pawsh-hc-dark");
+            assert!(hc_dark.palette.high_contrast);
+            assert_eq!(hc_dark.surface_style.backdrop_mode, BackdropMode::Opaque);
+            assert_eq!(hc_dark.components.shadow_alpha, 0.0);
+            assert_ne!(hc_dark.palette.colors.accent, sys_accent);
+
+            // OS HC Light: switches to pawsh-hc-light
+            let hc_light_state = SystemHighContrast {
+                active: true,
+                preferred_tone: Some(ThemeTone::Light),
+            };
+            let _ = host.dispatch_host_event(&HostEvent::SystemHighContrastChanged {
+                state: hc_light_state,
+            });
+            let hc_light = ui_ext.resolve_appearance_for_system(
+                ThemeTone::Dark,
+                Some(sys_accent),
+                hc_light_state,
+            );
+            assert_eq!(hc_light.palette.id, "pawsh-hc-light");
+            assert!(hc_light.palette.is_light);
+            assert!(hc_light.palette.high_contrast);
+            assert_eq!(hc_light.surface_style.backdrop_mode, BackdropMode::Opaque);
+
+            // Turning OS HC off cleanly restores prior theme, Acrylic backdrop, and OS accent
+            let _ = host.dispatch_host_event(&HostEvent::SystemHighContrastChanged {
+                state: SystemHighContrast::inactive(),
+            });
+            let restored = ui_ext.resolve_appearance_for_system(
+                ThemeTone::Dark,
+                Some(sys_accent),
+                SystemHighContrast::inactive(),
+            );
+            assert_eq!(restored.palette.id, "pawsh-obsidian");
+            assert_eq!(restored.surface_style.backdrop_mode, BackdropMode::Acrylic);
+            assert_eq!(restored.palette.colors.accent, sys_accent);
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

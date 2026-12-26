@@ -60,7 +60,10 @@ use pawsh_plugin_api::{
 };
 use pawsh_term::LocalProfileCatalog;
 use pawsh_ui::motion::{MotionPreset, MotionSettings};
-use pawsh_ui::{ResolvedTheme, UiExtensionRegistry, WorkspaceRenderView, host_action_sink};
+use pawsh_ui::{
+    ResolvedTheme, UiExtensionRegistry, UiScale, ViewportScaleMetrics, WorkspaceRenderView,
+    host_action_sink,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -103,10 +106,26 @@ fn make_update_snapshot() -> UpdateSnapshot {
     }
 }
 
+fn make_hc_dark_theme() -> Arc<ResolvedTheme> {
+    Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_high_contrast_dark(),
+        &SurfaceStyle::acrylic_default(),
+    ))
+}
+
+fn make_hc_light_theme() -> Arc<ResolvedTheme> {
+    Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_high_contrast_light(),
+        &SurfaceStyle::core_opaque(),
+    ))
+}
+
 fn make_all_themes() -> Vec<(&'static str, Arc<ResolvedTheme>)> {
     vec![
         ("dark-acrylic", make_dark_acrylic_theme()),
         ("light-opaque", make_light_opaque_theme()),
+        ("hc-dark", make_hc_dark_theme()),
+        ("hc-light", make_hc_light_theme()),
     ]
 }
 
@@ -287,6 +306,7 @@ mod tests {
                         (1240, 780),
                         pawsh_config::ActiveSessionsDisplay::default(),
                         1.0,
+                        pawsh_config::UiDensity::Comfortable,
                         &pawsh_config::AudioBellMode::Off,
                         &i18n,
                         &self.theme,
@@ -314,7 +334,9 @@ mod tests {
 
         for (theme_name, theme) in make_all_themes() {
             for locale in [Locale::En, Locale::ZhCn] {
-                let (modal_w, _modal_h, nav_w) = compute_settings_modal_geometry(640.0, 480.0);
+                let (modal_w, _modal_h, nav_w) = compute_settings_modal_geometry(
+                    ViewportScaleMetrics::new(size(px(640.0), px(480.0)), UiScale::default()),
+                );
                 let narrow_content_w = (modal_w - nav_w - 32.0).max(320.0);
                 for content_w in [narrow_content_w, 580.0] {
                     let row_bounds = Rc::new(RefCell::new(HashMap::new()));
@@ -674,6 +696,7 @@ mod tests {
                     initial_locale: Some(locale),
                     system_tone: ThemeTone::Dark,
                     system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    system_high_contrast: pawsh_core::SystemHighContrast::inactive(),
                     initial_use_system_accent: false,
                     themes: default_theme_options(),
                     plugins: Some(full_catalog_plugin_options()),
@@ -1695,10 +1718,7 @@ mod tests {
 
         impl Render for ScaleHarness {
             fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-                let target_rem = px(pawsh_ui::BASE_UI_REM_PX * self.ui_scale);
-                if window.rem_size() != target_rem {
-                    window.set_rem_size(target_rem);
-                }
+                UiScale::new(self.ui_scale).apply_to_window(window);
                 let theme = Arc::new(make_dark_acrylic_theme().with_ui_scale(self.ui_scale));
                 let i18n = make_i18n(Locale::ZhCn);
                 let motion = MotionPolicy::instant();
@@ -1736,6 +1756,7 @@ mod tests {
                         (1240, 780),
                         pawsh_config::ActiveSessionsDisplay::default(),
                         self.ui_scale,
+                        pawsh_config::UiDensity::Comfortable,
                         &pawsh_config::AudioBellMode::Off,
                         &i18n,
                         &theme,
@@ -2015,7 +2036,7 @@ mod tests {
 
         impl Render for PopoverDrawerHarness {
             fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-                window.set_rem_size(px(16.0 * self.ui_scale));
+                UiScale::new(self.ui_scale).apply_to_window(window);
                 let mut scaled_theme = (*self.theme).clone();
                 scaled_theme.components.ui_scale = self.ui_scale;
                 let theme_arc = Arc::new(scaled_theme);
@@ -2287,6 +2308,486 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn compact_density_and_hc_workspace_tab_audit_en_and_zh(cx: &mut TestAppContext) {
+        use pawsh_config::UiDensity;
+        use pawsh_ui::ChromeLayoutState;
+
+        struct CompactTabHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            row_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            seg_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for CompactTabHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let ws = WorkspaceSettings::default();
+                let win_cfg = WindowSettings::default();
+                let ws_ui = pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&win_cfg);
+                let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+                let row_b = Rc::clone(&self.row_bounds);
+                let seg_b = Rc::clone(&self.seg_bounds);
+                let ct = &self.theme.components;
+
+                div()
+                    .w(px(560.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .child(
+                                SettingRow::new(
+                                    "audit-density-row",
+                                    i18n.t("core.workspace.ui_density.title").into_owned(),
+                                    ct,
+                                )
+                                .subtitle(i18n.t("core.workspace.ui_density.desc").into_owned())
+                                .control(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            SegmentedControl::new(
+                                                "audit-density-seg",
+                                                vec![
+                                                    SegmentedItem::new(
+                                                        i18n.t("core.workspace.ui_density.comfortable")
+                                                            .into_owned(),
+                                                    ),
+                                                    SegmentedItem::new(
+                                                        i18n.t("core.workspace.ui_density.compact")
+                                                            .into_owned(),
+                                                    ),
+                                                ],
+                                                1,
+                                                ct,
+                                            )
+                                            .size(ControlSize::Sm)
+                                            .compact(),
+                                        )
+                                        .child(
+                                            canvas(
+                                                move |b, _, _| *seg_b.borrow_mut() = Some(b),
+                                                |_, (), _, _| {},
+                                            )
+                                            .absolute()
+                                            .inset_0(),
+                                        ),
+                                ),
+                            )
+                            .child(
+                                canvas(
+                                    move |b, _, _| *row_b.borrow_mut() = Some(b),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(render_workspace_tab(
+                        &ws_ui,
+                        &ws,
+                        &win_cfg,
+                        (1240, 780),
+                        pawsh_config::ActiveSessionsDisplay::default(),
+                        1.0,
+                        UiDensity::Compact,
+                        &pawsh_config::AudioBellMode::Off,
+                        &i18n,
+                        &self.theme,
+                        &motion,
+                        &on_ws,
+                    ))
+            }
+        }
+
+        let quake = pawsh_config::QuakeSettings::default();
+        let compact_chrome =
+            ChromeLayoutState::resolve_with_density(false, 1, false, &quake, UiDensity::Compact);
+        assert!(compact_chrome.compact_bars);
+        assert_eq!(compact_chrome.titlebar_height(), 30.0);
+        assert_eq!(compact_chrome.status_bar_height(), 22.0);
+        assert_eq!(compact_chrome.metrics().pane_header_h, 20.0);
+
+        for (theme_name, palette) in [
+            ("hc-dark", ThemePalette::core_high_contrast_dark()),
+            ("hc-light", ThemePalette::core_high_contrast_light()),
+        ] {
+            let theme = Arc::new(
+                ResolvedTheme::resolve(&palette, &SurfaceStyle::acrylic_default())
+                    .with_ui_preferences(1.0, true),
+            );
+            assert_eq!(
+                theme.surface_style.backdrop_mode,
+                pawsh_core::BackdropMode::Opaque
+            );
+            assert_eq!(theme.components.shadow_alpha, 0.0);
+            assert!(theme.components.compact);
+            assert!(theme.components.high_contrast);
+
+            for locale in [Locale::En, Locale::ZhCn] {
+                let row_bounds = Rc::new(RefCell::new(None));
+                let seg_bounds = Rc::new(RefCell::new(None));
+                let rb = Rc::clone(&row_bounds);
+                let sb = Rc::clone(&seg_bounds);
+                let t = Arc::clone(&theme);
+                let win = cx.open_window(size(px(720.0), px(900.0)), move |_, _| {
+                    CompactTabHarness {
+                        locale,
+                        theme: t,
+                        row_bounds: rb,
+                        seg_bounds: sb,
+                    }
+                });
+                cx.run_until_parked();
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+
+                let row_b = row_bounds
+                    .borrow()
+                    .expect("compact density row bounds recorded");
+                let seg_b = seg_bounds
+                    .borrow()
+                    .expect("compact density seg bounds recorded");
+                let seg_w = f32::from(seg_b.size.width);
+                let seg_h = f32::from(seg_b.size.height);
+                let row_w = f32::from(row_b.size.width);
+                let min_seg_w = match locale {
+                    Locale::En => 80.0,
+                    Locale::ZhCn => 56.0,
+                };
+                assert!(
+                    seg_w >= min_seg_w && seg_w < row_w && (18.0..=28.0).contains(&seg_h),
+                    "[{theme_name} {locale:?}] compact density segmented control bounds out of range: seg={seg_w}x{seg_h}, row={row_w}"
+                );
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn scaling_and_density_matrix_preserves_chrome_clearance_input_height_and_terminal_font_invariance(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::terminal_pane::font_plan::ResolvedFontBundle;
+        use pawsh_app::workbench::state::PopoverWorkingDirSelection;
+        use pawsh_app::workbench::titlebar::{
+            render_core_titlebar_with_drag, render_local_profiles_popover,
+        };
+        use pawsh_components::TextInput;
+        use pawsh_config::{QuakeSettings, RecentWorkspacesState, UiDensity};
+        use pawsh_ui::ChromeLayoutState;
+
+        struct MatrixHarness {
+            density: UiDensity,
+            scale: UiScale,
+            vp_w: f32,
+            vp_h: f32,
+            ui_ext: UiExtensionRegistry,
+            term_cfg: TerminalSettings,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            input_state: TextEditState,
+            tb_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            sb_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            input_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            term_metrics: Rc<RefCell<Option<(f32, f32, f32)>>>,
+        }
+
+        impl Render for MatrixHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                self.scale.apply_to_window(window);
+                let theme = Arc::new(
+                    make_dark_acrylic_theme()
+                        .with_ui_preferences(self.scale.factor(), self.density.is_compact()),
+                );
+                let i18n = make_i18n(Locale::En);
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let quake = QuakeSettings::default();
+                let chrome =
+                    ChromeLayoutState::resolve_with_density(false, 1, false, &quake, self.density);
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &self.term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: chrome,
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let font_bundle = ResolvedFontBundle::resolve(
+                    &self.term_cfg.font_chain(),
+                    self.term_cfg.font_size,
+                    self.term_cfg.line_height,
+                    window,
+                );
+                *self.term_metrics.borrow_mut() = Some((
+                    font_bundle.metrics.cell_width,
+                    font_bundle.metrics.line_height,
+                    font_bundle.metrics.font_size,
+                ));
+
+                let empty_prog = HashMap::new();
+                let titlebar = render_core_titlebar_with_drag(
+                    &view,
+                    &mut self.ui_ext,
+                    window,
+                    true,
+                    false,
+                    false,
+                    false,
+                    &empty_prog,
+                    None,
+                    None,
+                    &sink,
+                );
+                let catalog = LocalProfileCatalog::default();
+                let recent_ws = RecentWorkspacesState::default();
+                let cwd = PopoverWorkingDirSelection::Default;
+                let popover = render_local_profiles_popover(
+                    &catalog,
+                    None,
+                    &recent_ws,
+                    &cwd,
+                    None,
+                    (PresencePhase::Entered, 1.0),
+                    &view,
+                    &sink,
+                );
+                let input = TextInput::from_state(
+                    "audit-matrix-input",
+                    &self.input_state,
+                    &theme.components,
+                )
+                .size(ControlSize::Md)
+                .motion(motion);
+
+                let tb_b = Rc::clone(&self.tb_bounds);
+                let sb_b = Rc::clone(&self.sb_bounds);
+                let in_b = Rc::clone(&self.input_bounds);
+
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .flex_shrink_0()
+                            .child(titlebar)
+                            .child(
+                                canvas(
+                                    move |b, _, _| *tb_b.borrow_mut() = Some(b),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .p(pawsh_ui::ui_rem(12.0))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w(pawsh_ui::ui_rem(240.0))
+                                    .child(input)
+                                    .child(
+                                        canvas(
+                                            move |b, _, _| *in_b.borrow_mut() = Some(b),
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .flex_shrink_0()
+                            .h(pawsh_ui::ui_rem(chrome.status_bar_height()))
+                            .child(
+                                canvas(
+                                    move |b, _, _| *sb_b.borrow_mut() = Some(b),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(popover)
+            }
+        }
+
+        let vp_w = 1280.0_f32;
+        let vp_h = 840.0_f32;
+        let tb_bounds = Rc::new(RefCell::new(None));
+        let sb_bounds = Rc::new(RefCell::new(None));
+        let input_bounds = Rc::new(RefCell::new(None));
+        let term_metrics = Rc::new(RefCell::new(None));
+
+        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+            let tb_b = Rc::clone(&tb_bounds);
+            let sb_b = Rc::clone(&sb_bounds);
+            let in_b = Rc::clone(&input_bounds);
+            let tm = Rc::clone(&term_metrics);
+            move |_, _| MatrixHarness {
+                density: UiDensity::Comfortable,
+                scale: UiScale::default(),
+                vp_w,
+                vp_h,
+                ui_ext: UiExtensionRegistry::new(),
+                term_cfg: TerminalSettings::default(),
+                commands: CommandRegistry::new(),
+                services: ServiceRegistry::new(),
+                input_state: TextEditState::new("prod.example.com"),
+                tb_bounds: tb_b,
+                sb_bounds: sb_b,
+                input_bounds: in_b,
+                term_metrics: tm,
+            }
+        });
+        let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+
+        let mut baseline_term_metrics: Option<(f32, f32, f32)> = None;
+        let mut input_heights: HashMap<(bool, u16), f32> = HashMap::new();
+
+        for density in [UiDensity::Comfortable, UiDensity::Compact] {
+            for factor in [1.0_f32, 1.5_f32, 2.0_f32] {
+                let scale = UiScale::new(factor);
+                win.update(cx, |h, _, cx| {
+                    h.density = density;
+                    h.scale = scale;
+                    *h.tb_bounds.borrow_mut() = None;
+                    *h.sb_bounds.borrow_mut() = None;
+                    *h.input_bounds.borrow_mut() = None;
+                    *h.term_metrics.borrow_mut() = None;
+                    cx.notify();
+                })
+                .unwrap();
+                cx.run_until_parked();
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                })
+                .unwrap();
+
+                let quake = QuakeSettings::default();
+                let chrome =
+                    ChromeLayoutState::resolve_with_density(false, 1, false, &quake, density);
+                let expected_tb_h = scale.to_px_f32(chrome.titlebar_height());
+                let expected_sb_h = scale.to_px_f32(chrome.status_bar_height());
+                let expected_in_h = scale.to_px_f32(
+                    pawsh_components::DensityMode::from_compact(density.is_compact())
+                        .metrics()
+                        .control(ControlSize::Md)
+                        .height,
+                );
+
+                let tb = tb_bounds
+                    .borrow()
+                    .expect("titlebar bounds recorded in matrix");
+                let sb = sb_bounds
+                    .borrow()
+                    .expect("status bar bounds recorded in matrix");
+                let inp = input_bounds
+                    .borrow()
+                    .expect("TextInput bounds recorded in matrix");
+                let pop = vcx
+                    .debug_bounds("pawsh-popover-card")
+                    .expect("local profiles popover bounds recorded in matrix");
+                let tm = term_metrics
+                    .borrow()
+                    .expect("terminal font metrics resolved in matrix");
+
+                let got_tb_h = f32::from(tb.size.height);
+                let got_sb_h = f32::from(sb.size.height);
+                let got_in_h = f32::from(inp.size.height);
+                assert!(
+                    (got_tb_h - expected_tb_h).abs() <= 1.5,
+                    "[{density:?} @{factor}x] titlebar height mismatch: got {got_tb_h:.2}, expected {expected_tb_h:.2}"
+                );
+                assert!(
+                    (got_sb_h - expected_sb_h).abs() <= 1.5,
+                    "[{density:?} @{factor}x] statusbar height mismatch: got {got_sb_h:.2}, expected {expected_sb_h:.2}"
+                );
+                assert!(
+                    f32::from(tb.bottom()) <= f32::from(sb.top()),
+                    "[{density:?} @{factor}x] titlebar ({tb:?}) overlapped statusbar ({sb:?})"
+                );
+                assert!(
+                    f32::from(pop.top()) >= f32::from(tb.bottom()) - 0.5
+                        && f32::from(pop.right()) <= vp_w + 1.5
+                        && f32::from(pop.bottom()) <= vp_h + 1.5,
+                    "[{density:?} @{factor}x] popover did not clear titlebar or overflowed viewport: tb={tb:?}, pop={pop:?}"
+                );
+                assert!(
+                    (got_in_h - expected_in_h).abs() <= 1.5,
+                    "[{density:?} @{factor}x] TextInput height mismatch: got {got_in_h:.2}, expected {expected_in_h:.2}"
+                );
+                input_heights.insert((density.is_compact(), scale.percent()), got_in_h);
+
+                match baseline_term_metrics {
+                    None => baseline_term_metrics = Some(tm),
+                    Some(base) => assert_eq!(
+                        tm, base,
+                        "[{density:?} @{factor}x] terminal font metrics mutated under UI scale/density: got {tm:?}, baseline {base:?}"
+                    ),
+                }
+            }
+        }
+
+        // Compact TextInput stays strictly denser than Comfortable at every UI scale factor.
+        for pct in [100u16, 150, 200] {
+            let comf_h = input_heights[&(false, pct)];
+            let comp_h = input_heights[&(true, pct)];
+            assert!(
+                comp_h < comf_h - 1.0,
+                "@{pct}% expected Compact TextInput ({comp_h:.2}) < Comfortable ({comf_h:.2})"
+            );
         }
     }
 }

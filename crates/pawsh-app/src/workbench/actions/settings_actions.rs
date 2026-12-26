@@ -1,0 +1,1180 @@
+//! Handlers for Core Preferences tab actions (`Terminal`, `Advanced Terminal`, `Global Search`,
+//! `Keybindings`, `Plugins`, `Workspace & Window`, and `Updates`) on [`PawshWorkbench`].
+
+use crate::core_settings::{
+    CoreKeybindingsAction, CorePluginsAction, CoreSettingsSearchAction, CoreTerminalAction,
+    CoreUpdateAction, CoreWorkspaceAction, KeybindingsFilterMode, SettingsHighlightTarget,
+    TAB_KEYBINDINGS, TAB_PLUGINS, TerminalAdvancedAction, apply_terminal_advanced_action,
+};
+use crate::updater::{ApplyOutcome, UpdateManager};
+use crate::workbench::PawshWorkbench;
+use gpui_kit::{ClipboardItem, Context, Window};
+use pawsh_components::TextEditState;
+use pawsh_config::{AudioBellMode, KeybindingOverride, NewSessionWorkingDirMode, TerminalSettings};
+use pawsh_core::PluginId;
+use pawsh_plugin_api::{CommandId, HostAction};
+use pawsh_ui::UiScale;
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TerminalTextInputField {
+    Font,
+    FontFeatures,
+    AudioBellPath,
+    LogDir,
+    WorkingDir,
+}
+
+impl PawshWorkbench {
+    /// Focuses `active` inside Core's `Terminal` preferences tab while clearing global search
+    /// focus and collapsing selections on all sibling terminal text inputs.
+    fn focus_terminal_text_input(&mut self, active: TerminalTextInputField) {
+        self.state.settings_search_ui.clear_input_focus();
+        let ui = &mut self.state.terminal_ui;
+
+        ui.font_input_focused = active == TerminalTextInputField::Font;
+        if active != TerminalTextInputField::Font {
+            ui.font_input.collapse_selection();
+        }
+        ui.font_features_focused = active == TerminalTextInputField::FontFeatures;
+        if active != TerminalTextInputField::FontFeatures {
+            ui.font_features_input.collapse_selection();
+        }
+        ui.audio_bell_path_focused = active == TerminalTextInputField::AudioBellPath;
+        if active != TerminalTextInputField::AudioBellPath {
+            ui.audio_bell_path_input.collapse_selection();
+        }
+        ui.log_dir_focused = active == TerminalTextInputField::LogDir;
+        if active != TerminalTextInputField::LogDir {
+            ui.log_dir_input.collapse_selection();
+        }
+        ui.working_dir_focused = active == TerminalTextInputField::WorkingDir;
+        if active != TerminalTextInputField::WorkingDir {
+            ui.working_dir_input.collapse_selection();
+        }
+    }
+
+    /// Re-applies Quake visor bounds immediately when Quake mode is active on this window.
+    pub(super) fn refresh_active_quake_visor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.config.window.quake.enabled && self.quake_controller.visor_active {
+            if self.quake_controller.visible {
+                self.quake_controller.mark_shown(std::time::Instant::now());
+            }
+            self.apply_quake_layout(window, self.quake_controller.visible, cx);
+        }
+    }
+
+    /// Handles actions emitted by Core's built-in `Terminal` preferences tab.
+    pub fn handle_core_terminal_action(
+        &mut self,
+        action: CoreTerminalAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut persist = false;
+        let mut update_panes = false;
+
+        match action {
+            CoreTerminalAction::SetLocale(opt_locale) => {
+                let mut follow = VecDeque::new();
+                self.apply_locale_setting(opt_locale, &mut follow, window, cx);
+                if !follow.is_empty() {
+                    self.dispatch_host_actions(follow.into(), window, cx);
+                }
+                return;
+            }
+            CoreTerminalAction::SetDefaultProfile(profile_id) => {
+                self.state.config.terminal.default_profile = profile_id
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                persist = true;
+            }
+            CoreTerminalAction::RefreshLocalProfiles => {
+                self.refresh_local_profiles_async(cx);
+                return;
+            }
+            CoreTerminalAction::SetNewSessionWorkingDirMode(mode) => {
+                if self.state.config.terminal.new_session_working_dir_mode != mode {
+                    self.state.config.terminal.new_session_working_dir_mode = mode;
+                    if mode != NewSessionWorkingDirMode::Custom {
+                        self.state.terminal_ui.working_dir_focused = false;
+                        self.state
+                            .terminal_ui
+                            .working_dir_input
+                            .collapse_selection();
+                        self.state.terminal_ui.working_dir_error = None;
+                        self.state.terminal_ui.working_dir_status = None;
+                    }
+                    persist = true;
+                }
+            }
+            CoreTerminalAction::SetDefaultWorkingDir(next_dir) => {
+                self.apply_default_working_dir_setting(next_dir, cx);
+                return;
+            }
+            CoreTerminalAction::BrowseDefaultWorkingDir => {
+                self.open_default_working_dir_picker(window, cx);
+                return;
+            }
+            CoreTerminalAction::ClearDefaultWorkingDir => {
+                self.apply_default_working_dir_setting(None, cx);
+                return;
+            }
+            CoreTerminalAction::SetWorkingDirInputFocus(focused) => {
+                if focused {
+                    if !self.state.terminal_ui.working_dir_dirty
+                        && self.state.terminal_ui.working_dir_input.is_empty()
+                        && let Some(path) =
+                            self.state.config.terminal.normalized_default_working_dir()
+                    {
+                        self.state.terminal_ui.working_dir_input =
+                            TextEditState::new(path.to_string_lossy().into_owned());
+                    }
+                    self.focus_terminal_text_input(TerminalTextInputField::WorkingDir);
+                } else {
+                    self.state.terminal_ui.working_dir_focused = false;
+                    self.state
+                        .terminal_ui
+                        .working_dir_input
+                        .collapse_selection();
+                }
+            }
+            CoreTerminalAction::SetWorkingDirInputSelection { anchor, cursor } => {
+                if !self.state.terminal_ui.working_dir_dirty
+                    && self.state.terminal_ui.working_dir_input.is_empty()
+                    && let Some(path) = self.state.config.terminal.normalized_default_working_dir()
+                {
+                    self.state.terminal_ui.working_dir_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                }
+                self.focus_terminal_text_input(TerminalTextInputField::WorkingDir);
+                self.state
+                    .terminal_ui
+                    .working_dir_input
+                    .set_selection(anchor, cursor);
+            }
+            CoreTerminalAction::ClearWorkingDirInput => {
+                self.state.terminal_ui.working_dir_input.clear();
+                self.state.terminal_ui.working_dir_dirty = true;
+                self.state.terminal_ui.working_dir_error = None;
+                self.state.terminal_ui.working_dir_status = None;
+                self.focus_terminal_text_input(TerminalTextInputField::WorkingDir);
+            }
+            CoreTerminalAction::AddFontFallback(family) => {
+                if self.state.config.terminal.add_font_fallback(&family) {
+                    self.state.terminal_ui.font_input.clear();
+                    persist = true;
+                    update_panes = true;
+                }
+            }
+            CoreTerminalAction::RemoveFontAt(idx) => {
+                if self.state.config.terminal.remove_font_at(idx) {
+                    persist = true;
+                    update_panes = true;
+                }
+            }
+            CoreTerminalAction::MoveFont { from, to } => {
+                if self.state.config.terminal.move_font(from, to) {
+                    persist = true;
+                    update_panes = true;
+                }
+            }
+            CoreTerminalAction::ResetFontChain => {
+                self.state.config.terminal.reset_font_chain();
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetFontSize(sz) => {
+                let clamped = sz.clamp(10.0, 24.0);
+                self.state.config.terminal.font_size = clamped;
+                self.state.base_font_size = clamped;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetLineHeight(lh) => {
+                self.state.config.terminal.line_height = lh.clamp(1.0, 1.8);
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetCursorStyle(style) => {
+                self.state.config.terminal.cursor_style = style;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetCursorBlink(enabled) => {
+                self.state.config.terminal.set_cursor_blink(enabled);
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetCursorBlinkStyle(style) => {
+                self.state.config.terminal.set_cursor_blink_style(style);
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetCursorBlinkRate(rate_ms) => {
+                self.state.config.terminal.cursor_blink_rate_ms = rate_ms.clamp(
+                    TerminalSettings::MIN_CURSOR_BLINK_RATE_MS,
+                    TerminalSettings::MAX_CURSOR_BLINK_RATE_MS,
+                );
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetBoldAsBright(enabled) => {
+                self.state.terminal_ui.bold_as_bright = enabled;
+                self.state.config.terminal.bold_as_bright = enabled;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetCopyOnSelect(enabled) => {
+                self.state.config.terminal.copy_on_select = enabled;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetSmartCtrlC(enabled) => {
+                self.state.config.terminal.smart_ctrl_c = enabled;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetCtrlVPaste(enabled) => {
+                self.state.config.terminal.ctrl_v_paste = enabled;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetRightClickAction(action) => {
+                self.state.config.terminal.right_click_action = action;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetMiddleClickPaste(enabled) => {
+                self.state.config.terminal.middle_click_paste = enabled;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetClickToMoveCursor(mode) => {
+                self.state.config.terminal.click_to_move_cursor = mode;
+                persist = true;
+                update_panes = true;
+            }
+            CoreTerminalAction::SetOsc52Clipboard(enabled) => {
+                self.state.config.terminal.osc52_clipboard = enabled;
+                persist = true;
+            }
+            CoreTerminalAction::SetWindowCloseBehavior(behavior) => {
+                self.state.config.ui.window_close_behavior = behavior;
+                persist = true;
+            }
+            CoreTerminalAction::SetShowRunningCommandInTitle(enabled) => {
+                self.state.config.terminal.show_running_command_in_title = enabled;
+                if enabled {
+                    self.fg_cmd_poll_notify.notify_one();
+                }
+                self.sync_window_title(window);
+                persist = true;
+            }
+            CoreTerminalAction::SetScrollbackLines(lines) => {
+                let clamped = lines.clamp(100, 100_000);
+                self.state.config.terminal.scrollback_lines = clamped;
+                self.sessions.set_scrollback_all(clamped);
+                persist = true;
+            }
+            CoreTerminalAction::SetLoggingEnabled(enabled) => {
+                self.state.config.logging.enabled = enabled;
+                self.log_runtime.set_enabled(enabled);
+                persist = true;
+            }
+            CoreTerminalAction::SetLogLevel(level) => {
+                self.state.config.logging.level = level;
+                self.log_runtime.set_level(level);
+                persist = true;
+            }
+            CoreTerminalAction::SetLogDir(next_dir) => {
+                self.apply_log_dir_setting(next_dir, cx);
+                return;
+            }
+            CoreTerminalAction::BrowseLogDir => {
+                self.open_log_dir_picker(window, cx);
+                return;
+            }
+            CoreTerminalAction::ResetLogDir => {
+                self.apply_log_dir_setting(None, cx);
+                return;
+            }
+            CoreTerminalAction::OpenLogsDirectory => {
+                self.log_runtime.open_logs_directory();
+            }
+            CoreTerminalAction::SetLogDirInputFocus(focused) => {
+                if focused {
+                    if !self.state.terminal_ui.log_dir_dirty
+                        && self.state.terminal_ui.log_dir_input.is_empty()
+                        && let Some(path) = self.state.config.logging.normalized_log_dir()
+                    {
+                        self.state.terminal_ui.log_dir_input =
+                            TextEditState::new(path.to_string_lossy().into_owned());
+                    }
+                    self.focus_terminal_text_input(TerminalTextInputField::LogDir);
+                } else {
+                    self.state.terminal_ui.log_dir_focused = false;
+                    self.state.terminal_ui.log_dir_input.collapse_selection();
+                }
+            }
+            CoreTerminalAction::SetLogDirInputSelection { anchor, cursor } => {
+                if !self.state.terminal_ui.log_dir_dirty
+                    && self.state.terminal_ui.log_dir_input.is_empty()
+                    && let Some(path) = self.state.config.logging.normalized_log_dir()
+                {
+                    self.state.terminal_ui.log_dir_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                }
+                self.focus_terminal_text_input(TerminalTextInputField::LogDir);
+                self.state
+                    .terminal_ui
+                    .log_dir_input
+                    .set_selection(anchor, cursor);
+            }
+            CoreTerminalAction::ClearLogDirInput => {
+                self.state.terminal_ui.log_dir_input.clear();
+                self.state.terminal_ui.log_dir_dirty = true;
+                self.state.terminal_ui.log_dir_error = None;
+                self.state.terminal_ui.log_dir_status = None;
+                self.focus_terminal_text_input(TerminalTextInputField::LogDir);
+            }
+            CoreTerminalAction::OpenSetupWizard => {
+                self.open_oobe_setup_window(window, cx);
+                return;
+            }
+            CoreTerminalAction::SetFontInputFocus(focused) => {
+                if focused {
+                    self.focus_terminal_text_input(TerminalTextInputField::Font);
+                } else {
+                    self.state.terminal_ui.font_input_focused = false;
+                    self.state.terminal_ui.font_input.collapse_selection();
+                }
+            }
+            CoreTerminalAction::SetFontInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state
+                    .terminal_ui
+                    .font_input
+                    .set_selection(anchor, cursor);
+            }
+            CoreTerminalAction::ClearFontInput => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.terminal_ui.font_input.clear();
+            }
+        }
+
+        if update_panes {
+            self.push_appearance_to_all_panes(cx);
+        }
+        if persist {
+            self.schedule_debounced_save(cx);
+        }
+        cx.notify();
+    }
+
+    /// Handles Wave 2 advanced terminal settings actions (`font_ligatures`, `font_features`,
+    /// `clipboard_read_policy`, `paste_safety`, and `audio_bell`), updating in-memory workbench
+    /// state and pushing appearance to every open terminal pane immediately.
+    pub fn handle_terminal_advanced_action(
+        &mut self,
+        action: &TerminalAdvancedAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut persist = false;
+        let mut update_panes = false;
+
+        match action {
+            TerminalAdvancedAction::SetFontFeaturesInputFocus(focused) => {
+                if *focused {
+                    if self.state.terminal_ui.font_features_input.is_empty()
+                        && !self.state.config.terminal.font_features.is_empty()
+                    {
+                        self.state.terminal_ui.font_features_input =
+                            TextEditState::new(self.state.config.terminal.font_features.join(", "));
+                    }
+                    self.focus_terminal_text_input(TerminalTextInputField::FontFeatures);
+                } else {
+                    self.state.terminal_ui.font_features_focused = false;
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .collapse_selection();
+                }
+            }
+            TerminalAdvancedAction::SetFontFeaturesInputSelection { anchor, cursor } => {
+                if self.state.terminal_ui.font_features_input.is_empty()
+                    && !self.state.config.terminal.font_features.is_empty()
+                {
+                    self.state.terminal_ui.font_features_input =
+                        TextEditState::new(self.state.config.terminal.font_features.join(", "));
+                }
+                self.focus_terminal_text_input(TerminalTextInputField::FontFeatures);
+                self.state
+                    .terminal_ui
+                    .font_features_input
+                    .set_selection(*anchor, *cursor);
+            }
+            TerminalAdvancedAction::ClearFontFeaturesInput => {
+                self.state.terminal_ui.font_features_input.clear();
+                if apply_terminal_advanced_action(
+                    &mut self.state.config.terminal,
+                    &TerminalAdvancedAction::SetFontFeatures(Vec::new()),
+                ) {
+                    persist = true;
+                    update_panes = true;
+                }
+            }
+            TerminalAdvancedAction::SetAudioBellPathInputFocus(focused) => {
+                if *focused {
+                    if self.state.terminal_ui.audio_bell_path_input.is_empty()
+                        && let AudioBellMode::Custom(ref path) =
+                            self.state.config.terminal.audio_bell
+                    {
+                        self.state.terminal_ui.audio_bell_path_input =
+                            TextEditState::new(path.to_string_lossy().into_owned());
+                    }
+                    self.focus_terminal_text_input(TerminalTextInputField::AudioBellPath);
+                } else {
+                    self.state.terminal_ui.audio_bell_path_focused = false;
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .collapse_selection();
+                }
+            }
+            TerminalAdvancedAction::SetAudioBellPathInputSelection { anchor, cursor } => {
+                if self.state.terminal_ui.audio_bell_path_input.is_empty()
+                    && let AudioBellMode::Custom(ref path) = self.state.config.terminal.audio_bell
+                {
+                    self.state.terminal_ui.audio_bell_path_input =
+                        TextEditState::new(path.to_string_lossy().into_owned());
+                }
+                self.focus_terminal_text_input(TerminalTextInputField::AudioBellPath);
+                self.state
+                    .terminal_ui
+                    .audio_bell_path_input
+                    .set_selection(*anchor, *cursor);
+            }
+            TerminalAdvancedAction::ClearAudioBellPathInput => {
+                self.state.terminal_ui.audio_bell_path_input.clear();
+                self.state.terminal_ui.audio_bell_path_focused = false;
+                if apply_terminal_advanced_action(
+                    &mut self.state.config.terminal,
+                    &TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::System),
+                ) {
+                    persist = true;
+                }
+            }
+            other => {
+                if matches!(other, TerminalAdvancedAction::SetFontLigatures(false)) {
+                    self.state.terminal_ui.font_features_focused = false;
+                    self.state
+                        .terminal_ui
+                        .font_features_input
+                        .collapse_selection();
+                }
+                if matches!(
+                    other,
+                    TerminalAdvancedAction::SetAudioBellMode(
+                        AudioBellMode::Off | AudioBellMode::System
+                    )
+                ) {
+                    self.state.terminal_ui.audio_bell_path_focused = false;
+                    self.state
+                        .terminal_ui
+                        .audio_bell_path_input
+                        .collapse_selection();
+                }
+                if apply_terminal_advanced_action(&mut self.state.config.terminal, other) {
+                    persist = true;
+                    update_panes = true;
+                    if let TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(path)) =
+                        other
+                    {
+                        self.state.terminal_ui.audio_bell_path_input =
+                            TextEditState::new(path.to_string_lossy().into_owned());
+                    }
+                }
+                if matches!(other, TerminalAdvancedAction::SetFontFeatures(_)) {
+                    self.state.terminal_ui.font_features_input =
+                        TextEditState::new(self.state.config.terminal.font_features.join(", "));
+                }
+            }
+        }
+
+        if update_panes {
+            self.push_appearance_to_all_panes(cx);
+        }
+        if persist {
+            self.schedule_debounced_save(cx);
+        }
+        cx.notify();
+    }
+
+    /// Handles actions emitted by the Preferences modal global search bar, results pane,
+    /// and jump-to-section context banner.
+    pub fn handle_core_settings_search_action(
+        &mut self,
+        action: CoreSettingsSearchAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CoreSettingsSearchAction::FocusSearch { select_all } => {
+                self.state.settings_search_ui.search_focused = true;
+                if select_all {
+                    self.state.settings_search_ui.search_input.select_all();
+                }
+                self.state.terminal_ui.clear_input_focus();
+                self.state.keybindings_ui.search_focused = false;
+                self.state.keybindings_ui.search_input.collapse_selection();
+                self.state.keybindings_ui.recording_action_id = None;
+                self.state.plugins_ui.clear_input_focus();
+                self.state.workspace_ui.clear_input_focus();
+            }
+            CoreSettingsSearchAction::BlurSearch => {
+                self.state.settings_search_ui.clear_input_focus();
+            }
+            CoreSettingsSearchAction::SetSearchSelection { anchor, cursor } => {
+                self.state.settings_search_ui.search_focused = true;
+                self.state
+                    .settings_search_ui
+                    .search_input
+                    .set_selection(anchor, cursor);
+                self.state.terminal_ui.clear_input_focus();
+                self.state.keybindings_ui.search_focused = false;
+                self.state.keybindings_ui.recording_action_id = None;
+                self.state.plugins_ui.clear_input_focus();
+                self.state.workspace_ui.clear_input_focus();
+            }
+            CoreSettingsSearchAction::ClearSearch => {
+                self.state.settings_search_ui.search_input.clear();
+                self.state.settings_search_ui.mark_query_changed();
+            }
+            CoreSettingsSearchAction::ShowResults => {
+                if self.state.settings_search_ui.has_active_query() {
+                    self.state.settings_search_ui.showing_results = true;
+                    self.state.settings_search_ui.results_scroll_dirty.set(true);
+                }
+            }
+            CoreSettingsSearchAction::SetScope(scope) => {
+                self.state.settings_search_ui.scope = scope;
+                self.state.settings_search_ui.selected_index = 0;
+                self.state.settings_search_ui.results_scroll_dirty.set(true);
+            }
+            CoreSettingsSearchAction::SelectIndex(idx) => {
+                self.state.settings_search_ui.selected_index = idx;
+                self.state.settings_search_ui.results_scroll_dirty.set(true);
+            }
+            CoreSettingsSearchAction::ActivateResult(target) => {
+                self.open_settings_tab_preserving_search(target.tab_id.clone(), cx);
+                if let Some(anchor_id) = target.anchor_id {
+                    self.state.settings_search_ui.highlighted_target =
+                        Some(SettingsHighlightTarget {
+                            tab_id: target.tab_id.clone(),
+                            anchor_id,
+                            title: target.title,
+                        });
+                    self.state
+                        .settings_search_ui
+                        .pending_anchor_scroll
+                        .set(true);
+                } else {
+                    self.state.settings_search_ui.highlighted_target = None;
+                    self.state
+                        .settings_search_ui
+                        .pending_anchor_scroll
+                        .set(false);
+                    self.state
+                        .settings_search_ui
+                        .content_scroll
+                        .set_offset(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(0.0)));
+                }
+                if target.tab_id == TAB_KEYBINDINGS
+                    && let Some(ref q) = target.prefill_sub_query
+                {
+                    self.state.keybindings_ui.search_input.set_text(q.clone());
+                    self.state.keybindings_ui.filter_mode = KeybindingsFilterMode::All;
+                }
+                if target.tab_id == TAB_PLUGINS
+                    && let Some(ref q) = target.prefill_sub_query
+                {
+                    self.state.plugins_ui.search_input.set_text(q.clone());
+                    self.state.plugins_ui.selected_category = None;
+                }
+                self.ensure_workbench_focus(window, cx);
+            }
+            CoreSettingsSearchAction::ClearHighlight => {
+                self.state.settings_search_ui.highlighted_target = None;
+                self.state
+                    .settings_search_ui
+                    .pending_anchor_scroll
+                    .set(false);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles actions emitted by Core's built-in `Keybindings` preferences tab (`P0.2`).
+    pub fn handle_core_keybindings_action(
+        &mut self,
+        action: CoreKeybindingsAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut persist_and_resync = false;
+
+        match action {
+            CoreKeybindingsAction::FocusSearch => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.keybindings_ui.search_focused = true;
+                self.state.keybindings_ui.recording_action_id = None;
+                self.state.terminal_ui.clear_input_focus();
+                self.state.plugins_ui.clear_input_focus();
+            }
+            CoreKeybindingsAction::SetSearchSelection { anchor, cursor } => {
+                self.state
+                    .keybindings_ui
+                    .search_input
+                    .set_selection(anchor, cursor);
+            }
+            CoreKeybindingsAction::ClearSearch => {
+                self.state.keybindings_ui.search_input.clear();
+            }
+            CoreKeybindingsAction::SetFilterMode(mode) => {
+                self.state.keybindings_ui.filter_mode = mode;
+            }
+            CoreKeybindingsAction::StartRecording(action_id) => {
+                self.state.keybindings_ui.search_focused = false;
+                self.state.keybindings_ui.recording_action_id = Some(action_id);
+            }
+            CoreKeybindingsAction::CancelRecording => {
+                self.state.keybindings_ui.recording_action_id = None;
+            }
+            CoreKeybindingsAction::CommitChord { action_id, chord } => {
+                self.state.keybindings_ui.recording_action_id = None;
+                self.state
+                    .config
+                    .keybindings
+                    .set(action_id, KeybindingOverride::single(chord));
+                persist_and_resync = true;
+            }
+            CoreKeybindingsAction::UnbindAction(action_id) => {
+                if self.state.keybindings_ui.recording_action_id.as_deref()
+                    == Some(action_id.as_str())
+                {
+                    self.state.keybindings_ui.recording_action_id = None;
+                }
+                self.state.config.keybindings.unbind(action_id);
+                persist_and_resync = true;
+            }
+            CoreKeybindingsAction::ResetAction(action_id) => {
+                if self.state.keybindings_ui.recording_action_id.as_deref()
+                    == Some(action_id.as_str())
+                {
+                    self.state.keybindings_ui.recording_action_id = None;
+                }
+                if self.state.config.keybindings.reset(&action_id) {
+                    persist_and_resync = true;
+                }
+            }
+            CoreKeybindingsAction::ResetAll => {
+                self.state.keybindings_ui.recording_action_id = None;
+                if !self.state.config.keybindings.is_empty() {
+                    self.state.config.keybindings.bindings.clear();
+                    persist_and_resync = true;
+                }
+            }
+        }
+
+        if persist_and_resync {
+            self.resync_keybindings(cx);
+            let _ = self.sync_quake_global_hotkey(window, cx);
+            if let Err(err) = self.state.config_store.save_config(&self.state.config) {
+                tracing::warn!(%err, "failed to persist keybindings immediately");
+                self.schedule_debounced_save(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles search/filter actions emitted by Core's built-in `Plugins` preferences tab.
+    pub fn handle_core_plugins_action(
+        &mut self,
+        action: CorePluginsAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CorePluginsAction::FocusSearch => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.plugins_ui.search_focused = true;
+                self.state.terminal_ui.clear_input_focus();
+                self.state.keybindings_ui.search_focused = false;
+            }
+            CorePluginsAction::BlurSearch => {
+                self.state.plugins_ui.clear_input_focus();
+            }
+            CorePluginsAction::SetSearchSelection { anchor, cursor } => {
+                self.state
+                    .plugins_ui
+                    .search_input
+                    .set_selection(anchor, cursor);
+            }
+            CorePluginsAction::ClearSearch => {
+                self.state.plugins_ui.search_input.clear();
+            }
+            CorePluginsAction::SelectCategory(cat) => {
+                self.state.plugins_ui.selected_category = cat;
+            }
+            CorePluginsAction::ResetFilters => {
+                self.state.plugins_ui.search_input.clear();
+                self.state.plugins_ui.selected_category = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Handles actions emitted by Core's built-in `Workspace & Window` preferences tab (`P0.6`/`P2.6`).
+    pub fn handle_core_workspace_action(
+        &mut self,
+        action: CoreWorkspaceAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            CoreWorkspaceAction::SetUiScale(scale) => {
+                self.set_ui_scale(scale, window, cx);
+                return;
+            }
+            CoreWorkspaceAction::ResetUiScale => {
+                self.set_ui_scale(UiScale::DEFAULT, window, cx);
+                return;
+            }
+            CoreWorkspaceAction::SetUiDensity(density) => {
+                self.set_ui_density(density, window, cx);
+                return;
+            }
+            CoreWorkspaceAction::SetRestoreWorkspace(enabled) => {
+                self.state.config.workspace.restore_workspace = enabled;
+                if enabled {
+                    self.schedule_workspace_state_save(window, cx);
+                } else {
+                    let _ = self.state.config_store.clear_workspace_state();
+                }
+            }
+            CoreWorkspaceAction::SetRestoreWindowBounds(enabled) => {
+                self.state.config.workspace.restore_window_bounds = enabled;
+            }
+            CoreWorkspaceAction::SetMaxClosedTabHistory(cap) => {
+                self.state.config.workspace.max_closed_tab_history =
+                    cap.min(pawsh_config::WorkspaceSettings::MAX_CLOSED_TAB_HISTORY_LIMIT);
+                if self.state.closed_tabs.len() > self.state.config.workspace.max_closed_tab_history
+                {
+                    let excess = self.state.closed_tabs.len()
+                        - self.state.config.workspace.max_closed_tab_history;
+                    self.state.closed_tabs.drain(..excess);
+                }
+            }
+            CoreWorkspaceAction::SetStartupSizeMode(mode) => {
+                self.state.config.window.startup_size_mode = mode;
+                if mode == pawsh_config::WindowStartupSizeMode::RememberLast
+                    && !self.quake_controller.visor_active
+                    && let Some((w, h, maximized)) =
+                        crate::workbench::workspace_persistence::capture_normal_window_size(
+                            window,
+                            self.last_normal_window_size,
+                        )
+                {
+                    self.last_normal_window_size = (w, h);
+                    let _ = self
+                        .state
+                        .config
+                        .window
+                        .record_remembered_size(w, h, maximized);
+                }
+            }
+            CoreWorkspaceAction::SetStartupSize { width, height } => {
+                let w = pawsh_config::WindowSettings::clamp_width(width);
+                let h = pawsh_config::WindowSettings::clamp_height(height);
+                self.state.config.window.startup_width = w;
+                self.state.config.window.startup_height = h;
+                if self.state.config.window.startup_size_mode
+                    == pawsh_config::WindowStartupSizeMode::RememberLast
+                {
+                    let _ = self.state.config.window.record_remembered_size(w, h, false);
+                }
+                self.state.workspace_ui.clear_input_focus();
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
+            }
+            CoreWorkspaceAction::UseCurrentWindowSize => {
+                let (w, h, maximized) =
+                    crate::workbench::workspace_persistence::capture_normal_window_size(
+                        window,
+                        self.last_normal_window_size,
+                    )
+                    .unwrap_or_else(|| {
+                        (
+                            self.last_normal_window_size.0,
+                            self.last_normal_window_size.1,
+                            window.is_maximized(),
+                        )
+                    });
+                self.last_normal_window_size = (w, h);
+                self.state.config.window.startup_width = w;
+                self.state.config.window.startup_height = h;
+                if self.state.config.window.startup_size_mode
+                    == pawsh_config::WindowStartupSizeMode::RememberLast
+                {
+                    let _ = self
+                        .state
+                        .config
+                        .window
+                        .record_remembered_size(w, h, maximized);
+                }
+                self.state.workspace_ui.clear_input_focus();
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
+            }
+            CoreWorkspaceAction::ApplyStartupSizeNow => {
+                // Commit any typed width/height edits before applying to the live window.
+                if self.state.workspace_ui.width_focused || self.state.workspace_ui.height_focused {
+                    let (w, h) = self
+                        .state
+                        .workspace_ui
+                        .parse_dimensions(&self.state.config.window);
+                    self.state.config.window.startup_width = w;
+                    self.state.config.window.startup_height = h;
+                    if self.state.config.window.startup_size_mode
+                        == pawsh_config::WindowStartupSizeMode::RememberLast
+                    {
+                        let _ = self.state.config.window.record_remembered_size(w, h, false);
+                    }
+                    self.state.workspace_ui.clear_input_focus();
+                    self.state
+                        .workspace_ui
+                        .sync_inputs_from_window(&self.state.config.window);
+                }
+                self.apply_startup_size_to_window(window);
+            }
+            CoreWorkspaceAction::ResetStartupSize => {
+                self.state.config.window.startup_width =
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH;
+                self.state.config.window.startup_height =
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT;
+                let _ = self.state.config.window.clear_remembered_size();
+                self.state.workspace_ui.clear_input_focus();
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
+            }
+            CoreWorkspaceAction::SetStartupWidthInputFocus(focused) => {
+                self.state.workspace_ui.width_focused = focused;
+                if focused {
+                    self.state.settings_search_ui.clear_input_focus();
+                    self.state.workspace_ui.height_focused = false;
+                    self.state.workspace_ui.height_input.collapse_selection();
+                } else {
+                    self.state.workspace_ui.width_input.collapse_selection();
+                }
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::SetStartupWidthInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.workspace_ui.width_focused = true;
+                self.state.workspace_ui.height_focused = false;
+                self.state.workspace_ui.height_input.collapse_selection();
+                self.state
+                    .workspace_ui
+                    .width_input
+                    .set_selection(anchor, cursor);
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::ClearStartupWidthInput => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.workspace_ui.width_input.clear();
+                self.state.workspace_ui.width_focused = true;
+                self.state.workspace_ui.height_focused = false;
+                self.state.workspace_ui.height_input.collapse_selection();
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::SetStartupHeightInputFocus(focused) => {
+                self.state.workspace_ui.height_focused = focused;
+                if focused {
+                    self.state.settings_search_ui.clear_input_focus();
+                    self.state.workspace_ui.width_focused = false;
+                    self.state.workspace_ui.width_input.collapse_selection();
+                } else {
+                    self.state.workspace_ui.height_input.collapse_selection();
+                }
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::SetStartupHeightInputSelection { anchor, cursor } => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.workspace_ui.height_focused = true;
+                self.state.workspace_ui.width_focused = false;
+                self.state.workspace_ui.width_input.collapse_selection();
+                self.state
+                    .workspace_ui
+                    .height_input
+                    .set_selection(anchor, cursor);
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::ClearStartupHeightInput => {
+                self.state.settings_search_ui.clear_input_focus();
+                self.state.workspace_ui.height_input.clear();
+                self.state.workspace_ui.height_focused = true;
+                self.state.workspace_ui.width_focused = false;
+                self.state.workspace_ui.width_input.collapse_selection();
+                cx.notify();
+                return;
+            }
+            CoreWorkspaceAction::SetActiveSessionsDisplay(mode) => {
+                let follow = self.apply_active_sessions_display(mode, window, cx);
+                for act in follow {
+                    self.dispatch_host_action(act, window, cx);
+                }
+                return;
+            }
+            CoreWorkspaceAction::SetAlwaysOnTop(enabled) => {
+                self.state.config.window.always_on_top = enabled;
+                self.state.always_on_top = enabled;
+                crate::workbench::window_modes::apply_always_on_top(
+                    window,
+                    enabled,
+                    &self.window_alive,
+                    cx,
+                );
+            }
+            CoreWorkspaceAction::SetMinimizeToTray(enabled) => {
+                self.state.config.window.minimize_to_tray = enabled;
+                if !enabled {
+                    self.system_tray.remove_tray_icon();
+                }
+            }
+            CoreWorkspaceAction::SetQuakeEnabled(enabled) => {
+                self.set_quake_enabled(enabled, window, cx);
+            }
+            CoreWorkspaceAction::SetQuakeEdge(edge) => {
+                self.state.config.window.quake.edge = edge;
+                self.refresh_active_quake_visor(window, cx);
+            }
+            CoreWorkspaceAction::SetQuakeHeightPercent(pct) => {
+                self.state.config.window.quake.height_percent = pct.clamp(
+                    pawsh_config::QuakeSettings::MIN_HEIGHT_PERCENT,
+                    pawsh_config::QuakeSettings::MAX_HEIGHT_PERCENT,
+                );
+                self.refresh_active_quake_visor(window, cx);
+            }
+            CoreWorkspaceAction::SetQuakeHideOnBlur(enabled) => {
+                self.state.config.window.quake.hide_on_blur = enabled;
+            }
+            CoreWorkspaceAction::SetQuakeWidthPercent(pct) => {
+                self.state.config.window.quake.width_percent = pct.clamp(
+                    pawsh_config::QuakeSettings::MIN_WIDTH_PERCENT,
+                    pawsh_config::QuakeSettings::MAX_WIDTH_PERCENT,
+                );
+                self.refresh_active_quake_visor(window, cx);
+            }
+            CoreWorkspaceAction::SetQuakeEdgeMarginPx(margin) => {
+                self.state.config.window.quake.edge_margin_px =
+                    margin.min(pawsh_config::QuakeSettings::MAX_EDGE_MARGIN_PX);
+                self.refresh_active_quake_visor(window, cx);
+            }
+            CoreWorkspaceAction::SetQuakeMonitor(monitor) => {
+                self.state.config.window.quake.monitor = monitor.sanitized();
+                self.refresh_active_quake_visor(window, cx);
+            }
+            CoreWorkspaceAction::ApplyQuakeLayoutPreset(preset) => {
+                self.state.config.window.quake.layout = preset.layout();
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeSwapBars(enabled) => {
+                self.state.config.window.quake.layout.swap_bars = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeCompactBars(enabled) => {
+                self.state.config.window.quake.layout.compact_bars = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeTabBarMode(mode) => {
+                self.state.config.window.quake.layout.tab_bar_mode = mode;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeStatusBarMode(mode) => {
+                self.state.config.window.quake.layout.status_bar_mode = mode;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeHideWindowControls(enabled) => {
+                self.state.config.window.quake.layout.hide_window_controls = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeHideToolbarActions(enabled) => {
+                self.state.config.window.quake.layout.hide_toolbar_actions = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeHideSidebars(enabled) => {
+                self.state.config.window.quake.layout.hide_sidebars = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetQuakeHideAccessoryBars(enabled) => {
+                self.state.config.window.quake.layout.hide_accessory_bars = enabled;
+                self.quake_controller.saved_pre_zen_layout = None;
+            }
+            CoreWorkspaceAction::SetAudioBellSystem(enabled) => {
+                self.state.config.terminal.audio_bell = if enabled {
+                    AudioBellMode::System
+                } else {
+                    AudioBellMode::Off
+                };
+            }
+        }
+
+        self.schedule_debounced_save(cx);
+        cx.notify();
+    }
+
+    /// Updates `config.ui.active_sessions_display`, persists config, and ensures a left session
+    /// sidebar is visible when switching into `LeftList`-only mode.
+    pub(crate) fn apply_active_sessions_display(
+        &mut self,
+        mode: pawsh_config::ActiveSessionsDisplay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<HostAction> {
+        let changed = self.state.config.ui.active_sessions_display != mode;
+        self.state.config.ui.active_sessions_display = mode;
+        let mut follow = Vec::new();
+        if mode == pawsh_config::ActiveSessionsDisplay::LeftList {
+            let ssh_id = PluginId::from("pawsh.ssh");
+            let tabs_id = PluginId::from("pawsh.tabs");
+            let open_target = if self.ui_extensions.is_active(&ssh_id) {
+                Some((ssh_id, CommandId::new("ssh.open_sidebar")))
+            } else if self.ui_extensions.is_active(&tabs_id) {
+                Some((tabs_id, CommandId::new("tabs.open_sidebar")))
+            } else {
+                None
+            };
+            if let Some((owner, cmd)) = open_target {
+                let emitted = self.with_render_view(window, cx, |ui_ext, view, window, cx| {
+                    ui_ext.handle_command(&owner, &cmd, view, window, cx)
+                });
+                follow.extend(emitted);
+            }
+        }
+        if changed {
+            self.schedule_debounced_save(cx);
+            self.bump_shared_ui_revision(cx);
+        }
+        cx.notify();
+        follow
+    }
+
+    /// Handles actions emitted by Core's built-in `Updates` preferences tab.
+    pub fn handle_core_update_action(
+        &mut self,
+        action: CoreUpdateAction,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.updater.is_enabled()
+            && !matches!(
+                action,
+                CoreUpdateAction::OpenReleaseUrl(_) | CoreUpdateAction::CopyCommand(_)
+            )
+        {
+            return;
+        }
+        let mut persist = false;
+        match action {
+            CoreUpdateAction::CheckNow => {
+                tracing::info!("user triggered manual update check");
+                self.updater.check_now(true);
+            }
+            CoreUpdateAction::DownloadUpdate => {
+                tracing::info!("user triggered update download");
+                self.updater.start_download();
+            }
+            CoreUpdateAction::CancelDownload => {
+                tracing::info!("user cancelled update download");
+                self.updater.cancel_download();
+            }
+            CoreUpdateAction::InstallAndRestart => {
+                tracing::info!("user triggered update install and restart");
+                let rx = self.updater.install_ready_update();
+                cx.spawn(async move |this, cx| {
+                    if let Ok(outcome) = rx.await {
+                        let _ = this.update(cx, |wb, cx| match outcome {
+                            Ok(ApplyOutcome::RestartRequired) => {
+                                wb.workspace_hub.unregister_window(wb.state.window_id);
+                                wb.plugin_host.shutdown_all();
+                                wb.sessions.close_all();
+                                wb.log_runtime.flush();
+                                cx.quit();
+                            }
+                            Ok(ApplyOutcome::ManualActionRequired { .. }) | Err(_) => {
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
+            CoreUpdateAction::SkipVersion(ver) => {
+                self.state.config.update.skipped_version = Some(ver);
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::ClearSkippedVersion => {
+                self.state.config.update.skipped_version = None;
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::SetAutoCheck(enabled) => {
+                self.state.config.update.auto_check = enabled;
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::SetChannel(channel) => {
+                tracing::info!(?channel, "update channel changed");
+                self.state.config.update.channel = channel;
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::SetIntervalHours(hours) => {
+                self.state.config.update.check_interval_hours = hours;
+                self.updater.update_settings(&self.state.config.update);
+                persist = true;
+            }
+            CoreUpdateAction::OpenReleaseUrl(url) => {
+                self.updater.open_release_url(&url);
+            }
+            CoreUpdateAction::RevealFile(path) => {
+                UpdateManager::reveal_file(&path);
+            }
+            CoreUpdateAction::CopyCommand(cmd) => {
+                if !cmd.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                }
+            }
+        }
+
+        if persist {
+            self.schedule_debounced_save(cx);
+        }
+        cx.notify();
+    }
+}

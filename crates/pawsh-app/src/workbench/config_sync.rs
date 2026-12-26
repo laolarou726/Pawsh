@@ -1,0 +1,834 @@
+//! Always-on-top & Quake drop-down visor controllers, external config hot-reload,
+//! cloud-sync live config application, and window close-confirmation lifecycle.
+
+use super::close_confirm::{CloseConfirmAction, CloseConfirmCallback, CloseConfirmIntent};
+use super::workspace_persistence::{capture_window_snapshot, persisted_bounds_from_window};
+use super::{
+    PawshWorkbench, a11y, any_other_workbench_visor_active, backdrop_blur, other_workbench_windows,
+    quake_hotkey, window_modes,
+};
+use crate::i18n::{AppSettingsKey, WorkbenchKey};
+use crate::workspace_hub::{AppSharedContext, SharedConfigWatchEvent};
+use gpui_kit::{AnyWindowHandle, BorrowAppContext, Context, Entity, Window};
+use pawsh_config::{AppConfig, KeybindingPlatform, WindowCloseBehavior};
+use pawsh_core::{PluginId, SessionId, SessionNotice};
+use pawsh_plugin_api::{HostEvent, TabOrganizationProvider, TerminalProgressUpdate};
+use pawsh_ui::ModifierCancelReason;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+impl PawshWorkbench {
+    // --- P2.6 Window Modes (Always on Top & Quake Visor) ---
+
+    pub(super) fn toggle_always_on_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = !self.state.always_on_top;
+        self.state.always_on_top = next;
+        self.state.config.window.always_on_top = next;
+        window_modes::apply_always_on_top(window, next, &self.window_alive, cx);
+        self.schedule_debounced_save(cx);
+        cx.notify();
+    }
+
+    /// Synchronizes the process-wide OS global Quake hotkey with the current Quake & keybindings
+    /// configuration. Returns `true` when an OS-level global hotkey is live.
+    pub(crate) fn sync_quake_global_hotkey(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        let Some(mgr) = cx
+            .try_global::<AppSharedContext>()
+            .and_then(|s| s.quake_hotkey_manager.as_ref())
+        else {
+            return false;
+        };
+        let chord = quake_hotkey::effective_quake_hotkey(
+            &self.state.config.window.quake,
+            &self.state.config.keybindings,
+            KeybindingPlatform::current(),
+        );
+        let allow_x11 = window_modes::is_window_x11(window);
+        mgr.sync(
+            self.state.config.window.quake.enabled,
+            chord.as_deref(),
+            allow_x11,
+        )
+    }
+
+    /// Returns `true` when hiding the Quake visor completely off the taskbar/window list is safe
+    /// (because either the OS global hotkey is registered or macOS Dock reopen can summon it).
+    pub(crate) fn quake_can_hide_completely(cx: &gpui_kit::App) -> bool {
+        if cfg!(target_os = "macos") {
+            return true;
+        }
+        cx.try_global::<AppSharedContext>()
+            .and_then(|s| s.quake_hotkey_manager.as_ref())
+            .is_some_and(|mgr| mgr.is_registered())
+    }
+
+    pub(super) fn apply_quake_layout(
+        &mut self,
+        window: &mut Window,
+        visible: bool,
+        cx: &gpui_kit::App,
+    ) {
+        let can_hide = Self::quake_can_hide_completely(cx);
+        window_modes::apply_quake_window_geometry(
+            window,
+            &self.state.config.window.quake,
+            visible,
+            can_hide,
+            Some(&self.quake_controller.saved_macos_collection_behavior),
+            &self.window_alive,
+            cx,
+        );
+    }
+
+    /// Enables or disables Quake visor mode on this window, saving/restoring normal window
+    /// bounds, synchronizing the OS global hotkey, and updating window level & geometry.
+    pub(crate) fn set_quake_enabled(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if enabled {
+            if !self.quake_controller.visor_active
+                && self.quake_controller.saved_normal_bounds.is_none()
+            {
+                self.quake_controller.saved_normal_bounds =
+                    Some(persisted_bounds_from_window(window));
+            }
+            self.state.config.window.quake.enabled = true;
+            self.quake_controller.visor_active = true;
+            self.quake_controller.mark_shown(Instant::now());
+            self.sync_quake_global_hotkey(window, cx);
+            self.apply_quake_layout(window, true, cx);
+        } else {
+            let was_visor = self.quake_controller.visor_active;
+            self.state.config.window.quake.enabled = false;
+            self.quake_controller.visor_active = false;
+            self.quake_controller.visible = true;
+            self.quake_controller.keep_open_pinned = false;
+            self.quake_controller.saved_pre_zen_layout = None;
+            self.sync_quake_global_hotkey(window, cx);
+            if was_visor {
+                let saved = self.quake_controller.saved_normal_bounds.take();
+                window_modes::restore_normal_window_geometry(
+                    window,
+                    saved,
+                    self.state.always_on_top,
+                    Some(&self.quake_controller.saved_macos_collection_behavior),
+                    &self.window_alive,
+                    cx,
+                );
+            } else {
+                // If Quake mode was disabled from a secondary window, also exit visor mode on
+                // whichever sibling window currently owns the Quake visor.
+                let other_visors: Vec<(AnyWindowHandle, Entity<Self>)> =
+                    other_workbench_windows(window.window_handle(), cx)
+                        .into_iter()
+                        .filter(|(_, wb)| wb.read(cx).quake_controller.visor_active)
+                        .collect();
+                if !other_visors.is_empty() {
+                    cx.spawn(async move |_, cx| {
+                        for (handle, wb) in other_visors {
+                            let _ = handle.update(cx, |_, other_win, cx| {
+                                wb.update(cx, |other_wb, cx| {
+                                    other_wb.set_quake_enabled(false, other_win, cx);
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    })
+                    .detach();
+                }
+            }
+        }
+        self.resync_keybindings(cx);
+    }
+
+    /// Toggles the Quake visor window, coalescing duplicate global/in-window deliveries and
+    /// reconciling native OS minimized/hidden state. Returns the resulting visibility.
+    pub fn toggle_quake_window_with_source(
+        &mut self,
+        _from_global_hotkey: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now = Instant::now();
+        if self.quake_controller.should_debounce_toggle(now) {
+            return self.quake_controller.visible;
+        }
+        if !self.state.config.window.quake.enabled || !self.quake_controller.visor_active {
+            self.set_quake_enabled(true, window, cx);
+            self.schedule_debounced_save(cx);
+            cx.notify();
+            return true;
+        }
+        let _ = self.sync_quake_global_hotkey(window, cx);
+        let currently_hidden = !self.quake_controller.visible
+            || window_modes::is_native_window_hidden_or_minimized(window);
+        let next_visible = currently_hidden;
+        if next_visible {
+            self.quake_controller.mark_shown(now);
+            self.apply_quake_layout(window, true, cx);
+        } else {
+            self.quake_controller.visible = false;
+            self.apply_quake_layout(window, false, cx);
+        }
+        cx.notify();
+        next_visible
+    }
+
+    pub(super) fn toggle_quake_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.toggle_quake_window_with_source(false, window, cx);
+    }
+
+    /// Unhides and focuses this window when it is a hidden Quake visor (invoked by macOS Dock
+    /// reopen, notification clicks, URL opens, and IPC commands).
+    pub fn ensure_quake_visible(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.wake_hidden_quake_if_needed(window, cx);
+    }
+
+    /// Unhides and focuses this window if and only if it owns an active Quake visor that is
+    /// currently hidden or minimized. Returns `true` when the visor was woken.
+    pub fn wake_hidden_quake_if_needed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.quake_controller.visor_active
+            && (!self.quake_controller.visible
+                || window_modes::is_native_window_hidden_or_minimized(window))
+        {
+            self.quake_controller.mark_shown(Instant::now());
+            self.apply_quake_layout(window, true, cx);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    // --- P0.7 External Configuration Hot-Reload ---
+
+    pub(super) fn apply_external_config_watch_event(
+        &mut self,
+        event: &SharedConfigWatchEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SharedConfigWatchEvent::ConfigReloaded { revision, config } => {
+                let next_cfg = config.clamped();
+                let prev_locale = self.state.config.ui.locale;
+                let prev_plugins = self.state.config.plugins.clone();
+                let prev_always_on_top = self.state.config.window.always_on_top;
+                let prev_quake = self.state.config.window.quake.clone();
+
+                self.suppress_config_saved_event = true;
+                self.state.config = next_cfg;
+                self.state.base_font_size = self.state.config.terminal.font_size;
+                self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
+                self.state
+                    .terminal_ui
+                    .sync_inputs_from_terminal(&self.state.config.terminal);
+                self.state.always_on_top = self.state.config.window.always_on_top;
+
+                self.last_sync_config_hash = None;
+                self.last_sync_baseline_config = Some(self.state.config.clone());
+                let _ = self
+                    .settings_snapshot_mirror
+                    .write()
+                    .update_lazy(self.state.config.clone());
+
+                // Live-apply logging & updater preferences.
+                self.log_runtime
+                    .set_enabled(self.state.config.logging.enabled);
+                self.log_runtime.set_level(self.state.config.logging.level);
+                self.log_runtime.update_rotation(&self.state.config.logging);
+                match self.log_runtime.set_log_dir(
+                    &self.state.config.logging,
+                    self.state.config_store.root_dir(),
+                ) {
+                    Ok(_) => {
+                        self.state.terminal_ui.log_dir_error = None;
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "failed to switch log directory on config reload");
+                        let i18n = self.i18n_snapshot();
+                        let err_msg = err.to_string();
+                        self.state.terminal_ui.log_dir_error =
+                            Some(i18n.fmt(AppSettingsKey::logging_dir_invalid(err_msg.as_str())));
+                    }
+                }
+                self.state
+                    .terminal_ui
+                    .sync_inputs_from_logging(&self.state.config.logging);
+                self.updater.update_settings(&self.state.config.update);
+
+                let mut follow = VecDeque::new();
+                if self.state.config.ui.locale != prev_locale {
+                    let resolved = self.state.config.ui.resolved_locale();
+                    self.sync_active_locale(resolved, true, &mut follow, window, cx);
+                }
+                if self.should_poll_foreground_process() {
+                    self.fg_cmd_poll_notify.notify_one();
+                }
+
+                // Apply plugin enable/disable diffs and per-plugin config updates.
+                let descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
+                for desc in descriptors {
+                    let pid_str = desc.manifest.id.as_str();
+                    let was_enabled =
+                        prev_plugins.is_enabled(pid_str, desc.manifest.enabled_by_default);
+                    let now_enabled = self
+                        .state
+                        .config
+                        .plugins
+                        .is_enabled(pid_str, desc.manifest.enabled_by_default);
+                    if was_enabled != now_enabled {
+                        self.set_plugin_enabled_live(
+                            desc.manifest.id.clone(),
+                            now_enabled,
+                            &mut follow,
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                let updated_settings: Vec<(String, toml::Value)> = self
+                    .state
+                    .config
+                    .plugins
+                    .settings
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                for (pid_str, val) in updated_settings {
+                    if prev_plugins.raw_settings(&pid_str) != Some(&val) {
+                        self.plugin_host
+                            .notify_config_changed(&PluginId::from(pid_str.as_str()), &val);
+                    }
+                }
+
+                self.state
+                    .workspace_ui
+                    .sync_inputs_from_window(&self.state.config.window);
+                if self.state.always_on_top != prev_always_on_top {
+                    window_modes::apply_always_on_top(
+                        window,
+                        self.state.always_on_top,
+                        &self.window_alive,
+                        cx,
+                    );
+                }
+                if self.state.config.window.quake != prev_quake {
+                    let now_enabled = self.state.config.window.quake.enabled;
+                    if now_enabled != prev_quake.enabled {
+                        if now_enabled {
+                            if self.quake_controller.visor_active
+                                || !any_other_workbench_visor_active(window.window_handle(), cx)
+                            {
+                                self.set_quake_enabled(true, window, cx);
+                            }
+                        } else {
+                            self.set_quake_enabled(false, window, cx);
+                        }
+                    } else if self.quake_controller.visor_active {
+                        self.sync_quake_global_hotkey(window, cx);
+                        let geom_changed = self.state.config.window.quake.edge != prev_quake.edge
+                            || self.state.config.window.quake.height_percent
+                                != prev_quake.height_percent
+                            || self.state.config.window.quake.width_percent
+                                != prev_quake.width_percent
+                            || self.state.config.window.quake.edge_margin_px
+                                != prev_quake.edge_margin_px
+                            || self.state.config.window.quake.monitor != prev_quake.monitor;
+                        if geom_changed && self.quake_controller.visible {
+                            self.quake_controller.mark_shown(Instant::now());
+                            self.apply_quake_layout(window, true, cx);
+                        }
+                    }
+                } else if self.quake_controller.visor_active {
+                    self.sync_quake_global_hotkey(window, cx);
+                }
+                self.sessions
+                    .set_scrollback_all(self.state.config.terminal.scrollback_lines);
+                self.resync_keybindings(cx);
+                self.refresh_appearance(window, cx);
+                self.refresh_highlighter(cx);
+                self.refresh_environment_styles(cx);
+                self.sync_all_session_watermarks(cx);
+                self.sync_all_pane_scrollbars(cx);
+                self.sync_window_title(window);
+                self.broadcast_host_event(
+                    &HostEvent::ConfigReloadedExternally {
+                        revision: *revision,
+                    },
+                    &mut follow,
+                    window,
+                    cx,
+                );
+                self.broadcast_host_event(&HostEvent::AppearanceChanged, &mut follow, window, cx);
+                self.broadcast_host_event(
+                    &HostEvent::TerminalConfigChanged,
+                    &mut follow,
+                    window,
+                    cx,
+                );
+                if !follow.is_empty() {
+                    self.dispatch_host_actions(follow.into(), window, cx);
+                }
+                self.suppress_config_saved_event = false;
+                tracing::info!(
+                    revision = *revision,
+                    "applied external config.toml hot-reload"
+                );
+                cx.notify();
+            }
+            SharedConfigWatchEvent::ThemesChanged { paths } => {
+                tracing::info!(count = paths.len(), "applied external theme hot-reload");
+                let empty = toml::Value::Table(toml::Table::new());
+                let theme_cfg = self
+                    .state
+                    .config
+                    .plugins
+                    .raw_settings("pawsh.themes")
+                    .unwrap_or(&empty)
+                    .clone();
+                self.plugin_host
+                    .notify_config_changed(&PluginId::from("pawsh.themes"), &theme_cfg);
+                let mut follow = VecDeque::new();
+                self.broadcast_host_event(
+                    &HostEvent::ThemesChangedExternally {
+                        paths: paths.clone(),
+                    },
+                    &mut follow,
+                    window,
+                    cx,
+                );
+                self.refresh_appearance(window, cx);
+                if !follow.is_empty() {
+                    self.dispatch_host_actions(follow.into(), window, cx);
+                }
+                cx.notify();
+            }
+            SharedConfigWatchEvent::ReloadFailed { path, error } => {
+                tracing::error!(
+                    path = %path.display(),
+                    %error,
+                    "external configuration hot-reload failed; keeping active settings"
+                );
+                let i18n = self.i18n_snapshot();
+                let file_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("config.toml");
+                let msg = i18n.fmt(WorkbenchKey::config_reload_failed(
+                    file_name,
+                    error.as_str(),
+                ));
+                let notice_sid = self
+                    .state
+                    .active_pane_and_session()
+                    .map_or_else(SessionId::new, |(_, sid)| sid);
+                self.show_session_notice(notice_sid, SessionNotice::warning(msg, 6500), cx);
+            }
+        }
+    }
+
+    pub(super) fn handle_window_should_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.force_closing {
+            return true;
+        }
+        if self.close_confirm_open {
+            return false;
+        }
+        if self.state.config.ui.window_close_behavior == WindowCloseBehavior::ExitImmediately
+            || self.state.active_sessions_for_close_confirm().is_empty()
+        {
+            let has_other_windows = self.workspace_hub.window_count() > 1;
+            if has_other_windows {
+                self.workspace_hub.unregister_window(self.state.window_id);
+                self.flush_workspace_state_sync_excluding(self.state.window_id, window);
+            } else {
+                self.flush_workspace_state_sync(window);
+                self.workspace_hub.unregister_window(self.state.window_id);
+            }
+            self.force_closing = true;
+            tracing::info!(
+                window_id = %self.state.window_id,
+                open_tabs = self.state.tabs.len(),
+                has_other_windows,
+                "closing Pawsh window"
+            );
+            self.window_alive.store(false, Ordering::Release);
+            self.last_applied_taskbar_progress = Some(TerminalProgressUpdate::hidden());
+            window_modes::apply_taskbar_progress(window, TerminalProgressUpdate::hidden());
+            self.system_tray.remove_tray_icon();
+            self.bump_shared_ui_revision(cx);
+            backdrop_blur::remove_window_backdrop_blur(window, cx);
+            self.observer_bridge.detach_all();
+            self.sessions.close_all();
+            return true;
+        }
+        self.open_close_confirm(CloseConfirmIntent::CloseWindow, window, cx);
+        false
+    }
+
+    /// Initiates a window close or app quit, popping up the confirmation modal when configured
+    /// and live terminal sessions are open.
+    pub(super) fn request_window_close(
+        &mut self,
+        intent: CloseConfirmIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.force_closing
+            || self.state.config.ui.window_close_behavior == WindowCloseBehavior::ExitImmediately
+            || self
+                .collect_sessions_for_close_confirm(intent, window.window_handle(), cx)
+                .is_empty()
+        {
+            self.perform_window_close(intent, window, cx);
+            return;
+        }
+        if self.close_confirm_open {
+            return;
+        }
+        self.open_close_confirm(intent, window, cx);
+    }
+
+    pub(super) fn open_close_confirm(
+        &mut self,
+        intent: CloseConfirmIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_confirm_intent = intent;
+        self.close_confirm_remember = false;
+        self.close_confirm_open = true;
+        let i18n = self.i18n_snapshot();
+        let (title_key, confirm_key) = match intent {
+            CloseConfirmIntent::CloseWindow => (
+                WorkbenchKey::CloseConfirmTitleWindow,
+                WorkbenchKey::CloseConfirmWindow,
+            ),
+            CloseConfirmIntent::QuitApp => (
+                WorkbenchKey::CloseConfirmTitleQuit,
+                WorkbenchKey::CloseConfirmQuit,
+            ),
+        };
+        a11y::push_close_confirm_modal_scope(
+            &mut self.a11y,
+            &i18n.msg(title_key),
+            &i18n.msg(WorkbenchKey::CloseConfirmDontAskAgain),
+            &i18n.msg(WorkbenchKey::CloseConfirmCancel),
+            &i18n.msg(confirm_key),
+        );
+        if self.ui_extensions.has_modifier_observers() {
+            let actions = self.ui_extensions.dispatch_modifier_gesture_cancel(
+                ModifierCancelReason::WindowBlur,
+                window,
+                cx,
+            );
+            if !actions.is_empty() {
+                self.dispatch_host_actions(actions, window, cx);
+            }
+        }
+        let now = cx.background_executor().now();
+        self.close_confirm_motion.sync_overlay_policy(&self.motion);
+        self.close_confirm_motion.set_open_at(true, now);
+        self.sync_pane_scroll_suppression(cx);
+        cx.notify();
+    }
+
+    /// Dismisses the close-window confirmation modal without closing the window.
+    pub(super) fn cancel_close_confirm(&mut self, cx: &mut Context<Self>) {
+        if !self.close_confirm_open {
+            return;
+        }
+        self.close_confirm_open = false;
+        self.close_confirm_remember = false;
+        a11y::pop_modal_scope_with_nodes(
+            &mut self.a11y,
+            a11y::FOCUS_SCOPE_CLOSE_CONFIRM,
+            a11y::A11Y_NODE_CLOSE_CONFIRM_DIALOG,
+        );
+        let now = cx.background_executor().now();
+        self.close_confirm_motion.set_open_at(false, now);
+        self.sync_pane_scroll_suppression(cx);
+        cx.notify();
+    }
+
+    /// Confirms window close (or app quit), synchronously flushing any "Don't ask again"
+    /// preference before closing sessions and removing the window.
+    pub(super) fn confirm_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_confirm_remember {
+            self.state.config.ui.window_close_behavior = WindowCloseBehavior::ExitImmediately;
+            if let Err(err) = self.state.config_store.save_config(&self.state.config) {
+                tracing::warn!(%err, "failed to flush ExitImmediately close behavior before exit");
+            }
+        }
+        self.close_confirm_open = false;
+        self.close_confirm_remember = false;
+        a11y::pop_modal_scope_with_nodes(
+            &mut self.a11y,
+            a11y::FOCUS_SCOPE_CLOSE_CONFIRM,
+            a11y::A11Y_NODE_CLOSE_CONFIRM_DIALOG,
+        );
+        let intent = self.close_confirm_intent;
+        self.perform_window_close(intent, window, cx);
+    }
+
+    pub(super) fn perform_window_close(
+        &mut self,
+        intent: CloseConfirmIntent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::info!(
+            window_id = %self.state.window_id,
+            ?intent,
+            open_tabs = self.state.tabs.len(),
+            "performing window close"
+        );
+        self.force_closing = true;
+        self.system_tray.remove_tray_icon();
+        backdrop_blur::remove_window_backdrop_blur(window, cx);
+        match intent {
+            CloseConfirmIntent::CloseWindow => {
+                let has_other_windows = self.workspace_hub.window_count() > 1;
+                if has_other_windows {
+                    self.workspace_hub.unregister_window(self.state.window_id);
+                    self.workspace_hub
+                        .remove_window_snapshot(self.state.window_id);
+                    self.flush_workspace_state_sync_excluding(self.state.window_id, window);
+                } else {
+                    self.flush_workspace_state_sync(window);
+                    self.workspace_hub.unregister_window(self.state.window_id);
+                }
+                self.window_alive.store(false, Ordering::Release);
+                self.bump_shared_ui_revision(cx);
+                self.sessions.close_all();
+                window.remove_window();
+            }
+            CloseConfirmIntent::QuitApp => {
+                let self_window: AnyWindowHandle = window.window_handle();
+                if self.state.config.workspace.restore_workspace {
+                    for (_, wb_entity) in other_workbench_windows(self_window, cx) {
+                        let wb = wb_entity.read(cx);
+                        if wb.state.window_id != self.state.window_id {
+                            let tab_org = wb
+                                .plugin_host
+                                .services()
+                                .get::<Arc<dyn TabOrganizationProvider>>()
+                                .map(|p| p.snapshot());
+                            let bounds =
+                                wb.state.config.workspace.restore_window_bounds.then(|| {
+                                    pawsh_config::WindowBoundsState {
+                                        x: f32::from(wb.last_window_bounds.origin.x),
+                                        y: f32::from(wb.last_window_bounds.origin.y),
+                                        width: f32::from(wb.last_window_bounds.size.width)
+                                            .max(720.0),
+                                        height: f32::from(wb.last_window_bounds.size.height)
+                                            .max(480.0),
+                                        maximized: false,
+                                        fullscreen: false,
+                                        display_id: None,
+                                    }
+                                });
+                            let snap = capture_window_snapshot(&wb.state, bounds, tab_org.as_ref());
+                            self.workspace_hub
+                                .update_window_snapshot(wb.state.window_id, snap);
+                        }
+                    }
+                }
+                self.flush_workspace_state_sync(window);
+                self.workspace_hub.unregister_window(self.state.window_id);
+                self.bump_shared_ui_revision(cx);
+                self.plugin_host.shutdown_all();
+                self.sessions.close_all();
+                self.log_runtime.flush();
+                cx.quit();
+            }
+        }
+    }
+
+    pub(super) fn make_close_confirm_callback(cx: &mut Context<Self>) -> CloseConfirmCallback {
+        let weak = cx.weak_entity();
+        Rc::new(move |action, window, app| {
+            let weak = weak.clone();
+            window.defer(app, move |window, app| {
+                let _ = weak.update(app, |wb, cx| match action {
+                    CloseConfirmAction::Cancel => wb.cancel_close_confirm(cx),
+                    CloseConfirmAction::ToggleRemember => {
+                        wb.close_confirm_remember = !wb.close_confirm_remember;
+                        cx.notify();
+                    }
+                    CloseConfirmAction::Confirm => wb.confirm_window_close(window, cx),
+                });
+            });
+        })
+    }
+
+    /// Live-applies a merged settings table pulled from `pawsh.cloud_sync` without restarting
+    /// Pawsh, preserving local `pawsh.cloud_sync`, `[logging]`, and `[update]` tables.
+    pub(super) fn apply_synced_config(
+        &mut self,
+        mut config: toml::Table,
+        reload_custom_themes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::info!(reload_custom_themes, "applying cloud-synced configuration");
+        // Defense-in-depth: preserve local `logging`, `update`, and `pawsh.cloud_sync` settings.
+        if let Ok(local_log) = toml::Value::try_from(self.state.config.logging.clone()) {
+            config.insert("logging".to_string(), local_log);
+        }
+        if let Ok(local_upd) = toml::Value::try_from(self.state.config.update.clone()) {
+            config.insert("update".to_string(), local_upd);
+        }
+        let local_cloud_sync_raw = self
+            .state
+            .config
+            .plugins
+            .raw_settings("pawsh.cloud_sync")
+            .cloned();
+        let local_cloud_sync_enabled = self
+            .state
+            .config
+            .plugins
+            .enabled
+            .get("pawsh.cloud_sync")
+            .copied();
+
+        let next_cfg = match toml::Value::Table(config).try_into::<AppConfig>() {
+            Ok(mut parsed) => {
+                if let Some(raw) = local_cloud_sync_raw {
+                    parsed.plugins.set_raw("pawsh.cloud_sync", raw);
+                }
+                if let Some(flag) = local_cloud_sync_enabled {
+                    parsed.plugins.set_enabled("pawsh.cloud_sync", flag);
+                }
+                parsed.clamped()
+            }
+            Err(err) => {
+                tracing::warn!(%err, "rejected invalid synced config table");
+                return;
+            }
+        };
+
+        let prev_locale = self.state.config.ui.locale;
+        let prev_plugins = self.state.config.plugins.clone();
+
+        if let Err(err) = self.state.config_store.save_config(&next_cfg) {
+            tracing::warn!(%err, "failed to persist synced config.toml");
+        }
+
+        self.suppress_config_saved_event = true;
+        self.state.config = next_cfg;
+        self.state.base_font_size = self.state.config.terminal.font_size;
+        self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
+        self.state
+            .terminal_ui
+            .sync_inputs_from_terminal(&self.state.config.terminal);
+
+        self.last_sync_config_hash = None;
+        self.last_sync_baseline_config = Some(self.state.config.clone());
+        let _ = self
+            .settings_snapshot_mirror
+            .write()
+            .update_lazy(self.state.config.clone());
+        if self.should_poll_foreground_process() {
+            self.fg_cmd_poll_notify.notify_one();
+        }
+
+        let mut follow = VecDeque::new();
+        if self.state.config.ui.locale != prev_locale {
+            self.apply_locale_setting(self.state.config.ui.locale, &mut follow, window, cx);
+        }
+
+        // Apply plugin enable/disable diffs (never disabling `pawsh.cloud_sync` mid-pull).
+        let descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
+        for desc in descriptors {
+            let pid_str = desc.manifest.id.as_str();
+            if pid_str == "pawsh.cloud_sync" {
+                continue;
+            }
+            let was_enabled = prev_plugins.is_enabled(pid_str, desc.manifest.enabled_by_default);
+            let now_enabled = self
+                .state
+                .config
+                .plugins
+                .is_enabled(pid_str, desc.manifest.enabled_by_default);
+            if was_enabled != now_enabled {
+                self.set_plugin_enabled_live(
+                    desc.manifest.id.clone(),
+                    now_enabled,
+                    &mut follow,
+                    window,
+                    cx,
+                );
+            }
+        }
+
+        // Notify active plugins whose configuration tables changed (and reload custom themes if pulled).
+        let updated_settings: Vec<(String, toml::Value)> = self
+            .state
+            .config
+            .plugins
+            .settings
+            .iter()
+            .filter(|(pid, _)| pid.as_str() != "pawsh.cloud_sync")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (pid_str, val) in updated_settings {
+            let changed = prev_plugins.raw_settings(&pid_str) != Some(&val)
+                || (reload_custom_themes && pid_str == "pawsh.themes");
+            if changed {
+                self.plugin_host
+                    .notify_config_changed(&PluginId::from(pid_str.as_str()), &val);
+                if cx.has_global::<AppSharedContext>() {
+                    cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                        shared.publish_plugin_config(&pid_str, val.clone());
+                    });
+                }
+            }
+        }
+        if reload_custom_themes
+            && !self
+                .state
+                .config
+                .plugins
+                .settings
+                .contains_key("pawsh.themes")
+        {
+            let empty = toml::Value::Table(toml::Table::new());
+            self.plugin_host
+                .notify_config_changed(&PluginId::from("pawsh.themes"), &empty);
+        }
+
+        self.sessions
+            .set_scrollback_all(self.state.config.terminal.scrollback_lines);
+        self.refresh_appearance(window, cx);
+        self.refresh_highlighter(cx);
+        self.refresh_environment_styles(cx);
+        self.sync_all_session_watermarks(cx);
+        self.sync_all_pane_scrollbars(cx);
+        self.sync_window_title(window);
+        self.broadcast_host_event(&HostEvent::AppearanceChanged, &mut follow, window, cx);
+        self.broadcast_host_event(&HostEvent::TerminalConfigChanged, &mut follow, window, cx);
+        self.bump_shared_appearance_revision(cx);
+        if !follow.is_empty() {
+            self.dispatch_host_actions(follow.into(), window, cx);
+        }
+        self.suppress_config_saved_event = false;
+        cx.notify();
+    }
+}

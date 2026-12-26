@@ -68,17 +68,8 @@ pub struct ActiveTabDragSession {
 }
 
 /// Maps a target-window-local pointer position and its measured tab pill rectangles into a
-/// concrete insertion target and visual vertical insertion-bar X coordinate.
-#[must_use]
-pub fn resolve_tab_drop_slot(
-    local_pos: Point<Pixels>,
-    viewport_size: Size<Pixels>,
-    slots: &[TabSlotRect],
-) -> ResolvedTabDropSlot {
-    resolve_tab_drop_slot_for_bar(local_pos, viewport_size, slots, false, TITLEBAR_HEIGHT)
-}
-
-/// Variant of [`resolve_tab_drop_slot`] aware of swapped bottom tab bars and compact heights.
+/// concrete insertion target and visual vertical insertion-bar X coordinate, aware of swapped
+/// bottom tab bars and scaled/compact titlebar heights.
 #[must_use]
 pub fn resolve_tab_drop_slot_for_bar(
     local_pos: Point<Pixels>,
@@ -172,27 +163,11 @@ pub fn resolve_tab_drop_slot_for_bar(
 }
 
 /// Returns `true` when dragging from `origin_pos` to `current_pos` should tear the tab out into
-/// a standalone Pawsh window.
+/// a standalone Pawsh window, aware of swapped bottom tab bars and scaled/compact heights.
 ///
-/// Crucially, drags that begin inside a left sidebar (`origin_pos.y > TITLEBAR_HEIGHT + 12.0`)
+/// Crucially, drags that begin inside a left sidebar (`origin_pos.y > titlebar_height + 12.0`)
 /// only tear off when dragged **outside** the window bounds — never when reordered vertically
 /// inside the sidebar list.
-#[must_use]
-pub fn should_tear_off_tab_drag(
-    origin_pos: Point<Pixels>,
-    current_pos: Point<Pixels>,
-    viewport_size: Size<Pixels>,
-) -> bool {
-    should_tear_off_tab_drag_for_bar(
-        origin_pos,
-        current_pos,
-        viewport_size,
-        false,
-        TITLEBAR_HEIGHT,
-    )
-}
-
-/// Variant of [`should_tear_off_tab_drag`] aware of swapped bottom tab bars and compact heights.
 #[must_use]
 pub fn should_tear_off_tab_drag_for_bar(
     origin_pos: Point<Pixels>,
@@ -248,22 +223,8 @@ pub fn clamp_window_bounds_to_work_area(
 }
 
 /// Computes cascaded bounds offset by `(+36px, +36px)` from `source_bounds`, wrapping cleanly
-/// back to the top-left of `work_area` when the bottom-right corner would overflow.
-#[must_use]
-pub fn compute_cascaded_bounds(
-    source_bounds: Bounds<Pixels>,
-    source_maximized: bool,
-    work_area: Bounds<Pixels>,
-) -> Bounds<Pixels> {
-    compute_cascaded_bounds_with_default_size(
-        source_bounds,
-        source_maximized,
-        work_area,
-        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT)),
-    )
-}
-
-/// Variant of [`compute_cascaded_bounds`] using `default_size` when the source window is maximized.
+/// back to the top-left of `work_area` when the bottom-right corner would overflow, using
+/// `default_size` when the source window is maximized.
 #[must_use]
 pub fn compute_cascaded_bounds_with_default_size(
     source_bounds: Bounds<Pixels>,
@@ -590,21 +551,7 @@ fn win32_hit_test_other_workbench_window(
 }
 
 /// Computes `(bounds, display_id)` for a freshly torn-off window anchored near the pointer on
-/// the monitor containing the pointer.
-pub fn resolve_tear_off_window_placement(
-    source_window: &Window,
-    source_local_pos: Point<Pixels>,
-    cx: &App,
-) -> (Bounds<Pixels>, Option<DisplayId>) {
-    resolve_tear_off_window_placement_with_default_size(
-        source_window,
-        source_local_pos,
-        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT)),
-        cx,
-    )
-}
-
-/// Variant of [`resolve_tear_off_window_placement`] using `default_size` when the source window is maximized.
+/// the monitor containing the pointer, using `default_size` when the source window is maximized.
 pub fn resolve_tear_off_window_placement_with_default_size(
     source_window: &Window,
     source_local_pos: Point<Pixels>,
@@ -617,9 +564,11 @@ pub fn resolve_tear_off_window_placement_with_default_size(
         source_window.bounds().size
     };
 
+    let ui_scale = pawsh_ui::UiScale::from_window(source_window);
+    let half_titlebar_px = ui_scale.to_px_f32(TITLEBAR_HEIGHT) * 0.5;
     #[cfg(target_os = "windows")]
     if resolve_window_native_hwnd(source_window).is_some()
-        && let Some(placement) = win32_tear_off_placement(desired_size, cx)
+        && let Some(placement) = win32_tear_off_placement(desired_size, half_titlebar_px, cx)
     {
         return placement;
     }
@@ -640,7 +589,7 @@ pub fn resolve_tear_off_window_placement_with_default_size(
     if let Some(disp) = target_display {
         let origin = point(
             px(f32::from(screen_pos.x) - 140.0),
-            px(f32::from(screen_pos.y) - TITLEBAR_HEIGHT * 0.5),
+            px(f32::from(screen_pos.y) - half_titlebar_px),
         );
         let bounds = clamp_window_bounds_to_work_area(origin, desired_size, disp.visible_bounds());
         (bounds, Some(disp.id()))
@@ -652,6 +601,7 @@ pub fn resolve_tear_off_window_placement_with_default_size(
 #[cfg(target_os = "windows")]
 fn win32_tear_off_placement(
     desired_size: Size<Pixels>,
+    half_titlebar_px: f32,
     cx: &App,
 ) -> Option<(Bounds<Pixels>, Option<DisplayId>)> {
     #[repr(C)]
@@ -739,7 +689,7 @@ fn win32_tear_off_placement(
     );
     let origin = point(
         px(pt.x as f32 / scale - 140.0),
-        px(pt.y as f32 / scale - TITLEBAR_HEIGHT * 0.5),
+        px(pt.y as f32 / scale - half_titlebar_px),
     );
     let bounds = clamp_window_bounds_to_work_area(origin, desired_size, work_area);
     let target_id = DisplayId::new(hmon.cast_unsigned() as u64);
@@ -751,20 +701,8 @@ fn win32_tear_off_placement(
     Some((bounds, matched_display))
 }
 
-/// Computes cascaded `(bounds, display_id)` for a new window opened relative to `source_window`.
-pub fn resolve_cascaded_window_placement(
-    source_window: Option<&Window>,
-    cx: &App,
-) -> (Bounds<Pixels>, Option<DisplayId>) {
-    resolve_cascaded_window_placement_with_default_size(
-        source_window,
-        size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT)),
-        cx,
-    )
-}
-
-/// Variant of [`resolve_cascaded_window_placement`] using `default_size` as fallback when the
-/// source window is absent or maximized.
+/// Computes cascaded `(bounds, display_id)` for a new window opened relative to `source_window`,
+/// using `default_size` as fallback when the source window is absent or maximized.
 pub fn resolve_cascaded_window_placement_with_default_size(
     source_window: Option<&Window>,
     default_size: Size<Pixels>,
@@ -801,7 +739,7 @@ pub fn render_cross_window_drop_overlay(
     let tb_h = if chrome.show_tab_bar {
         chrome.titlebar_height()
     } else {
-        TITLEBAR_HEIGHT
+        view.chrome_metrics().titlebar_h
     };
     let mut overlay = div()
         .absolute()
@@ -828,22 +766,22 @@ pub fn render_cross_window_drop_overlay(
             .absolute()
             .left(px((ix - 1.5).max(0.0)))
             .w(px(3.0))
-            .h(px((tb_h - 8.0).max(8.0)))
+            .h(ui_rem((tb_h - 8.0).max(8.0)))
             .rounded_full()
             .bg(accent);
         let mut dot = div()
             .absolute()
             .left(px((ix - 3.5).max(0.0)))
-            .w(px(7.0))
-            .h(px(7.0))
+            .w(ui_rem(7.0))
+            .h(ui_rem(7.0))
             .rounded_full()
             .bg(accent);
         if bar_bottom {
-            bar_line = bar_line.bottom(px(4.0));
-            dot = dot.bottom(px(2.0));
+            bar_line = bar_line.bottom(ui_rem(4.0));
+            dot = dot.bottom(ui_rem(2.0));
         } else {
-            bar_line = bar_line.top(px(4.0));
-            dot = dot.top(px(2.0));
+            bar_line = bar_line.top(ui_rem(4.0));
+            dot = dot.top(ui_rem(2.0));
         }
         overlay = overlay.child(bar_line).child(dot);
     }
@@ -866,16 +804,16 @@ pub fn render_cross_window_drop_overlay(
         overlay = overlay.child(
             pill_anchor.child(
                 div()
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .rounded(px(theme.components.radius_md))
+                    .px(ui_rem(14.0))
+                    .py(ui_rem(8.0))
+                    .rounded(ui_rem(theme.components.radius_md))
                     .bg(theme.components.popover_bg.alpha(0.94))
                     .border_1()
                     .border_color(accent.alpha(0.65))
                     .shadow(theme.components.control_shadow())
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(render_icon(IconName::AppWindow, ICON_INLINE, accent))
                     .child(
                         div()
@@ -919,39 +857,81 @@ mod tests {
         let (t2, s2) = slot(180.0, 300.0);
         let slots = [s2, s1]; // intentionally unsorted
 
-        let before = resolve_tab_drop_slot(point(px(20.0), px(18.0)), vp, &slots);
+        let before = resolve_tab_drop_slot_for_bar(
+            point(px(20.0), px(18.0)),
+            vp,
+            &slots,
+            false,
+            TITLEBAR_HEIGHT,
+        );
         assert!(before.over_titlebar);
         assert_eq!(before.target_tab_id, Some(t1));
         assert!(!before.place_after);
         assert_eq!(before.insertion_x, Some(48.5));
 
-        let left_half = resolve_tab_drop_slot(point(px(80.0), px(18.0)), vp, &slots);
+        let left_half = resolve_tab_drop_slot_for_bar(
+            point(px(80.0), px(18.0)),
+            vp,
+            &slots,
+            false,
+            TITLEBAR_HEIGHT,
+        );
         assert_eq!(left_half.target_tab_id, Some(t1));
         assert!(!left_half.place_after);
         assert_eq!(left_half.insertion_x, Some(48.5));
 
-        let right_half = resolve_tab_drop_slot(point(px(140.0), px(18.0)), vp, &slots);
+        let right_half = resolve_tab_drop_slot_for_bar(
+            point(px(140.0), px(18.0)),
+            vp,
+            &slots,
+            false,
+            TITLEBAR_HEIGHT,
+        );
         assert_eq!(right_half.target_tab_id, Some(t1));
         assert!(right_half.place_after);
         assert_eq!(right_half.insertion_x, Some(171.5));
 
-        let gap = resolve_tab_drop_slot(point(px(175.0), px(18.0)), vp, &slots);
+        let gap = resolve_tab_drop_slot_for_bar(
+            point(px(175.0), px(18.0)),
+            vp,
+            &slots,
+            false,
+            TITLEBAR_HEIGHT,
+        );
         assert_eq!(gap.target_tab_id, Some(t1));
         assert!(gap.place_after);
         assert_eq!(gap.insertion_x, Some(175.0));
 
-        let past_last = resolve_tab_drop_slot(point(px(450.0), px(18.0)), vp, &slots);
+        let past_last = resolve_tab_drop_slot_for_bar(
+            point(px(450.0), px(18.0)),
+            vp,
+            &slots,
+            false,
+            TITLEBAR_HEIGHT,
+        );
         assert_eq!(past_last.target_tab_id, None);
         assert!(past_last.place_after);
         assert_eq!(past_last.insertion_x, Some(302.0));
 
-        let empty = resolve_tab_drop_slot(point(px(100.0), px(18.0)), vp, &[]);
+        let empty = resolve_tab_drop_slot_for_bar(
+            point(px(100.0), px(18.0)),
+            vp,
+            &[],
+            false,
+            TITLEBAR_HEIGHT,
+        );
         assert!(empty.over_titlebar);
         assert_eq!(empty.target_tab_id, None);
         assert!(empty.place_after);
         assert_eq!(empty.insertion_x, None);
 
-        let body = resolve_tab_drop_slot(point(px(100.0), px(200.0)), vp, &slots);
+        let body = resolve_tab_drop_slot_for_bar(
+            point(px(100.0), px(200.0)),
+            vp,
+            &slots,
+            false,
+            TITLEBAR_HEIGHT,
+        );
         assert!(!body.over_titlebar);
         assert_eq!(body.target_tab_id, None);
         assert!(body.place_after);
@@ -965,33 +945,43 @@ mod tests {
         let vp = size(px(1200.0), px(760.0));
 
         // Titlebar drag staying near bar does not tear off.
-        assert!(!should_tear_off_tab_drag(
+        assert!(!should_tear_off_tab_drag_for_bar(
             point(px(120.0), px(18.0)),
             point(px(260.0), px(30.0)),
             vp,
+            false,
+            TITLEBAR_HEIGHT,
         ));
         // Titlebar drag pulled down into workspace tears off.
-        assert!(should_tear_off_tab_drag(
+        assert!(should_tear_off_tab_drag_for_bar(
             point(px(120.0), px(18.0)),
             point(px(180.0), px(140.0)),
             vp,
+            false,
+            TITLEBAR_HEIGHT,
         ));
         // Sidebar vertical drag staying inside window does NOT tear off.
-        assert!(!should_tear_off_tab_drag(
+        assert!(!should_tear_off_tab_drag_for_bar(
             point(px(100.0), px(180.0)),
             point(px(110.0), px(460.0)),
             vp,
+            false,
+            TITLEBAR_HEIGHT,
         ));
         // Dragging outside window tears off regardless of origin.
-        assert!(should_tear_off_tab_drag(
+        assert!(should_tear_off_tab_drag_for_bar(
             point(px(100.0), px(180.0)),
             point(px(-20.0), px(220.0)),
             vp,
+            false,
+            TITLEBAR_HEIGHT,
         ));
-        assert!(should_tear_off_tab_drag(
+        assert!(should_tear_off_tab_drag_for_bar(
             point(px(120.0), px(18.0)),
             point(px(1220.0), px(18.0)),
             vp,
+            false,
+            TITLEBAR_HEIGHT,
         ));
     }
 
@@ -1037,6 +1027,39 @@ mod tests {
     }
 
     #[test]
+    fn scaled_titlebar_hit_test_and_tear_off_track_2x_ui_scale() {
+        let vp = size(px(1200.0), px(760.0));
+        let chrome = pawsh_ui::ChromeLayoutState::default();
+        let scaled_tb = pawsh_ui::UiScale::new(2.0).to_px_f32(chrome.titlebar_height());
+        assert_eq!(scaled_tb, 76.0);
+        let (_t1, s1) = slot(100.0, 340.0);
+        let slots = [s1];
+
+        // At 2.0x scale, y=64px is still inside the 76px titlebar (unscaled 38px would miss it).
+        let over_scaled =
+            resolve_tab_drop_slot_for_bar(point(px(150.0), px(64.0)), vp, &slots, false, scaled_tb);
+        assert!(over_scaled.over_titlebar);
+        assert_eq!(over_scaled.target_tab_id, Some(s1.tab_id));
+
+        // Drag starting at y=60px inside the 2.0x titlebar tears off when pulled into the body.
+        assert!(should_tear_off_tab_drag_for_bar(
+            point(px(150.0), px(60.0)),
+            point(px(180.0), px(220.0)),
+            vp,
+            false,
+            scaled_tb,
+        ));
+        // Staying within the 2.0x titlebar band does not tear off.
+        assert!(!should_tear_off_tab_drag_for_bar(
+            point(px(150.0), px(60.0)),
+            point(px(260.0), px(72.0)),
+            vp,
+            false,
+            scaled_tb,
+        ));
+    }
+
+    #[test]
     fn clamp_and_cascade_bounds_respect_work_area_and_wrap() {
         let work = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
         let clamped = clamp_window_bounds_to_work_area(
@@ -1047,17 +1070,18 @@ mod tests {
         assert_eq!(f32::from(clamped.origin.x), 680.0);
         assert_eq!(f32::from(clamped.origin.y), 300.0);
 
+        let def_size = size(px(DEFAULT_NEW_WINDOW_WIDTH), px(DEFAULT_NEW_WINDOW_HEIGHT));
         let src = Bounds::new(point(px(100.0), px(100.0)), size(px(1240.0), px(780.0)));
-        let cascaded = compute_cascaded_bounds(src, false, work);
+        let cascaded = compute_cascaded_bounds_with_default_size(src, false, work, def_size);
         assert_eq!(f32::from(cascaded.origin.x), 136.0);
         assert_eq!(f32::from(cascaded.origin.y), 136.0);
 
         let near_edge = Bounds::new(point(px(660.0), px(280.0)), size(px(1240.0), px(780.0)));
-        let wrapped = compute_cascaded_bounds(near_edge, false, work);
+        let wrapped = compute_cascaded_bounds_with_default_size(near_edge, false, work, def_size);
         assert_eq!(f32::from(wrapped.origin.x), 36.0);
         assert_eq!(f32::from(wrapped.origin.y), 36.0);
 
-        let from_max = compute_cascaded_bounds(work, true, work);
+        let from_max = compute_cascaded_bounds_with_default_size(work, true, work, def_size);
         assert_eq!(f32::from(from_max.size.width), DEFAULT_NEW_WINDOW_WIDTH);
         assert_eq!(f32::from(from_max.size.height), DEFAULT_NEW_WINDOW_HEIGHT);
         assert_eq!(f32::from(from_max.origin.x), 36.0);

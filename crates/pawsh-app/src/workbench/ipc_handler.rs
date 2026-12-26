@@ -374,7 +374,7 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
             cx.activate(true);
             let res = target_handle.update(cx, |_, window, cx| {
                 target_wb.update(cx, |wb, cx| {
-                    wb.open_new_workbench_window_with_cwd(validated_cwd, Some(window), cx);
+                    wb.open_new_workbench_window_with_target(None, validated_cwd, Some(window), cx);
                 });
             });
             match res {

@@ -1,0 +1,3626 @@
+//! Unit and headless GPUI integration tests for [PawshWorkbench].
+
+use super::state::CoreSessionMeta;
+use super::*;
+use crate::core_settings::{SettingsModalMotion, render_core_settings_modal};
+use crate::power_monitor::subscribe_power_monitor;
+use crate::updater::UpdateStatus;
+use gpui_kit::{
+    ClipboardItem, ElementId, IntoElement, ParentElement, Point, Render, Styled, canvas, div, point,
+};
+use pawsh_components::{Toast, Tone};
+use pawsh_config::{
+    ConfigStore, TerminalSettings, WindowCloseBehavior, normalize_workspace_folder_path,
+};
+use pawsh_core::{SplitDirection, WindowId};
+use pawsh_plugin_api::{PluginCapabilities, TabDragPayload, WorkspaceHub};
+use std::path::Path;
+use std::sync::atomic::AtomicU64;
+use pawsh_ui::UiPlugin;
+
+struct StubMotionPlugin;
+
+impl UiPlugin for StubMotionPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::new("pawsh.motion.stub")
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        PluginCapabilities::MOTION_EFFECTS
+    }
+
+    fn provide_motion_policy(&self) -> Option<MotionPolicy> {
+        Some(MotionPolicy::balanced())
+    }
+
+    fn provide_motion_policy_for(&self, os_reduce_motion: bool) -> Option<MotionPolicy> {
+        if os_reduce_motion {
+            Some(MotionPolicy::instant())
+        } else {
+            Some(MotionPolicy::balanced())
+        }
+    }
+}
+
+#[test]
+fn resolve_workbench_motion_policy_honors_core_override_and_no_plugin_fallback() {
+    // Without any motion plugin (pure Core / --no-default-features), always resolves instant.
+    let empty = UiExtensionRegistry::new();
+    assert_eq!(
+        resolve_workbench_motion_policy(&empty, false, None),
+        MotionPolicy::instant()
+    );
+    assert_eq!(
+        resolve_workbench_motion_policy(&empty, false, Some(false)),
+        MotionPolicy::instant()
+    );
+    assert_eq!(
+        resolve_workbench_motion_policy(&empty, true, Some(true)),
+        MotionPolicy::instant()
+    );
+
+    // Verify StubMotionPlugin honors os_reduce_motion directly.
+    let stub = StubMotionPlugin;
+    assert!(stub.provide_motion_policy_for(false).unwrap().enabled);
+    assert!(!stub.provide_motion_policy_for(true).unwrap().enabled);
+}
+
+struct AppChromeHarnessView {
+    policy: MotionPolicy,
+    theme: Arc<ResolvedTheme>,
+    ui_ext: UiExtensionRegistry,
+    settings_motion: PresenceController,
+    settings_pages: PageTransitionController<String>,
+    popover_slot: PresenceSlot<OverlayId>,
+    notice_slot: PresenceSlot<NoticeToastItem>,
+    active_tab: String,
+}
+
+impl Render for AppChromeHarnessView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings_progress = self
+            .settings_motion
+            .tick_with_cx(window, cx, &self.policy, true);
+        let settings_phase = self.settings_motion.phase();
+        if settings_phase.is_mounted() {
+            self.settings_pages.tick_with_cx(window, cx, &self.policy);
+        }
+        let popover_progress = self.popover_slot.tick_with_cx(window, cx, &self.policy);
+        let notice_progress = self.notice_slot.tick_with_cx(window, cx, &self.policy);
+
+        let i18n = global_i18n().snapshot();
+        let term_settings = TerminalSettings::default();
+        let ui_settings = pawsh_config::UiSettings::default();
+        let log_config = pawsh_config::LogConfig::default();
+        let update_settings = pawsh_config::UpdateSettings::default();
+        let update_snap = crate::updater::UpdateSnapshot {
+            current_version: env!("CARGO_PKG_VERSION").to_string(),
+            platform: crate::updater::RuntimePlatform::current(),
+            install_kind: crate::updater::InstallKind::Development,
+            repo: String::new(),
+            releases_url: String::new(),
+            status: UpdateStatus::Idle,
+            banner_dismissed_version: None,
+        };
+        let term_ui = crate::core_settings::CoreTerminalUiState::default();
+        let catalog = pawsh_term::LocalProfileCatalog::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let tab_id = TabId::new();
+        let tabs = vec![TabSummary {
+            id: tab_id,
+            title: "Shell".to_string(),
+            transport_id: pawsh_core::LOCAL_TRANSPORT_ID.to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: None,
+            has_custom_title: false,
+            is_plugin_view: false,
+            running_command: None,
+        }];
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &self.theme,
+            motion: &self.policy,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_settings,
+            active_sessions_display: ui_settings.active_sessions_display,
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &tabs,
+            active_tab: tab_id,
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: window.viewport_size(),
+            active_overlay: None,
+            active_popover: self.popover_slot.target(),
+            settings_open: self.settings_motion.target_open(),
+            active_settings_tab: Some(self.active_tab.as_str()),
+            reduce_motion: cx.reduce_motion(),
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let sink = host_action_sink(|_, _, _| {});
+        let search_cb: CoreSettingsSearchCallback = Rc::new(|_, _, _| {});
+        let term_cb: CoreTerminalCallback = Rc::new(|_, _, _| {});
+        let kb_cb: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
+        let plugins_cb: CorePluginsCallback = Rc::new(|_, _, _| {});
+        let ws_cb: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+        let upd_cb: CoreUpdateCallback = Rc::new(|_, _, _| {});
+        let search_ui = crate::core_settings::CoreSettingsSearchUiState::default();
+        let kb_ui = crate::core_settings::CoreKeybindingsUiState::default();
+        let plugins_ui = crate::core_settings::CorePluginsUiState::default();
+        let ws_ui = crate::core_settings::CoreWorkspaceUiState::default();
+        let kb_cfg = KeybindingsConfig::default();
+        let ws_cfg = pawsh_config::WorkspaceSettings::default();
+        let win_cfg = pawsh_config::WindowSettings::default();
+        let empty_progress = HashMap::new();
+
+        let mut root =
+            div()
+                .size_full()
+                .relative()
+                .flex()
+                .flex_col()
+                .child(titlebar::render_core_titlebar_with_drag(
+                    &view,
+                    &mut self.ui_ext,
+                    window,
+                    self.popover_slot.target().is_some(),
+                    false,
+                    false,
+                    false,
+                    &empty_progress,
+                    None,
+                    None,
+                    &sink,
+                ));
+
+        if settings_phase.is_mounted() {
+            let modal_motion = SettingsModalMotion {
+                presence_phase: settings_phase,
+                presence_progress: settings_progress,
+                page_transition: &self.settings_pages,
+            };
+            root = root.child(render_core_settings_modal(
+                &self.active_tab,
+                &modal_motion,
+                &search_ui,
+                &term_ui,
+                &kb_ui,
+                &plugins_ui,
+                &ws_ui,
+                (1240, 780),
+                &kb_cfg,
+                &[],
+                &ws_cfg,
+                &win_cfg,
+                &ui_settings,
+                &log_config,
+                Path::new("."),
+                &catalog,
+                &update_snap,
+                &update_settings,
+                &view,
+                &self.ui_ext,
+                &sink,
+                &search_cb,
+                &term_cb,
+                &kb_cb,
+                &plugins_cb,
+                &ws_cb,
+                &upd_cb,
+            ));
+        }
+
+        if self.popover_slot.rendered().is_some() {
+            let recent_ws = pawsh_config::RecentWorkspacesState::default();
+            let popover_cwd = state::PopoverWorkingDirSelection::Default;
+            root = root.child(titlebar::render_local_profiles_popover(
+                &catalog,
+                None,
+                &recent_ws,
+                &popover_cwd,
+                None,
+                (self.popover_slot.phase(), popover_progress),
+                &view,
+                &sink,
+            ));
+        }
+
+        if let Some(item) = self.notice_slot.rendered().cloned() {
+            root = root.child(
+                Toast::new(
+                    ElementId::from(("test-notice", item.seq)),
+                    item.message,
+                    &self.theme.components,
+                )
+                .tone(Tone::Success)
+                .presence(self.notice_slot.phase(), notice_progress)
+                .motion(self.policy),
+            );
+        }
+
+        root
+    }
+}
+
+#[gpui_kit::test]
+fn app_chrome_settings_popover_and_toast_animate_and_snap_cleanly_across_policies(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    // 1. Ultra policy: modal enter/exit, vertical page transition, popover & toast slots work.
+    let ultra = MotionPolicy::ultra();
+    cx.update(|cx| {
+        cx.set_global(ultra);
+        cx.set_reduce_motion(false);
+    });
+    let win = cx.open_window(size(px(960.0), px(640.0)), move |_, _| {
+        AppChromeHarnessView {
+            policy: ultra,
+            theme: ResolvedTheme::core_default(),
+            ui_ext: UiExtensionRegistry::new(),
+            settings_motion: PresenceController::for_overlay(false, &ultra),
+            settings_pages: PageTransitionController::new(
+                crate::core_settings::TAB_TERMINAL.to_string(),
+            ),
+            popover_slot: PresenceSlot::new(&ultra),
+            notice_slot: PresenceSlot::new(&ultra),
+            active_tab: crate::core_settings::TAB_TERMINAL.to_string(),
+        }
+    });
+    cx.run_until_parked();
+
+    // Open Settings modal, switch tab Terminal -> Plugins, open Local Profiles popover, show Toast.
+    win.update(cx, |v, _, cx| {
+        let now = cx.background_executor().now();
+        v.settings_motion.set_open_at(true, now);
+        v.active_tab = crate::core_settings::TAB_PLUGINS.to_string();
+        v.settings_pages.transition_to(
+            v.active_tab.clone(),
+            TransitionDirection::Forward,
+            &v.policy,
+            now,
+        );
+        v.popover_slot.set_target(
+            Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+            now,
+            &v.policy,
+        );
+        v.notice_slot.set_target(
+            Some(NoticeToastItem {
+                seq: 1,
+                message: "Reconnected".to_string(),
+                level: NoticeLevel::Success,
+            }),
+            now,
+            &v.policy,
+        );
+        cx.notify();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Advance time until settled.
+    for _ in 0..40 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    win.update(cx, |v, _, _| {
+        assert_eq!(
+            v.settings_motion.phase(),
+            pawsh_motion::PresencePhase::Entered
+        );
+        assert!(!v.settings_pages.is_transitioning());
+        assert!(v.popover_slot.rendered().is_some());
+        assert!(v.notice_slot.rendered().is_some());
+    })
+    .unwrap();
+
+    // Close Settings, Popover, and Toast -> remain mounted while exiting, then unmount cleanly!
+    win.update(cx, |v, _, cx| {
+        let now = cx.background_executor().now();
+        v.settings_motion.set_open_at(false, now);
+        v.popover_slot.set_target(None, now, &v.policy);
+        v.notice_slot.set_target(None, now, &v.policy);
+        cx.notify();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    win.update(cx, |v, _, _| {
+        assert!(v.settings_motion.phase().is_exiting());
+        assert!(v.popover_slot.is_exiting());
+        assert!(v.notice_slot.is_exiting());
+    })
+    .unwrap();
+
+    for _ in 0..45 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    win.update(cx, |v, _, _| {
+        assert!(!v.settings_motion.phase().is_mounted());
+        assert!(v.popover_slot.rendered().is_none());
+        assert!(v.notice_slot.rendered().is_none());
+    })
+    .unwrap();
+
+    // 2. Off / Instant policy: immediate snaps with zero animation frames!
+    let off = MotionPolicy::instant();
+    cx.update(|cx| {
+        cx.set_global(off);
+        cx.set_reduce_motion(true);
+    });
+    let off_win = cx.open_window(size(px(960.0), px(640.0)), move |_, _| {
+        AppChromeHarnessView {
+            policy: off,
+            theme: ResolvedTheme::core_default(),
+            ui_ext: UiExtensionRegistry::new(),
+            settings_motion: PresenceController::for_overlay(false, &off),
+            settings_pages: PageTransitionController::new(
+                crate::core_settings::TAB_TERMINAL.to_string(),
+            ),
+            popover_slot: PresenceSlot::new(&off),
+            notice_slot: PresenceSlot::new(&off),
+            active_tab: crate::core_settings::TAB_TERMINAL.to_string(),
+        }
+    });
+    cx.run_until_parked();
+
+    off_win
+        .update(cx, |v, _, cx| {
+            let now = cx.background_executor().now();
+            v.settings_motion.set_open_at(true, now);
+            v.popover_slot.set_target(
+                Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                now,
+                &v.policy,
+            );
+            v.notice_slot.set_target(
+                Some(NoticeToastItem {
+                    seq: 2,
+                    message: "Instant".to_string(),
+                    level: NoticeLevel::Info,
+                }),
+                now,
+                &v.policy,
+            );
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let off_frames = off_win
+        .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+        .unwrap();
+    assert_eq!(off_frames, 0, "Off policy must schedule 0 animation frames");
+}
+
+impl PawshWorkbench {
+    pub(super) fn new_split_for_test(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Self, PaneId, SessionId, PaneId, SessionId) {
+        let config_store =
+            ConfigStore::at_dir(std::env::temp_dir().join("pawsh-workbench-reentrancy-test"));
+        let mut config = AppConfig::default();
+        config.logging.enabled = false;
+        config.update.auto_check = false;
+
+        let (sessions, _control_rx) =
+            SessionManager::new().expect("failed to initialize test Tokio runtime");
+        let log_dir = config.logging.effective_log_dir(config_store.root_dir());
+        let log_runtime = LogRuntime::noop(log_dir, false);
+        let updater = UpdateManager::new(
+            Arc::clone(sessions.runtime()),
+            config_store.root_dir(),
+            &config.update,
+            true,
+        );
+        let (_power_rx, power_guard) = subscribe_power_monitor(sessions.runtime().handle());
+        let workspace_hub = Arc::new(WorkspaceHubState::new());
+        let plugin_host = PluginHost::with_global_i18n();
+        let ui_extensions = UiExtensionRegistry::new();
+
+        let motion = MotionPolicy::instant();
+        cx.set_global(motion);
+        cx.set_reduce_motion(true);
+        Self::ensure_terminal_advanced_action_handler(cx);
+        let theme = ResolvedTheme::core_default();
+        let focus_handle = cx.focus_handle();
+        let (mut state, pane_1, session_1) =
+            CoreState::new(config_store, config.clone(), false, None);
+
+        let pane_2 = PaneId::new();
+        let session_2 = SessionId::new();
+        let initial_size = TerminalSize::default();
+        let target = state.default_local_target();
+        let meta_2 = CoreSessionMeta::new(session_2, target, initial_size);
+        state.sessions.insert(session_2, meta_2);
+        let split_ok =
+            state.tabs[0]
+                .layout
+                .split_pane(pane_1, SplitDirection::Horizontal, pane_2, session_2);
+        assert!(split_ok, "expected initial layout split to succeed");
+        state.tabs[0].focused_pane = pane_2;
+
+        let settings_motion = PresenceController::for_overlay(false, &motion);
+        let close_confirm_motion = PresenceController::for_overlay(false, &motion);
+        let initial_tab_slug =
+            resolve_active_settings_tab(&state.active_settings_tab, &ui_extensions).to_string();
+        let settings_page_transition = PageTransitionController::new(initial_tab_slug);
+        let popover_slot = PresenceSlot::new(&motion);
+        let overlay_slot = PresenceSlot::new(&motion);
+        let notice_slot = PresenceSlot::new(&motion);
+
+        let appearance_sub = cx.observe_window_appearance(window, |_, _, _| {});
+        let activation_sub = cx.observe_window_activation(window, |_, _, _| {});
+        let bounds_sub = cx.observe_window_bounds(window, |_, _, _| {});
+        let control_pump_task = cx.spawn(async move |_, _| {});
+        let observer_line_pump_task = cx.spawn(async move |_, _| {});
+        let observer_interest_task = cx.spawn(async move |_, _| {});
+        let fg_cmd_poll_task = cx.spawn(async move |_, _| {});
+        let power_monitor_task = cx.spawn(async move |_, _| {});
+        let system_accent_task = cx.spawn(async move |_, _| {});
+        let system_high_contrast_task = cx.spawn(async move |_, _| {});
+        let (observer_bridge, observer_line_queue) = SessionObserverBridge::new(
+            Arc::clone(sessions.runtime()),
+            Arc::clone(plugin_host.output_observers()),
+        );
+
+        a11y::ensure_a11y_i18n_registered();
+        let a11y = A11yController::new(state.active_window_title(), global_i18n().locale());
+        a11y.attach_gpui_window(window);
+        let a11y_active_hint = Arc::new(AtomicBool::new(a11y.is_active()));
+        let cached_i18n_rev = global_i18n().revision();
+        let cached_i18n = global_i18n().snapshot();
+
+        let mut wb = Self {
+            state,
+            sessions,
+            plugin_host,
+            ui_extensions,
+            pane_views: HashMap::new(),
+            desktop_pane_views: HashMap::new(),
+            theme: Arc::clone(&theme),
+            motion,
+            os_reduce_motion: true,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            system_high_contrast: SystemHighContrast::inactive(),
+            settings_motion,
+            settings_page_transition,
+            close_confirm_open: false,
+            close_confirm_intent: CloseConfirmIntent::CloseWindow,
+            close_confirm_remember: false,
+            close_confirm_motion,
+            command_guard_pending: None,
+            command_guard_motion: PresenceController::for_overlay(false, &motion),
+            command_line_tracker: SessionCommandLineTracker::new(),
+            quake_controller: QuakeWindowController::new(false),
+            window_alive: Arc::new(AtomicBool::new(true)),
+            system_tray: SystemTrayController::new(),
+            last_window_bounds: window.bounds(),
+            last_viewport_size: window.viewport_size(),
+            last_normal_window_size: (
+                pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH,
+                pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT,
+            ),
+            native_hwnd: window_drag::resolve_window_native_hwnd(window),
+            core_tab_drag_indicator: None,
+            active_tab_drag: None,
+            force_closing: false,
+            ephemeral_exec_window: false,
+            auto_close_sessions: HashSet::new(),
+            popover_slot,
+            overlay_slot,
+            notice_slot,
+            notice_seq: 0,
+            initial_reveal_duration: None,
+            focus_handle,
+            a11y,
+            a11y_window_attached: false,
+            a11y_active_hint,
+            ime_marked_text: String::new(),
+            ime_marked_selected_utf16: 0..0,
+            workspace_hub,
+            log_runtime,
+            updater,
+            search_overlay_store: Arc::new(SearchOverlayStore::new()),
+            session_workers_map: Arc::new(RwLock::new(HashMap::new())),
+            settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
+                config.clone(),
+            ))),
+            keybindings_snapshot_mirror: Arc::new(RwLock::new((
+                KeybindingsConfig::default(),
+                Vec::new(),
+            ))),
+            cached_keybinding_conflicts: Vec::new(),
+            last_sync_config_hash: None,
+            last_sync_baseline_config: Some(config.clone()),
+            suppress_config_saved_event: false,
+            active_highlighter: None,
+            highlighter_mirror: Arc::new(RwLock::new(None)),
+            visual_effects: TerminalVisualEffects::default(),
+            observer_bridge,
+            observer_line_queue,
+            backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
+            cached_i18n,
+            cached_i18n_rev,
+            last_drawer_animating: false,
+            last_has_interactive_overlay: false,
+            cached_workspace_summaries_key: None,
+            cached_tab_summaries: Vec::new(),
+            cached_all_sessions: Vec::new(),
+            cached_active_session_key: None,
+            cached_active_session: None,
+            cached_plugin_descriptors: Vec::new(),
+            last_seen_shared_rev: 0,
+            last_seen_locale_rev: 0,
+            last_seen_appearance_rev: 0,
+            last_seen_plugin_config_rev: 0,
+            last_seen_config_watch_rev: 0,
+            last_seen_tab_transfer_rev: 0,
+            last_seen_recent_workspaces_rev: 0,
+            #[cfg(feature = "external-plugins")]
+            last_seen_external_plugins_rev: 0,
+            last_applied_taskbar_progress: None,
+            window_active: true,
+            plugin_window_revision: 0,
+            fg_cmd_poll_notify: Arc::new(Notify::new()),
+            save_debounce_task: None,
+            window_size_save_task: None,
+            window_size_dirty: false,
+            workspace_save_task: None,
+            recent_workspaces_save_task: None,
+            recent_workspaces_dirty: false,
+            notice_dismiss_task: None,
+            profile_refresh_task: None,
+            focus_probe_task: None,
+            appearance_probe_task: None,
+            _appearance_sub: appearance_sub,
+            _activation_sub: activation_sub,
+            _bounds_sub: bounds_sub,
+            _global_sub: None,
+            _control_pump_task: control_pump_task,
+            _observer_line_pump_task: observer_line_pump_task,
+            _observer_interest_task: observer_interest_task,
+            _fg_cmd_poll_task: fg_cmd_poll_task,
+            _power_monitor_task: power_monitor_task,
+            _power_monitor_guard: power_guard,
+            _system_accent_task: system_accent_task,
+            _system_accent_watcher: None,
+            _system_high_contrast_task: system_high_contrast_task,
+            _system_high_contrast_watcher: None,
+            _update_watch_task: None,
+        };
+
+        for (pid, sid, focused) in [(pane_1, session_1, false), (pane_2, session_2, true)] {
+            let sink = Self::make_action_sink(cx);
+            let on_size_changed = Some(Self::make_size_changed_callback(cx));
+            let on_file_hover = Some(Self::make_file_hover_callback(cx));
+            let on_overlay_sync = Some(Self::make_overlay_sync_callback(cx));
+            let on_a11y_event = Some(Self::make_a11y_event_callback(cx));
+            let a11y_active_hint = Arc::clone(&wb.a11y_active_hint);
+            let pane_theme = Arc::clone(&theme);
+            let term_settings = config.terminal.clone();
+            let pane_entity = cx.new(|cx| {
+                let mut pane = TerminalPaneView::new(
+                    pid,
+                    sid,
+                    initial_size,
+                    pane_theme,
+                    term_settings,
+                    false,
+                    motion,
+                    focused,
+                    true,
+                    sink,
+                    on_size_changed,
+                    cx,
+                );
+                pane.set_is_local(false);
+                pane.set_on_file_hover(on_file_hover);
+                pane.set_on_overlay_sync(on_overlay_sync);
+                pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
+                pane
+            });
+            wb.pane_views.insert(pid, pane_entity);
+        }
+        wb.sync_root_a11y_focus_scope();
+
+        (wb, pane_1, session_1, pane_2, session_2)
+    }
+}
+
+#[gpui_kit::test]
+fn clicking_split_pane_from_leased_terminal_pane_does_not_double_lease(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let mut ids = None;
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
+        ids = Some((p1, s1, p2, s2));
+        wb
+    });
+    let (pane_1_id, _session_1, pane_2_id, _session_2) = ids.expect("split pane IDs");
+    cx.run_until_parked();
+
+    let (pane_1, pane_2) = win
+        .update(cx, |wb, _window, cx| {
+            wb.set_active_popover(Some(OverlayId::new("test.popover")), cx);
+            (
+                wb.pane_views[&pane_1_id].clone(),
+                wb.pane_views[&pane_2_id].clone(),
+            )
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |_, _, cx| {
+        assert!(!pane_1.read(cx).is_focused_for_test());
+        assert!(pane_2.read(cx).is_focused_for_test());
+        assert!(pane_1.read(cx).is_scroll_suppressed_for_test());
+        assert!(pane_2.read(cx).is_scroll_suppressed_for_test());
+    })
+    .unwrap();
+
+    // Click pane_1 while pane_1 is mutably leased (mirrors TerminalPaneView::on_mouse_down).
+    win.update(cx, |_, window, cx| {
+        pane_1.update(cx, |pane, cx| pane.simulate_left_click_for_test(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _window, cx| {
+        assert_eq!(
+            wb.state.active_pane_and_session().map(|(pid, _)| pid),
+            Some(pane_1_id)
+        );
+        assert!(wb.state.active_popover.is_none());
+        assert!(pane_1.read(cx).is_focused_for_test());
+        assert!(!pane_2.read(cx).is_focused_for_test());
+        assert!(!pane_1.read(cx).is_scroll_suppressed_for_test());
+        assert!(!pane_2.read(cx).is_scroll_suppressed_for_test());
+    })
+    .unwrap();
+
+    // Click pane_2 while pane_2 is mutably leased and verify focus switches cleanly back.
+    win.update(cx, |_, window, cx| {
+        pane_2.update(cx, |pane, cx| pane.simulate_left_click_for_test(window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _window, cx| {
+        assert_eq!(
+            wb.state.active_pane_and_session().map(|(pid, _)| pid),
+            Some(pane_2_id)
+        );
+        assert!(!pane_1.read(cx).is_focused_for_test());
+        assert!(pane_2.read(cx).is_focused_for_test());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn pane_callbacks_defer_without_double_leasing_workbench(cx: &mut gpui_kit::TestAppContext) {
+    let mut ids = None;
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
+        ids = Some((p1, s1, p2, s2));
+        wb
+    });
+    let (pane_1_id, session_1, _pane_2_id, _session_2) = ids.expect("split pane IDs");
+    cx.run_until_parked();
+
+    let resized = TerminalSize {
+        cols: 120,
+        rows: 40,
+        ..TerminalSize::default()
+    };
+    // Invoke on_size_changed, on_file_hover, and on_overlay_sync while PawshWorkbench is leased.
+    win.update(cx, |wb, window, cx| {
+        let pane_1 = wb.pane_views[&pane_1_id].clone();
+        pane_1.update(cx, |pane, cx| {
+            pane.fire_callbacks_for_test(resized, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _window, _cx| {
+        assert_eq!(wb.state.sessions[&session_1].size, resized);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn terminal_advanced_actions_dispatch_from_active_window_and_sync_panes(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::terminal_tab::{TerminalAdvancedAction, dispatch_advanced_action};
+    use crate::workbench::actions::{CopySelection, PasteClipboard};
+    use pawsh_config::{AudioBellMode, ClipboardReadPolicy};
+    use std::path::PathBuf;
+
+    let mut ids = None;
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
+        ids = Some((p1, s1, p2, s2));
+        wb
+    });
+    let (pane_1_id, _session_1, pane_2_id, _session_2) = ids.expect("split pane IDs");
+    cx.run_until_parked();
+
+    // Dispatch Wave 2 advanced actions while `window` is actively borrowed (mirrors real UI clicks).
+    let custom_bell_path = PathBuf::from("custom-bell.wav");
+    let custom_bell_for_dispatch = custom_bell_path.clone();
+    win.update(cx, |_wb, window, cx| {
+        dispatch_advanced_action(TerminalAdvancedAction::SetFontLigatures(true), window, cx);
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetFontFeatures(vec!["calt".into(), "ss01".into()]),
+            window,
+            cx,
+        );
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetClipboardReadPolicy(ClipboardReadPolicy::Prompt),
+            window,
+            cx,
+        );
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetPasteConfirmMultiline(false),
+            window,
+            cx,
+        );
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetPasteMultilineThreshold(7),
+            window,
+            cx,
+        );
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetPasteSkipWhenBracketedPaste(true),
+            window,
+            cx,
+        );
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetPasteAlwaysConfirmInProtectedEnv(false),
+            window,
+            cx,
+        );
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::System),
+            window,
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _window, cx| {
+        let term = &wb.state.config.terminal;
+        assert!(term.font_ligatures);
+        assert_eq!(term.font_features, vec!["calt", "ss01"]);
+        assert_eq!(term.clipboard_read_policy, ClipboardReadPolicy::Prompt);
+        assert!(!term.paste_safety.confirm_multiline);
+        assert_eq!(term.paste_safety.multiline_threshold, 7);
+        assert!(term.paste_safety.skip_when_bracketed_paste);
+        assert!(!term.paste_safety.always_confirm_in_protected_env);
+        assert_eq!(term.audio_bell, AudioBellMode::System);
+
+        for pid in [pane_1_id, pane_2_id] {
+            let pane_term = wb.pane_views[&pid].read(cx).terminal_settings_for_test();
+            assert!(pane_term.font_ligatures);
+            assert_eq!(pane_term.font_features, vec!["calt", "ss01"]);
+            assert_eq!(pane_term.clipboard_read_policy, ClipboardReadPolicy::Prompt);
+            assert!(!pane_term.paste_safety.confirm_multiline);
+            assert_eq!(pane_term.paste_safety.multiline_threshold, 7);
+            assert!(pane_term.paste_safety.skip_when_bracketed_paste);
+            assert!(!pane_term.paste_safety.always_confirm_in_protected_env);
+        }
+    })
+    .unwrap();
+
+    // Verify custom audio bell dispatch and input focus / blur / seeding behavior.
+    win.update(cx, |_wb, window, cx| {
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(
+                custom_bell_for_dispatch,
+            )),
+            window,
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        assert_eq!(
+            wb.state.config.terminal.audio_bell,
+            AudioBellMode::Custom(custom_bell_path.clone())
+        );
+        assert_eq!(
+            wb.state.terminal_ui.audio_bell_path_input.text(),
+            "custom-bell.wav"
+        );
+
+        // Clearing backing input while unfocused and then focusing must re-seed from config.
+        wb.state.terminal_ui.font_features_input.clear();
+        wb.state.terminal_ui.audio_bell_path_input.clear();
+        wb.state.settings_open = true;
+        wb.state.active_settings_tab = crate::core_settings::TAB_TERMINAL.to_string();
+
+        wb.handle_terminal_advanced_action(
+            &TerminalAdvancedAction::SetFontFeaturesInputFocus(true),
+            window,
+            cx,
+        );
+        assert!(wb.state.terminal_ui.font_features_focused);
+        assert_eq!(
+            wb.state.terminal_ui.font_features_input.text(),
+            "calt, ss01"
+        );
+
+        // Copy & Paste inside font_features_input.
+        wb.state
+            .terminal_ui
+            .font_features_input
+            .set_selection(Some(0), 4);
+        wb.act_copy(&CopySelection, window, cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("calt")
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string("liga".to_string()));
+        wb.act_paste(&PasteClipboard, window, cx);
+        assert_eq!(
+            wb.state.terminal_ui.font_features_input.text(),
+            "liga, ss01"
+        );
+
+        // Switching focus to font_input clears font_features_focused.
+        wb.handle_core_terminal_action(
+            crate::core_settings::CoreTerminalAction::SetFontInputFocus(true),
+            window,
+            cx,
+        );
+        assert!(wb.state.terminal_ui.font_input_focused);
+        assert!(!wb.state.terminal_ui.font_features_focused);
+
+        // Focus audio bell path re-seeds from config and supports Copy & Paste.
+        wb.handle_terminal_advanced_action(
+            &TerminalAdvancedAction::SetAudioBellPathInputFocus(true),
+            window,
+            cx,
+        );
+        assert!(wb.state.terminal_ui.audio_bell_path_focused);
+        assert!(!wb.state.terminal_ui.font_input_focused);
+        assert_eq!(
+            wb.state.terminal_ui.audio_bell_path_input.text(),
+            "custom-bell.wav"
+        );
+        wb.state
+            .terminal_ui
+            .audio_bell_path_input
+            .set_selection(Some(0), 6);
+        wb.act_copy(&CopySelection, window, cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("custom")
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string("ding".to_string()));
+        wb.act_paste(&PasteClipboard, window, cx);
+        assert_eq!(
+            wb.state.terminal_ui.audio_bell_path_input.text(),
+            "ding-bell.wav"
+        );
+
+        // Switching audio bell to Off clears focus on the hidden custom path input.
+        wb.handle_terminal_advanced_action(
+            &TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Off),
+            window,
+            cx,
+        );
+        assert!(!wb.state.terminal_ui.audio_bell_path_focused);
+
+        // Toggling font ligatures off clears focus on the disabled font features input.
+        wb.handle_terminal_advanced_action(
+            &TerminalAdvancedAction::SetFontFeaturesInputFocus(true),
+            window,
+            cx,
+        );
+        assert!(wb.state.terminal_ui.font_features_focused);
+        wb.handle_terminal_advanced_action(
+            &TerminalAdvancedAction::SetFontLigatures(false),
+            window,
+            cx,
+        );
+        assert!(!wb.state.config.terminal.font_ligatures);
+        assert!(!wb.state.terminal_ui.font_features_focused);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn custom_log_dir_settings_live_switch_validation_and_reset(cx: &mut gpui_kit::TestAppContext) {
+    use crate::core_settings::CoreTerminalAction;
+    use crate::workbench::actions::{CopySelection, PasteClipboard};
+
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, _, _, _, _) = PawshWorkbench::new_split_for_test(window, cx);
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        let root_dir = wb.state.config_store.root_dir().to_path_buf();
+        let default_dir = pawsh_config::LogConfig::default_log_dir(&root_dir);
+        assert_eq!(wb.state.config.logging.log_dir, None);
+        assert_eq!(wb.log_runtime.log_dir(), default_dir);
+
+        wb.state.settings_open = true;
+        wb.state.active_settings_tab = crate::core_settings::TAB_TERMINAL.to_string();
+
+        // 1. Live-switch to a nested custom directory (created on demand).
+        let custom_dir = root_dir.join("custom-logs").join("nested");
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetLogDir(Some(custom_dir.clone())),
+            window,
+            cx,
+        );
+        assert_eq!(wb.state.config.logging.log_dir, Some(custom_dir.clone()));
+        assert_eq!(wb.log_runtime.log_dir(), custom_dir);
+        assert!(custom_dir.is_dir());
+        assert_eq!(
+            wb.state.terminal_ui.log_dir_input.text(),
+            custom_dir.to_string_lossy()
+        );
+        assert!(!wb.state.terminal_ui.log_dir_dirty);
+        assert!(wb.state.terminal_ui.log_dir_error.is_none());
+        assert!(wb.state.terminal_ui.log_dir_status.is_some());
+
+        // 2. Invalid path (existing regular file) fails cleanly without clobbering active dir.
+        let blocking_file = root_dir.join("log-dir-blocker.txt");
+        std::fs::write(&blocking_file, b"not a directory").unwrap();
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetLogDir(Some(blocking_file.clone())),
+            window,
+            cx,
+        );
+        assert_eq!(wb.state.config.logging.log_dir, Some(custom_dir.clone()));
+        assert_eq!(wb.log_runtime.log_dir(), custom_dir);
+        assert!(wb.state.terminal_ui.log_dir_dirty);
+        assert!(wb.state.terminal_ui.log_dir_error.is_some());
+        assert!(wb.state.terminal_ui.log_dir_status.is_none());
+        assert_eq!(
+            wb.state.terminal_ui.log_dir_input.text(),
+            blocking_file.to_string_lossy()
+        );
+
+        // 3. Focus, Copy/Paste, Clear, and mutual exclusion with font_input.
+        wb.handle_core_terminal_action(CoreTerminalAction::SetLogDirInputFocus(true), window, cx);
+        assert!(wb.state.terminal_ui.log_dir_focused);
+        wb.handle_core_terminal_action(CoreTerminalAction::ClearLogDirInput, window, cx);
+        assert!(wb.state.terminal_ui.log_dir_input.is_empty());
+        assert!(wb.state.terminal_ui.log_dir_error.is_none());
+
+        cx.write_to_clipboard(ClipboardItem::new_string("alt-logs".to_string()));
+        wb.act_paste(&PasteClipboard, window, cx);
+        assert_eq!(wb.state.terminal_ui.log_dir_input.text(), "alt-logs");
+        wb.state.terminal_ui.log_dir_input.set_selection(Some(0), 3);
+        wb.act_copy(&CopySelection, window, cx);
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("alt")
+        );
+
+        wb.handle_core_terminal_action(CoreTerminalAction::SetFontInputFocus(true), window, cx);
+        assert!(wb.state.terminal_ui.font_input_focused);
+        assert!(!wb.state.terminal_ui.log_dir_focused);
+
+        // 4. Reset to default switches live back to `<config_root>/logs`.
+        wb.handle_core_terminal_action(CoreTerminalAction::ResetLogDir, window, cx);
+        assert_eq!(wb.state.config.logging.log_dir, None);
+        assert_eq!(wb.log_runtime.log_dir(), default_dir);
+        assert!(wb.state.terminal_ui.log_dir_input.is_empty());
+        assert!(!wb.state.terminal_ui.log_dir_dirty);
+        assert!(wb.state.terminal_ui.log_dir_error.is_none());
+        assert!(wb.state.terminal_ui.log_dir_status.is_some());
+    })
+    .unwrap();
+}
+
+struct NoopTestTransport {
+    session_id: SessionId,
+    target: SessionTarget,
+    closed: Arc<AtomicBool>,
+}
+
+impl pawsh_core::SessionTransport for NoopTestTransport {
+    fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
+    fn target(&self) -> &SessionTarget {
+        &self.target
+    }
+
+    fn start<'life0, 'async_trait>(
+        &'life0 mut self,
+        _initial_size: TerminalSize,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = Result<pawsh_core::TransportStreams, pawsh_core::TransportError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            let (out_tx, output_rx) = tokio::sync::mpsc::channel(4);
+            let (ctrl_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                let _keep = (out_tx, ctrl_tx);
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            });
+            Ok(pawsh_core::TransportStreams {
+                output_rx,
+                control_rx,
+            })
+        })
+    }
+
+    fn write<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _data: &'life1 [u8],
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<(), pawsh_core::TransportError>> + Send + 'async_trait>,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn resize<'life0, 'async_trait>(
+        &'life0 self,
+        _size: TerminalSize,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<(), pawsh_core::TransportError>> + Send + 'async_trait>,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn close<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> std::pin::Pin<
+        Box<dyn Future<Output = Result<(), pawsh_core::TransportError>> + Send + 'async_trait>,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        self.closed.store(true, Ordering::SeqCst);
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+impl PawshWorkbench {
+    pub(super) fn new_multiwindow_for_test(
+        hub: &Arc<WorkspaceHubState>,
+        runtime: &Arc<tokio::runtime::Runtime>,
+        config_dir: PathBuf,
+        num_tabs: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        Self,
+        Vec<(TabId, PaneId, SessionId)>,
+        HashMap<SessionId, Arc<AtomicBool>>,
+    ) {
+        let config_store = ConfigStore::at_dir(config_dir);
+        let mut config = AppConfig::default();
+        config.logging.enabled = false;
+        config.update.auto_check = false;
+        config.workspace.restore_workspace = true;
+        config.ui.window_close_behavior = WindowCloseBehavior::ExitImmediately;
+
+        let (sessions, _control_rx) =
+            SessionManager::with_runtime_and_hub(Arc::clone(runtime), Arc::clone(hub));
+        let log_dir = config.logging.effective_log_dir(config_store.root_dir());
+        let log_runtime = LogRuntime::noop(log_dir, false);
+        let updater = UpdateManager::new(
+            Arc::clone(runtime),
+            config_store.root_dir(),
+            &config.update,
+            true,
+        );
+        let hub_tx = hub.ensure_control_router(runtime);
+        let (_power_rx, power_guard) = subscribe_power_monitor(runtime.handle());
+        let plugin_host = PluginHost::with_global_i18n();
+        let trait_arc: Arc<dyn WorkspaceHub> = hub.clone();
+        plugin_host.services().register_core(Arc::new(trait_arc));
+        let ui_extensions = UiExtensionRegistry::new();
+
+        if !cx.has_global::<AppSharedContext>() {
+            cx.set_global(AppSharedContext {
+                revision: 0,
+                locale_revision: 0,
+                appearance_revision: 0,
+                plugin_config_revision: 0,
+                config_watch_revision: 0,
+                last_config_watch_event: None,
+                tab_transfer_revision: 0,
+                recent_workspaces_revision: 0,
+                #[cfg(feature = "external-plugins")]
+                external_plugins_revision: 0,
+                shared_motion_policy: None,
+                ui_reduce_motion: Some(true),
+                shared_ui_scale: 1.0,
+                shared_ui_density: UiDensity::Comfortable,
+                shared_system_accent: None,
+                shared_system_high_contrast: SystemHighContrast::inactive(),
+                shared_plugin_configs: HashMap::new(),
+                runtime: Arc::clone(runtime),
+                workspace_hub: Arc::clone(hub),
+                log_runtime: Arc::clone(&log_runtime),
+                updater: Arc::clone(&updater),
+                config_store: config_store.clone(),
+                cli_opts: CliLaunchOptions::default(),
+                config_watcher: None,
+                ipc_server: None,
+                quake_hotkey_manager: None,
+                #[cfg(feature = "external-plugins")]
+                external_plugin_host: None,
+                #[cfg(feature = "external-plugins")]
+                external_plugin_watcher: None,
+            });
+        }
+
+        let motion = MotionPolicy::instant();
+        cx.set_global(motion);
+        cx.set_reduce_motion(true);
+        Self::ensure_terminal_advanced_action_handler(cx);
+        let theme = ResolvedTheme::core_default();
+        let focus_handle = cx.focus_handle();
+        let (mut state, pane_0, session_0) =
+            CoreState::new(config_store, config.clone(), false, None);
+        let initial_size = TerminalSize::default();
+        let default_target = state.default_local_target();
+
+        let mut tab_specs = vec![(state.tabs[0].id, pane_0, session_0)];
+        for idx in 1..num_tabs.max(1) {
+            let pid = PaneId::new();
+            let sid = SessionId::new();
+            let meta = CoreSessionMeta::new(sid, default_target.clone(), initial_size);
+            state.sessions.insert(sid, meta);
+            let tab = WorkspaceTab::single_pane(format!("Tab {}", idx + 1), pid, sid);
+            tab_specs.push((tab.id, pid, sid));
+            state.tabs.push(tab);
+        }
+
+        let settings_motion = PresenceController::for_overlay(false, &motion);
+        let close_confirm_motion = PresenceController::for_overlay(false, &motion);
+        let initial_tab_slug =
+            resolve_active_settings_tab(&state.active_settings_tab, &ui_extensions).to_string();
+        let settings_page_transition = PageTransitionController::new(initial_tab_slug);
+        let popover_slot = PresenceSlot::new(&motion);
+        let overlay_slot = PresenceSlot::new(&motion);
+        let notice_slot = PresenceSlot::new(&motion);
+
+        let appearance_sub = cx.observe_window_appearance(window, |_, _, _| {});
+        let activation_sub = cx.observe_window_activation(window, |_, _, _| {});
+        let bounds_sub = cx.observe_window_bounds(window, |_, _, _| {});
+        let control_pump_task = cx.spawn(async move |_, _| {});
+        let observer_line_pump_task = cx.spawn(async move |_, _| {});
+        let observer_interest_task = cx.spawn(async move |_, _| {});
+        let fg_cmd_poll_task = cx.spawn(async move |_, _| {});
+        let power_monitor_task = cx.spawn(async move |_, _| {});
+        let system_accent_task = cx.spawn(async move |_, _| {});
+        let system_high_contrast_task = cx.spawn(async move |_, _| {});
+        let (observer_bridge, observer_line_queue) = SessionObserverBridge::new(
+            Arc::clone(runtime),
+            Arc::clone(plugin_host.output_observers()),
+        );
+
+        a11y::ensure_a11y_i18n_registered();
+        let a11y = A11yController::new(state.active_window_title(), global_i18n().locale());
+        a11y.attach_gpui_window(window);
+        let a11y_active_hint = Arc::new(AtomicBool::new(a11y.is_active()));
+        let cached_i18n_rev = global_i18n().revision();
+        let cached_i18n = global_i18n().snapshot();
+
+        let mut wb = Self {
+            state,
+            sessions,
+            plugin_host,
+            ui_extensions,
+            pane_views: HashMap::new(),
+            desktop_pane_views: HashMap::new(),
+            theme: Arc::clone(&theme),
+            motion,
+            os_reduce_motion: true,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            system_high_contrast: SystemHighContrast::inactive(),
+            settings_motion,
+            settings_page_transition,
+            close_confirm_open: false,
+            close_confirm_intent: CloseConfirmIntent::CloseWindow,
+            close_confirm_remember: false,
+            close_confirm_motion,
+            command_guard_pending: None,
+            command_guard_motion: PresenceController::for_overlay(false, &motion),
+            command_line_tracker: SessionCommandLineTracker::new(),
+            quake_controller: QuakeWindowController::new(false),
+            window_alive: Arc::new(AtomicBool::new(true)),
+            system_tray: SystemTrayController::new(),
+            last_window_bounds: window.bounds(),
+            last_viewport_size: window.viewport_size(),
+            last_normal_window_size: (
+                pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH,
+                pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT,
+            ),
+            native_hwnd: window_drag::resolve_window_native_hwnd(window),
+            core_tab_drag_indicator: None,
+            active_tab_drag: None,
+            force_closing: false,
+            ephemeral_exec_window: false,
+            auto_close_sessions: HashSet::new(),
+            popover_slot,
+            overlay_slot,
+            notice_slot,
+            notice_seq: 0,
+            initial_reveal_duration: None,
+            focus_handle,
+            a11y,
+            a11y_window_attached: false,
+            a11y_active_hint,
+            ime_marked_text: String::new(),
+            ime_marked_selected_utf16: 0..0,
+            workspace_hub: Arc::clone(hub),
+            log_runtime,
+            updater,
+            search_overlay_store: Arc::new(SearchOverlayStore::new()),
+            session_workers_map: Arc::new(RwLock::new(HashMap::new())),
+            settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
+                config.clone(),
+            ))),
+            keybindings_snapshot_mirror: Arc::new(RwLock::new((
+                KeybindingsConfig::default(),
+                Vec::new(),
+            ))),
+            cached_keybinding_conflicts: Vec::new(),
+            last_sync_config_hash: None,
+            last_sync_baseline_config: Some(config.clone()),
+            suppress_config_saved_event: false,
+            active_highlighter: None,
+            highlighter_mirror: Arc::new(RwLock::new(None)),
+            visual_effects: TerminalVisualEffects::default(),
+            observer_bridge,
+            observer_line_queue,
+            backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
+            cached_i18n,
+            cached_i18n_rev,
+            last_drawer_animating: false,
+            last_has_interactive_overlay: false,
+            cached_workspace_summaries_key: None,
+            cached_tab_summaries: Vec::new(),
+            cached_all_sessions: Vec::new(),
+            cached_active_session_key: None,
+            cached_active_session: None,
+            cached_plugin_descriptors: Vec::new(),
+            last_seen_shared_rev: 0,
+            last_seen_locale_rev: 0,
+            last_seen_appearance_rev: 0,
+            last_seen_plugin_config_rev: 0,
+            last_seen_config_watch_rev: 0,
+            last_seen_tab_transfer_rev: 0,
+            last_seen_recent_workspaces_rev: 0,
+            #[cfg(feature = "external-plugins")]
+            last_seen_external_plugins_rev: 0,
+            last_applied_taskbar_progress: None,
+            window_active: true,
+            plugin_window_revision: 0,
+            fg_cmd_poll_notify: Arc::new(Notify::new()),
+            save_debounce_task: None,
+            window_size_save_task: None,
+            window_size_dirty: false,
+            workspace_save_task: None,
+            recent_workspaces_save_task: None,
+            recent_workspaces_dirty: false,
+            notice_dismiss_task: None,
+            profile_refresh_task: None,
+            focus_probe_task: None,
+            appearance_probe_task: None,
+            _appearance_sub: appearance_sub,
+            _activation_sub: activation_sub,
+            _bounds_sub: bounds_sub,
+            _global_sub: None,
+            _control_pump_task: control_pump_task,
+            _observer_line_pump_task: observer_line_pump_task,
+            _observer_interest_task: observer_interest_task,
+            _fg_cmd_poll_task: fg_cmd_poll_task,
+            _power_monitor_task: power_monitor_task,
+            _power_monitor_guard: power_guard,
+            _system_accent_task: system_accent_task,
+            _system_accent_watcher: None,
+            _system_high_contrast_task: system_high_contrast_task,
+            _system_high_contrast_watcher: None,
+            _update_watch_task: None,
+        };
+
+        let mut closed_flags = HashMap::new();
+        for (idx, &(_tid, pid, sid)) in tab_specs.iter().enumerate() {
+            let closed = Arc::new(AtomicBool::new(false));
+            closed_flags.insert(sid, Arc::clone(&closed));
+            let dirty_notify = Arc::new(Notify::new());
+            let dirty_slot = Arc::new(RwLock::new(Arc::clone(&dirty_notify)));
+            let dirty_slot_cb = Arc::clone(&dirty_slot);
+            let on_dirty: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                dirty_slot_cb.read().notify_one();
+            });
+            let worker = SessionWorkerHandle::spawn(
+                runtime.handle(),
+                sid,
+                Box::new(NoopTestTransport {
+                    session_id: sid,
+                    target: default_target.clone(),
+                    closed,
+                }),
+                pawsh_term::worker::WorkerConfig::default(),
+                Arc::new(AtomicU64::new(0)),
+                on_dirty,
+                hub_tx.clone(),
+            );
+            let worker_for_pane = worker.clone();
+            wb.sessions
+                .adopt_session(sid, worker, dirty_slot, Arc::clone(&dirty_notify));
+            wb.session_workers_map
+                .write()
+                .insert(sid, worker_for_pane.clone());
+
+            let sink = Self::make_action_sink(cx);
+            let on_size_changed = Some(Self::make_size_changed_callback(cx));
+            let pane_theme = Arc::clone(&theme);
+            let term_settings = config.terminal.clone();
+            let pane_entity = cx.new(|cx| {
+                let mut pane = TerminalPaneView::new(
+                    pid,
+                    sid,
+                    initial_size,
+                    pane_theme,
+                    term_settings,
+                    false,
+                    motion,
+                    idx == 0,
+                    idx == 0,
+                    sink,
+                    on_size_changed,
+                    cx,
+                );
+                pane.bind_worker(worker_for_pane, dirty_notify, cx);
+                pane
+            });
+            wb.pane_views.insert(pid, pane_entity);
+        }
+
+        wb.sync_workspace_hub();
+        wb.sync_root_a11y_focus_scope();
+        (wb, tab_specs, closed_flags)
+    }
+}
+
+fn test_runtime_and_hub() -> (
+    Arc<tokio::runtime::Runtime>,
+    Arc<WorkspaceHubState>,
+    PathBuf,
+) {
+    let rt = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("test tokio runtime"),
+    );
+    let hub = Arc::new(WorkspaceHubState::new());
+    let dir = std::env::temp_dir().join(format!("pawsh-mw-test-{}", WindowId::new().as_u64()));
+    (rt, hub, dir)
+}
+
+#[gpui_kit::test]
+fn cross_window_tab_transfer_moves_live_tab_to_target_slot_without_closing_worker(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut a_tabs = Vec::new();
+    let mut a_closed = HashMap::new();
+    let mut b_tabs = Vec::new();
+    let mut win_b_id = None;
+
+    let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, tabs, closed) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 2, window, cx);
+        a_tabs = tabs;
+        a_closed = closed;
+        wb
+    });
+    let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, tabs, _closed) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        win_b_id = Some(wb.state.window_id);
+        b_tabs = tabs;
+        wb
+    });
+    cx.run_until_parked();
+
+    let (moved_tab_id, moved_pane_id, moved_session_id) = a_tabs[1];
+    let target_first_tab = b_tabs[0].0;
+    let target_window_id = win_b_id.expect("win_b id");
+
+    win_a
+        .update(cx, |wb, window, cx| {
+            let payload = TabDragPayload::Tab {
+                source_window_id: wb.state.window_id,
+                tab_id: moved_tab_id,
+                title: "Tab 2".to_string(),
+                color: None,
+                pinned: false,
+            };
+            wb.transfer_payload_to_window(
+                &payload,
+                target_window_id,
+                None,
+                Some(target_first_tab),
+                false,
+                window,
+                cx,
+            );
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    win_a
+        .update(cx, |wb, _, _| {
+            assert_eq!(wb.state.tabs.len(), 1);
+            assert_eq!(wb.state.tabs[0].id, a_tabs[0].0);
+        })
+        .unwrap();
+
+    win_b
+        .update(cx, |wb, _, _| {
+            assert_eq!(wb.state.tabs.len(), 2);
+            assert_eq!(wb.state.tabs[0].id, moved_tab_id);
+            assert_eq!(wb.state.tabs[1].id, target_first_tab);
+            assert_eq!(wb.state.active_tab, moved_tab_id);
+            assert!(wb.state.sessions.contains_key(&moved_session_id));
+            assert!(wb.pane_views.contains_key(&moved_pane_id));
+        })
+        .unwrap();
+
+    assert!(
+        !a_closed[&moved_session_id].load(Ordering::SeqCst),
+        "transferred session worker must remain alive without calling close()"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn moving_sole_tab_to_other_window_closes_source_window_and_removes_snapshot(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut a_tabs = Vec::new();
+    let mut a_closed = HashMap::new();
+    let mut win_a_id = None;
+    let mut win_b_id = None;
+
+    let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, tabs, closed) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        win_a_id = Some(wb.state.window_id);
+        a_tabs = tabs;
+        a_closed = closed;
+        wb
+    });
+    let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, _tabs, _closed) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        win_b_id = Some(wb.state.window_id);
+        wb
+    });
+    cx.run_until_parked();
+
+    let win_a_id = win_a_id.expect("win_a id");
+    let win_b_id = win_b_id.expect("win_b id");
+    let (sole_tab_id, sole_pane_id, sole_session_id) = a_tabs[0];
+
+    win_a
+        .update(cx, |wb, window, cx| {
+            let payload = TabDragPayload::Tab {
+                source_window_id: wb.state.window_id,
+                tab_id: sole_tab_id,
+                title: "Tab 1".to_string(),
+                color: None,
+                pinned: false,
+            };
+            wb.transfer_payload_to_window(&payload, win_b_id, None, None, true, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let remaining_windows = cx.update(|cx| all_workbench_windows(cx).len());
+    assert_eq!(remaining_windows, 1);
+    assert_eq!(hub.window_count(), 1);
+    let ws = hub.collect_workspace_state(win_b_id, 1);
+    assert_eq!(ws.windows.len(), 1);
+    assert_ne!(ws.windows[0].id, format!("win-{}", win_a_id.as_u64()));
+
+    win_b
+        .update(cx, |wb, _, _| {
+            assert_eq!(wb.state.tabs.len(), 2);
+            assert!(wb.state.tabs.iter().any(|t| t.id == sole_tab_id));
+            assert!(wb.state.sessions.contains_key(&sole_session_id));
+            assert!(wb.pane_views.contains_key(&sole_pane_id));
+        })
+        .unwrap();
+    assert!(
+        !a_closed[&sole_session_id].load(Ordering::SeqCst),
+        "sole-tab handoff must keep the live session worker open"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn detach_tab_to_new_window_spawns_second_window_adopting_live_session(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut a_tabs = Vec::new();
+    let mut a_closed = HashMap::new();
+    let mut win_a_id = None;
+
+    let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, tabs, closed) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 2, window, cx);
+        win_a_id = Some(wb.state.window_id);
+        a_tabs = tabs;
+        a_closed = closed;
+        wb
+    });
+    cx.run_until_parked();
+
+    let win_a_id = win_a_id.expect("win_a id");
+    let (detached_tab_id, detached_pane_id, detached_session_id) = a_tabs[1];
+
+    win_a
+        .update(cx, |wb, window, cx| {
+            wb.detach_tab_to_new_window(detached_tab_id, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let windows = cx.update(|cx| all_workbench_windows(cx));
+    assert_eq!(
+        windows.len(),
+        2,
+        "expected detached tab to open a new window"
+    );
+
+    win_a
+        .update(cx, |wb, _, _| {
+            assert_eq!(wb.state.tabs.len(), 1);
+            assert_eq!(wb.state.tabs[0].id, a_tabs[0].0);
+        })
+        .unwrap();
+
+    let found_adopted = cx.update(|cx| {
+        windows.iter().any(|(_, wb_entity)| {
+            let wb = wb_entity.read(cx);
+            wb.state.window_id != win_a_id
+                && wb.state.tabs.len() == 1
+                && wb.state.tabs[0].id == detached_tab_id
+                && wb.state.active_tab == detached_tab_id
+                && wb.state.sessions.contains_key(&detached_session_id)
+                && wb.pane_views.contains_key(&detached_pane_id)
+        })
+    });
+    assert!(
+        found_adopted,
+        "new window must adopt the exact live tab and session"
+    );
+    assert!(
+        !a_closed[&detached_session_id].load(Ordering::SeqCst),
+        "detached session worker must remain alive"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn hit_test_other_workbench_window_maps_coordinates_between_windows(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut win_b_id = None;
+
+    let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        wb
+    });
+    let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (mut wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        win_b_id = Some(wb.state.window_id);
+        wb.last_window_bounds = Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
+        wb.last_viewport_size = size(px(960.0), px(640.0));
+        wb
+    });
+    cx.run_until_parked();
+    let win_b_id = win_b_id.expect("win_b id");
+    win_b
+        .update(cx, |wb, _, _| {
+            wb.last_window_bounds =
+                Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
+            wb.last_viewport_size = size(px(960.0), px(640.0));
+        })
+        .unwrap();
+
+    win_a
+        .update(cx, |wb, window, cx| {
+            let miss = window_drag::hit_test_other_workbench_window(
+                wb.state.window_id,
+                point(px(200.0), px(20.0)),
+                window,
+                cx,
+            );
+            assert!(miss.is_none());
+
+            let hit = window_drag::hit_test_other_workbench_window(
+                wb.state.window_id,
+                point(px(1120.0), px(20.0)),
+                window,
+                cx,
+            )
+            .expect("expected hit on window B");
+            assert_eq!(hit.target_window_id, win_b_id);
+            assert_eq!(hit.target_local_pos, point(px(120.0), px(20.0)));
+        })
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn closing_secondary_window_excludes_its_snapshot_from_workspace_state(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut win_a_id = None;
+    let mut win_b_id = None;
+
+    let win_a = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        win_a_id = Some(wb.state.window_id);
+        wb
+    });
+    let win_b = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        win_b_id = Some(wb.state.window_id);
+        wb
+    });
+    cx.run_until_parked();
+
+    let win_a_id = win_a_id.expect("win_a id");
+    let win_b_id = win_b_id.expect("win_b id");
+
+    win_a
+        .update(cx, |wb, window, _| {
+            wb.flush_workspace_state_sync(window);
+        })
+        .unwrap();
+    win_b
+        .update(cx, |wb, window, _| {
+            wb.flush_workspace_state_sync(window);
+        })
+        .unwrap();
+
+    assert_eq!(hub.collect_workspace_state(win_a_id, 1).windows.len(), 2);
+
+    win_b
+        .update(cx, |wb, window, cx| {
+            wb.perform_window_close(CloseConfirmIntent::CloseWindow, window, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+
+    let ws = hub.collect_workspace_state(win_a_id, 2);
+    assert_eq!(ws.windows.len(), 1);
+    assert_eq!(ws.windows[0].id, format!("win-{}", win_a_id.as_u64()));
+    assert_ne!(ws.windows[0].id, format!("win-{}", win_b_id.as_u64()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn workbench_overlays_occlude_terminal_ibeam_cursor(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{Modifiers, MouseMoveEvent, PlatformInput};
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let win = cx.open_window(size(px(1024.0), px(720.0)), |window, cx| {
+        let (mut wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        wb.motion = MotionPolicy::instant();
+        wb.settings_motion = PresenceController::for_overlay(false, &wb.motion);
+        wb.close_confirm_motion = PresenceController::for_overlay(false, &wb.motion);
+        wb.popover_slot = PresenceSlot::new(&wb.motion);
+        wb.overlay_slot = PresenceSlot::new(&wb.motion);
+        wb
+    });
+    cx.run_until_parked();
+
+    let cursor_at = |cx: &mut gpui_kit::TestAppContext, pos: Point<Pixels>| -> String {
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: pos,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+        })
+        .expect("dispatch mouse move");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let state = cx.debug_state();
+            state["windows"][0]["cursor_style"]
+                .as_str()
+                .unwrap_or("Arrow")
+                .to_string()
+        })
+    };
+
+    let current_cursor = |cx: &mut gpui_kit::TestAppContext| -> String {
+        cx.update(|cx| {
+            let state = cx.debug_state();
+            state["windows"][0]["cursor_style"]
+                .as_str()
+                .unwrap_or("Arrow")
+                .to_string()
+        })
+    };
+
+    let terminal_center = point(px(512.0), px(360.0));
+    // Strictly inside the terminal pane and to the right of the anchored local-profiles
+    // popover (right edge <= 240 + 336 = 576px across Windows, macOS, and Linux).
+    let popover_scrim_over_terminal = point(px(800.0), px(360.0));
+    // Left non-interactive title region of the Settings modal header (clear of the centered
+    // global SearchInput which intentionally sets CursorStyle::IBeam).
+    let settings_header = point(px(120.0), px(60.0));
+    let scrim_corner = point(px(24.0), px(120.0));
+
+    // 1. Terminal area shows IBeam cursor when no overlay panel is open.
+    assert_eq!(cursor_at(cx, terminal_center), "IBeam");
+
+    // 2. Opening Core Settings overlay panel resets cursor immediately (even before moving
+    //    the mouse) and shows Arrow over non-interactive panel regions and the scrim.
+    win.update(cx, |wb, _, cx| {
+        wb.set_settings_open(true, cx);
+        cx.notify();
+    })
+    .expect("open settings");
+    cx.run_until_parked();
+    assert_ne!(
+        current_cursor(cx),
+        "IBeam",
+        "Opening Settings over stationary cursor must immediately clear terminal IBeam"
+    );
+    assert_eq!(
+        cursor_at(cx, settings_header),
+        "Arrow",
+        "Settings overlay header must show Arrow cursor instead of terminal IBeam"
+    );
+    assert_eq!(
+        cursor_at(cx, scrim_corner),
+        "Arrow",
+        "Settings scrim over terminal must show Arrow cursor instead of terminal IBeam"
+    );
+
+    // 3. Closing Settings restores terminal IBeam cursor.
+    win.update(cx, |wb, _, cx| {
+        wb.set_settings_open(false, cx);
+        cx.notify();
+    })
+    .expect("close settings");
+    cx.run_until_parked();
+    assert_eq!(cursor_at(cx, terminal_center), "IBeam");
+
+    // 4. Opening Popover layer resets cursor over terminal area (both stationary and moved).
+    assert_eq!(cursor_at(cx, popover_scrim_over_terminal), "IBeam");
+    win.update(cx, |wb, _, cx| {
+        wb.set_active_popover(
+            Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+            cx,
+        );
+        cx.notify();
+    })
+    .expect("open popover");
+    cx.run_until_parked();
+    assert_eq!(
+        current_cursor(cx),
+        "Arrow",
+        "Open popover layer must immediately clear terminal IBeam cursor"
+    );
+    assert_eq!(
+        cursor_at(cx, popover_scrim_over_terminal),
+        "Arrow",
+        "Open popover backdrop over terminal must show Arrow cursor instead of terminal IBeam"
+    );
+    assert_ne!(
+        cursor_at(cx, terminal_center),
+        "IBeam",
+        "Open popover layer must not leak terminal IBeam cursor"
+    );
+
+    win.update(cx, |wb, _, cx| {
+        wb.set_active_popover(None, cx);
+        cx.notify();
+    })
+    .expect("close popover");
+    cx.run_until_parked();
+    assert_eq!(cursor_at(cx, terminal_center), "IBeam");
+
+    // 5. Opening Close Confirm modal resets cursor over both modal card and scrim.
+    win.update(cx, |wb, _, cx| {
+        wb.close_confirm_open = true;
+        wb.close_confirm_motion
+            .set_open_at(true, cx.background_executor().now());
+        cx.notify();
+    })
+    .expect("open close confirm modal");
+    cx.run_until_parked();
+    assert_ne!(
+        cursor_at(cx, terminal_center),
+        "IBeam",
+        "Close confirm modal must not show terminal IBeam cursor"
+    );
+    assert_eq!(
+        cursor_at(cx, scrim_corner),
+        "Arrow",
+        "Close confirm scrim must show Arrow cursor instead of terminal IBeam"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn recent_workspace_folders_record_pin_open_split_and_persist(cx: &mut gpui_kit::TestAppContext) {
+    let base_dir = std::env::temp_dir().join(format!(
+        "pawsh-recent-workspaces-wb-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let cfg_dir = base_dir.join("cfg");
+    std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+
+    let mut folders = Vec::new();
+    for idx in 1..=8 {
+        let folder = base_dir.join(format!("workspace-{idx}"));
+        std::fs::create_dir_all(&folder).expect("create workspace folder");
+        folders.push(folder);
+    }
+
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime"),
+    );
+    let hub = Arc::new(WorkspaceHubState::new());
+    let win = cx.open_window(size(px(1024.0), px(680.0)), {
+        let cfg_dir = cfg_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+        }
+    });
+    cx.run_until_parked();
+
+    // 1. Record 8 opened workspace folders -> only the last 6 unpinned remain, newest first.
+    win.update(cx, |wb, _, cx| {
+        for (idx, folder) in folders.iter().enumerate() {
+            let raw = folder.to_string_lossy();
+            wb.state
+                .recent_workspaces
+                .record_opened(&raw, (idx as u64 + 1) * 1000);
+        }
+        wb.publish_and_save_recent_workspaces(cx);
+        assert_eq!(wb.state.recent_workspaces.folders.len(), 6);
+        assert_eq!(
+            wb.state.recent_workspaces.folders[0].display_name(),
+            "workspace-8"
+        );
+        assert_eq!(
+            wb.state.recent_workspaces.folders[5].display_name(),
+            "workspace-3"
+        );
+    })
+    .expect("record 8 folders");
+
+    // 2. Open the local profiles popover, star workspace-4 via command -> popover stays open
+    //    and workspace-4 moves to the pinned top slot!
+    let target_pin_path = win
+        .update(cx, |wb, window, cx| {
+            wb.set_active_popover(
+                Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+                cx,
+            );
+            let path = wb.state.recent_workspaces.folders[4].path.clone();
+            assert_eq!(
+                wb.state.recent_workspaces.folders[4].display_name(),
+                "workspace-4"
+            );
+            wb.dispatch_host_action(
+                HostAction::InvokeCommand(CommandId::new(format!(
+                    "{}{path}",
+                    titlebar::CORE_CMD_WORKSPACE_TOGGLE_PIN_PREFIX
+                ))),
+                window,
+                cx,
+            );
+            assert_eq!(
+                wb.state.active_popover.as_ref().map(OverlayId::as_str),
+                Some(titlebar::CORE_POPOVER_LOCAL_PROFILES),
+                "pinning a workspace folder must keep the dropdown open"
+            );
+            assert!(wb.state.recent_workspaces.folders[0].pinned);
+            assert_eq!(wb.state.recent_workspaces.folders[0].path, path);
+            path
+        })
+        .expect("pin workspace-4");
+
+    // 3. Flush and verify atomic persistence in recent_workspaces.json.
+    win.update(cx, |wb, _, _| {
+        wb.flush_recent_workspaces_sync();
+    })
+    .expect("flush recent workspaces");
+    let loaded = ConfigStore::at_dir(&cfg_dir)
+        .load_recent_workspaces()
+        .expect("load recent_workspaces.json")
+        .expect("file should exist");
+    assert!(loaded.is_pinned(&target_pin_path));
+    assert_eq!(loaded.folders.len(), 6);
+
+    // 4. Open workspace-5 via dropdown command -> closes popover, opens new local tab rooted at workspace-5.
+    let open_folder = folders[4].clone();
+    let expected_norm = normalize_workspace_folder_path(
+        &open_folder
+            .canonicalize()
+            .unwrap_or_else(|_| open_folder.clone())
+            .to_string_lossy(),
+    )
+    .expect("normalized open folder");
+    win.update(cx, |wb, window, cx| {
+        let tabs_before = wb.state.tabs.len();
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new(format!(
+                "{}{}",
+                titlebar::CORE_CMD_WORKSPACE_OPEN_PREFIX,
+                open_folder.display()
+            ))),
+            window,
+            cx,
+        );
+        assert!(
+            wb.state.active_popover.is_none(),
+            "opening a workspace folder must close the dropdown"
+        );
+        assert_eq!(wb.state.tabs.len(), tabs_before + 1);
+        let active_cwd = wb
+            .state
+            .active_session_meta()
+            .and_then(|m| m.target.as_local_config())
+            .and_then(|c| c.working_dir)
+            .map(|p| normalize_workspace_folder_path(&p.to_string_lossy()).unwrap_or_default());
+        assert_eq!(active_cwd.as_deref(), Some(expected_norm.as_str()));
+    })
+    .expect("open workspace folder tab");
+
+    // 5. Open workspace-6 in split pane via dropdown split command -> splits active tab.
+    let split_folder = folders[5].clone();
+    win.update(cx, |wb, window, cx| {
+        let panes_before = wb
+            .state
+            .active_tab_ref()
+            .map_or(0, |t| t.layout.pane_count());
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new(format!(
+                "{}{}",
+                titlebar::CORE_CMD_WORKSPACE_SPLIT_PREFIX,
+                split_folder.display()
+            ))),
+            window,
+            cx,
+        );
+        let panes_after = wb
+            .state
+            .active_tab_ref()
+            .map_or(0, |t| t.layout.pane_count());
+        assert_eq!(panes_after, panes_before + 1);
+    })
+    .expect("split workspace folder pane");
+
+    // 6. Attempting to open a deleted/missing folder shows a warning notice without opening a tab.
+    let missing_dir = base_dir.join("does-not-exist-anywhere");
+    win.update(cx, |wb, window, cx| {
+        let tabs_before = wb.state.tabs.len();
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new(format!(
+                "{}{}",
+                titlebar::CORE_CMD_WORKSPACE_OPEN_PREFIX,
+                missing_dir.display()
+            ))),
+            window,
+            cx,
+        );
+        assert_eq!(wb.state.tabs.len(), tabs_before);
+        let notice = wb
+            .state
+            .active_notice
+            .as_ref()
+            .expect("missing folder should display warning notice");
+        assert_eq!(notice.notice.level, NoticeLevel::Warning);
+        wb.sessions.close_all();
+    })
+    .expect("missing folder notice");
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[gpui_kit::test]
+fn quake_mode_repeated_toggles_restore_bounds_and_isolate_secondary_windows(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let base_dir = std::env::temp_dir().join(format!(
+        "pawsh-quake-lifecycle-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&base_dir).expect("create temp cfg dir");
+
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime"),
+    );
+    let hub = Arc::new(WorkspaceHubState::new());
+    let win1 = cx.open_window(size(px(1100.0), px(720.0)), {
+        let cfg_dir = base_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+        }
+    });
+    let win2 = cx.open_window(size(px(900.0), px(640.0)), {
+        let cfg_dir = base_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 2, window, cx).0
+        }
+    });
+    cx.run_until_parked();
+
+    // Trigger #1: enables Quake visor mode, saves normal bounds, and shows visor.
+    win1.update(cx, |wb, window, cx| {
+        assert!(!wb.state.config.window.quake.enabled);
+        assert!(!wb.quake_controller.visor_active);
+        let visible = wb.toggle_quake_window_with_source(false, window, cx);
+        assert!(visible);
+        assert!(wb.state.config.window.quake.enabled);
+        assert!(wb.quake_controller.visor_active);
+        assert!(wb.quake_controller.visible);
+        assert!(wb.quake_controller.saved_normal_bounds.is_some());
+        assert!(wb.quake_controller.last_shown_at.is_some());
+        // Clear toggle debounce timestamp so the next simulated keypress runs immediately.
+        wb.quake_controller.last_toggle_at = None;
+    })
+    .expect("quake trigger #1");
+    cx.run_until_parked();
+
+    // Secondary window remains isolated and is not hijacked as a Quake visor.
+    win2.update(cx, |wb, window, cx| {
+        assert!(!wb.quake_controller.visor_active);
+        assert!(any_other_workbench_visor_active(window.window_handle(), cx));
+    })
+    .expect("secondary window isolation");
+
+    // Trigger #2: hides the Quake visor cleanly without crashing or borrowing App re-entrantly.
+    win1.update(cx, |wb, window, cx| {
+        let visible = wb.toggle_quake_window_with_source(false, window, cx);
+        assert!(!visible);
+        assert!(wb.quake_controller.visor_active);
+        assert!(!wb.quake_controller.visible);
+        wb.quake_controller.last_toggle_at = None;
+    })
+    .expect("quake trigger #2");
+    cx.run_until_parked();
+
+    // Trigger #3: re-shows the Quake visor cleanly via global/IPC path.
+    win1.update(cx, |wb, window, cx| {
+        let visible = wb.toggle_quake_window_with_source(true, window, cx);
+        assert!(visible);
+        assert!(wb.quake_controller.visible);
+        wb.quake_controller.last_toggle_at = None;
+    })
+    .expect("quake trigger #3");
+    cx.run_until_parked();
+
+    // Trigger #4 (hide) followed by `wake_hidden_quake_if_needed` (relaunch / Dock reopen / IPC).
+    win1.update(cx, |wb, window, cx| {
+        assert!(!wb.toggle_quake_window_with_source(true, window, cx));
+        assert!(!wb.quake_controller.visible);
+        assert!(wb.wake_hidden_quake_if_needed(window, cx));
+        assert!(wb.quake_controller.visible);
+        // Already visible -> wake returns false so normal multi-instance launch still works.
+        assert!(!wb.wake_hidden_quake_if_needed(window, cx));
+    })
+    .expect("quake wake_hidden_quake_if_needed recovery");
+    cx.run_until_parked();
+
+    // Exiting Quake mode from a secondary window restores the primary visor cleanly.
+    win2.update(cx, |wb, window, cx| {
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new("core.exit_quake_mode")),
+            window,
+            cx,
+        );
+    })
+    .expect("exit quake mode from secondary window");
+    cx.run_until_parked();
+
+    win1.update(cx, |wb, _, _| {
+        assert!(!wb.state.config.window.quake.enabled);
+        assert!(!wb.quake_controller.visor_active);
+        assert!(wb.quake_controller.visible);
+        assert!(wb.quake_controller.saved_normal_bounds.is_none());
+        wb.sessions.close_all();
+    })
+    .expect("verify primary visor restored");
+    win2.update(cx, |wb, _, _| {
+        wb.sessions.close_all();
+    })
+    .expect("close win2 sessions");
+    cx.run_until_parked();
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[gpui_kit::test]
+fn quake_layout_customization_commands_swap_zen_and_secondary_isolation(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let base_dir =
+        std::env::temp_dir().join(format!("pawsh-quake-layout-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).expect("create temp dir");
+
+    let runtime = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
+    let hub = Arc::new(WorkspaceHubState::new());
+
+    let win1 = cx.open_window(size(px(960.0), px(640.0)), {
+        let cfg_dir = base_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+        }
+    });
+    let win2 = cx.open_window(size(px(900.0), px(640.0)), {
+        let cfg_dir = base_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 2, window, cx).0
+        }
+    });
+    cx.run_until_parked();
+
+    win1.update(cx, |wb, window, cx| {
+        wb.set_quake_enabled(true, window, cx);
+        assert!(wb.current_chrome_layout().quake_active);
+
+        // Swap bars + compact + MultipleTabs + Minimal status bar.
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new("core.quake_swap_bars")),
+            window,
+            cx,
+        );
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new("core.quake_toggle_compact_bars")),
+            window,
+            cx,
+        );
+        wb.handle_core_workspace_action(
+            crate::core_settings::CoreWorkspaceAction::SetQuakeTabBarMode(
+                pawsh_config::QuakeTabBarMode::MultipleTabs,
+            ),
+            window,
+            cx,
+        );
+        wb.handle_core_workspace_action(
+            crate::core_settings::CoreWorkspaceAction::SetQuakeStatusBarMode(
+                pawsh_config::QuakeStatusBarMode::Minimal,
+            ),
+            window,
+            cx,
+        );
+        let cl1 = wb.current_chrome_layout();
+        assert!(cl1.swap_bars);
+        assert!(cl1.compact_bars);
+        assert!(
+            !cl1.show_tab_bar,
+            "single tab hides tab bar under MultipleTabs"
+        );
+        assert!(cl1.show_status_bar);
+        assert!(cl1.status_bar_at_top());
+        assert!(cl1.hide_status_dimensions);
+        assert!(cl1.hide_status_detail);
+        assert!(cl1.hide_status_plugins);
+
+        // Opening a second tab reveals the swapped bottom tab bar.
+        wb.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
+        assert_eq!(wb.state.tabs.len(), 2);
+        let cl2 = wb.current_chrome_layout();
+        assert!(cl2.show_tab_bar);
+        assert!(cl2.titlebar_at_bottom());
+        assert_eq!(
+            cl2.titlebar_height(),
+            pawsh_ui::QUAKE_COMPACT_TITLEBAR_HEIGHT
+        );
+        assert_eq!(
+            cl2.status_bar_height(),
+            pawsh_ui::QUAKE_COMPACT_STATUSBAR_HEIGHT
+        );
+
+        // Zen toggle hides both bars and remembers previous layout for roundtrip restore.
+        let pre_zen = wb.state.config.window.quake.layout.clone();
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new("core.quake_toggle_zen")),
+            window,
+            cx,
+        );
+        let zen_cl = wb.current_chrome_layout();
+        assert!(!zen_cl.show_tab_bar);
+        assert!(!zen_cl.show_status_bar);
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new("core.quake_toggle_zen")),
+            window,
+            cx,
+        );
+        assert_eq!(wb.state.config.window.quake.layout, pre_zen);
+
+        // Cycle screen edge: Top -> Bottom -> Left.
+        assert_eq!(
+            wb.state.config.window.quake.edge,
+            pawsh_config::QuakeEdge::Top
+        );
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new("core.quake_cycle_edge")),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.window.quake.edge,
+            pawsh_config::QuakeEdge::Bottom
+        );
+
+        // Keep-open pin toggles independently and resets when exiting Quake mode.
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new("core.quake_toggle_keep_open")),
+            window,
+            cx,
+        );
+        assert!(wb.quake_controller.keep_open_pinned);
+        assert!(wb.current_chrome_layout().keep_open_pinned);
+
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new("core.exit_quake_mode")),
+            window,
+            cx,
+        );
+        assert!(!wb.quake_controller.keep_open_pinned);
+        assert!(wb.quake_controller.saved_pre_zen_layout.is_none());
+        assert!(!wb.current_chrome_layout().quake_active);
+        wb.sessions.close_all();
+    })
+    .expect("quake layout customization checks");
+
+    // Re-enable swapped bars on win1 and ensure win2 (non-visor) remains completely unaffected.
+    win1.update(cx, |wb, window, cx| {
+        wb.set_quake_enabled(true, window, cx);
+        assert!(wb.current_chrome_layout().swap_bars);
+        wb.sessions.close_all();
+    })
+    .expect("re-enable quake visor");
+
+    win2.update(cx, |wb, _, _| {
+        let other_cl = wb.current_chrome_layout();
+        assert!(!other_cl.quake_active);
+        assert!(!other_cl.swap_bars);
+        assert!(other_cl.show_tab_bar);
+        assert!(other_cl.show_status_bar);
+        wb.sessions.close_all();
+    })
+    .expect("secondary window remains normal");
+    cx.run_until_parked();
+
+    // Draw win1 once with swapped bars enabled (plus smoke check with normal).
+    cx.update_window(win1.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("draw win1");
+    cx.update_window(win2.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("draw win2");
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[gpui_kit::test]
+fn quake_swapped_bars_pixel_bounds_and_hidden_status_bar(cx: &mut gpui_kit::TestAppContext) {
+    use pawsh_plugin_api::PluginCapabilities;
+    use pawsh_ui::UiPlugin;
+    use std::cell::RefCell;
+
+    struct ProbeStatusBarPlugin {
+        bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl UiPlugin for ProbeStatusBarPlugin {
+        fn id(&self) -> PluginId {
+            PluginId::from("pawsh.test.probe_status_bar")
+        }
+
+        fn capabilities(&self) -> PluginCapabilities {
+            PluginCapabilities::STATUS_BAR_UI
+        }
+
+        fn provides_bottom_bar_shell(&self) -> bool {
+            true
+        }
+
+        fn render_bottom_bar(
+            &self,
+            view: &WorkspaceRenderView<'_>,
+            _left: Vec<AnyElement>,
+            _right: Vec<AnyElement>,
+            _sink: &HostActionSink,
+        ) -> Option<AnyElement> {
+            let slot = Rc::clone(&self.bounds);
+            let h = view.chrome_layout.status_bar_height();
+            Some(
+                div()
+                    .h(px(h))
+                    .w_full()
+                    .flex_shrink_0()
+                    .relative()
+                    .child(
+                        canvas(
+                            move |b, _, _| *slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .into_any_element(),
+            )
+        }
+    }
+
+    let base_dir =
+        std::env::temp_dir().join(format!("pawsh-quake-bounds-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    std::fs::create_dir_all(&base_dir).expect("create temp dir");
+
+    let runtime = Arc::new(tokio::runtime::Runtime::new().expect("tokio runtime"));
+    let hub = Arc::new(WorkspaceHubState::new());
+    let status_bounds = Rc::new(RefCell::new(None));
+
+    let win = cx.open_window(size(px(960.0), px(640.0)), {
+        let cfg_dir = base_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+        }
+    });
+    cx.run_until_parked();
+
+    let win_id = win
+        .update(cx, |wb, window, cx| {
+            let probe_id = PluginId::from("pawsh.test.probe_status_bar");
+            wb.ui_extensions.register(Box::new(ProbeStatusBarPlugin {
+                bounds: Rc::clone(&status_bounds),
+            }));
+            let _ = wb
+                .ui_extensions
+                .activate(&probe_id, None, &base_dir, window, cx);
+            wb.set_quake_enabled(true, window, cx);
+            wb.state.config.window.quake.layout =
+                pawsh_config::QuakeLayoutPreset::Standard.layout();
+            cx.notify();
+            wb.state.window_id
+        })
+        .expect("setup probe status bar");
+    cx.run_until_parked();
+
+    // 1. Normal Quake (swap_bars=false, compact_bars=false, Full, Always)
+    *status_bounds.borrow_mut() = None;
+    let vp_h_1 = cx
+        .update_window(win.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            f32::from(window.viewport_size().height)
+        })
+        .expect("draw normal quake");
+    let normal_sb = status_bounds
+        .borrow()
+        .expect("status bar should paint in normal quake");
+    let normal_sb_y = f32::from(normal_sb.origin.y);
+    let normal_sb_h = f32::from(normal_sb.size.height);
+    assert!(
+        (normal_sb_h - pawsh_ui::STATUSBAR_HEIGHT).abs() < 1.0,
+        "expected normal status bar height ~{}, got {normal_sb_h}",
+        pawsh_ui::STATUSBAR_HEIGHT
+    );
+    assert!(
+        (normal_sb_y - (vp_h_1 - pawsh_ui::STATUSBAR_HEIGHT)).abs() < 1.0,
+        "expected normal status bar at bottom (~{}), got {normal_sb_y}",
+        vp_h_1 - pawsh_ui::STATUSBAR_HEIGHT
+    );
+    let normal_slots = hub.window_tab_slots(win_id);
+    assert!(!normal_slots.is_empty(), "expected measured top tab slots");
+    assert!(
+        normal_slots[0].top < pawsh_ui::TITLEBAR_HEIGHT,
+        "expected normal tab slot near top, got top={}",
+        normal_slots[0].top
+    );
+
+    // 2. Swapped + Compact Quake (swap_bars=true, compact_bars=true, Minimal, Always)
+    win.update(cx, |wb, _, cx| {
+        wb.state.config.window.quake.layout = pawsh_config::QuakeLayoutSettings {
+            swap_bars: true,
+            compact_bars: true,
+            tab_bar_mode: pawsh_config::QuakeTabBarMode::Always,
+            status_bar_mode: pawsh_config::QuakeStatusBarMode::Minimal,
+            ..pawsh_config::QuakeLayoutSettings::default()
+        };
+        cx.notify();
+    })
+    .expect("switch to swapped compact quake");
+    cx.run_until_parked();
+    *status_bounds.borrow_mut() = None;
+    let vp_h_2 = cx
+        .update_window(win.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            f32::from(window.viewport_size().height)
+        })
+        .expect("draw swapped compact quake");
+    let swapped_sb = status_bounds
+        .borrow()
+        .expect("status bar should paint at top when swapped");
+    let swapped_sb_y = f32::from(swapped_sb.origin.y);
+    let swapped_sb_h = f32::from(swapped_sb.size.height);
+    assert!(
+        swapped_sb_y.abs() < 1.0,
+        "expected swapped status bar at top (~0.0), got {swapped_sb_y}"
+    );
+    assert!(
+        (swapped_sb_h - pawsh_ui::QUAKE_COMPACT_STATUSBAR_HEIGHT).abs() < 1.0,
+        "expected compact status bar height ~{}, got {swapped_sb_h}",
+        pawsh_ui::QUAKE_COMPACT_STATUSBAR_HEIGHT
+    );
+    let swapped_slots = hub.window_tab_slots(win_id);
+    assert!(
+        !swapped_slots.is_empty(),
+        "expected measured bottom tab slots"
+    );
+    assert!(
+        swapped_slots[0].top >= vp_h_2 - pawsh_ui::QUAKE_COMPACT_TITLEBAR_HEIGHT,
+        "expected swapped tab slot at bottom (>= {}), got top={}",
+        vp_h_2 - pawsh_ui::QUAKE_COMPACT_TITLEBAR_HEIGHT,
+        swapped_slots[0].top
+    );
+    assert!(
+        swapped_sb_y < swapped_slots[0].top,
+        "expected status_y ({swapped_sb_y}) < tab_top ({})",
+        swapped_slots[0].top
+    );
+
+    // 3. Hidden Status Bar (status_bar_mode=Hidden)
+    win.update(cx, |wb, _, cx| {
+        wb.state.config.window.quake.layout.status_bar_mode =
+            pawsh_config::QuakeStatusBarMode::Hidden;
+        cx.notify();
+    })
+    .expect("hide status bar");
+    cx.run_until_parked();
+    *status_bounds.borrow_mut() = None;
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("draw hidden status bar quake");
+    assert!(
+        status_bounds.borrow().is_none(),
+        "hidden status bar must not render or paint bounds"
+    );
+
+    win.update(cx, |wb, _, _| wb.sessions.close_all())
+        .expect("close test sessions");
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[test]
+fn overlay_belongs_to_plugin_matches_exact_and_dotted_namespaces_without_prefix_collisions() {
+    let ssh = PluginId::from("pawsh.ssh");
+    let tunnels = PluginId::from("pawsh.ssh_tunnels");
+    let palette = PluginId::from("pawsh.command_palette");
+
+    assert!(PawshWorkbench::overlay_belongs_to_plugin(
+        &OverlayId::new("pawsh.command_palette"),
+        &palette
+    ));
+    assert!(PawshWorkbench::overlay_belongs_to_plugin(
+        &OverlayId::new("pawsh.ssh.host_editor"),
+        &ssh
+    ));
+    assert!(PawshWorkbench::overlay_belongs_to_plugin(
+        &OverlayId::new("pawsh.ssh.new_connection_menu"),
+        &ssh
+    ));
+    assert!(
+        !PawshWorkbench::overlay_belongs_to_plugin(
+            &OverlayId::new("pawsh.ssh_tunnels.modal"),
+            &ssh
+        ),
+        "pawsh.ssh must not match pawsh.ssh_tunnels overlays"
+    );
+    assert!(PawshWorkbench::overlay_belongs_to_plugin(
+        &OverlayId::new("pawsh.ssh_tunnels.modal"),
+        &tunnels
+    ));
+    assert!(!PawshWorkbench::overlay_belongs_to_plugin(
+        &OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES),
+        &ssh
+    ));
+}
+
+#[gpui_kit::test]
+fn live_plugin_toggle_closes_plugin_tabs_clears_overlays_and_syncs_visibility(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use pawsh_plugin_api::{
+        CommandSpec, PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+        PluginManifest, PluginResult,
+    };
+    use pawsh_ui::UiPlugin;
+
+    struct StubDomainPlugin {
+        id: &'static str,
+        caps: PluginCapabilities,
+        command_id: Option<&'static str>,
+    }
+
+    impl PawshPlugin for StubDomainPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: PluginId::from(self.id),
+                name: self.id,
+                version: "1.0.0",
+                description: self.id,
+                author: "test",
+                category: PluginCategory::Utility,
+                capabilities: self.caps,
+                enabled_by_default: true,
+                optional_dependencies: &[],
+            }
+        }
+
+        fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+            if let Some(cmd) = self.command_id {
+                ctx.register_command(CommandSpec::new(cmd, self.id, cmd))?;
+            }
+            Ok(())
+        }
+    }
+
+    struct StubUiPlugin {
+        id: &'static str,
+        caps: PluginCapabilities,
+    }
+
+    impl UiPlugin for StubUiPlugin {
+        fn id(&self) -> PluginId {
+            PluginId::from(self.id)
+        }
+
+        fn capabilities(&self) -> PluginCapabilities {
+            self.caps
+        }
+    }
+
+    let base_dir = std::env::temp_dir().join(format!(
+        "pawsh-plugin-visibility-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&base_dir).expect("create temp cfg dir");
+
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime"),
+    );
+    let hub = Arc::new(WorkspaceHubState::new());
+    let win = cx.open_window(size(px(1000.0), px(700.0)), {
+        let cfg_dir = base_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+        }
+    });
+    cx.run_until_parked();
+
+    let tunnels_id = PluginId::from("pawsh.ssh_tunnels");
+    let sftp_id = PluginId::from("pawsh.sftp");
+    let search_id = PluginId::from("pawsh.search");
+
+    win.update(cx, |wb, window, cx| {
+        wb.plugin_host
+            .register(Box::new(StubDomainPlugin {
+                id: "pawsh.ssh_tunnels",
+                caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::COMMANDS,
+                command_id: Some("ssh_tunnels.open"),
+            }))
+            .unwrap();
+        wb.ui_extensions.register(Box::new(StubUiPlugin {
+            id: "pawsh.ssh_tunnels",
+            caps: PluginCapabilities::WORKSPACE_VIEW,
+        }));
+
+        wb.plugin_host
+            .register(Box::new(StubDomainPlugin {
+                id: "pawsh.sftp",
+                caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::OVERLAY_UI,
+                command_id: None,
+            }))
+            .unwrap();
+        wb.ui_extensions.register(Box::new(StubUiPlugin {
+            id: "pawsh.sftp",
+            caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::OVERLAY_UI,
+        }));
+
+        wb.plugin_host
+            .register(Box::new(StubDomainPlugin {
+                id: "pawsh.search",
+                caps: PluginCapabilities::PANE_OVERLAY_UI | PluginCapabilities::COMMANDS,
+                command_id: Some("search.open"),
+            }))
+            .unwrap();
+        wb.ui_extensions.register(Box::new(StubUiPlugin {
+            id: "pawsh.search",
+            caps: PluginCapabilities::PANE_OVERLAY_UI,
+        }));
+
+        // 1. Enable all three plugins live without restart.
+        let mut q = VecDeque::new();
+        wb.set_plugin_enabled_live(tunnels_id.clone(), true, &mut q, window, cx);
+        wb.set_plugin_enabled_live(sftp_id.clone(), true, &mut q, window, cx);
+        wb.set_plugin_enabled_live(search_id.clone(), true, &mut q, window, cx);
+
+        let active_in_view = wb.with_render_view(window, cx, |_, view, _, _| {
+            (
+                view.is_plugin_active("pawsh.ssh_tunnels"),
+                view.is_plugin_active("pawsh.sftp"),
+                view.is_plugin_active("pawsh.search"),
+            )
+        });
+        assert_eq!(active_in_view, (true, true, true));
+        for pane in wb.pane_views.values() {
+            assert!(pane.read(cx).is_search_available());
+        }
+
+        // 2. Open an SSH Tunnels workspace tab, then disable `pawsh.ssh_tunnels` live.
+        wb.open_plugin_tab(
+            tunnels_id.clone(),
+            "tunnels".to_string(),
+            "Tunnels".to_string(),
+            None,
+            None,
+            window,
+            cx,
+        );
+        assert!(wb.state.tabs.iter().any(|t| {
+            t.plugin_view
+                .as_ref()
+                .is_some_and(|pv| pv.plugin_id == tunnels_id)
+        }));
+
+        wb.set_plugin_enabled_live(tunnels_id.clone(), false, &mut q, window, cx);
+        assert!(
+            !wb.state.tabs.iter().any(|t| {
+                t.plugin_view
+                    .as_ref()
+                    .is_some_and(|pv| pv.plugin_id == tunnels_id)
+            }),
+            "disabling pawsh.ssh_tunnels must immediately close any open Tunnels tab"
+        );
+        let after_disable = wb.with_render_view(window, cx, |_, view, _, _| {
+            (
+                view.is_plugin_active("pawsh.ssh_tunnels"),
+                view.is_plugin_active("pawsh.sftp"),
+            )
+        });
+        assert_eq!(after_disable, (false, true));
+
+        // 3. OpenPluginTab for a disabled plugin is ignored cleanly.
+        let tabs_before = wb.state.tabs.len();
+        wb.open_plugin_tab(
+            tunnels_id.clone(),
+            "tunnels".to_string(),
+            "Tunnels".to_string(),
+            None,
+            None,
+            window,
+            cx,
+        );
+        assert_eq!(wb.state.tabs.len(), tabs_before);
+
+        // 4. Disabling `pawsh.sftp` clears its active overlay/popover immediately.
+        wb.set_active_overlay(Some(OverlayId::new("pawsh.sftp.preview")), cx);
+        wb.set_active_popover(Some(OverlayId::new("pawsh.sftp.menu")), cx);
+        wb.set_plugin_enabled_live(sftp_id.clone(), false, &mut q, window, cx);
+        assert!(wb.state.active_overlay.is_none());
+        assert!(wb.state.active_popover.is_none());
+
+        // 5. Disabling `pawsh.search` immediately hides the Find action on all terminal panes,
+        //    and re-enabling restores it immediately without restart.
+        wb.set_plugin_enabled_live(search_id.clone(), false, &mut q, window, cx);
+        for pane in wb.pane_views.values() {
+            assert!(!pane.read(cx).is_search_available());
+        }
+        wb.set_plugin_enabled_live(search_id.clone(), true, &mut q, window, cx);
+        for pane in wb.pane_views.values() {
+            assert!(pane.read(cx).is_search_available());
+        }
+
+        // 6. Re-enabling `pawsh.ssh_tunnels` immediately restores visibility and tab opening.
+        wb.set_plugin_enabled_live(tunnels_id.clone(), true, &mut q, window, cx);
+        let after_reenable = wb.with_render_view(window, cx, |_, view, _, _| {
+            view.is_plugin_active("pawsh.ssh_tunnels")
+        });
+        assert!(after_reenable);
+        wb.open_plugin_tab(
+            tunnels_id.clone(),
+            "tunnels".to_string(),
+            "Tunnels".to_string(),
+            None,
+            None,
+            window,
+            cx,
+        );
+        assert!(wb.state.tabs.iter().any(|t| {
+            t.plugin_view
+                .as_ref()
+                .is_some_and(|pv| pv.plugin_id == tunnels_id)
+        }));
+
+        wb.sessions.close_all();
+    })
+    .expect("live plugin visibility lifecycle test");
+    cx.run_until_parked();
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[gpui_kit::test]
+fn startup_window_size_actions_memorization_and_click_cursor_setting_work_end_to_end(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::{CoreTerminalAction, CoreWorkspaceAction};
+    use pawsh_config::{ClickToMoveCursorMode, WindowSettings, WindowStartupSizeMode};
+
+    // 1. `sync_relevant_config_hash` ignores machine-local remembered_* fields while tracking custom size.
+    let mut cfg_a = AppConfig::default();
+    let mut cfg_b = AppConfig::default();
+    cfg_b.window.record_remembered_size(1600, 960, true);
+    assert_eq!(
+        sync_relevant_config_hash(&config_to_toml_table(&cfg_a)),
+        sync_relevant_config_hash(&config_to_toml_table(&cfg_b))
+    );
+    cfg_a.window.startup_width = 1440;
+    assert_ne!(
+        sync_relevant_config_hash(&config_to_toml_table(&cfg_a)),
+        sync_relevant_config_hash(&config_to_toml_table(&cfg_b))
+    );
+
+    let base_dir = std::env::temp_dir().join(format!(
+        "pawsh-startup-size-test-{}-{}",
+        std::process::id(),
+        unix_epoch_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let store = ConfigStore::at_dir(&base_dir);
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("tokio runtime"),
+    );
+    let hub = Arc::new(WorkspaceHubState::new());
+
+    let win = cx.open_window(size(px(1360.0), px(840.0)), {
+        let cfg_dir = base_dir.clone();
+        let runtime = Arc::clone(&runtime);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            PawshWorkbench::new_multiwindow_for_test(&hub, &runtime, cfg_dir, 1, window, cx).0
+        }
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        // 2. Observing window bounds in RememberLast mode records and flushes dimensions to config.toml.
+        wb.on_window_bounds_observed(window, cx);
+        wb.flush_remembered_window_size_sync(Some(window));
+        assert_eq!(wb.state.config.window.remembered_width, Some(1360));
+        assert_eq!(wb.state.config.window.remembered_height, Some(840));
+        assert!(!wb.state.config.window.remembered_maximized);
+
+        let reloaded = store.load_config_readonly().expect("saved config.toml");
+        assert_eq!(reloaded.window.remembered_width, Some(1360));
+        assert_eq!(reloaded.window.remembered_height, Some(840));
+
+        // 3. Custom startup size & mode actions clamp and sync workspace UI inputs cleanly.
+        wb.handle_core_workspace_action(
+            CoreWorkspaceAction::SetStartupSizeMode(WindowStartupSizeMode::Custom),
+            window,
+            cx,
+        );
+        wb.handle_core_workspace_action(
+            CoreWorkspaceAction::SetStartupSize {
+                width: 1520,
+                height: 920,
+            },
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.window.resolved_startup_size(),
+            (1520, 920, false)
+        );
+        assert_eq!(wb.state.workspace_ui.width_input.text(), "1520");
+        assert_eq!(wb.state.workspace_ui.height_input.text(), "920");
+
+        // 4. UseCurrentWindowSize captures live dimensions into custom startup fields.
+        wb.handle_core_workspace_action(CoreWorkspaceAction::UseCurrentWindowSize, window, cx);
+        assert_eq!(wb.state.config.window.startup_width, 1360);
+        assert_eq!(wb.state.config.window.startup_height, 840);
+
+        // 5. ResetStartupSize restores default 1240 x 780 and clears memorized state.
+        wb.handle_core_workspace_action(CoreWorkspaceAction::ResetStartupSize, window, cx);
+        assert_eq!(
+            wb.state.config.window.startup_width,
+            WindowSettings::DEFAULT_STARTUP_WIDTH
+        );
+        assert_eq!(
+            wb.state.config.window.startup_height,
+            WindowSettings::DEFAULT_STARTUP_HEIGHT
+        );
+        assert_eq!(wb.state.config.window.remembered_width, None);
+        assert_eq!(wb.state.config.window.remembered_height, None);
+
+        // 6. Click-to-move-cursor setting updates config live via CoreTerminalAction.
+        assert_eq!(
+            wb.state.config.terminal.click_to_move_cursor,
+            ClickToMoveCursorMode::Click
+        );
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetClickToMoveCursor(ClickToMoveCursorMode::AltClick),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.terminal.click_to_move_cursor,
+            ClickToMoveCursorMode::AltClick
+        );
+
+        wb.sessions.close_all();
+    })
+    .expect("startup window size and click-cursor workbench test");
+    cx.run_until_parked();
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[gpui_kit::test]
+fn new_local_session_working_folder_policies_popover_and_settings_work_end_to_end(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::CoreTerminalAction;
+    use pawsh_core::LocalShellConfig;
+    use pawsh_term::{
+        LocalProfileCatalog, LocalProfileKind, LocalProfileSource, LocalTerminalProfile,
+    };
+
+    let base_dir = std::env::temp_dir().join(format!(
+        "pawsh-working-folder-test-{}-{}",
+        std::process::id(),
+        unix_epoch_ms()
+    ));
+    let _ = std::fs::remove_dir_all(&base_dir);
+    let cfg_dir = base_dir.join("config");
+    let custom_dir = base_dir.join("custom-workspace");
+    let active_dir = base_dir.join("active-workspace");
+    let picked_dir = base_dir.join("picked-workspace");
+    let missing_dir = base_dir.join("does-not-exist");
+    std::fs::create_dir_all(&cfg_dir).expect("create cfg dir");
+    std::fs::create_dir_all(&custom_dir).expect("create custom dir");
+    std::fs::create_dir_all(&active_dir).expect("create active dir");
+    std::fs::create_dir_all(&picked_dir).expect("create picked dir");
+
+    let expected_custom =
+        workspace_persistence::resolve_existing_cwd_dir(&custom_dir).expect("resolve custom dir");
+    let expected_active =
+        workspace_persistence::resolve_existing_cwd_dir(&active_dir).expect("resolve active dir");
+    let expected_picked =
+        workspace_persistence::resolve_existing_cwd_dir(&picked_dir).expect("resolve picked dir");
+
+    let (rt, hub, _) = test_runtime_and_hub();
+    let win = cx.open_window(size(px(1100.0), px(720.0)), {
+        let rt = Arc::clone(&rt);
+        let hub = Arc::clone(&hub);
+        move |window, cx| {
+            let (mut wb, _, _) =
+                PawshWorkbench::new_multiwindow_for_test(&hub, &rt, cfg_dir, 1, window, cx);
+            wb.state.local_profiles = LocalProfileCatalog {
+                profiles: vec![
+                    LocalTerminalProfile {
+                        id: "profile-default".to_string(),
+                        name: "Primary Shell".to_string(),
+                        tab_title: Some("Primary Shell".to_string()),
+                        shell: LocalShellConfig::default(),
+                        icon_hint: None,
+                        kind: LocalProfileKind::PowerShell,
+                        source: LocalProfileSource::SystemDetected,
+                        wt_source: None,
+                        is_default: true,
+                    },
+                    LocalTerminalProfile {
+                        id: "profile-secondary".to_string(),
+                        name: "Secondary Shell".to_string(),
+                        tab_title: Some("Secondary Shell".to_string()),
+                        shell: LocalShellConfig::default(),
+                        icon_hint: None,
+                        kind: LocalProfileKind::GitBash,
+                        source: LocalProfileSource::SystemDetected,
+                        wt_source: None,
+                        is_default: false,
+                    },
+                ],
+                settings_path: None,
+            };
+            wb
+        }
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        // 1. Preferences -> Terminal custom working folder validation & focus isolation.
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetNewSessionWorkingDirMode(NewSessionWorkingDirMode::Custom),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.terminal.new_session_working_dir_mode,
+            NewSessionWorkingDirMode::Custom
+        );
+
+        // Missing directory produces inline error and does NOT overwrite saved config.
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetDefaultWorkingDir(Some(missing_dir.clone())),
+            window,
+            cx,
+        );
+        assert!(wb.state.terminal_ui.working_dir_error.is_some());
+        assert_eq!(wb.state.config.terminal.default_working_dir, None);
+
+        // Valid directory persists and clears error with status confirmation.
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetDefaultWorkingDir(Some(custom_dir.clone())),
+            window,
+            cx,
+        );
+        assert!(wb.state.terminal_ui.working_dir_error.is_none());
+        assert!(wb.state.terminal_ui.working_dir_status.is_some());
+        assert!(wb.state.config.terminal.default_working_dir.is_some());
+
+        // Focus isolation: focusing working_dir blurs font_input, and leaving Custom blurs working_dir.
+        wb.handle_core_terminal_action(CoreTerminalAction::SetFontInputFocus(true), window, cx);
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetWorkingDirInputFocus(true),
+            window,
+            cx,
+        );
+        assert!(wb.state.terminal_ui.working_dir_focused);
+        assert!(!wb.state.terminal_ui.font_input_focused);
+
+        // 2. Custom mode: OpenLocalTab and SplitActive (target: None) both start in custom_dir.
+        wb.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
+        let tab_cwd = wb
+            .state
+            .active_session_meta()
+            .and_then(|m| m.target.as_local_config())
+            .and_then(|c| c.working_dir)
+            .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+        assert_eq!(tab_cwd.as_ref(), Some(&expected_custom));
+
+        wb.dispatch_host_action(
+            HostAction::SplitActive {
+                direction: SplitDirection::Horizontal,
+                target: None,
+            },
+            window,
+            cx,
+        );
+        let split_cwd = wb
+            .state
+            .active_session_meta()
+            .and_then(|m| m.target.as_local_config())
+            .and_then(|c| c.working_dir)
+            .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+        assert_eq!(split_cwd.as_ref(), Some(&expected_custom));
+
+        // 3. ReuseCurrent mode: blurs working_dir input and reuses the active tab's CWD.
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetNewSessionWorkingDirMode(NewSessionWorkingDirMode::ReuseCurrent),
+            window,
+            cx,
+        );
+        assert!(!wb.state.terminal_ui.working_dir_focused);
+
+        wb.open_workspace_folder(&active_dir, false, window, cx);
+        assert_eq!(
+            wb.active_local_working_dir(cx).as_ref(),
+            Some(&expected_active)
+        );
+        wb.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
+        let reused_cwd = wb
+            .state
+            .active_session_meta()
+            .and_then(|m| m.target.as_local_config())
+            .and_then(|c| c.working_dir)
+            .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+        assert_eq!(reused_cwd.as_ref(), Some(&expected_active));
+
+        // 4. ProfileDefault mode + one-shot `core.new_tab_in_current_folder` command.
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetNewSessionWorkingDirMode(
+                NewSessionWorkingDirMode::ProfileDefault,
+            ),
+            window,
+            cx,
+        );
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new(titlebar::CORE_CMD_NEW_TAB_IN_CURRENT_FOLDER)),
+            window,
+            cx,
+        );
+        let current_cmd_cwd = wb
+            .state
+            .active_session_meta()
+            .and_then(|m| m.target.as_local_config())
+            .and_then(|c| c.working_dir)
+            .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+        assert_eq!(current_cmd_cwd.as_ref(), Some(&expected_active));
+
+        // 5. Popover Working Folder selector + launching a specific profile in that folder.
+        wb.set_active_popover(
+            Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+            cx,
+        );
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new(format!(
+                "{}{}",
+                titlebar::CORE_CMD_POPOVER_CWD_SET_PREFIX,
+                picked_dir.display()
+            ))),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.active_popover.as_ref().map(OverlayId::as_str),
+            Some(titlebar::CORE_POPOVER_LOCAL_PROFILES),
+            "selecting a popover working folder must keep the popover open"
+        );
+        assert!(matches!(
+            wb.state.popover_working_dir,
+            state::PopoverWorkingDirSelection::Custom(_)
+        ));
+
+        // Launch Secondary Shell (index 1) -> opens in picked_dir, closes popover, resets selection.
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new(format!(
+                "{}1",
+                titlebar::CORE_CMD_POPOVER_LAUNCH_PROFILE_PREFIX
+            ))),
+            window,
+            cx,
+        );
+        assert!(wb.state.active_popover.is_none());
+        assert_eq!(
+            wb.state.popover_working_dir,
+            state::PopoverWorkingDirSelection::Default
+        );
+        let launched_meta = wb.state.active_session_meta().expect("launched profile");
+        assert_eq!(launched_meta.target.label, "Secondary Shell");
+        let launched_cwd = launched_meta
+            .target
+            .as_local_config()
+            .and_then(|c| c.working_dir)
+            .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+        assert_eq!(launched_cwd.as_ref(), Some(&expected_picked));
+
+        // 6. Popover `Current` mode + splitting with Secondary Shell (index 1).
+        wb.set_active_popover(
+            Some(OverlayId::new(titlebar::CORE_POPOVER_LOCAL_PROFILES)),
+            cx,
+        );
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new(titlebar::CORE_CMD_POPOVER_CWD_CURRENT)),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.popover_working_dir,
+            state::PopoverWorkingDirSelection::CurrentTab
+        );
+        let panes_before = wb
+            .state
+            .active_tab_ref()
+            .map_or(0, |t| t.layout.pane_count());
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::new(format!(
+                "{}1",
+                titlebar::CORE_CMD_POPOVER_SPLIT_PROFILE_PREFIX
+            ))),
+            window,
+            cx,
+        );
+        let panes_after = wb
+            .state
+            .active_tab_ref()
+            .map_or(0, |t| t.layout.pane_count());
+        assert_eq!(panes_after, panes_before + 1);
+        let split_profile_cwd = wb
+            .state
+            .active_session_meta()
+            .and_then(|m| m.target.as_local_config())
+            .and_then(|c| c.working_dir)
+            .and_then(|p| workspace_persistence::resolve_existing_cwd_dir(&p));
+        assert_eq!(split_profile_cwd.as_ref(), Some(&expected_picked));
+
+        // 7. Missing custom folder in Custom mode falls back cleanly with a warning notice.
+        wb.state.config.terminal.new_session_working_dir_mode = NewSessionWorkingDirMode::Custom;
+        wb.state.config.terminal.default_working_dir = Some(missing_dir.clone());
+        wb.state.active_notice = None;
+        let tabs_before = wb.state.tabs.len();
+        wb.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
+        assert_eq!(wb.state.tabs.len(), tabs_before + 1);
+        assert!(
+            wb.state.active_notice.is_some(),
+            "missing custom working folder should show a warning notice"
+        );
+
+        wb.sessions.close_all();
+    })
+    .expect("working folder policies, popover, and settings test");
+    cx.run_until_parked();
+
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+#[cfg(feature = "plugin-ssh")]
+#[gpui_kit::test]
+fn new_ssh_host_dialog_workbench_lifecycle_never_panics(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::{
+        InputEvent as _, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, ScrollSource,
+        TouchPhase,
+    };
+    use pawsh_core::BackdropMode;
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    std::fs::create_dir_all(&dir).unwrap();
+    let ssh_cfg = dir.join("ssh_config");
+    std::fs::write(
+        &ssh_cfg,
+        "Host existing\n    HostName 10.0.0.1\n    User alice\n\nHost *\n    ServerAliveInterval 30\n",
+    )
+    .unwrap();
+
+    let (ssh_domain, ssh_ui) = pawsh_plugin_ssh::create_plugin_pair();
+    let ssh_shared = Arc::clone(ssh_domain.shared_state());
+    ssh_shared.write().ssh_config_path_override = Some(ssh_cfg);
+
+    let ultra = MotionPolicy::ultra();
+    cx.update(|cx| {
+        cx.set_global(ultra);
+        cx.set_reduce_motion(false);
+    });
+
+    let win = cx.open_window(size(px(1100.0), px(740.0)), |window, cx| {
+        let (mut wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        wb.motion = ultra;
+        wb.settings_motion = PresenceController::for_overlay(false, &wb.motion);
+        wb.close_confirm_motion = PresenceController::for_overlay(false, &wb.motion);
+        wb.popover_slot = PresenceSlot::new(&wb.motion);
+        wb.overlay_slot = PresenceSlot::new(&wb.motion);
+        wb.notice_slot = PresenceSlot::new(&wb.motion);
+        let theme_mut = Arc::make_mut(&mut wb.theme);
+        theme_mut.surface_style.backdrop_mode = BackdropMode::Acrylic;
+        theme_mut.surface_style.blur_radius = 16.0;
+        theme_mut.components.acrylic_blur = true;
+
+        let pid = wb.plugin_host.register(Box::new(ssh_domain)).unwrap();
+        wb.plugin_host
+            .activate_plugin(&pid, &wb.state.config.plugins, &dir)
+            .unwrap();
+        wb.ui_extensions.register(Box::new(ssh_ui));
+        let _ = wb.ui_extensions.activate(&pid, None, &dir, window, cx);
+        wb
+    });
+    cx.run_until_parked();
+
+    // 1. Open New Connection popover, then transition straight into New SSH Host modal
+    //    (popover exits while host editor enters simultaneously).
+    win.update(cx, |wb, window, cx| {
+        wb.dispatch_host_action(
+            HostAction::TogglePopover(OverlayId::new(
+                pawsh_plugin_ssh::OVERLAY_NEW_CONNECTION_MENU,
+            )),
+            window,
+            cx,
+        );
+    })
+    .expect("open new connection menu popover");
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        wb.dispatch_host_actions(
+            vec![
+                HostAction::ClosePopover,
+                HostAction::InvokeCommand(CommandId::new(pawsh_plugin_ssh::CMD_NEW_HOST)),
+            ],
+            window,
+            cx,
+        );
+    })
+    .expect("open new ssh host modal");
+    for _ in 0..8 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    // 2. Type into Name, Tab -> Hostname, type hostname, scroll, click checkboxes/buttons
+    let dispatch = |cx: &mut gpui_kit::TestAppContext, ev: PlatformInput| {
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_event(ev, cx);
+        })
+        .unwrap();
+    };
+
+    // Type via EntityInputHandler (IME/text) + KeyDown (Tab)
+    win.update(cx, |wb, window, cx| {
+        use gpui_kit::EntityInputHandler as _;
+        wb.replace_and_mark_text_in_range(None, "ceshi", None, window, cx);
+        wb.replace_text_in_range(None, "生产服务器", window, cx);
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Tab to Hostname
+    dispatch(
+        cx,
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers::default(),
+                key: "tab".to_string(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }),
+    );
+    win.update(cx, |wb, window, cx| {
+        use gpui_kit::EntityInputHandler as _;
+        wb.replace_text_in_range(None, "10.0.0.42", window, cx);
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Scroll modal body and move mouse around
+    for dy in [-3.0_f32, -3.0, 2.0] {
+        dispatch(
+            cx,
+            ScrollEvent {
+                position: point(px(550.0), px(370.0)),
+                delta: ScrollDelta::Lines(point(0.0, dy)),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::default(),
+            }
+            .to_platform_input(),
+        );
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    // 3. Submit via clicking Save Host (or pressing Enter)
+    // First press Enter -> saves host, closes overlay, persists config, starts exit animation!
+    dispatch(
+        cx,
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers::default(),
+                key: "enter".to_string(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }),
+    );
+    for step in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(16));
+        dispatch(
+            cx,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(120.0), px(100.0 + (step as f32) * 16.0)),
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+        );
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+    }
+
+    assert_eq!(ssh_shared.read().saved_profiles.len(), 1);
+    assert!(
+        win.read_with(cx, |wb, _| wb.state.active_overlay.is_none())
+            .unwrap()
+    );
+
+    // 4. Reopen New SSH Host modal, switch to PrivateKey + non-ASCII Windows key path,
+    //    fill valid fields, and click Save Host via real mouse click!
+    win.update(cx, |wb, window, cx| {
+        wb.dispatch_host_actions(
+            vec![
+                HostAction::InvokeCommand(CommandId::new(pawsh_plugin_ssh::CMD_NEW_HOST)),
+                HostAction::plugin_message(
+                    pawsh_plugin_ssh::PLUGIN_ID,
+                    pawsh_plugin_ssh::SshUiMessage::SetHostDraftAuth(
+                        pawsh_plugin_ssh::HostAuthChoice::PrivateKey,
+                    ),
+                ),
+            ],
+            window,
+            cx,
+        );
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Tab through Name -> Hostname -> Port -> Username -> Group -> IdentityFile and type a
+    // non-ASCII Windows key path (reproducing the UTF-8 char-boundary sync crash).
+    win.update(cx, |wb, window, cx| {
+        use gpui_kit::EntityInputHandler as _;
+        wb.replace_text_in_range(None, "web-two", window, cx);
+    })
+    .unwrap();
+    let send_tab = |cx: &mut gpui_kit::TestAppContext| {
+        dispatch(
+            cx,
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke {
+                    modifiers: Modifiers::default(),
+                    key: "tab".to_string(),
+                    key_char: None,
+                },
+                is_held: false,
+                prefer_character_input: false,
+            }),
+        );
+    };
+    send_tab(cx); // -> Hostname
+    win.update(cx, |wb, window, cx| {
+        use gpui_kit::EntityInputHandler as _;
+        wb.replace_text_in_range(None, "10.0.0.43", window, cx);
+    })
+    .unwrap();
+    send_tab(cx); // -> Port
+    send_tab(cx); // -> Username
+    send_tab(cx); // -> Group
+    send_tab(cx); // -> IdentityFile
+    // Clear default `~/.ssh/id_ed25519` with Ctrl+U and type non-ASCII Windows path
+    dispatch(
+        cx,
+        PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke {
+                modifiers: Modifiers {
+                    control: true,
+                    ..Modifiers::default()
+                },
+                key: "u".to_string(),
+                key_char: None,
+            },
+            is_held: false,
+            prefer_character_input: false,
+        }),
+    );
+    win.update(cx, |wb, window, cx| {
+        use gpui_kit::EntityInputHandler as _;
+        wb.replace_text_in_range(None, r"D:\工作\密钥\id_ed25519", window, cx);
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    // Click bottom-right of modal card (560px wide centered in 1100px => left=270, right=830)
+    // Footer is at bottom of 680px card centered in 740px => top=30, bottom=710; button ~ (780, 682)
+    let mut clicked = false;
+    for y_off in (16..96).step_by(8) {
+        let pt = point(px(776.0), px(710.0 - (y_off as f32)));
+        dispatch(
+            cx,
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: pt,
+                pressed_button: None,
+                modifiers: Modifiers::default(),
+            }),
+        );
+        dispatch(
+            cx,
+            PlatformInput::MouseDown(MouseDownEvent {
+                position: pt,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            }),
+        );
+        dispatch(
+            cx,
+            PlatformInput::MouseUp(MouseUpEvent {
+                position: pt,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count: 1,
+            }),
+        );
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.run_until_parked();
+        if win
+            .read_with(cx, |wb, _| wb.state.active_overlay.is_none())
+            .unwrap()
+        {
+            clicked = true;
+            break;
+        }
+    }
+    assert!(
+        clicked,
+        "clicking Save Host button in PawshWorkbench should submit and close modal"
+    );
+    assert_eq!(ssh_shared.read().saved_profiles.len(), 2);
+
+    // Animate exit + debounced save timer
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _, _| wb.sessions.close_all()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adaptive_fg_process_poller_pauses_when_unfocused_or_idle_and_backs_off() {
+    use super::startup::next_fg_poll_delay;
+
+    // Unfocused/minimized windows pause completely regardless of command/activity state.
+    assert_eq!(next_fg_poll_delay(0, false, true, true), None);
+    assert_eq!(next_fg_poll_delay(0, false, false, false), None);
+
+    // PTY activity immediately drops delay to snappy 250ms.
+    assert_eq!(
+        next_fg_poll_delay(5, true, false, true),
+        Some(Duration::from_millis(250))
+    );
+
+    // Idle shell at prompt with no running command runs 1 verification poll (250ms) then pauses!
+    assert_eq!(
+        next_fg_poll_delay(0, true, false, false),
+        Some(Duration::from_millis(250))
+    );
+    assert_eq!(next_fg_poll_delay(1, true, false, false), None);
+    assert_eq!(next_fg_poll_delay(4, true, false, false), None);
+
+    // Active running command backs off smoothly: 250ms -> 1s -> 3s -> 5s.
+    assert_eq!(
+        next_fg_poll_delay(0, true, true, false),
+        Some(Duration::from_millis(250))
+    );
+    assert_eq!(
+        next_fg_poll_delay(1, true, true, false),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(
+        next_fg_poll_delay(2, true, true, false),
+        Some(Duration::from_secs(3))
+    );
+    assert_eq!(
+        next_fg_poll_delay(3, true, true, false),
+        Some(Duration::from_secs(3))
+    );
+    assert_eq!(
+        next_fg_poll_delay(4, true, true, false),
+        Some(Duration::from_secs(5))
+    );
+    assert_eq!(
+        next_fg_poll_delay(10, true, true, false),
+        Some(Duration::from_secs(5))
+    );
+}

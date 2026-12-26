@@ -2604,19 +2604,95 @@ fn play_custom_audio_file(path: &Path) {
     }
 }
 
-/// Updates OS taskbar progress (`OSC 9;4`) for the active window where natively supported.
+#[cfg(any(target_os = "windows", test))]
+const TBPF_NOPROGRESS: u32 = 0x0;
+#[cfg(any(target_os = "windows", test))]
+const TBPF_INDETERMINATE: u32 = 0x1;
+#[cfg(any(target_os = "windows", test))]
+const TBPF_NORMAL: u32 = 0x2;
+#[cfg(any(target_os = "windows", test))]
+const TBPF_ERROR: u32 = 0x4;
+#[cfg(any(target_os = "windows", test))]
+const TBPF_PAUSED: u32 = 0x8;
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowsTaskbarProgressOp {
+    SetState(u32),
+    SetValue { completed: u64, total: u64 },
+}
+
+/// Translates a clamped [`TerminalProgressUpdate`] into the exact ordered Win32
+/// `ITaskbarList3` calls required by Windows Explorer's taskbar contract.
+///
+/// Key Win32 invariants enforced here:
+/// - `Hidden` calls ONLY `SetProgressState(TBPF_NOPROGRESS)` (never `SetProgressValue`, which
+///   would implicitly transition back to `TBPF_NORMAL`).
+/// - `Indeterminate` resets via `TBPF_NOPROGRESS` before `TBPF_INDETERMINATE` (matching
+///   Windows Terminal) so Explorer clears any prior determinate fill and pulses cleanly.
+/// - Determinate states (`Normal`, `Error`, `Paused`) always apply both `SetProgressState` and
+///   an explicit `SetProgressValue(_, 100)` so Explorer never leaks a stale percentage from a
+///   previous command or falls back to a generic half-filled bar.
+#[cfg(any(target_os = "windows", test))]
+fn plan_windows_taskbar_progress_ops(
+    progress: TerminalProgressUpdate,
+) -> smallvec::SmallVec<[WindowsTaskbarProgressOp; 2]> {
+    let clamped = progress.clamped();
+    let mut ops = smallvec::SmallVec::new();
+    match clamped.state {
+        TerminalProgressState::Hidden => {
+            ops.push(WindowsTaskbarProgressOp::SetState(TBPF_NOPROGRESS));
+        }
+        TerminalProgressState::Indeterminate => {
+            ops.push(WindowsTaskbarProgressOp::SetState(TBPF_NOPROGRESS));
+            ops.push(WindowsTaskbarProgressOp::SetState(TBPF_INDETERMINATE));
+        }
+        TerminalProgressState::Normal => {
+            let pct = u64::from(clamped.progress.unwrap_or(0));
+            ops.push(WindowsTaskbarProgressOp::SetState(TBPF_NORMAL));
+            ops.push(WindowsTaskbarProgressOp::SetValue {
+                completed: pct,
+                total: 100,
+            });
+        }
+        TerminalProgressState::Error => {
+            let pct = u64::from(clamped.progress.unwrap_or(100));
+            ops.push(WindowsTaskbarProgressOp::SetState(TBPF_ERROR));
+            ops.push(WindowsTaskbarProgressOp::SetValue {
+                completed: pct,
+                total: 100,
+            });
+        }
+        TerminalProgressState::Paused => {
+            let pct = u64::from(clamped.progress.unwrap_or(100));
+            ops.push(WindowsTaskbarProgressOp::SetState(TBPF_PAUSED));
+            ops.push(WindowsTaskbarProgressOp::SetValue {
+                completed: pct,
+                total: 100,
+            });
+        }
+    }
+    ops
+}
+
+/// Updates OS taskbar progress (`OSC 9;4`) for `window` where natively supported.
 pub fn apply_taskbar_progress(window: &Window, progress: TerminalProgressUpdate) {
     let clamped = progress.clamped();
     let _ = (window, clamped);
 
     #[cfg(target_os = "windows")]
     {
-        apply_windows_taskbar_progress(clamped);
+        // Resolve the exact native HWND of `window` (never `active_pawsh_hwnd()`), so updates
+        // — especially `Hidden` (`TBPF_NOPROGRESS`) when a background command finishes — always
+        // reach the owning window even while unfocused, minimized, or in multi-window setups.
+        if let Some(hwnd) = crate::workbench::window_drag::resolve_window_native_hwnd(window) {
+            apply_windows_taskbar_progress_to_hwnd(hwnd, clamped);
+        }
     }
 }
 
 #[cfg(target_os = "windows")]
-fn apply_windows_taskbar_progress(progress: TerminalProgressUpdate) {
+fn apply_windows_taskbar_progress_to_hwnd(hwnd: isize, progress: TerminalProgressUpdate) {
     #[repr(C)]
     struct Guid {
         data1: u32,
@@ -2640,12 +2716,8 @@ fn apply_windows_taskbar_progress(progress: TerminalProgressUpdate) {
         data4: [0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF],
     };
     const CLSCTX_INPROC_SERVER: u32 = 0x1;
-
-    const TBPF_NOPROGRESS: u32 = 0x0;
-    const TBPF_INDETERMINATE: u32 = 0x1;
-    const TBPF_NORMAL: u32 = 0x2;
-    const TBPF_ERROR: u32 = 0x4;
-    const TBPF_PAUSED: u32 = 0x8;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const CO_E_NOTINITIALIZED: i32 = -2_147_221_008; // 0x8004_01F0
 
     #[repr(C)]
     struct ITaskbarList3Vtbl {
@@ -2665,6 +2737,8 @@ fn apply_windows_taskbar_progress(progress: TerminalProgressUpdate) {
 
     #[link(name = "ole32")]
     unsafe extern "system" {
+        fn CoInitializeEx(pv_reserved: *mut std::ffi::c_void, dw_co_init: u32) -> i32;
+        fn CoUninitialize();
         fn CoCreateInstance(
             rclsid: *const Guid,
             p_unk_outer: *mut std::ffi::c_void,
@@ -2674,42 +2748,74 @@ fn apply_windows_taskbar_progress(progress: TerminalProgressUpdate) {
         ) -> i32;
     }
 
-    let Some(hwnd) = active_pawsh_hwnd() else {
+    if hwnd == 0 {
         return;
-    };
+    }
 
-    let state_flag = match progress.state {
-        TerminalProgressState::Hidden => TBPF_NOPROGRESS,
-        TerminalProgressState::Indeterminate => TBPF_INDETERMINATE,
-        TerminalProgressState::Normal => TBPF_NORMAL,
-        TerminalProgressState::Error => TBPF_ERROR,
-        TerminalProgressState::Paused => TBPF_PAUSED,
-    };
+    let ops = plan_windows_taskbar_progress_ops(progress);
 
     // SAFETY: Standard Windows COM ITaskbarList3 lifecycle (CoCreateInstance -> HrInit ->
-    // SetProgressState / SetProgressValue -> Release). GPUI initializes COM on the UI thread.
+    // SetProgressState / SetProgressValue -> Release). GPUI initializes COM on the UI thread,
+    // and we fall back to a scoped STA CoInitializeEx/CoUninitialize pair if COM is uninitialized.
     unsafe {
         let mut raw_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-        let hr = CoCreateInstance(
+        let mut com_initialized = false;
+        let mut hr = CoCreateInstance(
             &raw const CLSID_TASKBAR_LIST,
             std::ptr::null_mut(),
             CLSCTX_INPROC_SERVER,
             &raw const IID_ITASKBAR_LIST3,
             &raw mut raw_ptr,
         );
+        if hr == CO_E_NOTINITIALIZED {
+            let init_com_hr = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+            if init_com_hr >= 0 {
+                com_initialized = true;
+                hr = CoCreateInstance(
+                    &raw const CLSID_TASKBAR_LIST,
+                    std::ptr::null_mut(),
+                    CLSCTX_INPROC_SERVER,
+                    &raw const IID_ITASKBAR_LIST3,
+                    &raw mut raw_ptr,
+                );
+            }
+        }
         if hr < 0 || raw_ptr.is_null() {
+            tracing::debug!(hr, hwnd, ?progress, "ITaskbarList3 CoCreateInstance failed");
+            if com_initialized {
+                CoUninitialize();
+            }
             return;
         }
         let vtbl = *(raw_ptr as *const *const ITaskbarList3Vtbl);
         if !vtbl.is_null() {
             let init_hr = ((*vtbl).hr_init)(raw_ptr);
             if init_hr >= 0 {
-                let _ = ((*vtbl).set_progress_state)(raw_ptr, hwnd, state_flag);
-                if let Some(pct) = progress.progress {
-                    let _ = ((*vtbl).set_progress_value)(raw_ptr, hwnd, u64::from(pct), 100);
+                for op in ops {
+                    let op_hr = match op {
+                        WindowsTaskbarProgressOp::SetState(flag) => {
+                            ((*vtbl).set_progress_state)(raw_ptr, hwnd, flag)
+                        }
+                        WindowsTaskbarProgressOp::SetValue { completed, total } => {
+                            ((*vtbl).set_progress_value)(raw_ptr, hwnd, completed, total)
+                        }
+                    };
+                    if op_hr < 0 {
+                        tracing::debug!(
+                            hr = op_hr,
+                            hwnd,
+                            ?op,
+                            "ITaskbarList3 progress update call returned error"
+                        );
+                    }
                 }
+            } else {
+                tracing::debug!(hr = init_hr, hwnd, "ITaskbarList3::HrInit failed");
             }
             let _ = ((*vtbl).release)(raw_ptr);
+        }
+        if com_initialized {
+            CoUninitialize();
         }
     }
 }
@@ -3126,5 +3232,109 @@ mod tests {
         assert_eq!(size_of::<NotifyIconDataW>(), 168);
         #[cfg(target_pointer_width = "32")]
         assert_eq!(size_of::<NotifyIconDataW>(), 152);
+    }
+
+    #[test]
+    fn windows_taskbar_progress_ops_enforce_win32_state_value_contract() {
+        // Hidden emits ONLY TBPF_NOPROGRESS (never SetProgressValue).
+        assert_eq!(
+            plan_windows_taskbar_progress_ops(TerminalProgressUpdate::hidden()).as_slice(),
+            &[WindowsTaskbarProgressOp::SetState(TBPF_NOPROGRESS)]
+        );
+        assert_eq!(
+            plan_windows_taskbar_progress_ops(TerminalProgressUpdate {
+                state: TerminalProgressState::Hidden,
+                progress: Some(50),
+            })
+            .as_slice(),
+            &[WindowsTaskbarProgressOp::SetState(TBPF_NOPROGRESS)]
+        );
+
+        // Indeterminate resets via TBPF_NOPROGRESS before TBPF_INDETERMINATE and never calls SetValue.
+        assert_eq!(
+            plan_windows_taskbar_progress_ops(TerminalProgressUpdate {
+                state: TerminalProgressState::Indeterminate,
+                progress: Some(50),
+            })
+            .as_slice(),
+            &[
+                WindowsTaskbarProgressOp::SetState(TBPF_NOPROGRESS),
+                WindowsTaskbarProgressOp::SetState(TBPF_INDETERMINATE),
+            ]
+        );
+
+        // Normal defaults omitted progress to 0 and clamps >100.
+        assert_eq!(
+            plan_windows_taskbar_progress_ops(TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: None,
+            })
+            .as_slice(),
+            &[
+                WindowsTaskbarProgressOp::SetState(TBPF_NORMAL),
+                WindowsTaskbarProgressOp::SetValue {
+                    completed: 0,
+                    total: 100,
+                },
+            ]
+        );
+        assert_eq!(
+            plan_windows_taskbar_progress_ops(TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: Some(150),
+            })
+            .as_slice(),
+            &[
+                WindowsTaskbarProgressOp::SetState(TBPF_NORMAL),
+                WindowsTaskbarProgressOp::SetValue {
+                    completed: 100,
+                    total: 100,
+                },
+            ]
+        );
+
+        // Error and Paused default omitted progress to 100 so Explorer never shows a stale/generic bar.
+        assert_eq!(
+            plan_windows_taskbar_progress_ops(TerminalProgressUpdate {
+                state: TerminalProgressState::Error,
+                progress: None,
+            })
+            .as_slice(),
+            &[
+                WindowsTaskbarProgressOp::SetState(TBPF_ERROR),
+                WindowsTaskbarProgressOp::SetValue {
+                    completed: 100,
+                    total: 100,
+                },
+            ]
+        );
+        assert_eq!(
+            plan_windows_taskbar_progress_ops(TerminalProgressUpdate {
+                state: TerminalProgressState::Paused,
+                progress: None,
+            })
+            .as_slice(),
+            &[
+                WindowsTaskbarProgressOp::SetState(TBPF_PAUSED),
+                WindowsTaskbarProgressOp::SetValue {
+                    completed: 100,
+                    total: 100,
+                },
+            ]
+        );
+        assert_eq!(
+            plan_windows_taskbar_progress_ops(TerminalProgressUpdate {
+                state: TerminalProgressState::Paused,
+                progress: Some(42),
+            })
+            .as_slice(),
+            &[
+                WindowsTaskbarProgressOp::SetState(TBPF_PAUSED),
+                WindowsTaskbarProgressOp::SetValue {
+                    completed: 42,
+                    total: 100,
+                },
+            ]
+        );
     }
 }

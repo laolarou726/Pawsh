@@ -14,7 +14,7 @@ use pawsh_core::{
     ConnectionState, LOCAL_TRANSPORT_ID, LayoutNode, PaneId, PluginId, SessionId, SessionNotice,
     SessionTarget, TabId, TerminalSize, WindowId,
 };
-use pawsh_plugin_api::{OverlayId, TerminalProgressUpdate};
+use pawsh_plugin_api::{OverlayId, TerminalProgressState, TerminalProgressUpdate};
 use pawsh_term::{LocalProfileCatalog, cached_local_profiles, discover_local_profiles_fast};
 use pawsh_ui::{ActiveSessionSummary, SessionSummary, TabSummary};
 use std::collections::HashMap;
@@ -35,6 +35,46 @@ pub enum PopoverWorkingDirSelection {
 
 /// Maximum visible character length of a running command snippet composed into tab/window titles.
 pub const MAX_TITLE_COMMAND_CHARS: usize = 36;
+
+#[inline]
+const fn progress_state_priority(state: TerminalProgressState) -> u8 {
+    match state {
+        TerminalProgressState::Hidden => 0,
+        TerminalProgressState::Indeterminate => 1,
+        TerminalProgressState::Normal => 2,
+        TerminalProgressState::Paused => 3,
+        TerminalProgressState::Error => 4,
+    }
+}
+
+/// Aggregates multiple [`TerminalProgressUpdate`] values using Windows `ITaskbarList3` /
+/// Windows Terminal priority (`Error > Paused > Normal > Indeterminate > Hidden`), picking
+/// the highest determinate percentage when multiple sources share the winning state.
+pub fn aggregate_terminal_progress(
+    updates: impl IntoIterator<Item = TerminalProgressUpdate>,
+) -> TerminalProgressUpdate {
+    let mut best = TerminalProgressUpdate::hidden();
+    let mut best_prio = 0u8;
+    for raw in updates {
+        let clamped = raw.clamped();
+        let prio = progress_state_priority(clamped.state);
+        if prio == 0 {
+            continue;
+        }
+        if prio > best_prio {
+            best = clamped;
+            best_prio = prio;
+        } else if prio == best_prio {
+            best.progress = match (best.progress, clamped.progress) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+        }
+    }
+    best
+}
 
 /// Sanitizes a raw running command string for single-line tab/session/window title display:
 /// replaces control characters with spaces, collapses whitespace runs, and ellipsizes past
@@ -652,6 +692,78 @@ impl CoreState {
         })
     }
 
+    /// Returns `true` when `meta` is in a live (non-disconnected, non-failed) state whose
+    /// OSC 9;4 progress indicator is allowed to display.
+    #[inline]
+    fn session_allows_progress(meta: &CoreSessionMeta) -> bool {
+        !matches!(
+            meta.connection_state,
+            ConnectionState::Disconnected { .. } | ConnectionState::Failed { .. }
+        )
+    }
+
+    /// Recomputes and stores `self.tab_progress[tab_id]` from all live sessions owned by `tab_id`.
+    /// Removes the entry whenever no live session in that tab reports active progress.
+    pub fn recompute_tab_progress(&mut self, tab_id: TabId) -> Option<TerminalProgressUpdate> {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == tab_id) else {
+            self.tab_progress.remove(&tab_id);
+            return None;
+        };
+        let aggregated = aggregate_terminal_progress(tab.terminal_leaves().into_iter().filter_map(
+            |(_, sid)| {
+                let meta = self.sessions.get(&sid)?;
+                Self::session_allows_progress(meta)
+                    .then_some(meta.progress)
+                    .flatten()
+            },
+        ));
+        if aggregated.state == TerminalProgressState::Hidden {
+            self.tab_progress.remove(&tab_id);
+            None
+        } else {
+            self.tab_progress.insert(tab_id, aggregated);
+            Some(aggregated)
+        }
+    }
+
+    /// Rebuilds `self.tab_progress` across all live tabs from `self.sessions`, pruning any
+    /// closed, disconnected, or failed entries.
+    pub fn recompute_all_tab_progress(&mut self) {
+        self.tab_progress.clear();
+        let tab_ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        for tab_id in tab_ids {
+            let _ = self.recompute_tab_progress(tab_id);
+        }
+    }
+
+    /// Resolves the effective window-level taskbar progress across all live sessions in this
+    /// window (`Error > Paused > Normal > Indeterminate > Hidden`), returning `Hidden` whenever
+    /// no live session in any tab has an active progress indicator.
+    pub fn effective_window_taskbar_progress(&self) -> TerminalProgressUpdate {
+        aggregate_terminal_progress(self.tabs.iter().flat_map(|tab| {
+            tab.terminal_leaves().into_iter().filter_map(|(_, sid)| {
+                let meta = self.sessions.get(&sid)?;
+                Self::session_allows_progress(meta)
+                    .then_some(meta.progress)
+                    .flatten()
+            })
+        }))
+    }
+
+    /// Returns `true` when at least one connected local non-OSC-133 session currently has an
+    /// active OSC 9;4 progress indicator so foreground-process polling stays awake to detect
+    /// process exit even when running-command title display is disabled.
+    pub fn has_active_local_progress(&self) -> bool {
+        self.sessions.values().any(|meta| {
+            meta.target.is_local()
+                && !meta.has_osc133
+                && matches!(meta.connection_state, ConnectionState::Connected)
+                && meta
+                    .progress
+                    .is_some_and(|p| p.state != TerminalProgressState::Hidden)
+        })
+    }
+
     /// Collects all currently active (non-disconnected, non-failed) terminal sessions in this
     /// window for the close-window confirmation modal.
     pub fn active_sessions_for_close_confirm(&self) -> Vec<CloseConfirmSessionItem> {
@@ -1169,5 +1281,112 @@ mod tests {
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].session_id, s1);
         assert_eq!(active[0].running_command.as_deref(), Some("cargo test"));
+    }
+
+    #[test]
+    fn progress_aggregation_and_window_reconciliation_ignore_dead_or_closed_sessions() {
+        let (mut state, p1, s1) = test_state();
+        let t1 = state.tabs[0].id;
+        assert_eq!(
+            state.effective_window_taskbar_progress(),
+            TerminalProgressUpdate::hidden()
+        );
+        assert!(!state.has_active_local_progress());
+
+        // Split tab 1 with a second pane and add a second tab.
+        let p2 = PaneId::new();
+        let s2 = SessionId::new();
+        state.sessions.insert(
+            s2,
+            CoreSessionMeta::new(s2, SessionTarget::local_default(), TerminalSize::default()),
+        );
+        assert!(
+            state.tabs[0]
+                .layout
+                .split_pane(p1, SplitDirection::Horizontal, p2, s2)
+        );
+        let p3 = PaneId::new();
+        let s3 = SessionId::new();
+        state.sessions.insert(
+            s3,
+            CoreSessionMeta::new(s3, SessionTarget::local_default(), TerminalSize::default()),
+        );
+        let t2_tab = WorkspaceTab::single_pane("Tab 2", p3, s3);
+        let t2 = t2_tab.id;
+        state.tabs.push(t2_tab);
+
+        // Priority order: Error > Paused > Normal > Indeterminate > Hidden.
+        state.sessions.get_mut(&s1).unwrap().progress = Some(TerminalProgressUpdate {
+            state: TerminalProgressState::Normal,
+            progress: Some(35),
+        });
+        state.sessions.get_mut(&s2).unwrap().progress = Some(TerminalProgressUpdate {
+            state: TerminalProgressState::Paused,
+            progress: Some(50),
+        });
+        assert!(state.has_active_local_progress());
+        assert_eq!(
+            state.recompute_tab_progress(t1),
+            Some(TerminalProgressUpdate {
+                state: TerminalProgressState::Paused,
+                progress: Some(50),
+            })
+        );
+        assert_eq!(
+            state.effective_window_taskbar_progress(),
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Paused,
+                progress: Some(50),
+            }
+        );
+
+        // Clearing s2 falls back to sibling pane s1 instead of wiping tab 1 progress.
+        state.sessions.get_mut(&s2).unwrap().progress = None;
+        assert_eq!(
+            state.recompute_tab_progress(t1),
+            Some(TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: Some(35),
+            })
+        );
+
+        // Background tab Error outranks active tab Normal.
+        state.sessions.get_mut(&s3).unwrap().progress = Some(TerminalProgressUpdate {
+            state: TerminalProgressState::Error,
+            progress: None,
+        });
+        state.recompute_all_tab_progress();
+        assert_eq!(
+            state.effective_window_taskbar_progress(),
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Error,
+                progress: None,
+            }
+        );
+
+        // Disconnecting s3 immediately excludes it even if meta.progress wasn't cleared yet.
+        state.sessions.get_mut(&s3).unwrap().connection_state =
+            ConnectionState::Disconnected { reason: None };
+        assert_eq!(
+            state.recompute_tab_progress(t2),
+            None,
+            "disconnected session must not show tab progress"
+        );
+        assert_eq!(
+            state.effective_window_taskbar_progress(),
+            TerminalProgressUpdate {
+                state: TerminalProgressState::Normal,
+                progress: Some(35),
+            }
+        );
+
+        // Clearing s1 leaves zero live sessions with progress -> window taskbar returns Hidden.
+        state.sessions.get_mut(&s1).unwrap().progress = None;
+        assert_eq!(state.recompute_tab_progress(t1), None);
+        assert_eq!(
+            state.effective_window_taskbar_progress(),
+            TerminalProgressUpdate::hidden()
+        );
+        assert!(!state.has_active_local_progress());
     }
 }

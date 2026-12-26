@@ -2,34 +2,58 @@
 //!
 //! Because GPUI 0.3 has no in-scene `backdrop-filter: blur()` shader, floating modals, popovers,
 //! menus, toasts, and tooltips sample a per-window blurred snapshot registered in
-//! [`pawsh_ui::WindowBackdropBlurMap`]. This module rasterizes a compact `1/2`-scale RGB
-//! representation of the active terminal panes and window chrome, runs a linear-light dual-scale
-//! Gaussian box blur with vibrancy/luminosity equalization and a 1-texel clamped border via
-//! [`pawsh_ui::build_vibrant_backdrop_image_padded`], caches it with split structural/content
-//! fingerprint hashes and adaptive throttling, and drops superseded GPU atlas images with
-//! `window.drop_image(...)`.
+//! [`pawsh_ui::WindowBackdropBlurMap`]. This module rasterizes a compact `1/4`-scale RGB
+//! (`<= 320×200`) representation of the active terminal panes and window chrome, offloads the
+//! linear-light dual-scale Gaussian box blur with vibrancy/luminosity equalization and a 1-texel
+//! clamped border to GPUI's background executor with atomic generation cancellation, caches it
+//! with split structural/content fingerprint hashes (cursor-blink invariant!) and adaptive
+//! resize/content throttling, and immediately reclaims scratch buffers & GPU images on overlay
+//! close or under [`pawsh_ui::BackdropQualityTier::Flat`].
 
 use crate::terminal_pane::TerminalPaneView;
+use crate::workbench::PawshWorkbench;
 use crate::workbench::state::{WorkspaceTab, layout_leaves};
-use gpui_kit::{App, Bounds, Entity, Pixels, RenderImage, Window, point, px, size};
+use gpui_kit::{
+    App, Bounds, Context, Entity, Hsla, Pixels, RenderImage, Rgba, Task, Window, point, px, size,
+};
+use parking_lot::Mutex;
 use pawsh_components::acrylic::{AcrylicBlurScratch, fill_rgb_rect, fill_rgb_vertical_gradient};
 use pawsh_core::{
     BackdropMode, CellFlags, PackedColor, PaneId, RgbColor, RowFlags, TerminalRow,
-    resolve_xterm_256,
+    TerminalSnapshot, resolve_xterm_256,
 };
-use pawsh_ui::{BackdropBlurLayer, ChromeLayoutState, ResolvedTheme, WindowBackdropBlurMap};
+use pawsh_ui::{
+    BackdropBlurLayer, BackdropQualityTier, ChromeLayoutState, MACOS_TRAFFIC_LIGHT_INSET,
+    NON_MACOS_LEFT_BRAND_INSET, ResolvedTheme, WindowBackdropBlurMap,
+    clear_window_backdrop_surface_state,
+};
 use rustc_hash::FxHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const DOWNSCALE_FACTOR: f32 = 2.0;
+const DOWNSCALE_FACTOR: f32 = 4.0;
 const MIN_BUF_W: u32 = 96;
-const MAX_BUF_W: u32 = 640;
+const MAX_BUF_W: u32 = 320;
 const MIN_BUF_H: u32 = 64;
-const MAX_BUF_H: u32 = 400;
-const ACTIVE_OVERLAY_MIN_INTERVAL: Duration = Duration::from_millis(32);
+const MAX_BUF_H: u32 = 200;
+const ACTIVE_OVERLAY_MIN_INTERVAL: Duration = Duration::from_millis(150);
+const RESIZE_SETTLE_COOLDOWN: Duration = Duration::from_millis(150);
+
+/// Computes the cursor-blink-invariant content fingerprint for a terminal pane snapshot.
+///
+/// Intentionally excludes `snap.cursor` so cursor blinking or caret motion never invalidates the
+/// frosted backdrop blur behind open overlays.
+#[inline]
+#[must_use]
+pub fn content_fingerprint(snap: &TerminalSnapshot) -> u64 {
+    let mut hasher = FxHasher::default();
+    snap.generation.hash(&mut hasher);
+    snap.display_offset.hash(&mut hasher);
+    hasher.finish()
+}
 
 /// Computes the viewport-space bounds corresponding to a `(buf_w + 2) × (buf_h + 2)` edge-padded
 /// backdrop texture so the logical viewport `(0, 0, vp_w, vp_h)` aligns exactly with interior
@@ -42,6 +66,23 @@ fn padded_viewport_bounds(vp_w: f32, vp_h: f32, buf_w: u32, buf_h: u32) -> Bound
         point(px(-tex_w), px(-tex_h)),
         size(px(vp_w + 2.0 * tex_w), px(vp_h + 2.0 * tex_h)),
     )
+}
+
+#[inline]
+fn hsla_to_rgb(color: Hsla) -> RgbColor {
+    let rgba = Rgba::from(color);
+    let to_u8 = |channel: f32| {
+        let clamped = (channel.clamp(0.0, 1.0) * 255.0).round();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped finite sRGB channel in 0.0..=255.0 fits cleanly in u8"
+        )]
+        {
+            clamped as u8
+        }
+    };
+    RgbColor::new(to_u8(rgba.r), to_u8(rgba.g), to_u8(rgba.b))
 }
 
 /// Computes optical ink weight for a terminal glyph cell so blurred text produces organic
@@ -69,27 +110,55 @@ fn glyph_density_weight(ch: char, flags: CellFlags) -> f32 {
     }
 }
 
-/// Per-window cache preventing redundant blur recomputation on unrelated workbench redraws
-/// and retaining [`AcrylicBlurScratch`] buffers across rebuilds (~9 MiB saved per rebuild).
+/// Per-window cache preventing redundant blur recomputation on unrelated workbench redraws,
+/// offloading CPU Gaussian blur to GPUI's background executor with reusable [`AcrylicBlurScratch`]
+/// buffers, and reclaiming memory immediately when overlays close or under `Flat` tier.
 #[derive(Default)]
 pub struct BackdropBlurCache {
     last_structural_key: Option<u64>,
     last_content_key: Option<u64>,
     last_overlay_active: bool,
     last_rebuild_at: Option<Instant>,
+    last_viewport_px: Option<(u32, u32)>,
+    last_resize_at: Option<Instant>,
+    current_buf_dims: (u32, u32),
     current_image: Option<Arc<RenderImage>>,
-    scratch: AcrylicBlurScratch,
+    scratch: Arc<Mutex<AcrylicBlurScratch>>,
+    generation: Arc<AtomicU64>,
+    pending_rebuild: bool,
+    in_flight_task: Option<Task<()>>,
+    resize_settle_task: Option<Task<()>>,
 }
 
 impl BackdropBlurCache {
-    /// Clears the cached keys, scratch buffers & image and removes the window entry from
-    /// [`WindowBackdropBlurMap`], freeing the superseded atlas tile if present.
+    #[inline]
+    fn has_retained_state(&self) -> bool {
+        self.last_structural_key.is_some()
+            || self.last_content_key.is_some()
+            || self.current_image.is_some()
+            || self.in_flight_task.is_some()
+            || self.resize_settle_task.is_some()
+            || self.last_overlay_active
+            || self.scratch.try_lock().is_some_and(|s| s.dimensions() != (0, 0))
+    }
+
+    /// Cancels any in-flight background blur, clears cached keys, scratch buffers & image, and
+    /// removes the window entry from [`WindowBackdropBlurMap`], freeing the GPU atlas tile.
     pub fn clear(&mut self, window: &mut Window, cx: &mut App) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.in_flight_task = None;
+        self.resize_settle_task = None;
+        self.pending_rebuild = false;
         self.last_structural_key = None;
         self.last_content_key = None;
         self.last_overlay_active = false;
         self.last_rebuild_at = None;
-        self.scratch.clear_buffers();
+        self.last_viewport_px = None;
+        self.last_resize_at = None;
+        self.current_buf_dims = (0, 0);
+        if let Some(mut scratch) = self.scratch.try_lock() {
+            scratch.clear_buffers();
+        }
         let window_id = window.window_handle().window_id();
         if cx.has_global::<WindowBackdropBlurMap>() {
             let removed = cx
@@ -105,9 +174,10 @@ impl BackdropBlurCache {
     }
 }
 
-/// Removes a window's blurred backdrop entry when the window closes.
+/// Removes a window's blurred backdrop entry and DWM surface dedup state when the window closes.
 pub fn remove_window_backdrop_blur(window: &mut Window, cx: &mut App) {
     let window_id = window.window_handle().window_id();
+    clear_window_backdrop_surface_state(window_id);
     if cx.has_global::<WindowBackdropBlurMap>()
         && let Some(old) = cx
             .global_mut::<WindowBackdropBlurMap>()
@@ -163,11 +233,11 @@ fn f32_to_usize_clamped(v: f32, min: usize, max: usize) -> usize {
     raw.clamp(min, hi)
 }
 
-/// Rebuilds and publishes the downsampled blurred workspace snapshot when acrylic mode is active
-/// and the viewport, theme, blur radius, or visible pane content changed.
+/// Rebuilds and publishes the downsampled blurred workspace snapshot asynchronously when acrylic
+/// mode is active and the viewport, theme, blur radius, or visible pane content changed.
 #[allow(
     clippy::too_many_arguments,
-    reason = "backdrop blur sync threads cache, theme, active tab, pane map, chrome flags, and GPUI context"
+    reason = "backdrop blur sync threads cache, theme, active tab, pane map, chrome flags, quality tier, and GPUI context"
 )]
 pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     cache: &mut BackdropBlurCache,
@@ -178,26 +248,22 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     has_right_drawer: bool,
     has_bottom_bar: bool,
     chrome_layout: ChromeLayoutState,
+    quality_tier: BackdropQualityTier,
     has_active_overlay: bool,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut Context<PawshWorkbench>,
 ) {
     let style = &theme.surface_style;
-    if style.backdrop_mode != BackdropMode::Acrylic || style.blur_radius <= 0.5 {
-        if cache.last_structural_key.is_some()
-            || cache.last_content_key.is_some()
-            || cache.current_image.is_some()
-        {
+    if style.backdrop_mode != BackdropMode::Acrylic
+        || style.blur_radius <= 0.5
+        || quality_tier == BackdropQualityTier::Flat
+        || !has_active_overlay
+    {
+        // Reclaim scratch buffers, cancel in-flight blur tasks, and drop GPU atlas tiles as soon
+        // as overlays close or quality drops to `Flat` (`LowEnd`/`Minimal`/`Off`/High Contrast).
+        if cache.has_retained_state() {
             cache.clear(window, cx);
         }
-        return;
-    }
-
-    // Lazy build invariant: only FloatingModal / FloatingPopover surfaces sample
-    // `WindowBackdropBlurMap` (DockedPanel chrome skips it). Early-return with zero hashing,
-    // zero pane reads, and zero CPU Gaussian blur work whenever no floating overlay is mounted.
-    if !has_active_overlay {
-        cache.last_overlay_active = false;
         return;
     }
 
@@ -208,6 +274,56 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         return;
     }
 
+    let vp_w_u32 = f32_to_u32_clamped(vp_w.round(), 0, u32::MAX);
+    let vp_h_u32 = f32_to_u32_clamped(vp_h.round(), 0, u32::MAX);
+    let now = Instant::now();
+
+    // Interactive resize settle cooldown: reuse the previous blurred snapshot smoothly stretched
+    // to the new viewport bounds during drag-resize instead of running CPU blur per resize pixel.
+    if cache.current_image.is_some()
+        && let Some(prev_vp) = cache.last_viewport_px
+        && prev_vp != (vp_w_u32, vp_h_u32)
+    {
+        cache.last_viewport_px = Some((vp_w_u32, vp_h_u32));
+        cache.last_resize_at = Some(now);
+        cache.last_overlay_active = true;
+        if cache.current_buf_dims.0 > 0
+            && cache.current_buf_dims.1 > 0
+            && let Some(img) = &cache.current_image
+            && cx.has_global::<WindowBackdropBlurMap>()
+        {
+            let window_id = window.window_handle().window_id();
+            let layer = BackdropBlurLayer {
+                image: Some(Arc::clone(img)),
+                viewport_bounds: padded_viewport_bounds(
+                    vp_w,
+                    vp_h,
+                    cache.current_buf_dims.0,
+                    cache.current_buf_dims.1,
+                ),
+                blur_radius: style.blur_radius,
+            };
+            let _ = cx
+                .global_mut::<WindowBackdropBlurMap>()
+                .set_window_layer(window_id, layer);
+        }
+        cache.resize_settle_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESIZE_SETTLE_COOLDOWN).await;
+            let _ = this.update(cx, |wb, cx| {
+                wb.backdrop_blur_cache.resize_settle_task = None;
+                cx.notify();
+            });
+        }));
+        return;
+    }
+    if cache.current_image.is_some()
+        && let Some(resized_at) = cache.last_resize_at
+        && now.saturating_duration_since(resized_at) < RESIZE_SETTLE_COOLDOWN
+    {
+        cache.last_overlay_active = true;
+        return;
+    }
+
     let leaves = active_tab
         .filter(|t| !t.is_plugin_view())
         .map_or_default(|t| layout_leaves(&t.layout));
@@ -215,12 +331,17 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         .filter(|t| !t.is_plugin_view())
         .map(|t| t.focused_pane);
 
+    let scale = theme.ui_scale();
+    let cm = chrome_layout.metrics();
+
     let mut struct_hasher = FxHasher::default();
     let mut content_hasher = FxHasher::default();
 
-    f32_to_u32_clamped(vp_w.round(), 0, u32::MAX).hash(&mut struct_hasher);
-    f32_to_u32_clamped(vp_h.round(), 0, u32::MAX).hash(&mut struct_hasher);
+    vp_w_u32.hash(&mut struct_hasher);
+    vp_h_u32.hash(&mut struct_hasher);
     theme.theme_gen.hash(&mut struct_hasher);
+    scale.percent().hash(&mut struct_hasher);
+    quality_tier.hash(&mut struct_hasher);
     f32_to_u32_clamped((style.blur_radius * 10.0).round(), 0, u32::MAX).hash(&mut struct_hasher);
     active_tab.map(|t| t.id.as_u64()).hash(&mut struct_hasher);
     active_tab
@@ -246,25 +367,22 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
             f32_to_u32_clamped(bw.round(), 0, u32::MAX).hash(&mut struct_hasher);
             f32_to_u32_clamped(bh.round(), 0, u32::MAX).hash(&mut struct_hasher);
             let snap = pane.snapshot();
-            snap.generation.hash(&mut content_hasher);
-            snap.display_offset.hash(&mut content_hasher);
-            snap.cursor.col.hash(&mut content_hasher);
-            snap.cursor.row.hash(&mut content_hasher);
-            snap.cursor.visible.hash(&mut content_hasher);
+            // Cursor blink/position intentionally excluded so blinking cursors never bust blur!
+            content_fingerprint(snap).hash(&mut content_hasher);
         }
     }
 
     let structural_key = struct_hasher.finish();
     let content_key = content_hasher.finish();
-    let now = Instant::now();
 
     let structural_changed =
         cache.current_image.is_none() || cache.last_structural_key != Some(structural_key);
     let content_changed = cache.last_content_key != Some(content_key);
-    let overlay_just_opened = !cache.last_overlay_active && content_changed;
+    let overlay_just_opened = !cache.last_overlay_active;
 
-    if !structural_changed && !overlay_just_opened {
-        if !content_changed {
+    if !structural_changed && !overlay_just_opened && !cache.pending_rebuild {
+        // Under `BalancedLite`, capture once when the overlay opens and skip live content updates.
+        if quality_tier == BackdropQualityTier::BalancedLite || !content_changed {
             cache.last_overlay_active = true;
             return;
         }
@@ -276,6 +394,13 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         }
     }
 
+    let Some(mut scratch_guard) = cache.scratch.try_lock() else {
+        // Background blur is already running on the reusable scratch buffer; coalesce cleanly.
+        cache.pending_rebuild = true;
+        cache.last_overlay_active = true;
+        return;
+    };
+
     let buf_w = f32_to_u32_clamped((vp_w / DOWNSCALE_FACTOR).round(), MIN_BUF_W, MAX_BUF_W);
     let buf_h = f32_to_u32_clamped((vp_h / DOWNSCALE_FACTOR).round(), MIN_BUF_H, MAX_BUF_H);
     let sx = buf_w as f32 / vp_w;
@@ -286,9 +411,9 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     let bh = buf_h as usize;
     let c = &theme.palette.colors;
     let base_bg = c.bg;
-    let chrome_rgb = c.surface.lerp(c.bg, 0.28);
+    let chrome_rgb = hsla_to_rgb(theme.chrome_bg);
 
-    let Some(rgb) = cache.scratch.prepare_rgb(buf_w, buf_h) else {
+    let Some(rgb) = scratch_guard.prepare_rgb(buf_w, buf_h) else {
         return;
     };
     // Subtle vertical atmospheric wash so sparse/empty panes still convey glass tonal depth.
@@ -304,14 +429,20 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         base_bg,
     );
 
-    let top_chrome_h = chrome_layout.top_chrome_height(has_bottom_bar);
-    let bottom_chrome_h = chrome_layout.bottom_chrome_height(has_bottom_bar);
+    let top_chrome_h = scale.to_px_f32(chrome_layout.top_chrome_height(has_bottom_bar));
+    let bottom_chrome_h = scale.to_px_f32(chrome_layout.bottom_chrome_height(has_bottom_bar));
+    let tab_x0_px = if cfg!(target_os = "macos") {
+        MACOS_TRAFFIC_LIGHT_INSET
+    } else {
+        scale.to_px_f32(NON_MACOS_LEFT_BRAND_INSET)
+    };
+    let tab_x1_px = tab_x0_px + scale.to_px_f32(cm.tab_default_pitch);
     let tb_y1 = f32_to_usize_clamped((top_chrome_h * sy).round(), 0, bh);
     if tb_y1 > 0 {
         fill_rect(rgb, bw, bh, 0, 0, bw, tb_y1, chrome_rgb);
         if tb_y1 > 2 && !chrome_layout.swap_bars && chrome_layout.show_tab_bar {
-            let tab_x0 = f32_to_usize_clamped((72.0 * sx).round(), 0, bw);
-            let tab_x1 = f32_to_usize_clamped((216.0 * sx).round(), 0, bw);
+            let tab_x0 = f32_to_usize_clamped((tab_x0_px * sx).round(), 0, bw);
+            let tab_x1 = f32_to_usize_clamped((tab_x1_px * sx).round(), 0, bw);
             if tab_x1 > tab_x0 {
                 let tab_hi = c.elevated.lerp(c.accent, 0.14);
                 fill_rect(rgb, bw, bh, tab_x0, 1, tab_x1, tb_y1 - 1, tab_hi);
@@ -324,8 +455,8 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
     if sb_y0 < bh {
         fill_rect(rgb, bw, bh, 0, sb_y0, bw, bh, chrome_rgb);
         if bh - sb_y0 > 2 && chrome_layout.titlebar_at_bottom() {
-            let tab_x0 = f32_to_usize_clamped((72.0 * sx).round(), 0, bw);
-            let tab_x1 = f32_to_usize_clamped((216.0 * sx).round(), 0, bw);
+            let tab_x0 = f32_to_usize_clamped((tab_x0_px * sx).round(), 0, bw);
+            let tab_x1 = f32_to_usize_clamped((tab_x1_px * sx).round(), 0, bw);
             if tab_x1 > tab_x0 {
                 let tab_hi = c.elevated.lerp(c.accent, 0.14);
                 fill_rect(rgb, bw, bh, tab_x0, sb_y0 + 1, tab_x1, bh - 1, tab_hi);
@@ -349,7 +480,8 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         );
         fill_vertical_gradient(rgb, bw, bh, 0, mid_y, bw, sb_y0, c.surface, c.bg);
         if has_left_sidebar {
-            let sb_w = f32_to_usize_clamped((240.0 * sx).round(), 0, bw);
+            let sb_w =
+                f32_to_usize_clamped((scale.to_px_f32(cm.sidebar_default_w) * sx).round(), 0, bw);
             fill_rect(
                 rgb,
                 bw,
@@ -454,42 +586,6 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 );
             }
 
-            // Soft cursor glow spot.
-            if snap.cursor.visible {
-                let cx0 = f32_to_usize_clamped(
-                    ((grid_left + snap.cursor.col as f32 * cell_w) * sx).floor(),
-                    px0,
-                    px1,
-                );
-                let cx1 = f32_to_usize_clamped(
-                    ((grid_left + (snap.cursor.col + 1) as f32 * cell_w) * sx).ceil(),
-                    px0,
-                    px1,
-                );
-                let cy0 = f32_to_usize_clamped(
-                    ((grid_top + snap.cursor.row as f32 * line_h) * sy).floor(),
-                    py0,
-                    py1,
-                );
-                let cy1 = f32_to_usize_clamped(
-                    ((grid_top + (snap.cursor.row + 1) as f32 * line_h) * sy).ceil(),
-                    py0,
-                    py1,
-                );
-                if cx1 > cx0 && cy1 > cy0 {
-                    fill_rect(
-                        rgb,
-                        bw,
-                        bh,
-                        cx0,
-                        cy0,
-                        cx1,
-                        cy1,
-                        term_bg.lerp(c.cursor, 0.85),
-                    );
-                }
-            }
-
             // Subtle split dividers and focused-pane accent rim in multi-pane layouts.
             if multi_pane && px1 > px0 + 1 && py1 > py0 + 1 {
                 let rim = if is_focused && style.focus_glow {
@@ -557,35 +653,91 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         }
     }
 
-    let Some(img) = cache.scratch.build_vibrant_from_rgb_padded(
-        style.blur_radius,
-        effective_scale,
-        theme.palette.is_light,
-    ) else {
-        return;
-    };
-
-    if !cx.has_global::<WindowBackdropBlurMap>() {
-        cx.set_global(WindowBackdropBlurMap::default());
-    }
-    let window_id = window.window_handle().window_id();
-    let layer = BackdropBlurLayer {
-        image: Some(Arc::clone(&img)),
-        viewport_bounds: padded_viewport_bounds(vp_w, vp_h, buf_w, buf_h),
-        blur_radius: style.blur_radius,
-    };
-    let replaced = cx
-        .global_mut::<WindowBackdropBlurMap>()
-        .set_window_layer(window_id, layer);
-    if let Some(old) = replaced {
-        let _ = window.drop_image(old);
-    }
+    drop(scratch_guard);
 
     cache.last_structural_key = Some(structural_key);
     cache.last_content_key = Some(content_key);
+    cache.last_viewport_px = Some((vp_w_u32, vp_h_u32));
     cache.last_overlay_active = true;
     cache.last_rebuild_at = Some(now);
-    cache.current_image = Some(img);
+    cache.pending_rebuild = false;
+
+    let job_gen = cache.generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    let scratch_bg = Arc::clone(&cache.scratch);
+    let gen_bg = Arc::clone(&cache.generation);
+    let blur_radius = style.blur_radius;
+    let is_light = theme.palette.is_light;
+    let win_handle = window.window_handle();
+    let target_bounds = padded_viewport_bounds(vp_w, vp_h, buf_w, buf_h);
+
+    // Offload the dual-scale Gaussian blur + vibrancy packing to GPUI's background executor so
+    // the UI thread never blocks on CPU blur.
+    cache.in_flight_task = Some(cx.spawn(async move |this, cx| {
+        let scratch_for_bg = Arc::clone(&scratch_bg);
+        let gen_for_bg = Arc::clone(&gen_bg);
+        let built = cx
+            .background_executor()
+            .spawn(async move {
+                if gen_for_bg.load(Ordering::Acquire) != job_gen {
+                    return None;
+                }
+                let mut scratch = scratch_for_bg.lock();
+                if gen_for_bg.load(Ordering::Acquire) != job_gen {
+                    return None;
+                }
+                let img = scratch.build_vibrant_from_rgb_padded(
+                    blur_radius,
+                    effective_scale,
+                    is_light,
+                );
+                if gen_for_bg.load(Ordering::Acquire) != job_gen {
+                    scratch.clear_buffers();
+                    return None;
+                }
+                img
+            })
+            .await;
+
+        let _ = win_handle.update(cx, |_, window, cx| {
+            let _ = this.update(cx, |wb, cx| {
+                let c = &mut wb.backdrop_blur_cache;
+                if c.generation.load(Ordering::Acquire) != job_gen || !c.last_overlay_active {
+                    if let Some(stale) = built {
+                        let _ = window.drop_image(stale);
+                    }
+                    if !c.last_overlay_active
+                        && let Some(mut s) = c.scratch.try_lock()
+                    {
+                        s.clear_buffers();
+                    }
+                    return;
+                }
+                c.in_flight_task = None;
+                if let Some(img) = built {
+                    if !cx.has_global::<WindowBackdropBlurMap>() {
+                        cx.set_global(WindowBackdropBlurMap::default());
+                    }
+                    let window_id = window.window_handle().window_id();
+                    let layer = BackdropBlurLayer {
+                        image: Some(Arc::clone(&img)),
+                        viewport_bounds: target_bounds,
+                        blur_radius,
+                    };
+                    let replaced = cx
+                        .global_mut::<WindowBackdropBlurMap>()
+                        .set_window_layer(window_id, layer);
+                    if let Some(old) = replaced {
+                        let _ = window.drop_image(old);
+                    }
+                    c.current_image = Some(img);
+                    c.current_buf_dims = (buf_w, buf_h);
+                    cx.notify();
+                } else if c.pending_rebuild {
+                    cx.notify();
+                }
+            });
+        });
+    }));
 }
 
 /// Rasterizes one terminal row into the downsampled RGB8 backdrop buffer:
@@ -854,23 +1006,84 @@ mod tests {
     }
 
     #[test]
-    fn padded_viewport_bounds_aligns_at_2x_downscale() {
+    fn padded_viewport_bounds_aligns_at_4x_downscale() {
         let vp_w = 1280.0f32;
         let vp_h = 800.0f32;
         let buf_w = f32_to_u32_clamped((vp_w / DOWNSCALE_FACTOR).round(), MIN_BUF_W, MAX_BUF_W);
         let buf_h = f32_to_u32_clamped((vp_h / DOWNSCALE_FACTOR).round(), MIN_BUF_H, MAX_BUF_H);
-        assert_eq!(buf_w, 640);
-        assert_eq!(buf_h, 400);
+        assert_eq!(buf_w, 320);
+        assert_eq!(buf_h, 200);
 
         let img_bounds = padded_viewport_bounds(vp_w, vp_h, buf_w, buf_h);
         let img_x: f32 = img_bounds.origin.x.into();
         let img_y: f32 = img_bounds.origin.y.into();
         let img_w: f32 = img_bounds.size.width.into();
         let img_h: f32 = img_bounds.size.height.into();
-        assert!((img_x + 2.0).abs() < 1e-4);
-        assert!((img_y + 2.0).abs() < 1e-4);
-        assert!((img_w - (vp_w + 4.0)).abs() < 1e-3);
-        assert!((img_h - (vp_h + 4.0)).abs() < 1e-3);
+        assert!((img_x + 4.0).abs() < 1e-4);
+        assert!((img_y + 4.0).abs() < 1e-4);
+        assert!((img_w - (vp_w + 8.0)).abs() < 1e-3);
+        assert!((img_h - (vp_h + 8.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn content_fingerprint_is_invariant_to_cursor_blink_and_position() {
+        use pawsh_core::{CursorState, TerminalSize};
+
+        let mut snap = TerminalSnapshot::blank(TerminalSize::new(80, 24));
+        snap.generation = 42;
+        snap.display_offset = 0;
+        snap.cursor = CursorState {
+            col: 5,
+            row: 10,
+            visible: true,
+            ..CursorState::default()
+        };
+        let fp_visible = content_fingerprint(&snap);
+
+        // Cursor blink off & position change MUST NOT change content fingerprint.
+        snap.cursor.visible = false;
+        assert_eq!(content_fingerprint(&snap), fp_visible);
+        snap.cursor.col = 30;
+        snap.cursor.row = 12;
+        snap.cursor.visible = true;
+        assert_eq!(content_fingerprint(&snap), fp_visible);
+
+        // Actual PTY generation or scrollback offset change MUST invalidate fingerprint.
+        snap.generation = 43;
+        assert_ne!(content_fingerprint(&snap), fp_visible);
+        snap.generation = 42;
+        snap.display_offset = 5;
+        assert_ne!(content_fingerprint(&snap), fp_visible);
+    }
+
+    #[gpui_kit::test]
+    fn cache_reclaims_scratch_buffers_and_map_entry_on_clear(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, IntoElement, Render};
+
+        struct DummyWin;
+        impl Render for DummyWin {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let win = cx.open_window(size(px(640.0), px(400.0)), |_, _| DummyWin);
+        cx.update_window(win.into(), |_, window, cx| {
+            let mut cache = BackdropBlurCache::default();
+            {
+                let mut scratch = cache.scratch.lock();
+                assert!(scratch.prepare_rgb(320, 200).is_some());
+                assert_eq!(scratch.dimensions(), (320, 200));
+            }
+            cache.last_overlay_active = true;
+            assert!(cache.has_retained_state());
+
+            cache.clear(window, cx);
+            assert!(!cache.has_retained_state());
+            assert_eq!(cache.scratch.lock().dimensions(), (0, 0));
+            assert!(cache.current_image.is_none());
+        })
+        .unwrap();
     }
 
     #[test]

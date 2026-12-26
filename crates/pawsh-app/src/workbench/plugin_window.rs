@@ -20,32 +20,28 @@ use gpui_kit::{
     ParentElement, Pixels, Point, Render, Styled, Subscription, UTF16Selection, WeakEntity, Window,
     WindowControlArea, canvas, div, px,
 };
-#[cfg(not(target_os = "macos"))]
-use gpui_kit::{StatefulInteractiveElement, rgba};
 use pawsh_components::{Card, EmptyState};
 use pawsh_core::{BackdropMode, PluginId, SessionId, global_i18n};
 use pawsh_motion::{MotionExt, MotionPolicy, TransitionPreset};
-#[cfg(not(target_os = "macos"))]
-use pawsh_motion::{lerp_hsla, with_hover_motion};
 use pawsh_plugin_api::HostAction;
-#[cfg(not(target_os = "macos"))]
-use pawsh_ui::components::TooltipView;
 use pawsh_ui::icons::IconName;
 #[cfg(not(target_os = "macos"))]
-use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, render_icon};
-#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-use pawsh_ui::theme_runtime::rgb_to_hsla;
-use pawsh_ui::theme_runtime::{GlassTokens, ResolvedTheme};
+use pawsh_ui::icons::{ICON_TOOLBAR, render_icon};
+use pawsh_ui::theme_runtime::ResolvedTheme;
 use pawsh_ui::ui_rem;
 #[cfg(target_os = "macos")]
 use pawsh_ui::window_chrome::MACOS_TRAFFIC_LIGHT_INSET;
 #[cfg(not(target_os = "macos"))]
 use pawsh_ui::window_chrome::NON_MACOS_LEFT_BRAND_INSET;
 use pawsh_ui::window_chrome::{
-    TITLEBAR_HEIGHT, apply_surface_backdrop, handle_titlebar_drag_mouse_down,
+    BackdropSurfaceKey, ChromeMetrics, WindowControls, apply_opaque_surface,
+    apply_surface_backdrop_with_tier, handle_titlebar_drag_mouse_down,
     render_client_resize_handles, toggle_window_maximize,
 };
-use pawsh_ui::{AcrylicBackdrop, AcrylicSurfaceKind, I18nUiExt, WhenExt, host_action_sink};
+use pawsh_ui::{
+    AcrylicBackdrop, AcrylicSurfaceKind, BackdropQualityTier, I18nUiExt, UiScale, WhenExt,
+    host_action_sink,
+};
 use std::ops::Range;
 
 /// Standalone window mounting a plugin's `UiPlugin::render_workspace_view` full-bleed.
@@ -55,7 +51,9 @@ pub struct PluginWindowView {
     view_id: String,
     title: String,
     bound_session: Option<SessionId>,
-    last_backdrop: Option<BackdropMode>,
+    last_surface_key: Option<BackdropSurfaceKey>,
+    last_shared_revs: (u64, u64, u64),
+    last_owner_rev: u64,
     focus_handle: FocusHandle,
     ime_marked_text: String,
     ime_marked_selected_utf16: Range<usize>,
@@ -76,12 +74,43 @@ impl PluginWindowView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        let global_sub = cx.observe_global::<AppSharedContext>(|_this, cx| {
-            cx.notify();
+        let initial_shared_revs = cx.try_global::<AppSharedContext>().map_or((0, 0, 0), |s| {
+            (
+                s.appearance_revision,
+                s.locale_revision,
+                s.plugin_config_revision,
+            )
         });
-        let owner_sub = owner
+        let initial_owner_rev = owner
             .upgrade()
-            .map(|entity| cx.observe(&entity, |_this, _owner, cx| cx.notify()));
+            .map_or(0, |entity| entity.read(cx).plugin_window_revision());
+
+        // Filter global updates to appearance/locale/plugin-config revisions so tab drags,
+        // recent-workspace saves, and unrelated workbench churn never repaint detached windows.
+        let global_sub = cx.observe_global::<AppSharedContext>(|this, cx| {
+            let next = cx.try_global::<AppSharedContext>().map_or((0, 0, 0), |s| {
+                (
+                    s.appearance_revision,
+                    s.locale_revision,
+                    s.plugin_config_revision,
+                )
+            });
+            if next != this.last_shared_revs {
+                this.last_shared_revs = next;
+                cx.notify();
+            }
+        });
+        // Gate owner notifications on `plugin_window_revision` so hovering chrome, cursor blinks,
+        // or 2s telemetry ticks on the main workbench never trigger detached window repaints.
+        let owner_sub = owner.upgrade().map(|entity| {
+            cx.observe(&entity, |this, owner, cx| {
+                let next_rev = owner.read(cx).plugin_window_revision();
+                if next_rev != this.last_owner_rev {
+                    this.last_owner_rev = next_rev;
+                    cx.notify();
+                }
+            })
+        });
 
         Self {
             owner,
@@ -89,7 +118,9 @@ impl PluginWindowView {
             view_id,
             title,
             bound_session,
-            last_backdrop: None,
+            last_surface_key: None,
+            last_shared_revs: initial_shared_revs,
+            last_owner_rev: initial_owner_rev,
             focus_handle,
             ime_marked_text: String::new(),
             ime_marked_selected_utf16: 0..0,
@@ -302,13 +333,10 @@ impl Render for PluginWindowView {
         if !self.focus_handle.is_focused(window) {
             self.focus_handle.focus(window, cx);
         }
-        let ui_scale = cx.try_global::<AppSharedContext>().map_or(1.0, |s| {
-            pawsh_config::UiSettings::clamp_ui_scale(s.shared_ui_scale)
-        });
-        let target_rem = px(pawsh_ui::BASE_UI_REM_PX * ui_scale);
-        if window.rem_size() != target_rem {
-            window.set_rem_size(target_rem);
-        }
+        let ui_scale = cx
+            .try_global::<AppSharedContext>()
+            .map_or_else(UiScale::default, |s| UiScale::new(s.shared_ui_scale));
+        ui_scale.apply_to_window(window);
         let owner_weak = self.owner.clone();
         let plugin_id = self.plugin_id.clone();
         let view_id = self.view_id.clone();
@@ -360,10 +388,29 @@ impl Render for PluginWindowView {
                 },
             );
 
-        let mode = theme.surface_style.backdrop_mode;
+        let mode = if theme.palette.high_contrast {
+            BackdropMode::Opaque
+        } else {
+            theme.surface_style.backdrop_mode
+        };
         let policy = MotionPolicy::from_cx(cx);
-        if self.last_backdrop != Some(mode) {
-            apply_surface_backdrop(window, &theme.surface_style, theme.palette.is_light);
+        let tier = BackdropQualityTier::from_policy(&policy, theme.palette.high_contrast);
+        let surface_key = BackdropSurfaceKey {
+            mode,
+            is_light: theme.palette.is_light,
+            tier,
+        };
+        if self.last_surface_key != Some(surface_key) {
+            if theme.palette.high_contrast {
+                apply_opaque_surface(window);
+            } else {
+                let _ = apply_surface_backdrop_with_tier(
+                    window,
+                    &theme.surface_style,
+                    theme.palette.is_light,
+                    tier,
+                );
+            }
             pawsh_ui::sync_gpui_kit_theme(&theme, Some(policy), cx);
             pawsh_ui::sync_root_backdrop_deferred(
                 mode == BackdropMode::Opaque,
@@ -371,16 +418,14 @@ impl Render for PluginWindowView {
                 window,
                 cx,
             );
-            self.last_backdrop = Some(mode);
+            self.last_surface_key = Some(surface_key);
         }
 
-        let glass = GlassTokens::from_theme(&theme);
         let titlebar = render_standalone_titlebar(
             &self.title,
             window.is_window_active(),
             window.is_maximized(),
             &theme,
-            &glass,
             policy,
         );
 
@@ -391,7 +436,7 @@ impl Render for PluginWindowView {
             div()
                 .size_full()
                 .bg(theme.window_bg)
-                .p(px(24.0))
+                .p(ui_rem(24.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -471,11 +516,10 @@ fn render_standalone_titlebar(
     window_focused: bool,
     window_maximized: bool,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     policy: MotionPolicy,
 ) -> AnyElement {
     let i18n = global_i18n().snapshot();
-    let _ = (&i18n, policy, window_maximized);
+    let cm = ChromeMetrics::for_compact(theme.components.compact);
     let title_fg = if window_focused {
         theme.text
     } else {
@@ -484,21 +528,21 @@ fn render_standalone_titlebar(
     let mut bar = div()
         .id("plugin-win-titlebar")
         .relative()
-        .h(ui_rem(TITLEBAR_HEIGHT))
+        .h(ui_rem(cm.titlebar_h))
         .w_full()
         .overflow_hidden()
         .flex()
         .flex_row()
         .items_center()
-        .bg(glass.titlebar_bg)
+        .bg(theme.titlebar_bg)
         .border_b_1()
-        .border_color(glass.divider)
+        .border_color(theme.divider_hairline)
         .on_mouse_down(MouseButton::Left, |ev, window, _| {
             handle_titlebar_drag_mouse_down(ev, window);
         })
         .child(AcrylicBackdrop::new(
             AcrylicSurfaceKind::DockedPanel,
-            glass.titlebar_bg,
+            theme.titlebar_bg,
             &theme.components,
         ));
 
@@ -517,11 +561,11 @@ fn render_standalone_titlebar(
     {
         bar = bar.child(
             div()
-                .w(px(NON_MACOS_LEFT_BRAND_INSET))
+                .w(ui_rem(NON_MACOS_LEFT_BRAND_INSET))
                 .h_full()
                 .flex_shrink_0()
-                .pl(px(10.0))
-                .pr(px(8.0))
+                .pl(ui_rem(10.0))
+                .pr(ui_rem(8.0))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -530,261 +574,39 @@ fn render_standalone_titlebar(
         );
     }
 
-    bar = bar.child(
-        div()
-            .flex_1()
-            .min_w(px(0.0))
-            .h_full()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .px(px(6.0))
-            .window_control_area(WindowControlArea::Drag)
-            .child(
-                div()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .text_size(ui_rem(12.5))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .text_color(title_fg)
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(title.to_string()),
-            ),
-    );
-
-    #[cfg(target_os = "windows")]
-    {
-        let hover_bg = glass.control_hover_bg;
-        let active_bg = glass.control_active_bg;
-        let close_hover_bg: gpui_kit::Hsla = rgba(0xE81123FF).into();
-        let close_active_bg: gpui_kit::Hsla = rgba(0xC50F1FFF).into();
-        let icon_fg = if window_focused {
-            theme.text_muted
-        } else {
-            theme.text_muted.alpha(0.55)
-        };
-        let icon_hover_fg = theme.text;
-        let max_icon = if window_maximized {
-            IconName::Restore
-        } else {
-            IconName::WindowMaximize
-        };
-
-        let comp_copy = theme.components;
-        let min_tip = i18n.msg_shared(WorkbenchKey::TooltipMinimize);
-        let max_tip = i18n.msg_shared(WorkbenchKey::TooltipMaximize);
-        let close_tip = i18n.msg_shared(WorkbenchKey::TooltipCloseWindow);
-
-        bar = bar.child(
+    bar = bar
+        .child(
             div()
-                .flex()
-                .flex_row()
-                .items_center()
+                .flex_1()
+                .min_w(ui_rem(0.0))
                 .h_full()
-                .flex_shrink_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .px(ui_rem(6.0))
+                .window_control_area(WindowControlArea::Drag)
                 .child(
                     div()
-                        .h_full()
-                        .px(px(4.0))
-                        .flex()
-                        .items_center()
-                        .window_control_area(WindowControlArea::Drag)
-                        .child(div().w(px(1.0)).h(px(14.0)).bg(glass.divider)),
-                )
-                .child(with_hover_motion(
-                    "plugin-win-min-hover",
-                    true,
-                    &policy,
-                    move |hover_t| {
-                        let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
-                        let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
-                        div()
-                            .id("plugin-win-min")
-                            .w(px(46.0))
-                            .h_full()
-                            .bg(bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .window_control_area(WindowControlArea::Min)
-                            .tooltip(TooltipView::for_text(min_tip, &comp_copy, policy))
-                            .active(move |s| s.bg(active_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, window, _| window.minimize_window())
-                            .child(render_icon(IconName::Minimize, ICON_SM, fg))
-                    },
-                ))
-                .child(with_hover_motion(
-                    "plugin-win-max-hover",
-                    true,
-                    &policy,
-                    move |hover_t| {
-                        let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
-                        let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
-                        div()
-                            .id("plugin-win-max")
-                            .w(px(46.0))
-                            .h_full()
-                            .bg(bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .window_control_area(WindowControlArea::Max)
-                            .tooltip(TooltipView::for_text(max_tip, &comp_copy, policy))
-                            .active(move |s| s.bg(active_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, window, _| toggle_window_maximize(window))
-                            .child(render_icon(max_icon, ICON_SM, fg))
-                    },
-                ))
-                .child(with_hover_motion(
-                    "plugin-win-close-hover",
-                    true,
-                    &policy,
-                    move |hover_t| {
-                        let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
-                        let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
-                        div()
-                            .id("plugin-win-close")
-                            .w(px(46.0))
-                            .h_full()
-                            .bg(bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .window_control_area(WindowControlArea::Close)
-                            .tooltip(TooltipView::for_text(close_tip, &comp_copy, policy))
-                            .active(move |s| s.bg(close_active_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, window, _| window.remove_window())
-                            .child(render_icon(IconName::Close, ICON_SM, fg))
-                    },
-                )),
+                        .w_full()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(12.5))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(title_fg)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(title.to_string()),
+                ),
+        )
+        .child(
+            WindowControls::new("plugin-win", theme)
+                .window_focused(window_focused)
+                .window_maximized(window_maximized)
+                .compact(theme.components.compact)
+                .minimize_tooltip(i18n.msg_shared(WorkbenchKey::TooltipMinimize))
+                .maximize_tooltip(i18n.msg_shared(WorkbenchKey::TooltipMaximize))
+                .close_tooltip(i18n.msg_shared(WorkbenchKey::TooltipCloseWindow))
+                .motion(policy),
         );
-    }
-
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        let hover_bg = glass.control_hover_bg;
-        let active_bg = glass.control_active_bg;
-        let close_hover_bg = rgb_to_hsla(theme.palette.colors.danger, 0.88);
-        let close_active_bg = rgb_to_hsla(theme.palette.colors.danger, 1.0);
-        let icon_fg = if window_focused {
-            theme.text_muted
-        } else {
-            theme.text_muted.alpha(0.55)
-        };
-        let icon_hover_fg = theme.text;
-        let max_icon = if window_maximized {
-            IconName::Restore
-        } else {
-            IconName::WindowMaximize
-        };
-
-        let comp_copy = theme.components;
-        let min_tip = i18n.msg_shared(WorkbenchKey::TooltipMinimize);
-        let max_tip = i18n.msg_shared(WorkbenchKey::TooltipMaximize);
-        let close_tip = i18n.msg_shared(WorkbenchKey::TooltipCloseWindow);
-
-        bar = bar.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .pr(px(8.0))
-                .h_full()
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .h_full()
-                        .px(px(4.0))
-                        .flex()
-                        .items_center()
-                        .window_control_area(WindowControlArea::Drag)
-                        .child(div().w(px(1.0)).h(px(14.0)).bg(glass.divider)),
-                )
-                .child(with_hover_motion(
-                    "plugin-win-min-hover",
-                    true,
-                    &policy,
-                    move |hover_t| {
-                        let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
-                        let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
-                        div()
-                            .id("plugin-win-min")
-                            .w(ui_rem(28.0))
-                            .h(ui_rem(28.0))
-                            .rounded(px(6.0))
-                            .bg(bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .window_control_area(WindowControlArea::Min)
-                            .tooltip(TooltipView::for_text(min_tip, &comp_copy, policy))
-                            .active(move |s| s.bg(active_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, window, _| window.minimize_window())
-                            .child(render_icon(IconName::Minimize, ICON_SM, fg))
-                    },
-                ))
-                .child(with_hover_motion(
-                    "plugin-win-max-hover",
-                    true,
-                    &policy,
-                    move |hover_t| {
-                        let bg = lerp_hsla(rgba(0x00000000).into(), hover_bg, hover_t);
-                        let fg = lerp_hsla(icon_fg, icon_hover_fg, hover_t);
-                        div()
-                            .id("plugin-win-max")
-                            .w(ui_rem(28.0))
-                            .h(ui_rem(28.0))
-                            .rounded(px(6.0))
-                            .bg(bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .window_control_area(WindowControlArea::Max)
-                            .tooltip(TooltipView::for_text(max_tip, &comp_copy, policy))
-                            .active(move |s| s.bg(active_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, window, _| toggle_window_maximize(window))
-                            .child(render_icon(max_icon, ICON_SM, fg))
-                    },
-                ))
-                .child(with_hover_motion(
-                    "plugin-win-close-hover",
-                    true,
-                    &policy,
-                    move |hover_t| {
-                        let bg = lerp_hsla(rgba(0x00000000).into(), close_hover_bg, hover_t);
-                        let fg = lerp_hsla(icon_fg, gpui_kit::white(), hover_t);
-                        div()
-                            .id("plugin-win-close")
-                            .w(ui_rem(28.0))
-                            .h(ui_rem(28.0))
-                            .rounded(px(6.0))
-                            .bg(bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .window_control_area(WindowControlArea::Close)
-                            .tooltip(TooltipView::for_text(close_tip, &comp_copy, policy))
-                            .active(move |s| s.bg(close_active_bg))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(|_, window, _| window.remove_window())
-                            .child(render_icon(IconName::Close, ICON_SM, fg))
-                    },
-                )),
-        );
-    }
 
     bar.into_any_element()
 }
