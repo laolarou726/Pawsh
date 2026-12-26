@@ -1064,6 +1064,11 @@ impl SshUiPlugin {
                 self.ui_state.host_draft.validation_error = None;
                 vec![HostAction::NotifyPluginUi]
             }
+            SshUiMessage::SetHostDraftRemoteShellIntegration(mode) => {
+                self.ui_state.host_draft.remote_shell_integration = mode;
+                self.ui_state.host_draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
             SshUiMessage::ToggleHostDraftHardwareResident => {
                 self.ui_state.host_draft.hardware_key_resident =
                     !self.ui_state.host_draft.hardware_key_resident;

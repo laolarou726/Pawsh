@@ -22,10 +22,15 @@ use crate::transport::handler::PawshClientHandler;
 use crate::transport::jump::{JumpHostResolver, resolve_jump_chain};
 use crate::transport::proxy::{SshByteStream, dial_with_proxy};
 use crate::transport::proxy_command::ProxyCommandStream;
+use crate::transport::shell_integration::{
+    BOOTSTRAP_ECHO_FILTER_TIMEOUT, BootstrapEchoFilter, BootstrapStreamSender,
+    build_in_memory_bootstrap_command, build_remote_install_exec_command,
+    build_remote_source_command, generate_bootstrap_nonce,
+};
 use crate::transport::x11::{X11ForwardingConfig, resolve_process_pty_env_vars_tagged};
 use crate::types::{
-    AuthPromptKind, AuthResponse, ProxyConfig, SshPluginEvent, SshProfile, SshSessionWarning,
-    SshSessionWarningKind,
+    AuthPromptKind, AuthResponse, ProxyConfig, RemoteShellIntegrationMode, SshPluginEvent,
+    SshProfile, SshSessionWarning, SshSessionWarningKind,
 };
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -318,7 +323,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
 
         // Open interactive PTY + shell channel on the active generation.
         let reply_timeout = connect_timeout.min(Duration::from_secs(5));
-        let (channel, early_output) = match open_interactive_shell(ShellOpenParams {
+        let (channel, early_output, mut bootstrap) = match open_interactive_shell(ShellOpenParams {
             handle: &active_gen.handle,
             session_id,
             profile: &profile,
@@ -404,16 +409,39 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
 
         // Forward any early shell output observed while awaiting `request_shell` reply.
         for chunk in early_output {
-            if !send_output_or_cancel(&output_tx, chunk, &mut cancel_rx).await {
+            let now = Instant::now();
+            let to_send = if let Some(ref mut filter) = bootstrap.echo_filter {
+                let filtered = filter.filter_chunk(&chunk, now);
+                if filter.ready_seen()
+                    && let Some(ref mut sender) = bootstrap.sender
+                {
+                    sender.mark_ready(now);
+                }
+                if !filter.is_active() {
+                    bootstrap.echo_filter = None;
+                }
+                if filtered.is_empty() {
+                    continue;
+                }
+                Bytes::from(filtered)
+            } else {
+                chunk
+            };
+            if !send_output_or_cancel(&output_tx, to_send, &mut cancel_rx).await {
                 active_gen.disconnect_lifo("closed by user").await;
                 break 'session_loop Some("closed by user".to_string());
             }
         }
 
-        // Flush any buffered input typed during a silent reconnect.
+        // Flush any buffered input typed during a silent reconnect (deferring behind active
+        // multi-chunk remote shell-integration streaming so bytes never interleave inside base64).
         if !pending_writes.is_empty() {
             let drained = std::mem::take(&mut pending_writes);
-            let _ = channel.data_bytes(drained).await;
+            if bootstrap.has_pending_sender() {
+                bootstrap.deferred_writes.push(drained);
+            } else {
+                let _ = channel.data_bytes(drained).await;
+            }
         }
 
         let _ = control_tx.send(SessionControlEvent::StateChanged(
@@ -432,6 +460,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
             &mut cancel_rx,
             &mut lifecycle_rx,
             &mut current_size,
+            bootstrap,
         )
         .await;
 
@@ -671,9 +700,37 @@ struct ShellOpenParams<'a> {
     reply_timeout: Duration,
 }
 
+#[derive(Default)]
+struct BootstrapSessionState {
+    echo_filter: Option<BootstrapEchoFilter>,
+    sender: Option<BootstrapStreamSender>,
+    deferred_writes: Vec<Vec<u8>>,
+}
+
+impl BootstrapSessionState {
+    fn has_pending_sender(&self) -> bool {
+        self.sender
+            .as_ref()
+            .is_some_and(BootstrapStreamSender::is_pending)
+    }
+
+    fn next_sender_wakeup(&self) -> Option<Instant> {
+        self.sender
+            .as_ref()
+            .and_then(BootstrapStreamSender::next_wakeup)
+    }
+}
+
 async fn open_interactive_shell(
     params: ShellOpenParams<'_>,
-) -> Result<(russh::Channel<client::Msg>, Vec<Bytes>), TransportError> {
+) -> Result<
+    (
+        russh::Channel<client::Msg>,
+        Vec<Bytes>,
+        BootstrapSessionState,
+    ),
+    TransportError,
+> {
     let ShellOpenParams {
         handle,
         session_id,
@@ -872,20 +929,148 @@ async fn open_interactive_shell(
         }
     }
 
+    let mut bootstrap = BootstrapSessionState::default();
+    match profile.remote_shell_integration {
+        RemoteShellIntegrationMode::Off => {}
+        RemoteShellIntegrationMode::InjectMemory => {
+            let nonce = generate_bootstrap_nonce();
+            let cmd = build_in_memory_bootstrap_command(&nonce);
+            let now = Instant::now();
+            let mut sender = BootstrapStreamSender::new(&cmd, now);
+            if let Some(initial) = sender.take_initial_chunk() {
+                if let Err(err) = channel.data_bytes(initial).await {
+                    tracing::warn!(
+                        %session_id,
+                        host = %profile.host,
+                        %err,
+                        "failed to send in-memory remote shell integration bootstrap header"
+                    );
+                } else {
+                    bootstrap.echo_filter = Some(BootstrapEchoFilter::new(
+                        &nonce,
+                        BOOTSTRAP_ECHO_FILTER_TIMEOUT,
+                    ));
+                    if sender.is_pending() {
+                        bootstrap.sender = Some(sender);
+                    }
+                }
+            }
+        }
+        RemoteShellIntegrationMode::InstallRemote => {
+            let install_timeout = reply_timeout.max(Duration::from_secs(5));
+            match install_remote_shell_integration(handle, install_timeout).await {
+                Ok(()) => {
+                    let nonce = generate_bootstrap_nonce();
+                    let cmd = build_remote_source_command(&nonce);
+                    if let Err(err) = channel.data_bytes(cmd.into_bytes()).await {
+                        tracing::warn!(
+                            %session_id,
+                            host = %profile.host,
+                            %err,
+                            "failed to source installed remote shell integration script"
+                        );
+                    } else {
+                        bootstrap.echo_filter = Some(BootstrapEchoFilter::new(
+                            &nonce,
+                            BOOTSTRAP_ECHO_FILTER_TIMEOUT,
+                        ));
+                    }
+                }
+                Err(detail) => {
+                    emit_session_warnings(
+                        session_id,
+                        &profile.host,
+                        vec![SshSessionWarningKind::RemoteShellIntegrationFailed { detail }],
+                        control_tx,
+                    );
+                }
+            }
+        }
+    }
+
     if run_startup_command && let Some(ref startup_cmd) = profile.startup_command {
         let trimmed = startup_cmd.trim();
         if !trimmed.is_empty() {
             let payload = format!("{trimmed}\n").into_bytes();
-            let _ = channel.data_bytes(payload).await;
+            if bootstrap.has_pending_sender() {
+                bootstrap.deferred_writes.push(payload);
+            } else {
+                let _ = channel.data_bytes(payload).await;
+            }
         }
     }
 
-    Ok((channel, early_output))
+    Ok((channel, early_output, bootstrap))
+}
+
+async fn install_remote_shell_integration(
+    handle: &Handle<PawshClientHandler>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let remaining = || {
+        deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .unwrap_or(Duration::ZERO)
+    };
+
+    let mut exec_ch = tokio::time::timeout(remaining(), handle.channel_open_session())
+        .await
+        .map_err(|_| "timed out opening exec channel".to_string())?
+        .map_err(|err| format!("could not open exec channel: {err}"))?;
+
+    let install_cmd = build_remote_install_exec_command();
+    tokio::time::timeout(remaining(), exec_ch.exec(true, install_cmd))
+        .await
+        .map_err(|_| "timed out starting remote install command".to_string())?
+        .map_err(|err| format!("failed to send remote install exec request: {err}"))?;
+
+    let mut stderr_buf = Vec::new();
+    let mut exit_status: Option<u32> = None;
+
+    loop {
+        let rem = remaining();
+        if rem.is_zero() {
+            return Err("timed out waiting for remote script install".to_string());
+        }
+        match tokio::time::timeout(rem, exec_ch.wait()).await {
+            Ok(Some(ChannelMsg::Failure)) => {
+                return Err("SSH server rejected exec request for remote install".to_string());
+            }
+            Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
+                if stderr_buf.len() < 512 {
+                    let take = (512 - stderr_buf.len()).min(data.len());
+                    stderr_buf.extend_from_slice(&data[..take]);
+                }
+            }
+            Ok(Some(ChannelMsg::ExitStatus { exit_status: code })) => {
+                exit_status = Some(code);
+            }
+            Ok(Some(ChannelMsg::Close) | None) => break,
+            Ok(Some(_)) => {}
+            Err(_) => {
+                return Err("timed out waiting for remote script install".to_string());
+            }
+        }
+    }
+
+    match exit_status {
+        Some(0) => Ok(()),
+        Some(code) => {
+            let stderr = String::from_utf8_lossy(&stderr_buf).trim().to_string();
+            if stderr.is_empty() {
+                Err(format!("remote install exited with status {code}"))
+            } else {
+                Err(format!("exit {code}: {stderr}"))
+            }
+        }
+        None => Err("remote install channel closed without exit status".to_string()),
+    }
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "PTY I/O loop coordinates session channels, reconnect policy, and lifecycle events"
+    reason = "PTY I/O loop coordinates session channels, reconnect policy, echo filter, and lifecycle events"
 )]
 async fn run_pty_io_loop(
     session_id: SessionId,
@@ -899,17 +1084,92 @@ async fn run_pty_io_loop(
     cancel_rx: &mut watch::Receiver<bool>,
     lifecycle_rx: &mut Option<broadcast::Receiver<SystemResumeEvent>>,
     current_size: &mut TerminalSize,
+    mut bootstrap: BootstrapSessionState,
 ) -> PtyLoopOutcome {
     let (mut read_half, write_half) = channel.split();
     let mut exit_code: Option<i32> = None;
     let mut exit_signal_reason: Option<String> = None;
 
     loop {
+        let filter_deadline = bootstrap
+            .echo_filter
+            .as_ref()
+            .and_then(BootstrapEchoFilter::next_flush_deadline);
+        let sender_deadline = bootstrap.next_sender_wakeup();
+
         tokio::select! {
+            () = wait_optional_deadline(sender_deadline), if sender_deadline.is_some() => {
+                let now = Instant::now();
+                let mut completed = false;
+                if let Some(ref mut sender) = bootstrap.sender {
+                    if let Some(chunk) = sender.next_due_chunk(now)
+                        && let Err(err) = write_half.data_bytes(chunk).await
+                    {
+                        tracing::debug!(?err, "SSH bootstrap chunk write failed");
+                        let reason = format!("write failed: {err}");
+                        *disconnect_reason.lock() = Some(reason.clone());
+                        return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                    }
+                    completed = !sender.is_pending();
+                }
+                if completed {
+                    bootstrap.sender = None;
+                    for deferred in std::mem::take(&mut bootstrap.deferred_writes) {
+                        if let Err(err) = write_half.data_bytes(deferred).await {
+                            tracing::debug!(?err, "SSH deferred write failed");
+                            let reason = format!("write failed: {err}");
+                            *disconnect_reason.lock() = Some(reason.clone());
+                            return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                        }
+                    }
+                }
+            }
+            () = wait_optional_deadline(filter_deadline), if filter_deadline.is_some() => {
+                if let Some(ref mut filter) = bootstrap.echo_filter {
+                    let flushed = filter.flush();
+                    if !flushed.is_empty()
+                        && !send_output_or_cancel(output_tx, Bytes::from(flushed), cancel_rx).await
+                    {
+                        let _ = write_half.eof().await;
+                        let _ = write_half.close().await;
+                        return PtyLoopOutcome::UserClosed;
+                    }
+                }
+                bootstrap.echo_filter = None;
+                if let Some(ref mut sender) = bootstrap.sender {
+                    sender.cancel();
+                }
+                bootstrap.sender = None;
+                for deferred in std::mem::take(&mut bootstrap.deferred_writes) {
+                    if let Err(err) = write_half.data_bytes(deferred).await {
+                        tracing::debug!(?err, "SSH deferred write after timeout failed");
+                        let reason = format!("write failed: {err}");
+                        *disconnect_reason.lock() = Some(reason.clone());
+                        return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                    }
+                }
+            }
             msg = read_half.wait() => {
                 match msg {
                     Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
-                        let chunk = Bytes::copy_from_slice(&data);
+                        let now = Instant::now();
+                        let chunk = if let Some(ref mut filter) = bootstrap.echo_filter {
+                            let filtered = filter.filter_chunk(&data, now);
+                            if filter.ready_seen()
+                                && let Some(ref mut sender) = bootstrap.sender
+                            {
+                                sender.mark_ready(now);
+                            }
+                            if !filter.is_active() {
+                                bootstrap.echo_filter = None;
+                            }
+                            if filtered.is_empty() {
+                                continue;
+                            }
+                            Bytes::from(filtered)
+                        } else {
+                            Bytes::copy_from_slice(&data)
+                        };
                         if !send_output_or_cancel(output_tx, chunk, cancel_rx).await {
                             let _ = write_half.eof().await;
                             let _ = write_half.close().await;
@@ -953,7 +1213,9 @@ async fn run_pty_io_loop(
             cmd = cmd_rx.recv() => {
                 match cmd {
                     Some(TransportCommand::Write(bytes)) => {
-                        if let Err(err) = write_half.data_bytes(bytes).await {
+                        if bootstrap.has_pending_sender() {
+                            bootstrap.deferred_writes.push(bytes);
+                        } else if let Err(err) = write_half.data_bytes(bytes).await {
                             tracing::debug!(?err, "SSH channel write failed");
                             let reason = format!("write failed: {err}");
                             *disconnect_reason.lock() = Some(reason.clone());
@@ -1055,6 +1317,18 @@ async fn run_pty_io_loop(
                 return PtyLoopOutcome::UserClosed;
             }
         }
+    }
+}
+
+async fn wait_optional_deadline(deadline: Option<Instant>) {
+    match deadline {
+        Some(at) => {
+            let now = Instant::now();
+            if at > now {
+                tokio::time::sleep(at - now).await;
+            }
+        }
+        None => std::future::pending::<()>().await,
     }
 }
 

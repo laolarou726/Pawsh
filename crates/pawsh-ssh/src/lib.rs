@@ -94,6 +94,13 @@ pub use transport::{
     },
     proxy::{PrefixedStream, SshByteStream, dial_tcp_raw, dial_with_proxy},
     proxy_command::{ProxyCommandStream, expand_proxy_command, expand_proxy_command_with_alias},
+    shell_integration::{
+        BOOTSTRAP_BASE64_LINE_WIDTH, BOOTSTRAP_MAX_CHUNK_BYTES, BootstrapEchoFilter,
+        BootstrapStreamSender, REMOTE_INSTALL_SUBPATH, REMOTE_POSIX_SHELL_INTEGRATION_SCRIPT,
+        build_in_memory_bootstrap_command, build_remote_install_exec_command,
+        build_remote_source_command, encode_base64, generate_bootstrap_nonce,
+        split_bootstrap_chunks,
+    },
     x11::{
         DEFAULT_FORWARD_X11_TIMEOUT_SECS, X11ByteOrder, X11DisplayTarget, X11Error,
         X11ForwardingConfig, X11LocalStream, X11SetupPacket, XAuthorityEntry, connect_x11_target,
@@ -111,11 +118,12 @@ pub use tunnels::{
 };
 pub use types::{
     AuthPrompt, AuthPromptKind, AuthResponse, EnvironmentPreset, HostKeyDecision, HostKeyPrompt,
-    HostKeyPromptKind, HostKeyStatus, ProfileId, ProxyConfig, ProxyKind, SSH_CONTROL_AUTH_RESPONSE,
-    SSH_CONTROL_CANCEL_RECONNECT, SSH_CONTROL_HOST_KEY_RESPONSE, SSH_CONTROL_RECONNECT_NOW,
-    SSH_EVENT_AUTH_CHALLENGE, SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED,
-    SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED, SSH_EVENT_HOST_KEY_CHALLENGE, SSH_EVENT_PROMPT_EXPIRED,
-    SSH_EVENT_RECONNECT_NOTICE, SSH_EVENT_SESSION_WARNING, SSH_TRANSPORT_ID, SshAuthMethod,
-    SshEnvironmentTag, SshKnownHostAction, SshNoticeKey, SshPluginEvent, SshProfile,
-    SshProfileSource, SshSessionWarning, SshSessionWarningKind, SshTransportControl, is_ssh_target,
+    HostKeyPromptKind, HostKeyStatus, ProfileId, ProxyConfig, ProxyKind,
+    RemoteShellIntegrationMode, SSH_CONTROL_AUTH_RESPONSE, SSH_CONTROL_CANCEL_RECONNECT,
+    SSH_CONTROL_HOST_KEY_RESPONSE, SSH_CONTROL_RECONNECT_NOW, SSH_EVENT_AUTH_CHALLENGE,
+    SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED, SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED,
+    SSH_EVENT_HOST_KEY_CHALLENGE, SSH_EVENT_PROMPT_EXPIRED, SSH_EVENT_RECONNECT_NOTICE,
+    SSH_EVENT_SESSION_WARNING, SSH_TRANSPORT_ID, SshAuthMethod, SshEnvironmentTag,
+    SshKnownHostAction, SshNoticeKey, SshPluginEvent, SshProfile, SshProfileSource,
+    SshSessionWarning, SshSessionWarningKind, SshTransportControl, is_ssh_target,
 };

@@ -45,8 +45,8 @@ pub use store::{
 };
 pub use terminal::{
     AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CursorStyle,
-    NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings, RightClickAction, TerminalSettings,
-    default_font_fallbacks, default_font_family,
+    NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings, RightClickAction,
+    ShellIntegrationMode, TerminalSettings, default_font_fallbacks, default_font_family,
 };
 pub use ui::{ActiveSessionsDisplay, UiDensity, UiSettings, WindowCloseBehavior};
 pub use update::{UpdateChannel, UpdateSettings};

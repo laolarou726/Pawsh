@@ -27,8 +27,8 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | P2.1 | Prompt navigation and command actions | `done` | `ef71b46` | OSC 133 prev/next prompt, select/copy/rerun last output/command, conflict-free keybindings, env-isolation-guarded Rerun button, scrollbar & minimap prompt ticks (`p2-prompt-nav`) |
-| P2.2 | Automatic shell-integration injection | `in_progress` | — | Approved (`p2-shell-integ`); queued next after P2.3 |
-| P2.3 | Per-profile and per-host appearance | `done` | *(recorded next)* | Shared Layer-0 `AppearanceOverrides`, live-preview Local/SSH editors, per-pane theme/font/cursor/opacity/wallpaper inheritance, env-isolation auto-theme & subtle tint (`p2-profile-look`) |
+| P2.2 | Automatic shell-integration injection | `done` | *(recorded next)* | Zero-rc-edit embedded zsh/bash/fish/pwsh/nushell integration (`auto`/`manual`/`off`), atomic legacy rc-patch cleanup UI+command, opt-in SSH remote `InjectMemory`/`InstallRemote` bootstrap (`p2-shell-integ`) |
+| P2.3 | Per-profile and per-host appearance | `done` | `d068e95` | Shared Layer-0 `AppearanceOverrides`, live-preview Local/SSH editors, per-pane theme/font/cursor/opacity/wallpaper inheritance, env-isolation auto-theme & subtle tint (`p2-profile-look`) |
 | P2.4 | Pawsh-owned command history, ghost text, and Ctrl+R | `in_progress` | — | Assigned (`p2-history`) |
 | P2.5 | Search and terminal-emulation polish | `pending` | — | |
 

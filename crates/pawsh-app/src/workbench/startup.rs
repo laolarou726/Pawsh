@@ -169,7 +169,7 @@ impl PawshWorkbench {
 
         // Reuse shared process-wide Tokio runtime, WorkspaceHub, LogRuntime, and UpdateManager when present.
         let (
-            sessions,
+            mut sessions,
             mut control_rx,
             workspace_hub,
             log_runtime,
@@ -226,6 +226,8 @@ impl PawshWorkbench {
                 0,
             )
         };
+        sessions.set_auto_shell_integration(config.terminal.shell_integration.is_auto());
+
         #[cfg(feature = "external-plugins")]
         let initial_external_plugins_rev = cx
             .try_global::<AppSharedContext>()

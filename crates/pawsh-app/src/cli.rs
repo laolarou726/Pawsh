@@ -288,11 +288,17 @@ pub fn build_exec_session_target(
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_dir().ok().filter(|p| p.is_dir()));
 
+    let mut env = BTreeMap::new();
+    env.insert(
+        pawsh_term::PAWSH_DISABLE_SHELL_INTEGRATION_ENV.to_string(),
+        "1".to_string(),
+    );
+
     let mut target = SessionTarget::local(&LocalShellConfig {
         program: Some(program),
         args,
         working_dir,
-        env: BTreeMap::new(),
+        env,
     });
     if let Some(custom_title) = title.map(str::trim).filter(|s| !s.is_empty()) {
         target.label = custom_title.to_string();
@@ -1635,6 +1641,12 @@ mod tests {
         assert_eq!(cfg.program.as_deref(), Some("htop"));
         assert_eq!(cfg.args, vec!["-d", "10"]);
         assert_eq!(cfg.working_dir, Some(explicit_dir.clone()));
+        assert_eq!(
+            cfg.env
+                .get(pawsh_term::PAWSH_DISABLE_SHELL_INTEGRATION_ENV)
+                .map(String::as_str),
+            Some("1")
+        );
         assert_eq!(direct.label, "Monitor");
         assert_eq!(direct.subtitle.as_deref(), Some("htop -d 10"));
 

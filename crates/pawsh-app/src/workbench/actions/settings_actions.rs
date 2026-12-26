@@ -54,6 +54,62 @@ impl PawshWorkbench {
         }
     }
 
+    /// Offloads a non-destructive scan for legacy Pawsh rc-file shell-integration blocks
+    /// (`~/.zshrc`, `~/.bashrc`, etc.) to a background thread so the GPUI UI thread never blocks.
+    pub(crate) fn start_legacy_rc_scan_async(&mut self, cx: &mut Context<Self>) {
+        if self.state.terminal_ui.legacy_rc_scanning || self.state.terminal_ui.legacy_rc_removing {
+            return;
+        }
+        self.state.terminal_ui.legacy_rc_scanning = true;
+        self.state.terminal_ui.legacy_rc_removal_report = None;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let report = cx
+                .background_executor()
+                .spawn(async move {
+                    let env = pawsh_term::RcMigrationEnv::detect_host();
+                    pawsh_term::scan_legacy_rc_patches(&env)
+                })
+                .await;
+            let _ = this.update(cx, |wb, cx| {
+                wb.state.terminal_ui.legacy_rc_scanning = false;
+                wb.state.terminal_ui.legacy_rc_scan_report = Some(report);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Offloads atomic removal of detected legacy Pawsh rc-file shell-integration blocks to a
+    /// background thread and refreshes the scan preview once done.
+    pub(crate) fn start_legacy_rc_removal_async(&mut self, cx: &mut Context<Self>) {
+        if self.state.terminal_ui.legacy_rc_scanning || self.state.terminal_ui.legacy_rc_removing {
+            return;
+        }
+        self.state.terminal_ui.legacy_rc_removing = true;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let (removal, post_scan) = cx
+                .background_executor()
+                .spawn(async move {
+                    let env = pawsh_term::RcMigrationEnv::detect_host();
+                    let removal = pawsh_term::remove_legacy_rc_patches(&env);
+                    let post_scan = pawsh_term::scan_legacy_rc_patches(&env);
+                    (removal, post_scan)
+                })
+                .await;
+            let _ = this.update(cx, |wb, cx| {
+                wb.state.terminal_ui.legacy_rc_removing = false;
+                wb.state.terminal_ui.legacy_rc_removal_report = Some(removal);
+                wb.state.terminal_ui.legacy_rc_scan_report = Some(post_scan);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Re-applies Quake visor bounds immediately when Quake mode is active on this window.
     pub(super) fn refresh_active_quake_visor(
         &mut self,
@@ -99,6 +155,21 @@ impl PawshWorkbench {
             }
             CoreTerminalAction::RefreshLocalProfiles => {
                 self.refresh_local_profiles_async(cx);
+                return;
+            }
+            CoreTerminalAction::SetShellIntegrationMode(mode) => {
+                if self.state.config.terminal.shell_integration != mode {
+                    self.state.config.terminal.shell_integration = mode;
+                    self.sessions.set_auto_shell_integration(mode.is_auto());
+                    persist = true;
+                }
+            }
+            CoreTerminalAction::ScanLegacyRcPatches => {
+                self.start_legacy_rc_scan_async(cx);
+                return;
+            }
+            CoreTerminalAction::RemoveLegacyRcPatches => {
+                self.start_legacy_rc_removal_async(cx);
                 return;
             }
             CoreTerminalAction::SetNewSessionWorkingDirMode(mode) => {

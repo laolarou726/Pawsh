@@ -4127,3 +4127,86 @@ fn per_profile_appearance_live_updates_split_panes_and_global_inheritance(
     .unwrap();
     let _ = std::fs::remove_dir_all(&cfg_dir);
 }
+
+#[gpui_kit::test]
+fn shell_integration_mode_syncs_session_manager_and_legacy_cleanup_command_opens_section(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::{CoreTerminalAction, TAB_TERMINAL};
+    use pawsh_config::ShellIntegrationMode;
+    use pawsh_plugin_api::{CommandId, HostAction};
+
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (mut wb, _, _, _, _) = PawshWorkbench::new_split_for_test(window, cx);
+        actions::register_core_commands(wb.plugin_host.commands_mut());
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        assert_eq!(
+            wb.state.config.terminal.shell_integration,
+            ShellIntegrationMode::Auto
+        );
+        assert!(wb.sessions.auto_shell_integration());
+        assert!(
+            wb.plugin_host
+                .commands()
+                .get(&CommandId::from("core.remove_legacy_shell_integration"))
+                .is_some()
+        );
+
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetShellIntegrationMode(ShellIntegrationMode::Manual),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.terminal.shell_integration,
+            ShellIntegrationMode::Manual
+        );
+        assert!(!wb.sessions.auto_shell_integration());
+
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetShellIntegrationMode(ShellIntegrationMode::Off),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.terminal.shell_integration,
+            ShellIntegrationMode::Off
+        );
+        assert!(!wb.sessions.auto_shell_integration());
+
+        wb.handle_core_terminal_action(
+            CoreTerminalAction::SetShellIntegrationMode(ShellIntegrationMode::Auto),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.terminal.shell_integration,
+            ShellIntegrationMode::Auto
+        );
+        assert!(wb.sessions.auto_shell_integration());
+
+        // Invoking the Command Palette command opens Preferences -> Terminal anchored at shell_integration.
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::from("core.remove_legacy_shell_integration")),
+            window,
+            cx,
+        );
+        assert!(wb.state.settings_open);
+        assert_eq!(wb.state.active_settings_tab, TAB_TERMINAL);
+        assert_eq!(
+            wb.state
+                .settings_search_ui
+                .highlighted_target
+                .as_ref()
+                .map(|t| t.anchor_id.as_str()),
+            Some("shell_integration")
+        );
+
+        wb.sessions.close_all();
+    })
+    .unwrap();
+}

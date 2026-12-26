@@ -208,6 +208,92 @@ pawsh_core::define_catalog! {
             zh_cn: "文件夹不存在：{path}",
         },
 
+        // Automatic shell-integration injection & legacy rc-patch migration
+        ShellIntegrationSection => "shell_integration.section" {
+            en: "SHELL INTEGRATION",
+            zh_cn: "Shell 集成",
+        },
+        ShellIntegrationModeLabel => "shell_integration.mode.label" {
+            en: "Injection Mode",
+            zh_cn: "注入模式",
+        },
+        ShellIntegrationModeAuto => "shell_integration.mode.auto" {
+            en: "Auto",
+            zh_cn: "自动",
+        },
+        ShellIntegrationModeManual => "shell_integration.mode.manual" {
+            en: "Manual",
+            zh_cn: "手动",
+        },
+        ShellIntegrationModeOff => "shell_integration.mode.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        ShellIntegrationModeDescAuto => "shell_integration.mode.desc.auto" {
+            en: "Automatically injects OSC 133, OSC 7, and OSC 1337 hooks for zsh, bash, fish, pwsh, and nu at spawn time without modifying ~/.zshrc or ~/.bashrc. Applies to new tabs.",
+            zh_cn: "在启动终端时自动为 zsh、bash、fish、pwsh 与 nu 注入 OSC 133 / OSC 7 / OSC 1337 集成，无需修改 ~/.zshrc 或 ~/.bashrc。新建标签页生效。",
+        },
+        ShellIntegrationModeDescManual => "shell_integration.mode.desc.manual" {
+            en: "Skips automatic injection; use manual rc-file configuration (such as the Command Blocks plugin).",
+            zh_cn: "跳过自动注入；改用手动配置文件方式（例如命令块插件中的脚本安装功能）。",
+        },
+        ShellIntegrationModeDescOff => "shell_integration.mode.desc.off" {
+            en: "Disables automatic shell-integration injection for new local terminal tabs.",
+            zh_cn: "为新建本地终端标签页禁用自动 Shell 集成注入。",
+        },
+        ShellIntegrationLegacyLabel => "shell_integration.legacy.label" {
+            en: "Legacy RC-File Patches",
+            zh_cn: "旧版 RC 配置文件补丁",
+        },
+        ShellIntegrationLegacySubtitle => "shell_integration.legacy.subtitle" {
+            en: "Safely detect and remove old Pawsh OSC 133 blocks from ~/.zshrc, ~/.bashrc, fish, and PowerShell profiles without touching any other settings.",
+            zh_cn: "安全检测并原子化清理 ~/.zshrc、~/.bashrc、fish 与 PowerShell 配置中旧版 Pawsh OSC 133 代码块，保留所有其他用户配置。",
+        },
+        ShellIntegrationScanBtn => "shell_integration.legacy.scan_btn" {
+            en: "Scan RC Files",
+            zh_cn: "扫描配置文件",
+        },
+        ShellIntegrationRescanBtn => "shell_integration.legacy.rescan_btn" {
+            en: "Rescan",
+            zh_cn: "重新扫描",
+        },
+        ShellIntegrationScanning => "shell_integration.legacy.scanning" {
+            en: "Scanning…",
+            zh_cn: "正在扫描…",
+        },
+        ShellIntegrationRemoveBtn => "shell_integration.legacy.remove_btn" {
+            en: "Remove Old RC Patches",
+            zh_cn: "移除旧版 RC 补丁",
+        },
+        ShellIntegrationRemoving => "shell_integration.legacy.removing" {
+            en: "Removing…",
+            zh_cn: "正在移除…",
+        },
+        ShellIntegrationLegacyNoneFound => "shell_integration.legacy.none_found" {
+            en: "No old Pawsh rc-file patches found. Your shell profiles are already clean.",
+            zh_cn: "未检测到旧版 Pawsh 配置文件补丁，你的 Shell 配置已经很干净。",
+        },
+        ShellIntegrationLegacyFoundSummary => "shell_integration.legacy.found_summary" (fn shell_integration_legacy_found_summary(count)) {
+            en: "{count, plural, one {Found # rc file with an old Pawsh patch ready for safe removal.} other {Found # rc files with old Pawsh patches ready for safe removal.}}",
+            zh_cn: "检测到 {count} 个包含旧版 Pawsh 补丁的配置文件，可安全移除。",
+        },
+        ShellIntegrationLegacyMalformedBadge => "shell_integration.legacy.malformed_badge" {
+            en: "Unclosed marker (skipped)",
+            zh_cn: "标记未闭合（已跳过）",
+        },
+        ShellIntegrationLegacyLinesBadge => "shell_integration.legacy.lines_badge" (fn shell_integration_legacy_lines_badge(lines)) {
+            en: "{lines, plural, one {# line} other {# lines}}",
+            zh_cn: "{lines} 行",
+        },
+        ShellIntegrationLegacyRemoved => "shell_integration.legacy.removed" (fn shell_integration_legacy_removed(files)) {
+            en: "Cleanly removed old Pawsh patches from {files}. All other settings were preserved.",
+            zh_cn: "已安全移除 {files} 中的旧版 Pawsh 补丁，其余配置均原样保留。",
+        },
+        ShellIntegrationLegacyError => "shell_integration.legacy.error" (fn shell_integration_legacy_error(path, error)) {
+            en: "Could not update {path}: {error}",
+            zh_cn: "无法更新 {path}：{error}",
+        },
+
         // Font fallback chain, typography & OpenType ligatures/features
         FontSection => "font.section" {
             en: "FONTS",

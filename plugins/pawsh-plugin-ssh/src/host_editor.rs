@@ -14,6 +14,7 @@ use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled,
     div, px,
 };
+use pawsh_ssh::RemoteShellIntegrationMode;
 use pawsh_ui::components::{
     Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Modal, SecretInput,
     SectionHeader, SegmentedControl, SegmentedItem, SwatchPill, TextInput, Tone,
@@ -703,17 +704,23 @@ pub fn render_host_editor_modal(
         body = body.child(sync_card);
     }
 
-    body = body.child(render_text_field(
-        view.msg(SshKey::EditorFieldStartupCmd),
-        HostDraftField::StartupCommand,
-        &draft.startup_command,
-        view.msg(SshKey::EditorPlaceholderStartupCmd),
-        ui_state,
-        invalid_field,
-        theme,
-        motion,
-        sink,
-    ));
+    let remote_integ_section =
+        render_remote_shell_integration_section(draft.remote_shell_integration, view, motion, sink);
+
+    body = body
+        .child(Divider::horizontal(ct))
+        .child(remote_integ_section)
+        .child(render_text_field(
+            view.msg(SshKey::EditorFieldStartupCmd),
+            HostDraftField::StartupCommand,
+            &draft.startup_command,
+            view.msg(SshKey::EditorPlaceholderStartupCmd),
+            ui_state,
+            invalid_field,
+            theme,
+            motion,
+            sink,
+        ));
 
     // Footer
     let mut footer = div()
@@ -1067,6 +1074,66 @@ fn render_agent_selector(
         );
     }
     chips.into_any_element()
+}
+
+fn render_remote_shell_integration_section(
+    current: RemoteShellIntegrationMode,
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme;
+    let ct = &theme.components;
+    let items = vec![
+        SegmentedItem::new(view.msg(SshKey::EditorRemoteShellOff)),
+        SegmentedItem::new(view.msg(SshKey::EditorRemoteShellInjectMemory)),
+        SegmentedItem::new(view.msg(SshKey::EditorRemoteShellInstallRemote)),
+    ];
+    let act_sink = Rc::clone(sink);
+    let selector = SegmentedControl::new(
+        "ssh-host-remote-shell-integ-seg",
+        items,
+        current.to_index(),
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        act_sink(
+            ACTIONS.message(SshUiMessage::SetHostDraftRemoteShellIntegration(
+                RemoteShellIntegrationMode::from_index(idx),
+            )),
+            window,
+            cx,
+        );
+    });
+
+    let desc_key = match current {
+        RemoteShellIntegrationMode::Off => SshKey::EditorRemoteShellDescOff,
+        RemoteShellIntegrationMode::InjectMemory => SshKey::EditorRemoteShellDescInjectMemory,
+        RemoteShellIntegrationMode::InstallRemote => SshKey::EditorRemoteShellDescInstallRemote,
+    };
+
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(SectionHeader::new(
+            view.msg(SshKey::EditorSectionRemoteShell),
+            ct,
+        ))
+        .child(selector)
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(ui_rem(10.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(desc_key)),
+        )
+        .into_any_element()
 }
 
 fn render_proxy_selector(
@@ -1825,6 +1892,12 @@ mod gpui_tests {
                 SshUiMessage::ToggleHostDraftForwardX11Trusted,
                 SshUiMessage::ToggleHostDraftGssapiAuth,
                 SshUiMessage::ToggleHostDraftGssapiDelegate,
+                SshUiMessage::SetHostDraftRemoteShellIntegration(
+                    RemoteShellIntegrationMode::InjectMemory,
+                ),
+                SshUiMessage::SetHostDraftRemoteShellIntegration(
+                    RemoteShellIntegrationMode::InstallRemote,
+                ),
                 SshUiMessage::ToggleHostDraftFavorite,
                 SshUiMessage::SubmitHostEditor, // triggers validation error banner
             ];

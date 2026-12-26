@@ -12,9 +12,9 @@ use pawsh_core::{SessionId, SessionTarget};
 use pawsh_plugin_api::CommandId;
 use pawsh_ssh::{
     AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, KeyAlgorithmSpec,
-    ProfileId, ProxyConfig, ProxyKind, ReconnectNotice, ReconnectPolicy, SecretString,
-    SshAgentPreference, SshAuthMethod, SshEnvironmentTag, SshProfile, SshProfileSource,
-    SshSessionWarning, TunnelConfig,
+    ProfileId, ProxyConfig, ProxyKind, ReconnectNotice, ReconnectPolicy,
+    RemoteShellIntegrationMode, SecretString, SshAgentPreference, SshAuthMethod, SshEnvironmentTag,
+    SshProfile, SshProfileSource, SshSessionWarning, TunnelConfig,
 };
 use pawsh_ui::{
     AppearanceEditorAction, AppearanceEditorDraft, TerminalSettings, TextEditOutcome, TextEditState,
@@ -238,6 +238,8 @@ pub enum SshUiMessage {
     ToggleHostDraftForwardX11Trusted,
     ToggleHostDraftGssapiAuth,
     ToggleHostDraftGssapiDelegate,
+    // P2.2 Opt-in per-host remote shell-integration bootstrap
+    SetHostDraftRemoteShellIntegration(RemoteShellIntegrationMode),
     // P1.4 Built-in SSH Key Manager
     OpenKeyManager,
     CloseKeyManager,
@@ -311,6 +313,7 @@ pub struct HostEditorDraft {
     pub send_env: String,
     pub gssapi_authentication: bool,
     pub gssapi_delegate_credentials: bool,
+    pub remote_shell_integration: RemoteShellIntegrationMode,
     pub startup_command: String,
     pub secret_input: String,
     pub secret_visible: bool,
@@ -378,6 +381,7 @@ impl HostEditorDraft {
             send_env: String::new(),
             gssapi_authentication: false,
             gssapi_delegate_credentials: false,
+            remote_shell_integration: RemoteShellIntegrationMode::Off,
             startup_command: String::new(),
             secret_input: String::new(),
             secret_visible: false,
@@ -542,6 +546,7 @@ impl HostEditorDraft {
             send_env: format_send_env(&profile.send_env),
             gssapi_authentication: profile.gssapi_authentication,
             gssapi_delegate_credentials: profile.gssapi_delegate_credentials,
+            remote_shell_integration: profile.remote_shell_integration,
             startup_command: profile.startup_command.clone().unwrap_or_default(),
             secret_input: String::new(),
             secret_visible: false,
@@ -1048,6 +1053,7 @@ impl HostEditorDraft {
                 Some(j.to_string())
             }
         };
+        profile.remote_shell_integration = self.remote_shell_integration;
         profile.startup_command = {
             let s = self.startup_command.trim();
             if s.is_empty() {

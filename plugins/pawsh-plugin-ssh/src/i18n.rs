@@ -595,6 +595,34 @@ define_catalog! {
             en: "Active OpenSSH options: {summary}",
             zh_cn: "已启用的 OpenSSH 选项：{summary}",
         },
+        EditorSectionRemoteShell => "editor.section_remote_shell" {
+            en: "REMOTE SHELL INTEGRATION",
+            zh_cn: "远程 Shell 集成",
+        },
+        EditorRemoteShellOff => "editor.remote_shell.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        EditorRemoteShellInjectMemory => "editor.remote_shell.inject_memory" {
+            en: "In-Memory",
+            zh_cn: "内存注入",
+        },
+        EditorRemoteShellInstallRemote => "editor.remote_shell.install_remote" {
+            en: "Install Remote",
+            zh_cn: "安装到远端",
+        },
+        EditorRemoteShellDescOff => "editor.remote_shell.desc_off" {
+            en: "Do not inject shell integration on this host (opt-in per host).",
+            zh_cn: "不在该主机上注入 Shell 集成（按主机主动开启）。",
+        },
+        EditorRemoteShellDescInjectMemory => "editor.remote_shell.desc_inject_memory" {
+            en: "Bootstrap OSC 133 / OSC 7 / OSC 1337 in memory at login for bash/zsh without writing any remote files.",
+            zh_cn: "登录时在内存中为 bash/zsh 注入 OSC 133 / OSC 7 / OSC 1337，不写入任何远端文件。",
+        },
+        EditorRemoteShellDescInstallRemote => "editor.remote_shell.desc_install_remote" {
+            en: "Install script to ~/.config/pawsh/shell-integration.sh on this host and source it for bash/zsh sessions.",
+            zh_cn: "将脚本安装到远端主机的 ~/.config/pawsh/shell-integration.sh 并在 bash/zsh 会话中自动加载。",
+        },
         EditorFieldStartupCmd => "editor.field_startup_cmd" {
             en: "Startup Command",
             zh_cn: "启动命令",
@@ -1398,6 +1426,10 @@ define_catalog! {
         WarningCredSaveFailed => "warning.cred_save_failed" (fn warning_cred_save_failed(backend, detail)) {
             en: "Could not save SSH credential to {backend}: {detail}",
             zh_cn: "无法将 SSH 凭据保存到 {backend}：{detail}",
+        },
+        WarningRemoteShellIntegFailed => "warning.remote_shell_integ_failed" (fn warning_remote_shell_integ_failed(host, detail)) {
+            en: "Remote shell integration install failed on {host}: {detail}",
+            zh_cn: "在 {host} 上安装远程 Shell 集成失败：{detail}",
         },
     }
 }

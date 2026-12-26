@@ -5,7 +5,11 @@ use super::{
     CopyLastCommand, CopyLastOutput, CopySelection, NextPrompt, PasteClipboard, PrevPrompt,
     RerunLastCommand, ScrollPageDown, ScrollPageUp, ScrollToBottom, SelectAll, SelectLastOutput,
 };
-use crate::core_settings::{CoreTerminalAction, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS};
+use crate::core_settings::{
+    CoreTerminalAction, SettingsHighlightTarget, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS,
+    TAB_TERMINAL,
+};
+use crate::i18n::AppSettingsKey;
 #[cfg(feature = "plugin-recorder")]
 use crate::i18n::WorkbenchKey;
 use crate::terminal_pane::TerminalPaneView;
@@ -1175,6 +1179,26 @@ impl PawshWorkbench {
             }
             "core.open_logs" => {
                 queue.push_back(HostAction::OpenLogsDirectory);
+                return;
+            }
+            "core.remove_legacy_shell_integration" => {
+                self.open_settings_tab(TAB_TERMINAL.to_string(), cx);
+                let title = self
+                    .i18n_snapshot()
+                    .msg(AppSettingsKey::ShellIntegrationSection)
+                    .into_owned();
+                self.state.settings_search_ui.highlighted_target = Some(SettingsHighlightTarget {
+                    tab_id: TAB_TERMINAL.to_string(),
+                    anchor_id: "shell_integration".to_string(),
+                    title,
+                });
+                self.state
+                    .settings_search_ui
+                    .pending_anchor_scroll
+                    .set(true);
+                self.start_legacy_rc_scan_async(cx);
+                self.ensure_workbench_focus(window, cx);
+                cx.notify();
                 return;
             }
             "core.open_oobe" => {

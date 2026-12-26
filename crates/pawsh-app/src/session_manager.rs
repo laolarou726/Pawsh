@@ -53,6 +53,7 @@ pub struct SessionManager {
     sessions: HashMap<SessionId, SessionEntry>,
     desktop_sessions: HashMap<SessionId, DesktopSessionEntry>,
     control_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    auto_shell_integration: bool,
 }
 
 impl SessionManager {
@@ -82,6 +83,7 @@ impl SessionManager {
                 sessions: HashMap::new(),
                 desktop_sessions: HashMap::new(),
                 control_tx,
+                auto_shell_integration: true,
             },
             control_rx,
         )
@@ -104,9 +106,22 @@ impl SessionManager {
                 sessions: HashMap::new(),
                 desktop_sessions: HashMap::new(),
                 control_tx,
+                auto_shell_integration: true,
             },
             control_rx,
         )
+    }
+
+    /// Updates whether newly spawned local PTY sessions use automatic zero-rc-edit shell
+    /// integration injection (`terminal.shell_integration = "auto"`).
+    pub fn set_auto_shell_integration(&mut self, enabled: bool) {
+        self.auto_shell_integration = enabled;
+    }
+
+    /// Returns whether automatic zero-rc-edit shell integration injection is currently enabled.
+    #[must_use]
+    pub const fn auto_shell_integration(&self) -> bool {
+        self.auto_shell_integration
     }
 
     pub fn runtime(&self) -> &Arc<Runtime> {
@@ -226,10 +241,15 @@ impl SessionManager {
         session_id: SessionId,
         target: &SessionTarget,
         plugin_host: &PluginHost,
+        auto_shell_integration: bool,
     ) -> Result<Box<dyn SessionTransport>, TransportError> {
         if target.transport_id == LOCAL_TRANSPORT_ID {
             let local_cfg = target.as_local_config().unwrap_or_default();
-            Ok(Box::new(LocalPtyTransport::new(session_id, local_cfg)))
+            Ok(Box::new(LocalPtyTransport::new_with_shell_integration(
+                session_id,
+                local_cfg,
+                auto_shell_integration,
+            )))
         } else {
             let provider = plugin_host
                 .transport_provider(&target.transport_id)
@@ -268,7 +288,13 @@ impl SessionManager {
             rows = initial_size.rows,
             "spawning terminal session"
         );
-        let transport = Self::build_transport(session_id, target, plugin_host).map_err(|err| {
+        let transport = Self::build_transport(
+            session_id,
+            target,
+            plugin_host,
+            self.auto_shell_integration,
+        )
+        .map_err(|err| {
             tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to build session transport");
             err
         })?;
@@ -366,7 +392,13 @@ impl SessionManager {
             .sessions
             .get(&session_id)
             .ok_or(TransportError::Closed)?;
-        let transport = Self::build_transport(session_id, target, plugin_host).map_err(|err| {
+        let transport = Self::build_transport(
+            session_id,
+            target,
+            plugin_host,
+            self.auto_shell_integration,
+        )
+        .map_err(|err| {
             tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to build replacement transport");
             err
         })?;

@@ -8,6 +8,7 @@ pub mod export;
 pub mod observers;
 pub mod profiles;
 pub mod pty;
+pub mod shell_integration;
 pub mod worker;
 
 pub use asciinema::{
@@ -43,6 +44,15 @@ pub use profiles::{
     split_windows_commandline, strip_jsonc,
 };
 pub use pty::{LocalPtyTransport, foreground_process_names_for_pids};
+pub use shell_integration::{
+    LEGACY_BLOCK_BEGIN, LEGACY_BLOCK_END, LegacyBlockRemoval, LegacyRcFileResult, LegacyRcMatch,
+    LegacyRcRemovalReport, LegacyRcRemovalStatus, LegacyRcScanReport, MaterializedBundle,
+    PAWSH_DISABLE_SHELL_INTEGRATION_ENV, PAWSH_SHELL_INTEGRATION_ENV, RcCandidate, RcFileShell,
+    RcMigrationEnv, ShellInjectionPlan, SupportedShell, bundle_content_hash,
+    default_runtime_base_dir, discover_rc_candidates, ensure_bundle_materialized,
+    escape_pwsh_single_quoted, plan_shell_injection, remove_legacy_rc_patches,
+    remove_pawsh_managed_blocks, scan_legacy_rc_patches,
+};
 pub use worker::{
     DEFAULT_COMMAND_CHANNEL_CAPACITY, MAX_PENDING_COMMAND_BYTES, MAX_WRITE_CHUNK_BYTES,
     SessionWorkerHandle, WorkerConfig, poll_foreground_process_names,

@@ -11,6 +11,7 @@ pub mod keybindings_tab;
 pub mod plugins_tab;
 pub mod profile_editor;
 pub mod search;
+mod shell_integration_section;
 pub mod terminal_tab;
 pub mod workspace_tab;
 

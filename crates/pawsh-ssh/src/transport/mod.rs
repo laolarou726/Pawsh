@@ -9,6 +9,7 @@ pub(crate) mod handler;
 pub(crate) mod jump;
 pub(crate) mod proxy;
 pub(crate) mod proxy_command;
+pub mod shell_integration;
 pub(crate) mod x11;
 pub(crate) mod x11_auth;
 pub(crate) mod x11_proto;
@@ -1787,5 +1788,303 @@ mod tests {
             CONTROL_NETWORK_CHANGED,
             true,
         )));
+    }
+
+    #[tokio::test]
+    async fn ssh_remote_shell_integration_inject_memory_and_install_remote_warning() {
+        use crate::types::{RemoteShellIntegrationMode, SshSessionWarningKind};
+
+        #[derive(Clone)]
+        struct ShellIntegMockServer {
+            received_shell_data: Arc<Mutex<Vec<u8>>>,
+            received_exec_cmds: Arc<Mutex<Vec<String>>>,
+            exec_exit_code: u32,
+            exec_stderr: String,
+        }
+
+        struct ShellIntegMockConn {
+            cfg: ShellIntegMockServer,
+            channels: HashMap<ChannelId, Channel<ServerMsg>>,
+        }
+
+        impl server::Server for ShellIntegMockServer {
+            type Handler = ShellIntegMockConn;
+
+            fn new_client(&mut self, _peer_addr: Option<SocketAddr>) -> Self::Handler {
+                ShellIntegMockConn {
+                    cfg: self.clone(),
+                    channels: HashMap::new(),
+                }
+            }
+        }
+
+        impl server::Handler for ShellIntegMockConn {
+            type Error = russh::Error;
+
+            async fn auth_password(
+                &mut self,
+                user: &str,
+                password: &str,
+            ) -> Result<Auth, Self::Error> {
+                if user == "tester" && password == "pw" {
+                    Ok(Auth::Accept)
+                } else {
+                    Ok(Auth::Reject {
+                        proceed_with_methods: None,
+                        partial_success: false,
+                    })
+                }
+            }
+
+            async fn channel_open_session(
+                &mut self,
+                channel: Channel<ServerMsg>,
+                reply: server::ChannelOpenHandle,
+                _session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                self.channels.insert(channel.id(), channel);
+                reply.accept().await;
+                Ok(())
+            }
+
+            async fn env_request(
+                &mut self,
+                channel: ChannelId,
+                _name: &str,
+                _value: &str,
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                Ok(())
+            }
+
+            async fn pty_request(
+                &mut self,
+                channel: ChannelId,
+                _term: &str,
+                _cols: u32,
+                _rows: u32,
+                _pw: u32,
+                _ph: u32,
+                _modes: &[(russh::Pty, u32)],
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                Ok(())
+            }
+
+            async fn shell_request(
+                &mut self,
+                channel: ChannelId,
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                session.data(channel, b"MOTD_BANNER\r\n".as_slice())?;
+                Ok(())
+            }
+
+            async fn exec_request(
+                &mut self,
+                channel: ChannelId,
+                data: &[u8],
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                self.cfg
+                    .received_exec_cmds
+                    .lock()
+                    .push(String::from_utf8_lossy(data).into_owned());
+                session.channel_success(channel)?;
+                if !self.cfg.exec_stderr.is_empty() {
+                    session.extended_data(channel, 1, self.cfg.exec_stderr.as_bytes().to_vec())?;
+                }
+                session.exit_status_request(channel, self.cfg.exec_exit_code)?;
+                session.close(channel)?;
+                Ok(())
+            }
+
+            async fn data(
+                &mut self,
+                channel: ChannelId,
+                data: &[u8],
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                self.cfg.received_shell_data.lock().extend_from_slice(data);
+                let text = String::from_utf8_lossy(data);
+                let mut reply = data.to_vec();
+                // Simulate a POSIX shell executing chunk 0's `printf '%s%s\n' 'PAWSH_R_' '<nonce>'`.
+                if let Some(idx) = text.find(": PAWSH_S_")
+                    && text.contains("'PAWSH_R_'")
+                {
+                    let rest = &text[idx + ": PAWSH_S_".len()..];
+                    if let Some(semi) = rest.find(';') {
+                        let nonce = &rest[..semi];
+                        reply.extend_from_slice(format!("PAWSH_R_{nonce}\r\n").as_bytes());
+                    }
+                }
+                // Once the final `# PAWSH_E_` marker arrives, emit a clean integrated prompt!
+                if text.contains("# PAWSH_E_") {
+                    reply.extend_from_slice(b"\x1b]133;A\x07remote$ \x1b]133;B\x07");
+                }
+                session.data(channel, reply)?;
+                Ok(())
+            }
+        }
+
+        async fn run_case(
+            mode: RemoteShellIntegrationMode,
+            exec_exit_code: u32,
+            exec_stderr: &str,
+        ) -> (String, Vec<String>, Vec<SshSessionWarningKind>, String) {
+            let server_key =
+                PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+            let server_pub = server_key.public_key().clone();
+            let shell_data = Arc::new(Mutex::new(Vec::new()));
+            let exec_cmds = Arc::new(Mutex::new(Vec::new()));
+            let mock = ShellIntegMockServer {
+                received_shell_data: Arc::clone(&shell_data),
+                received_exec_cmds: Arc::clone(&exec_cmds),
+                exec_exit_code,
+                exec_stderr: exec_stderr.to_string(),
+            };
+            let mut methods = MethodSet::empty();
+            methods.push(MethodKind::Password);
+            let cfg = Arc::new(server::Config {
+                keys: vec![server_key],
+                methods,
+                auth_rejection_time: Duration::from_millis(10),
+                ..Default::default()
+            });
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv = tokio::spawn(async move {
+                let mut s = mock;
+                let _ = s.run_on_socket(cfg, &listener).await;
+            });
+
+            let dir = unique_temp_dir("remote-shell-integ");
+            let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
+            kh.trust_and_append("127.0.0.1", port, &server_pub).unwrap();
+            let store = Arc::new(InMemoryCredentialStore::new());
+            store
+                .store(
+                    &CredentialKey::password("127.0.0.1", port, "tester"),
+                    &crate::credentials::SecretString::new("pw".to_string()),
+                )
+                .await
+                .unwrap();
+
+            let mut profile = SshProfile::new("boot", "127.0.0.1", "tester");
+            profile.port = port;
+            profile.auth = SshAuthMethod::Password;
+            profile.remote_shell_integration = mode;
+
+            let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+                .with_credential_store(store);
+            let mut streams = transport.start(TerminalSize::new(80, 24)).await.unwrap();
+
+            let mut warnings = Vec::new();
+            while let Ok(Some(ev)) =
+                tokio::time::timeout(Duration::from_secs(5), streams.control_rx.recv()).await
+            {
+                match ev {
+                    SessionControlEvent::PluginEvent(pe) => {
+                        if let Some(SshPluginEvent::SessionWarning(w)) =
+                            SshPluginEvent::from_plugin_event(&pe)
+                        {
+                            warnings.push(w.kind);
+                        }
+                    }
+                    SessionControlEvent::StateChanged(ConnectionState::Connected) => break,
+                    SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                        panic!("connect failed: {error}");
+                    }
+                    _ => {}
+                }
+            }
+
+            let mut output = Vec::new();
+            let deadline = tokio::time::sleep(Duration::from_millis(1_500));
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    () = &mut deadline => break,
+                    chunk = streams.output_rx.recv() => {
+                        if let Some(b) = chunk {
+                            output.extend_from_slice(&b);
+                            if output
+                                .windows(b"\x1b]133;B\x07".len())
+                                .any(|w| w == b"\x1b]133;B\x07")
+                            {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            transport.close().await.unwrap();
+            srv.abort();
+            let _ = fs::remove_dir_all(&dir);
+
+            let sent = String::from_utf8_lossy(&shell_data.lock()).into_owned();
+            let execs = exec_cmds.lock().clone();
+            let out_str = String::from_utf8_lossy(&output).into_owned();
+            (sent, execs, warnings, out_str)
+        }
+
+        // 1. InjectMemory: streams short-line leading-space bootstrap over interactive channel
+        //    (zero files / zero exec channels), strips echoed bootstrap + PAWSH_R_ while preserving
+        //    MOTD & prompt!
+        let (sent_mem, execs_mem, warns_mem, out_mem) =
+            run_case(RemoteShellIntegrationMode::InjectMemory, 0, "").await;
+        assert!(sent_mem.starts_with(" : PAWSH_S_"));
+        assert!(sent_mem.contains("base64"));
+        assert!(sent_mem.contains("# PAWSH_E_"));
+        assert!(
+            sent_mem.lines().all(|line| line.len() <= 512),
+            "every InjectMemory line must stay well below MAX_CANON=1024"
+        );
+        assert_eq!(execs_mem, Vec::<String>::new());
+        assert_eq!(warns_mem, Vec::<SshSessionWarningKind>::new());
+        assert!(out_mem.contains("MOTD_BANNER"), "MOTD lost: {out_mem:?}");
+        assert!(
+            out_mem.contains("\x1b]133;A\x07remote$ \x1b]133;B\x07"),
+            "prompt lost: {out_mem:?}"
+        );
+        assert!(
+            !out_mem.contains("PAWSH_S_")
+                && !out_mem.contains("PAWSH_R_")
+                && !out_mem.contains("PAWSH_E_"),
+            "echoed bootstrap sequence leaked into terminal output: {out_mem:?}"
+        );
+
+        // 2. InstallRemote success: installs via exec channel to ~/.config/pawsh/shell-integration.sh
+        //    and sources it cleanly without warnings!
+        let (sent_inst, execs_inst, warns_inst, out_inst) =
+            run_case(RemoteShellIntegrationMode::InstallRemote, 0, "").await;
+        assert_eq!(execs_inst.len(), 1);
+        assert!(execs_inst[0].contains("pawsh"));
+        assert!(execs_inst[0].contains("shell-integration.sh"));
+        assert!(sent_inst.contains("pawsh/shell-integration.sh"));
+        assert_eq!(warns_inst, Vec::<SshSessionWarningKind>::new());
+        assert!(out_inst.contains("MOTD_BANNER"));
+        assert!(!out_inst.contains("PAWSH_S_"));
+
+        // 3. InstallRemote failure: surfaces RemoteShellIntegrationFailed warning cleanly and does
+        //    NOT send a broken source command!
+        let (sent_fail, execs_fail, warns_fail, _out_fail) = run_case(
+            RemoteShellIntegrationMode::InstallRemote,
+            1,
+            "mkdir: read-only file system",
+        )
+        .await;
+        assert_eq!(execs_fail.len(), 1);
+        assert_eq!(sent_fail, "");
+        assert!(matches!(
+            warns_fail.as_slice(),
+            [SshSessionWarningKind::RemoteShellIntegrationFailed { detail }]
+                if detail.contains("read-only file system")
+        ));
     }
 }

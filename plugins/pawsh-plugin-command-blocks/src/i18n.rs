@@ -177,6 +177,10 @@ pawsh_core::define_catalog! {
             en: "Existing OSC 133 integration left untouched.",
             zh_cn: "已跳过现有 OSC 133 集成。",
         },
+        SettingsShellAutoInjectActiveNote => "settings.shell.auto_inject_active_note" {
+            en: "Automatic zero-rc-edit shell integration is active (Preferences → Terminal). Manual rc-file patching below is only needed when Shell Integration is set to Manual.",
+            zh_cn: "当前已启用免改配置文件的自动 Shell 集成（偏好设置 → 终端）。仅当注入模式设为“手动”时才需要下方 RC 文件补丁。",
+        },
         SettingsShellFeedbackConfigured => "settings.shell.feedback.configured" (fn settings_shell_feedback_configured(targets)) {
             en: "Configured {targets}.",
             zh_cn: "已配置 {targets}。",

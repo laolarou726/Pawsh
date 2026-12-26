@@ -106,6 +106,14 @@ pawsh_core::define_catalog! {
             en: "Reveal log files in your file manager",
             zh_cn: "在文件管理器中打开日志目录",
         },
+        CoreRemoveLegacyShellIntegrationTitle => "core.remove_legacy_shell_integration.title" {
+            en: "Remove Old Shell Integration RC Patches…",
+            zh_cn: "清理旧版 Shell 集成 RC 补丁…",
+        },
+        CoreRemoveLegacyShellIntegrationDesc => "core.remove_legacy_shell_integration.desc" {
+            en: "Scan and safely remove legacy Pawsh OSC 133 blocks from ~/.zshrc, ~/.bashrc, and other shell profiles",
+            zh_cn: "扫描并安全移除 ~/.zshrc、~/.bashrc 等配置文件中旧版 Pawsh OSC 133 集成代码块",
+        },
         CoreOpenOobeTitle => "core.open_oobe.title" {
             en: "Run Setup Wizard…",
             zh_cn: "运行初始设置向导…",

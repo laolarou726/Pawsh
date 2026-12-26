@@ -296,6 +296,57 @@ pub enum SshAuthMethod {
     KeyboardInteractive,
 }
 
+/// Opt-in per-host remote shell-integration bootstrap strategy for SSH sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteShellIntegrationMode {
+    /// Do not inject or install remote shell integration (default, opt-in only).
+    #[default]
+    Off,
+    /// Bootstrap OSC 133 + OSC 7 + OSC 1337 integration in-memory over the interactive
+    /// SSH channel at login without writing any files to the remote host.
+    InjectMemory,
+    /// Atomically install Pawsh's integration script into `~/.config/pawsh/shell-integration.sh`
+    /// on the remote host and source it for the session (explicit user opt-in).
+    InstallRemote,
+}
+
+impl RemoteShellIntegrationMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::InjectMemory, Self::InstallRemote];
+
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::InjectMemory => 1,
+            Self::InstallRemote => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::InjectMemory,
+            2 => Self::InstallRemote,
+            _ => Self::Off,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::InjectMemory => "inject_memory",
+            Self::InstallRemote => "install_remote",
+        }
+    }
+
+    #[inline]
+    pub const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
 /// Origin of an [`SshProfile`] entry shown in the SSH sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -389,6 +440,9 @@ pub struct SshProfile {
     pub color_tag: Option<String>,
     #[serde(default)]
     pub startup_command: Option<String>,
+    /// Opt-in per-host remote shell-integration bootstrap mode (`off`, `inject_memory`, `install_remote`).
+    #[serde(default, skip_serializing_if = "is_default_value")]
+    pub remote_shell_integration: RemoteShellIntegrationMode,
     #[serde(default)]
     pub notes: Option<String>,
     #[serde(default)]
@@ -407,6 +461,10 @@ pub struct SshProfile {
 
 fn default_ssh_port() -> u16 {
     22
+}
+
+fn is_default_value<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 #[allow(
@@ -464,6 +522,7 @@ impl SshProfile {
             tags: Vec::new(),
             color_tag: None,
             startup_command: None,
+            remote_shell_integration: RemoteShellIntegrationMode::Off,
             notes: None,
             source: SshProfileSource::UserSaved,
             ssh_config_alias: None,
@@ -702,6 +761,10 @@ pawsh_core::define_catalog! {
             en: "SSH interactive prompt timed out after {secs}s",
             zh_cn: "SSH 交互式提示在 {secs} 秒后超时",
         },
+        RemoteShellIntegrationFailed => "remote_shell_integration_failed" (fn remote_shell_integration_failed(host, detail)) {
+            en: "Remote shell integration install failed on {host}: {detail}",
+            zh_cn: "在 {host} 上安装远程 Shell 集成失败：{detail}",
+        },
     }
 }
 
@@ -715,6 +778,7 @@ pub enum SshSessionWarningKind {
     EnvVarsRejected { vars: Vec<String> },
     PtyAllocationDenied,
     CredentialSaveFailed { backend: String, detail: String },
+    RemoteShellIntegrationFailed { detail: String },
 }
 
 /// Session-scoped SSH warning payload carried by [`SshPluginEvent::SessionWarning`].
@@ -744,6 +808,10 @@ impl SshSessionWarning {
             }
             SshSessionWarningKind::CredentialSaveFailed { backend, detail } => {
                 SshNoticeKey::credential_save_failed(backend, detail).format_static(locale)
+            }
+            SshSessionWarningKind::RemoteShellIntegrationFailed { detail } => {
+                SshNoticeKey::remote_shell_integration_failed(&self.host, detail)
+                    .format_static(locale)
             }
         }
     }
@@ -939,5 +1007,55 @@ mod tests {
         assert!(style.require_broadcast_confirm);
         assert_eq!(style.watermark_text.as_deref(), Some("PRODUCTION"));
         assert!((style.watermark_opacity - 0.08).abs() < 1e-6);
+    }
+
+    #[test]
+    fn remote_shell_integration_mode_defaults_off_roundtrips_and_localizes_warnings() {
+        // Legacy JSON missing `remote_shell_integration` defaults safely to Off.
+        let legacy: SshProfile = serde_json::from_value(serde_json::json!({
+            "id": "legacy-host",
+            "name": "Legacy",
+            "host": "10.0.0.2",
+            "username": "ops"
+        }))
+        .expect("legacy json");
+        assert_eq!(
+            legacy.remote_shell_integration,
+            RemoteShellIntegrationMode::Off
+        );
+
+        // Off is skipped during serialization so existing profiles stay compact.
+        let encoded_off = serde_json::to_value(&legacy).expect("serialize off");
+        assert!(encoded_off.get("remote_shell_integration").is_none());
+
+        for (mode, slug) in [
+            (RemoteShellIntegrationMode::Off, "off"),
+            (RemoteShellIntegrationMode::InjectMemory, "inject_memory"),
+            (RemoteShellIntegrationMode::InstallRemote, "install_remote"),
+        ] {
+            assert_eq!(
+                RemoteShellIntegrationMode::from_index(mode.to_index()),
+                mode
+            );
+            assert_eq!(mode.as_str(), slug);
+
+            let mut profile = SshProfile::new("srv", "10.0.0.9", "root");
+            profile.remote_shell_integration = mode;
+            let decoded =
+                SshProfile::from_session_target(&profile.to_session_target()).expect("roundtrip");
+            assert_eq!(decoded.remote_shell_integration, mode);
+        }
+
+        let warn = SshSessionWarning {
+            session_id: SessionId::new(),
+            host: "prod-1".into(),
+            kind: SshSessionWarningKind::RemoteShellIntegrationFailed {
+                detail: "permission denied".into(),
+            },
+        };
+        let en = warn.localized_message(pawsh_core::Locale::En);
+        let zh = warn.localized_message(pawsh_core::Locale::ZhCn);
+        assert!(en.contains("prod-1") && en.contains("permission denied"));
+        assert!(zh.contains("prod-1") && zh.contains("permission denied"));
     }
 }

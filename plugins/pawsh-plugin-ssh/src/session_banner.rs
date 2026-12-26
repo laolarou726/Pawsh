@@ -40,6 +40,9 @@ pub fn format_warning_for_view(
         SshSessionWarningKind::CredentialSaveFailed { backend, detail } => {
             view.fmt(SshKey::warning_cred_save_failed(backend, detail))
         }
+        SshSessionWarningKind::RemoteShellIntegrationFailed { detail } => view.fmt(
+            SshKey::warning_remote_shell_integ_failed(&warning.host, detail),
+        ),
     }
 }
 

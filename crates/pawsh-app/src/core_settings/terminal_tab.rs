@@ -19,12 +19,14 @@ use pawsh_components::{
 };
 use pawsh_config::{
     AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, LogConfig, NewSessionWorkingDirMode,
-    OptionAsAlt, PasteSafetySettings, RightClickAction, TerminalSettings, UiSettings,
-    WindowCloseBehavior,
+    OptionAsAlt, PasteSafetySettings, RightClickAction, ShellIntegrationMode, TerminalSettings,
+    UiSettings, WindowCloseBehavior,
 };
 use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
-use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
+use pawsh_term::{
+    LegacyRcRemovalReport, LegacyRcScanReport, LocalProfileCatalog, LocalProfileKind,
+};
 use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, rgb_to_hsla};
@@ -40,6 +42,9 @@ pub enum CoreTerminalAction {
     SetDefaultProfile(Option<String>),
     OpenProfileAppearanceEditor(String),
     RefreshLocalProfiles,
+    SetShellIntegrationMode(ShellIntegrationMode),
+    ScanLegacyRcPatches,
+    RemoveLegacyRcPatches,
     SetNewSessionWorkingDirMode(NewSessionWorkingDirMode),
     SetDefaultWorkingDir(Option<PathBuf>),
     BrowseDefaultWorkingDir,
@@ -283,6 +288,10 @@ pub struct CoreTerminalUiState {
     pub working_dir_dirty: bool,
     pub working_dir_error: Option<String>,
     pub working_dir_status: Option<String>,
+    pub legacy_rc_scanning: bool,
+    pub legacy_rc_removing: bool,
+    pub legacy_rc_scan_report: Option<LegacyRcScanReport>,
+    pub legacy_rc_removal_report: Option<LegacyRcRemovalReport>,
 }
 
 impl Default for CoreTerminalUiState {
@@ -306,6 +315,10 @@ impl Default for CoreTerminalUiState {
             working_dir_dirty: false,
             working_dir_error: None,
             working_dir_status: None,
+            legacy_rc_scanning: false,
+            legacy_rc_removing: false,
+            legacy_rc_scan_report: None,
+            legacy_rc_removal_report: None,
         }
     }
 }
@@ -518,6 +531,12 @@ pub(crate) fn render_terminal_tab_with_highlight(
         .child(wrap(
             "working_dir",
             render_working_dir_section(ui, terminal, i18n, theme, motion, on_action),
+        ))
+        .child(wrap(
+            "shell_integration",
+            crate::core_settings::shell_integration_section::render_shell_integration_section(
+                ui, terminal, i18n, theme, motion, on_action,
+            ),
         ))
         .child(wrap(
             "fonts",

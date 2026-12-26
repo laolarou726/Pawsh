@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
 
+use crate::shell_integration::{
+    PAWSH_DISABLE_SHELL_INTEGRATION_ENV, PAWSH_SHELL_INTEGRATION_ENV, default_runtime_base_dir,
+    ensure_bundle_materialized, plan_shell_injection,
+};
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use parking_lot::{Mutex, RwLock};
@@ -99,6 +103,8 @@ pub struct LocalPtyTransport {
     target: SessionTarget,
     config: LocalShellConfig,
     resolved_program: String,
+    shell_integration_auto: bool,
+    shell_integration_runtime_dir: Option<PathBuf>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     write_tx: Mutex<Option<std_mpsc::SyncSender<PtyWriteChunk>>>,
     child: Arc<Mutex<Option<Box<dyn Child + Send + Sync>>>>,
@@ -109,18 +115,38 @@ pub struct LocalPtyTransport {
 impl LocalPtyTransport {
     /// Creates a new local PTY transport for the given session and shell configuration.
     pub fn new(session_id: SessionId, config: LocalShellConfig) -> Self {
+        Self::new_with_shell_integration(session_id, config, false)
+    }
+
+    /// Creates a new local PTY transport with explicit control over automatic zero-rc-edit
+    /// shell-integration injection (`terminal.shell_integration = "auto"`).
+    pub fn new_with_shell_integration(
+        session_id: SessionId,
+        config: LocalShellConfig,
+        shell_integration_auto: bool,
+    ) -> Self {
         let (resolved_program, _) = Self::resolve_shell_command(&config);
         Self {
             session_id,
             target: SessionTarget::local(&config),
             config,
             resolved_program,
+            shell_integration_auto,
+            shell_integration_runtime_dir: None,
             master: Mutex::new(None),
             write_tx: Mutex::new(None),
             child: Arc::new(Mutex::new(None)),
             started: AtomicBool::new(false),
             closed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Overrides the runtime/cache directory used to materialize embedded shell-integration
+    /// script bundles (primarily for isolated tests).
+    #[must_use]
+    pub fn with_shell_integration_runtime_dir(mut self, dir: PathBuf) -> Self {
+        self.shell_integration_runtime_dir = Some(dir);
+        self
     }
 
     /// Detects the platform's preferred interactive shell executable.
@@ -205,6 +231,63 @@ impl LocalPtyTransport {
             args = strip_wsl_default_home_cd_args(args);
         }
 
+        // Plan automatic zero-rc-edit shell integration injection BEFORE constructing
+        // `CommandBuilder` so shell argv (e.g. bash `--rcfile`, pwsh `-NoExit -Command`)
+        // can be transformed cleanly without touching user rc files.
+        let injection_plan = if self.shell_integration_auto {
+            let base_dir = self
+                .shell_integration_runtime_dir
+                .clone()
+                .unwrap_or_else(default_runtime_base_dir);
+            match ensure_bundle_materialized(&base_dir) {
+                Ok(bundle) => {
+                    let env_zdotdir = self
+                        .config
+                        .env
+                        .get("ZDOTDIR")
+                        .cloned()
+                        .or_else(|| std::env::var("ZDOTDIR").ok());
+                    let env_xdg_data_dirs = self
+                        .config
+                        .env
+                        .get("XDG_DATA_DIRS")
+                        .cloned()
+                        .or_else(|| std::env::var("XDG_DATA_DIRS").ok());
+                    let env_disable = self
+                        .config
+                        .env
+                        .get(PAWSH_DISABLE_SHELL_INTEGRATION_ENV)
+                        .cloned();
+                    // Only respect an explicit `PAWSH_SHELL_INTEGRATION` inside `self.config.env`;
+                    // ignore any stale value inherited from a parent Pawsh terminal process.
+                    let env_guard = self.config.env.get(PAWSH_SHELL_INTEGRATION_ENV).cloned();
+
+                    plan_shell_injection(&program, &args, &bundle, |key| match key {
+                        "ZDOTDIR" => env_zdotdir.as_deref(),
+                        "XDG_DATA_DIRS" => env_xdg_data_dirs.as_deref(),
+                        k if k == PAWSH_DISABLE_SHELL_INTEGRATION_ENV => env_disable.as_deref(),
+                        k if k == PAWSH_SHELL_INTEGRATION_ENV => env_guard.as_deref(),
+                        _ => None,
+                    })
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        dir = %base_dir.display(),
+                        %err,
+                        "failed to materialize Pawsh shell integration bundle; spawning shell without injection"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
+        if let Some(ref plan) = injection_plan {
+            args.clone_from(&plan.args);
+        }
+
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(&args);
 
@@ -257,8 +340,27 @@ impl LocalPtyTransport {
             }
         }
 
+        if self.shell_integration_auto {
+            // Prevent a child Pawsh session launched from inside a Pawsh terminal from
+            // inheriting a stale `PAWSH_SHELL_INTEGRATION=1` guard.
+            cmd.env_remove(PAWSH_SHELL_INTEGRATION_ENV);
+        }
+        cmd.env_remove(PAWSH_DISABLE_SHELL_INTEGRATION_ENV);
+
         for (key, value) in &self.config.env {
+            if key == PAWSH_DISABLE_SHELL_INTEGRATION_ENV {
+                continue;
+            }
             cmd.env(key, value);
+        }
+
+        if let Some(plan) = injection_plan {
+            for key in plan.env_remove {
+                cmd.env_remove(&key);
+            }
+            for (key, value) in plan.env_set {
+                cmd.env(key, value);
+            }
         }
 
         (program, cmd)

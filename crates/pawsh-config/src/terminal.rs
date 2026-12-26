@@ -282,6 +282,58 @@ impl OptionAsAlt {
     }
 }
 
+/// Controls how Pawsh injects OSC 133 semantic prompt marks, OSC 7 CWD reporting,
+/// and OSC 1337 user-variable helpers into local interactive shells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellIntegrationMode {
+    /// Automatically inject shell integration at PTY spawn time without modifying user rc files (default).
+    #[default]
+    Auto,
+    /// Skip automatic PTY injection and rely on manual user rc-file configuration.
+    Manual,
+    /// Disable automatic shell-integration injection completely.
+    Off,
+}
+
+impl ShellIntegrationMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Manual, Self::Off];
+
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::Auto => 0,
+            Self::Manual => 1,
+            Self::Off => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Manual,
+            2 => Self::Off,
+            _ => Self::Auto,
+        }
+    }
+
+    /// Canonical TOML/serde string representation (`"auto"`, `"manual"`, `"off"`).
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Manual => "manual",
+            Self::Off => "off",
+        }
+    }
+
+    /// Returns `true` when zero-rc-edit automatic PTY spawn injection is enabled.
+    #[inline]
+    pub const fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
 /// Strategy controlling the starting working folder when creating a new local terminal session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -361,6 +413,9 @@ pub struct TerminalSettings {
     pub scrollback_lines: usize,
     pub default_shell: Option<String>,
     pub default_profile: Option<String>,
+    /// Automatic shell-integration injection mode (`auto`, `manual`, or `off`; default `auto`).
+    #[serde(default)]
+    pub shell_integration: ShellIntegrationMode,
     /// Strategy controlling the working folder when creating a new local terminal session.
     pub new_session_working_dir_mode: NewSessionWorkingDirMode,
     /// Optional custom starting working folder used when `new_session_working_dir_mode` is
@@ -424,6 +479,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             scrollback_lines: usize,
             default_shell: Option<String>,
             default_profile: Option<String>,
+            shell_integration: ShellIntegrationMode,
             new_session_working_dir_mode: NewSessionWorkingDirMode,
             default_working_dir: Option<PathBuf>,
             copy_on_select: bool,
@@ -459,6 +515,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     scrollback_lines: d.scrollback_lines,
                     default_shell: d.default_shell,
                     default_profile: d.default_profile,
+                    shell_integration: d.shell_integration,
                     new_session_working_dir_mode: d.new_session_working_dir_mode,
                     default_working_dir: d.default_working_dir,
                     copy_on_select: d.copy_on_select,
@@ -503,6 +560,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             scrollback_lines: raw.scrollback_lines,
             default_shell: raw.default_shell,
             default_profile: raw.default_profile,
+            shell_integration: raw.shell_integration,
             new_session_working_dir_mode: raw.new_session_working_dir_mode,
             default_working_dir: raw
                 .default_working_dir
@@ -542,6 +600,7 @@ impl Default for TerminalSettings {
             scrollback_lines: Self::DEFAULT_SCROLLBACK_LINES,
             default_shell: None,
             default_profile: None,
+            shell_integration: ShellIntegrationMode::default(),
             new_session_working_dir_mode: NewSessionWorkingDirMode::default(),
             default_working_dir: None,
             copy_on_select: false,
@@ -822,6 +881,7 @@ impl TerminalSettings {
                 .clamp(Self::MIN_SCROLLBACK_LINES, Self::MAX_SCROLLBACK_LINES),
             default_shell,
             default_profile,
+            shell_integration: self.shell_integration,
             new_session_working_dir_mode: self.new_session_working_dir_mode,
             default_working_dir,
             copy_on_select: self.copy_on_select,
@@ -1307,5 +1367,50 @@ obsolete_terminal_flag = true
         .unwrap();
         assert!(!with_unknown.terminal.visual_bell);
         assert!((with_unknown.terminal.font_size - 15.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn shell_integration_mode_defaults_backward_compat_and_toml_roundtrip() {
+        // Legacy configs missing `shell_integration` default cleanly to `auto`.
+        let legacy: TerminalSettings = toml::from_str("font_size = 14.0\n").unwrap();
+        assert_eq!(legacy.shell_integration, ShellIntegrationMode::Auto);
+        assert_eq!(
+            TerminalSettings::default().shell_integration,
+            ShellIntegrationMode::Auto
+        );
+        assert!(ShellIntegrationMode::Auto.is_auto());
+        assert!(!ShellIntegrationMode::Manual.is_auto());
+        assert!(!ShellIntegrationMode::Off.is_auto());
+
+        let expected = [
+            (ShellIntegrationMode::Auto, "auto"),
+            (ShellIntegrationMode::Manual, "manual"),
+            (ShellIntegrationMode::Off, "off"),
+        ];
+        for (mode, slug) in expected {
+            assert_eq!(ShellIntegrationMode::from_index(mode.to_index()), mode);
+            assert_eq!(mode.as_str(), slug);
+
+            let parsed: TerminalSettings =
+                toml::from_str(&format!("shell_integration = \"{slug}\"\n")).unwrap();
+            assert_eq!(parsed.shell_integration, mode);
+
+            let cfg = crate::AppConfig {
+                terminal: TerminalSettings {
+                    shell_integration: mode,
+                    audio_bell: AudioBellMode::Custom(PathBuf::from("/sounds/bell.wav")),
+                    ..TerminalSettings::default()
+                },
+                ..crate::AppConfig::default()
+            };
+            let encoded = toml::to_string_pretty(&cfg).unwrap();
+            assert!(
+                encoded.contains(&format!("shell_integration = \"{slug}\"")),
+                "expected serialized TOML to contain shell_integration = \"{slug}\", got:\n{encoded}"
+            );
+            let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.terminal.shell_integration, mode);
+            assert_eq!(decoded.terminal.clamped().shell_integration, mode);
+        }
     }
 }

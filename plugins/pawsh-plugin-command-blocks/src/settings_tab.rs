@@ -585,8 +585,9 @@ pub fn render_settings_tab(
         );
 
     let child_disabled = !cfg.enabled;
+    let auto_inject_active = view.terminal_settings.shell_integration.is_auto();
 
-    div()
+    let mut root = div()
         .w_full()
         .flex()
         .flex_col()
@@ -703,8 +704,22 @@ pub fn render_settings_tab(
                 ),
         )
         .child(Divider::horizontal(ct))
-        .child(shell_header_row)
-        .child(render_auto_configure_card(state, view, sink))
+        .child(shell_header_row);
+
+    if auto_inject_active {
+        root = root.child(
+            Banner::new(
+                "cmd-blocks-auto-inject-active",
+                view.msg(CommandBlocksKey::SettingsShellAutoInjectActiveNote),
+                ct,
+            )
+            .tone(Tone::Accent)
+            .icon(IconName::Sparkles)
+            .motion(motion),
+        );
+    }
+
+    root.child(render_auto_configure_card(state, view, sink))
         .child(div().w_full().min_w(px(0.0)).child(shell_selector))
         .child(snippet_box)
         .child(Divider::horizontal(ct))

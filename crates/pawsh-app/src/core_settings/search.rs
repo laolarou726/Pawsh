@@ -837,6 +837,34 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         i18n,
     ));
 
+    push_term(
+        &mut out,
+        "shell_integration",
+        AppSettingsKey::ShellIntegrationSection,
+        AppSettingsKey::ShellIntegrationModeLabel,
+        Some(AppSettingsKey::ShellIntegrationModeDescAuto),
+        &[
+            AppSettingsKey::ShellIntegrationModeAuto.key(),
+            AppSettingsKey::ShellIntegrationModeManual.key(),
+            AppSettingsKey::ShellIntegrationModeOff.key(),
+            AppSettingsKey::ShellIntegrationLegacyLabel.key(),
+            AppSettingsKey::ShellIntegrationRemoveBtn.key(),
+            "shell_integration",
+            "shell integration",
+            "osc 133",
+            "osc133",
+            "osc 7",
+            "osc 1337",
+            "zdotdir",
+            "rcfile",
+            "zshrc",
+            "bashrc",
+            "fish",
+            "pwsh",
+            "nushell",
+        ],
+    );
+
     let mut font_kws: Vec<String> = vec![
         AppSettingsKey::FontGroupIcon.key().to_string(),
         AppSettingsKey::FontGroupMono.key().to_string(),

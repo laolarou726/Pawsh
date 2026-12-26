@@ -249,6 +249,16 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_description("Reveal log files in your file manager")
             .with_category("Preferences")
             .with_icon(IconName::FolderOpen.asset_path()),
+        CommandSpec::new(
+            "core.remove_legacy_shell_integration",
+            owner.clone(),
+            "Remove Old Shell Integration RC Patches…",
+        )
+        .with_description(
+            "Scan and safely remove legacy Pawsh OSC 133 blocks from ~/.zshrc, ~/.bashrc, and other shell profiles",
+        )
+        .with_category("Terminal")
+        .with_icon(IconName::Trash.asset_path()),
         CommandSpec::new("core.open_oobe", owner.clone(), "Run Setup Wizard…")
             .with_description("Run the initial setup wizard again")
             .with_category("Preferences")
