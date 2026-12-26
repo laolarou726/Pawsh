@@ -2380,7 +2380,6 @@ pub fn apply_quake_window_geometry(
         } else if raw_window_handle::HasWindowHandle::window_handle(window).is_ok() {
             window.minimize_window();
         }
-        return;
     }
 
     // Headless TestWindow / generic fallback (never reached on live Windows/macOS handles above).
