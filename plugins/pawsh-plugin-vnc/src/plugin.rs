@@ -10,7 +10,7 @@ use crate::config::{
     VNC_TRANSPORT_ID, VNCS_TRANSPORT_ID, VncPluginConfig, VncProfile, VncSecurityMode,
 };
 use crate::quick_connect::VncQuickConnectProvider;
-use crate::rfb::auth::{TlsTrustDecision, VncCredentials};
+use crate::rfb::auth::{InsecureAuthDecision, TlsTrustDecision, VncCredentials};
 use crate::rfb::session::VncDesktopSession;
 use crate::{CMD_OPEN_CONNECT, CMD_SETTINGS, PLUGIN_ID};
 use parking_lot::{Mutex, RwLock};
@@ -34,6 +34,14 @@ pub const VNC_EVENT_AUTH_PROMPT: &str = "vnc.auth_prompt";
 
 /// Transport plugin event kind emitted when a VNC TLS TOFU handshake needs fingerprint approval.
 pub const VNC_EVENT_TLS_CERT_PROMPT: &str = "vnc.tls_cert_prompt";
+
+/// Transport plugin event kind emitted when a VNC server only offers unencrypted authentication
+/// (`VncAuth` / `VeNCrypt Plain`) and the profile's `allow_insecure_auth` is `false`.
+pub const VNC_EVENT_INSECURE_AUTH_PROMPT: &str = "vnc.insecure_auth_prompt";
+
+/// Transport plugin event kind emitted when a pending cleartext-auth confirmation prompt expires
+/// or is cancelled by the background session worker so the UI closes any stale modal.
+pub const VNC_EVENT_INSECURE_AUTH_DISMISSED: &str = "vnc.insecure_auth_dismissed";
 
 /// Complete capability mask declared by both [`VncPlugin`] and [`crate::VncUiPlugin`].
 pub const fn vnc_capabilities() -> PluginCapabilities {
@@ -71,6 +79,25 @@ pub struct VncTlsCertPromptRequest {
     pub cert_der_len: usize,
 }
 
+/// Non-secret metadata describing an active unencrypted VNC authentication warning prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VncInsecureAuthPromptRequest {
+    pub prompt_id: u64,
+    pub session_id: SessionId,
+    pub profile: VncProfile,
+    pub endpoint: String,
+    pub scheme_label: String,
+    pub timeout_secs: u64,
+}
+
+/// Notification that a previously opened unencrypted-auth confirmation prompt was cancelled
+/// or timed out in the session worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VncInsecureAuthDismissedEvent {
+    pub prompt_id: u64,
+    pub session_id: SessionId,
+}
+
 /// Lightweight live protocol status published by each active VNC session for toolbar/drawer/status pills.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VncLiveSessionInfo {
@@ -106,6 +133,16 @@ pub struct VncPromptBroker {
     /// Pending TLS TOFU verification prompts awaiting user trust decision.
     pending_certs:
         Mutex<HashMap<u64, (VncTlsCertPromptRequest, oneshot::Sender<TlsTrustDecision>)>>,
+    /// Pending unencrypted-auth confirmation prompts awaiting user decision or timeout.
+    pending_insecure_auth: Mutex<
+        HashMap<
+            u64,
+            (
+                VncInsecureAuthPromptRequest,
+                oneshot::Sender<InsecureAuthDecision>,
+            ),
+        >,
+    >,
 }
 
 impl std::fmt::Debug for VncPromptBroker {
@@ -117,6 +154,10 @@ impl std::fmt::Debug for VncPromptBroker {
             )
             .field("pending_auth_count", &self.pending_auth.lock().len())
             .field("pending_certs_count", &self.pending_certs.lock().len())
+            .field(
+                "pending_insecure_auth_count",
+                &self.pending_insecure_auth.lock().len(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -135,6 +176,11 @@ impl VncPromptBroker {
     /// Consumes and removes any transient pre-supplied password for `endpoint`.
     pub fn take_transient_password(&self, endpoint: &str) -> Option<SecretString> {
         self.transient_passwords.lock().remove(endpoint)
+    }
+
+    /// Drops and zeroizes any unused transient password stashed for `endpoint`.
+    pub fn clear_transient_password(&self, endpoint: &str) -> bool {
+        self.transient_passwords.lock().remove(endpoint).is_some()
     }
 
     /// Registers an interactive auth prompt and returns `(request, receiver)`.
@@ -213,12 +259,66 @@ impl VncPromptBroker {
         }
     }
 
+    /// Registers an interactive unencrypted-auth confirmation prompt and returns
+    /// `(request, receiver)`.
+    pub fn open_insecure_auth_prompt(
+        &self,
+        session_id: SessionId,
+        profile: VncProfile,
+        endpoint: String,
+        scheme_label: String,
+        timeout_secs: u64,
+    ) -> (
+        VncInsecureAuthPromptRequest,
+        oneshot::Receiver<InsecureAuthDecision>,
+    ) {
+        let prompt_id = self.next_prompt_id.fetch_add(1, Ordering::AcqRel) + 1;
+        let req = VncInsecureAuthPromptRequest {
+            prompt_id,
+            session_id,
+            profile,
+            endpoint,
+            scheme_label,
+            timeout_secs,
+        };
+        let (tx, rx) = oneshot::channel();
+        self.pending_insecure_auth
+            .lock()
+            .insert(prompt_id, (req.clone(), tx));
+        (req, rx)
+    }
+
+    /// Resolves a pending unencrypted-auth warning prompt directly from `VncUiPlugin`.
+    pub fn resolve_insecure_auth_prompt(
+        &self,
+        prompt_id: u64,
+        decision: InsecureAuthDecision,
+    ) -> bool {
+        let removed = self.pending_insecure_auth.lock().remove(&prompt_id);
+        if let Some((_, tx)) = removed {
+            tx.send(decision).is_ok()
+        } else {
+            false
+        }
+    }
+
+    /// Removes a pending unencrypted-auth warning prompt (e.g. on timeout) without sending.
+    pub fn cancel_insecure_auth_prompt(&self, prompt_id: u64) -> bool {
+        self.pending_insecure_auth
+            .lock()
+            .remove(&prompt_id)
+            .is_some()
+    }
+
     /// Cancels all pending prompts owned by `session_id` (called on session close).
     pub fn cancel_session_prompts(&self, session_id: SessionId) {
         self.pending_auth
             .lock()
             .retain(|_, (req, _)| req.session_id != session_id);
         self.pending_certs
+            .lock()
+            .retain(|_, (req, _)| req.session_id != session_id);
+        self.pending_insecure_auth
             .lock()
             .retain(|_, (req, _)| req.session_id != session_id);
     }
@@ -228,6 +328,7 @@ impl VncPromptBroker {
         self.transient_passwords.lock().clear();
         self.pending_auth.lock().clear();
         self.pending_certs.lock().clear();
+        self.pending_insecure_auth.lock().clear();
     }
 }
 
@@ -308,6 +409,25 @@ impl VncSharedState {
         self.bump_ui_revision();
     }
 
+    /// Persists `allow_insecure_auth = true` on the matching saved VNC profile (by `id`, or
+    /// creates a sanitized saved profile entry if connecting from an unsaved draft/URI).
+    /// Returns `true` if configuration changed.
+    pub fn allow_insecure_auth_for_profile(&mut self, profile: &VncProfile) -> bool {
+        if let Some(existing) = self.config.hosts.iter_mut().find(|h| h.id == profile.id) {
+            if existing.allow_insecure_auth {
+                return false;
+            }
+            existing.allow_insecure_auth = true;
+            self.bump_ui_revision();
+            return true;
+        }
+        let mut clean = profile.clone().sanitized();
+        clean.allow_insecure_auth = true;
+        self.config.hosts.push(clean);
+        self.bump_ui_revision();
+        true
+    }
+
     pub fn remove_known_cert(&mut self, endpoint: &str) -> bool {
         if self.config.known_certs.remove(endpoint).is_some() {
             self.bump_ui_revision();
@@ -385,6 +505,30 @@ pub fn auth_prompt_plugin_event(req: VncAuthPromptRequest) -> TransportPluginEve
 pub fn tls_cert_prompt_plugin_event(req: VncTlsCertPromptRequest) -> TransportPluginEvent {
     let sid = req.session_id;
     TransportPluginEvent::new(VNC_TRANSPORT_ID, sid, VNC_EVENT_TLS_CERT_PROMPT, req)
+}
+
+/// Helper building a [`TransportPluginEvent`] for an interactive unencrypted-auth warning prompt.
+pub fn insecure_auth_prompt_plugin_event(
+    req: VncInsecureAuthPromptRequest,
+) -> TransportPluginEvent {
+    let sid = req.session_id;
+    TransportPluginEvent::new(VNC_TRANSPORT_ID, sid, VNC_EVENT_INSECURE_AUTH_PROMPT, req)
+}
+
+/// Helper building a [`TransportPluginEvent`] dismissing an expired or cancelled unencrypted-auth prompt.
+pub fn insecure_auth_dismissed_plugin_event(
+    session_id: SessionId,
+    prompt_id: u64,
+) -> TransportPluginEvent {
+    TransportPluginEvent::new(
+        VNC_TRANSPORT_ID,
+        session_id,
+        VNC_EVENT_INSECURE_AUTH_DISMISSED,
+        VncInsecureAuthDismissedEvent {
+            prompt_id,
+            session_id,
+        },
+    )
 }
 
 /// Zero-UI lifecycle plugin implementing [`PawshPlugin`] for `"pawsh.vnc"`.

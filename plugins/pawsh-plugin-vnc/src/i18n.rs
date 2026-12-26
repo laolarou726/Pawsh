@@ -66,6 +66,18 @@ pawsh_core::define_catalog! {
             en: "TLS Certificate Policy",
             zh_cn: "TLS 证书策略",
         },
+        DialogFieldAllowInsecureAuth => "dialog.field_allow_insecure_auth" {
+            en: "Allow insecure auth",
+            zh_cn: "允许不安全的身份验证",
+        },
+        DialogHintAllowInsecureAuth => "dialog.hint_allow_insecure_auth" {
+            en: "Permit unencrypted VNC password authentication without prompting (not recommended outside trusted networks).",
+            zh_cn: "允许在未加密连接上不经提示发送 VNC 密码（不建议在非受信任网络中启用）。",
+        },
+        DialogWarnAllowInsecureAuth => "dialog.warn_allow_insecure_auth" {
+            en: "Password will be sent unencrypted if this server does not support TLS.",
+            zh_cn: "如果此服务器不支持 TLS，密码将以明文方式发送。",
+        },
         DialogFieldEncoding => "dialog.field_encoding" {
             en: "Encoding Preset",
             zh_cn: "编码预设",
@@ -163,6 +175,48 @@ pawsh_core::define_catalog! {
         CertBtnReject => "cert.btn_reject" {
             en: "Disconnect",
             zh_cn: "拒绝并断开",
+        },
+
+        // Cleartext / Unencrypted Authentication Warning Modal
+        InsecureAuthTitle => "insecure_auth.title" {
+            en: "Password will be sent unencrypted",
+            zh_cn: "密码将以明文方式发送",
+        },
+        InsecureAuthBanner => "insecure_auth.banner" (fn insecure_auth_banner(endpoint, scheme)) {
+            en: "Server {endpoint} only offered unencrypted authentication ({scheme}). Your password and session data can be intercepted on the network.",
+            zh_cn: "服务器 {endpoint} 仅提供了未加密的身份验证（{scheme}）。您的密码和会话数据可能在网络中被截获。",
+        },
+        InsecureAuthServerLabel => "insecure_auth.server_label" {
+            en: "Server",
+            zh_cn: "服务器",
+        },
+        InsecureAuthSchemeLabel => "insecure_auth.scheme_label" {
+            en: "Authentication",
+            zh_cn: "身份验证方式",
+        },
+        InsecureAuthAdvice => "insecure_auth.advice" {
+            en: "Enable VeNCrypt TLS (X509Vnc/X509Plain) on the VNC server or tunnel VNC over SSH to protect credentials.",
+            zh_cn: "建议在 VNC 服务器上启用 VeNCrypt TLS（X509Vnc/X509Plain）或通过 SSH 隧道连接以保护凭据。",
+        },
+        InsecureAuthKeyboardHint => "insecure_auth.keyboard_hint" {
+            en: "Tab / ← → switch action · ↵ Confirm · Esc Cancel",
+            zh_cn: "Tab / ← → 切换操作 · ↵ 确认 · Esc 取消",
+        },
+        InsecureAuthBtnOnce => "insecure_auth.btn_once" {
+            en: "Connect once",
+            zh_cn: "仅本次连接",
+        },
+        InsecureAuthBtnAllowProfile => "insecure_auth.btn_allow_profile" {
+            en: "Connect & allow for this profile",
+            zh_cn: "连接并为此配置允许",
+        },
+        InsecureAuthErrRejected => "insecure_auth.err_rejected" (fn insecure_auth_err_rejected(scheme)) {
+            en: "Connection aborted: unencrypted authentication ({scheme}) was declined.",
+            zh_cn: "连接已中止：已拒绝未加密的身份验证（{scheme}）。",
+        },
+        InsecureAuthErrTimeout => "insecure_auth.err_timeout" (fn insecure_auth_err_timeout(scheme, seconds)) {
+            en: "Connection aborted: timed out after {seconds}s waiting to confirm unencrypted authentication ({scheme}).",
+            zh_cn: "连接已中止：等待确认未加密身份验证（{scheme}）超时（{seconds} 秒）。",
         },
 
         // Live Session Controls (rendered inside DesktopPaneView live drawer)
@@ -379,6 +433,34 @@ mod tests {
         assert_eq!(
             VncKey::qc_connect_vnc("10.0.0.1:5900").format_static(Locale::ZhCn),
             "VNC 10.0.0.1:5900"
+        );
+        assert_eq!(
+            VncKey::InsecureAuthTitle.resolve(Locale::En),
+            "Password will be sent unencrypted"
+        );
+        assert_eq!(
+            VncKey::InsecureAuthTitle.resolve(Locale::ZhCn),
+            "密码将以明文方式发送"
+        );
+        assert!(
+            VncKey::insecure_auth_banner("10.0.0.1:5900", "VNC Auth")
+                .format_static(Locale::En)
+                .contains("10.0.0.1:5900")
+        );
+        assert!(
+            VncKey::insecure_auth_banner("10.0.0.1:5900", "VeNCrypt Plain")
+                .format_static(Locale::ZhCn)
+                .contains("VeNCrypt Plain")
+        );
+        assert!(
+            VncKey::insecure_auth_err_rejected("VNC Auth")
+                .format_static(Locale::En)
+                .contains("VNC Auth")
+        );
+        assert!(
+            VncKey::insecure_auth_err_timeout("VeNCrypt Plain", "60")
+                .format_static(Locale::ZhCn)
+                .contains("60")
         );
     }
 }

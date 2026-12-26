@@ -14,8 +14,26 @@ use cipher::{Block, BlockCipherEncrypt, KeyInit};
 use des::Des;
 use pawsh_core::SecretString;
 use std::fmt;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
+
+/// Default timeout while awaiting user confirmation for unencrypted VNC authentication,
+/// ensuring handshake tasks never hang indefinitely.
+pub const DEFAULT_INSECURE_AUTH_PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Ordered priority of encrypted TLS VeNCrypt 0.2 sub-types:
+/// authenticated X.509 TLS (`X509Vnc`, `X509Plain`, `X509None`) is always preferred over
+/// anonymous TLS (`TLSVnc`, `TLSPlain`, `TLSNone`), and all encrypted subtypes are preferred
+/// over unencrypted `Plain`.
+pub const VENCRYPT_ENCRYPTED_SUBTYPE_PRIORITY: [u32; 6] = [
+    vencrypt_subtype::X509_VNC,
+    vencrypt_subtype::X509_PLAIN,
+    vencrypt_subtype::X509_NONE,
+    vencrypt_subtype::TLS_VNC,
+    vencrypt_subtype::TLS_PLAIN,
+    vencrypt_subtype::TLS_NONE,
+];
 
 /// Zeroized transient authentication credentials supplied interactively or from a Connect modal.
 #[derive(Clone)]
@@ -44,11 +62,91 @@ pub enum TlsTrustDecision {
     Reject,
 }
 
+/// Interactive decision returned by the cleartext-authentication warning modal when a server
+/// only offers unencrypted authentication (`VncAuth` or `VeNCrypt Plain` without TLS).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsecureAuthDecision {
+    /// Abort the connection cleanly without requesting or sending credentials.
+    Cancel,
+    /// Proceed with unencrypted authentication for this session only.
+    ConnectOnce,
+    /// Proceed and persist `allow_insecure_auth = true` on this VNC profile.
+    ConnectAndAllowProfile,
+}
+
+/// Configuration governing RFB security negotiation, TLS policy, and cleartext-auth gating.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecurityHandshakeConfig<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub security_mode: VncSecurityMode,
+    pub tls_cert_policy: VncTlsCertPolicy,
+    pub allow_insecure_auth: bool,
+    pub insecure_auth_prompt_timeout: Duration,
+}
+
+impl<'a> SecurityHandshakeConfig<'a> {
+    pub const fn new(
+        host: &'a str,
+        port: u16,
+        security_mode: VncSecurityMode,
+        tls_cert_policy: VncTlsCertPolicy,
+        allow_insecure_auth: bool,
+    ) -> Self {
+        Self {
+            host,
+            port,
+            security_mode,
+            tls_cert_policy,
+            allow_insecure_auth,
+            insecure_auth_prompt_timeout: DEFAULT_INSECURE_AUTH_PROMPT_TIMEOUT,
+        }
+    }
+
+    pub const fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
+        self.insecure_auth_prompt_timeout = timeout;
+        self
+    }
+}
+
 /// Result of completing the RFB security & optional TLS upgrade handshake.
 pub struct SecurityHandshakeOutcome {
     pub stream: VncStream,
     pub security_label: &'static str,
     pub encrypted: bool,
+    /// `true` when unencrypted authentication was permitted (via profile opt-in or user modal).
+    pub insecure_auth_approved: bool,
+}
+
+/// Returns `true` if `subtype` upgrades the connection to TLS encryption.
+#[inline]
+pub const fn is_vencrypt_subtype_encrypted(subtype: u32) -> bool {
+    matches!(
+        subtype,
+        vencrypt_subtype::X509_VNC
+            | vencrypt_subtype::X509_PLAIN
+            | vencrypt_subtype::X509_NONE
+            | vencrypt_subtype::TLS_VNC
+            | vencrypt_subtype::TLS_PLAIN
+            | vencrypt_subtype::TLS_NONE
+    )
+}
+
+/// Returns `true` if the negotiated security scheme transmits authentication credentials over
+/// an unencrypted transport.
+#[inline]
+pub const fn is_cleartext_auth(sec_type: u8, vencrypt_sub: Option<u32>, already_tls: bool) -> bool {
+    if already_tls {
+        return false;
+    }
+    match sec_type {
+        security_type::VNC_AUTH => true,
+        security_type::VENCRYPT => match vencrypt_sub {
+            Some(sub) => !is_vencrypt_subtype_encrypted(sub),
+            None => false,
+        },
+        _ => false,
+    }
 }
 
 /// Encrypts a 16-byte RFB `VncAuth` challenge using 2×8-byte DES-ECB with the RFC 6143
@@ -113,28 +211,36 @@ pub trait SecurityPrompter: Send + Sync {
         endpoint: &str,
         cert: &PeerCertInfo,
     ) -> impl Future<Output = Result<TlsTrustDecision, RfbError>> + Send;
+
+    /// Prompts the user for explicit approval before transmitting credentials over an unencrypted
+    /// transport (`VncAuth` or `VeNCrypt Plain` without TLS) when `allow_insecure_auth == false`.
+    fn confirm_insecure_auth(
+        &self,
+        endpoint: &str,
+        scheme_label: &'static str,
+    ) -> impl Future<Output = Result<InsecureAuthDecision, RfbError>> + Send;
 }
 
-/// Executes the full RFB 3.3 / 3.7 / 3.8 security handshake (including VeNCrypt v0.2 TLS upgrade
-/// and TOFU verification before sending passwords).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "RFB security handshake requires stream, version, host/port, security/TLS policies, and prompter"
-)]
+/// Executes the full RFB 3.3 / 3.7 / 3.8 security handshake (including VeNCrypt v0.2 TLS upgrade,
+/// TOFU certificate verification, and cleartext-authentication guard before sending passwords).
 pub async fn negotiate_security<P: SecurityPrompter>(
     mut stream: VncStream,
     version: RfbVersion,
-    host: &str,
-    port: u16,
-    security_mode: VncSecurityMode,
-    tls_cert_policy: VncTlsCertPolicy,
+    config: SecurityHandshakeConfig<'_>,
     prompter: &P,
 ) -> Result<SecurityHandshakeOutcome, RfbError> {
-    let endpoint = format!("{host}:{port}");
+    let endpoint = format!("{}:{}", config.host, config.port);
     let already_tls = stream.is_tls();
 
     let offered = read_offered_security_types(&mut stream, version).await?;
-    let chosen = select_security_type(&offered, security_mode, already_tls)?;
+    let chosen = select_security_type(&offered, config.security_mode, already_tls)?;
+
+    // Gate unencrypted VncAuth BEFORE committing on the wire or requesting credentials!
+    let insecure_auth_approved = if is_cleartext_auth(chosen, None, already_tls) {
+        guard_cleartext_auth(&endpoint, "VNC Auth", &config, prompter).await?
+    } else {
+        false
+    };
 
     if version != RfbVersion::V3_3 {
         stream.write_all(&[chosen]).await?;
@@ -150,6 +256,7 @@ pub async fn negotiate_security<P: SecurityPrompter>(
                 stream,
                 security_label: if already_tls { "TLS Wrapper" } else { "None" },
                 encrypted: already_tls,
+                insecure_auth_approved: false,
             })
         }
         security_type::VNC_AUTH => {
@@ -163,21 +270,83 @@ pub async fn negotiate_security<P: SecurityPrompter>(
                 stream,
                 security_label: label,
                 encrypted: already_tls,
+                insecure_auth_approved,
             })
         }
         security_type::VENCRYPT => {
-            negotiate_vencrypt(
-                stream,
-                version,
-                host,
-                &endpoint,
-                security_mode,
-                tls_cert_policy,
-                prompter,
-            )
-            .await
+            negotiate_vencrypt(stream, version, &endpoint, &config, prompter).await
         }
         other => Err(RfbError::NoSupportedSecurity(vec![other])),
+    }
+}
+
+async fn guard_cleartext_auth<P: SecurityPrompter>(
+    endpoint: &str,
+    scheme_label: &'static str,
+    config: &SecurityHandshakeConfig<'_>,
+    prompter: &P,
+) -> Result<bool, RfbError> {
+    if config.allow_insecure_auth {
+        tracing::warn!(
+            %endpoint,
+            scheme = scheme_label,
+            "proceeding with unencrypted VNC authentication because allow_insecure_auth is enabled on this profile"
+        );
+        return Ok(true);
+    }
+
+    tracing::warn!(
+        %endpoint,
+        scheme = scheme_label,
+        "server only offered unencrypted VNC authentication; requesting explicit confirmation before transmitting credentials"
+    );
+
+    let timeout = config.insecure_auth_prompt_timeout;
+    let decision = tokio::time::timeout(
+        timeout,
+        prompter.confirm_insecure_auth(endpoint, scheme_label),
+    )
+    .await
+    .map_err(|_| {
+        tracing::warn!(
+            %endpoint,
+            scheme = scheme_label,
+            timeout_secs = timeout.as_secs(),
+            "timed out waiting for unencrypted VNC authentication confirmation; aborting without sending credentials"
+        );
+        RfbError::InsecureAuthTimeout {
+            scheme: scheme_label,
+            timeout_secs: timeout.as_secs(),
+        }
+    })??;
+
+    match decision {
+        InsecureAuthDecision::Cancel => {
+            tracing::info!(
+                %endpoint,
+                scheme = scheme_label,
+                "user declined unencrypted VNC authentication; connection aborted without sending credentials"
+            );
+            Err(RfbError::InsecureAuthRejected {
+                scheme: scheme_label,
+            })
+        }
+        InsecureAuthDecision::ConnectOnce => {
+            tracing::warn!(
+                %endpoint,
+                scheme = scheme_label,
+                "user confirmed unencrypted VNC authentication for this session only"
+            );
+            Ok(true)
+        }
+        InsecureAuthDecision::ConnectAndAllowProfile => {
+            tracing::warn!(
+                %endpoint,
+                scheme = scheme_label,
+                "user confirmed unencrypted VNC authentication and opted in for this profile"
+            );
+            Ok(true)
+        }
     }
 }
 
@@ -243,17 +412,11 @@ fn select_security_type(
     selected.ok_or_else(|| RfbError::NoSupportedSecurity(offered.to_vec()))
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "VeNCrypt 0.2 negotiation coordinates version, stream upgrade, TOFU policy, and auth"
-)]
 async fn negotiate_vencrypt<P: SecurityPrompter>(
     mut stream: VncStream,
     version: RfbVersion,
-    host: &str,
     endpoint: &str,
-    security_mode: VncSecurityMode,
-    tls_cert_policy: VncTlsCertPolicy,
+    config: &SecurityHandshakeConfig<'_>,
     prompter: &P,
 ) -> Result<SecurityHandshakeOutcome, RfbError> {
     let srv_major = read_u8(&mut stream).await?;
@@ -285,11 +448,19 @@ async fn negotiate_vencrypt<P: SecurityPrompter>(
         subtypes.push(read_u32_be(&mut stream).await?);
     }
 
-    let chosen = select_vencrypt_subtype(&subtypes, security_mode).ok_or_else(|| {
+    let chosen = select_vencrypt_subtype(&subtypes, config.security_mode).ok_or_else(|| {
         RfbError::ServerRejected(format!(
             "no compatible VeNCrypt sub-type offered (server offered: {subtypes:?})"
         ))
     })?;
+
+    // Gate unencrypted VeNCrypt Plain BEFORE committing on the wire or requesting credentials!
+    let insecure_auth_approved = if is_cleartext_auth(security_type::VENCRYPT, Some(chosen), false)
+    {
+        guard_cleartext_auth(endpoint, "VeNCrypt Plain", config, prompter).await?
+    } else {
+        false
+    };
 
     stream.write_all(&chosen.to_be_bytes()).await?;
     stream.flush().await?;
@@ -308,6 +479,7 @@ async fn negotiate_vencrypt<P: SecurityPrompter>(
             stream,
             security_label: "VeNCrypt Plain",
             encrypted: false,
+            insecure_auth_approved,
         });
     }
 
@@ -323,11 +495,11 @@ async fn negotiate_vencrypt<P: SecurityPrompter>(
     };
 
     let (mut tls_stream, cert_info) =
-        upgrade_tcp_to_tls(tcp, host, tls_cert_policy, is_anon_subtype).await?;
+        upgrade_tcp_to_tls(tcp, config.host, config.tls_cert_policy, is_anon_subtype).await?;
 
     // Enforce TOFU verification BEFORE transmitting any VNC password or ClientInit!
     // Fail closed if the peer presented no leaf certificate under TOFU policy.
-    if tls_cert_policy == VncTlsCertPolicy::Tofu {
+    if config.tls_cert_policy == VncTlsCertPolicy::Tofu {
         let Some(ref cert) = cert_info else {
             return Err(RfbError::Tls(
                 "TLS server presented no X.509 leaf certificate for TOFU verification".to_string(),
@@ -350,6 +522,7 @@ async fn negotiate_vencrypt<P: SecurityPrompter>(
                     "VeNCrypt TLS"
                 },
                 encrypted: true,
+                insecure_auth_approved: false,
             })
         }
         vencrypt_subtype::X509_VNC | vencrypt_subtype::TLS_VNC => {
@@ -363,6 +536,7 @@ async fn negotiate_vencrypt<P: SecurityPrompter>(
                 stream: tls_stream,
                 security_label: label,
                 encrypted: true,
+                insecure_auth_approved: false,
             })
         }
         vencrypt_subtype::X509_PLAIN | vencrypt_subtype::TLS_PLAIN => {
@@ -377,6 +551,7 @@ async fn negotiate_vencrypt<P: SecurityPrompter>(
                 stream: tls_stream,
                 security_label: label,
                 encrypted: true,
+                insecure_auth_approved: false,
             })
         }
         other => Err(RfbError::Protocol(format!(
@@ -386,31 +561,20 @@ async fn negotiate_vencrypt<P: SecurityPrompter>(
 }
 
 fn select_vencrypt_subtype(subtypes: &[u32], mode: VncSecurityMode) -> Option<u32> {
-    // Prioritize X.509 authenticated TLS subtypes first (full rustls compatibility).
-    let priority: &[u32] = if matches!(mode, VncSecurityMode::RequireTls) {
-        &[
-            vencrypt_subtype::X509_VNC,
-            vencrypt_subtype::X509_PLAIN,
-            vencrypt_subtype::X509_NONE,
-            vencrypt_subtype::TLS_VNC,
-            vencrypt_subtype::TLS_PLAIN,
-            vencrypt_subtype::TLS_NONE,
-        ]
-    } else {
-        &[
-            vencrypt_subtype::X509_VNC,
-            vencrypt_subtype::X509_PLAIN,
-            vencrypt_subtype::X509_NONE,
-            vencrypt_subtype::TLS_VNC,
-            vencrypt_subtype::TLS_PLAIN,
-            vencrypt_subtype::TLS_NONE,
-            vencrypt_subtype::PLAIN,
-        ]
-    };
-    priority
+    // Always prioritize authenticated X.509 TLS subtypes first, then anonymous TLS subtypes.
+    if let Some(encrypted) = VENCRYPT_ENCRYPTED_SUBTYPE_PRIORITY
         .iter()
         .copied()
         .find(|cand| subtypes.contains(cand))
+    {
+        return Some(encrypted);
+    }
+    // Unencrypted Plain fallback is strictly forbidden under RequireTls, and gated by
+    // `guard_cleartext_auth` in all other modes.
+    if !matches!(mode, VncSecurityMode::RequireTls) && subtypes.contains(&vencrypt_subtype::PLAIN) {
+        return Some(vencrypt_subtype::PLAIN);
+    }
+    None
 }
 
 async fn perform_vnc_des_auth<P: SecurityPrompter>(
@@ -584,5 +748,491 @@ mod tests {
             select_vencrypt_subtype(&[vencrypt_subtype::PLAIN], VncSecurityMode::Auto),
             Some(vencrypt_subtype::PLAIN)
         );
+    }
+
+    #[test]
+    fn auto_mode_prefers_authenticated_tls_over_anonymous_tls_over_cleartext() {
+        // Every adjacent pair in the priority order must prefer the stronger subtype in Auto mode.
+        let ordered = [
+            vencrypt_subtype::X509_VNC,
+            vencrypt_subtype::X509_PLAIN,
+            vencrypt_subtype::X509_NONE,
+            vencrypt_subtype::TLS_VNC,
+            vencrypt_subtype::TLS_PLAIN,
+            vencrypt_subtype::TLS_NONE,
+            vencrypt_subtype::PLAIN,
+        ];
+        for i in 0..ordered.len() {
+            for j in (i + 1)..ordered.len() {
+                // Server advertises weaker subtype first; client must still pick stronger subtype.
+                assert_eq!(
+                    select_vencrypt_subtype(&[ordered[j], ordered[i]], VncSecurityMode::Auto),
+                    Some(ordered[i]),
+                    "expected {} to beat {}",
+                    ordered[i],
+                    ordered[j]
+                );
+            }
+        }
+
+        // Classification helpers
+        for &sub in &VENCRYPT_ENCRYPTED_SUBTYPE_PRIORITY {
+            assert!(is_vencrypt_subtype_encrypted(sub));
+            assert!(!is_cleartext_auth(
+                security_type::VENCRYPT,
+                Some(sub),
+                false
+            ));
+        }
+        assert!(!is_vencrypt_subtype_encrypted(vencrypt_subtype::PLAIN));
+        assert!(is_cleartext_auth(
+            security_type::VENCRYPT,
+            Some(vencrypt_subtype::PLAIN),
+            false
+        ));
+        assert!(is_cleartext_auth(security_type::VNC_AUTH, None, false));
+        assert!(!is_cleartext_auth(security_type::VNC_AUTH, None, true));
+        assert!(!is_cleartext_auth(security_type::NONE, None, false));
+    }
+
+    struct MockPrompter {
+        decision: Option<InsecureAuthDecision>,
+        confirm_calls: std::sync::atomic::AtomicUsize,
+        cred_calls: std::sync::atomic::AtomicUsize,
+        username: Option<String>,
+        password: SecretString,
+    }
+
+    impl MockPrompter {
+        fn with_decision(decision: InsecureAuthDecision, pw: &str) -> Self {
+            Self {
+                decision: Some(decision),
+                confirm_calls: std::sync::atomic::AtomicUsize::new(0),
+                cred_calls: std::sync::atomic::AtomicUsize::new(0),
+                username: Some("alice".to_string()),
+                password: SecretString::new(pw),
+            }
+        }
+
+        fn hanging(pw: &str) -> Self {
+            Self {
+                decision: None,
+                confirm_calls: std::sync::atomic::AtomicUsize::new(0),
+                cred_calls: std::sync::atomic::AtomicUsize::new(0),
+                username: Some("alice".to_string()),
+                password: SecretString::new(pw),
+            }
+        }
+    }
+
+    impl SecurityPrompter for MockPrompter {
+        async fn request_credentials(
+            &self,
+            _endpoint: &str,
+            _scheme_label: &'static str,
+            requires_username: bool,
+        ) -> Result<VncCredentials, RfbError> {
+            self.cred_calls
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            Ok(VncCredentials {
+                username: requires_username.then(|| self.username.clone()).flatten(),
+                password: self.password.clone(),
+            })
+        }
+
+        async fn verify_tofu_cert(
+            &self,
+            _endpoint: &str,
+            _cert: &PeerCertInfo,
+        ) -> Result<TlsTrustDecision, RfbError> {
+            Ok(TlsTrustDecision::AcceptOnce)
+        }
+
+        async fn confirm_insecure_auth(
+            &self,
+            _endpoint: &str,
+            _scheme_label: &'static str,
+        ) -> Result<InsecureAuthDecision, RfbError> {
+            self.confirm_calls
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            match self.decision {
+                Some(d) => Ok(d),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cleartext_vnc_auth_blocks_on_cancel_and_sends_zero_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(&[1u8, security_type::VNC_AUTH])
+                .await
+                .unwrap();
+            let mut buf = [0u8; 32];
+            // Client must abort without sending security choice or any password bytes!
+            let n = sock.read(&mut buf).await.unwrap();
+            assert_eq!(n, 0, "expected zero bytes from client after decline");
+        });
+
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let prompter = MockPrompter::with_decision(InsecureAuthDecision::Cancel, "supersecret");
+        let cfg = SecurityHandshakeConfig::new(
+            "127.0.0.1",
+            port,
+            VncSecurityMode::Auto,
+            VncTlsCertPolicy::Tofu,
+            false,
+        );
+        let res = negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter).await;
+        assert!(matches!(
+            res,
+            Err(RfbError::InsecureAuthRejected { scheme: "VNC Auth" })
+        ));
+        assert_eq!(
+            prompter
+                .confirm_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
+        assert_eq!(
+            prompter
+                .cred_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleartext_vnc_auth_rfb33_blocks_on_cancel_without_sending_credentials() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            // RFB 3.3 sends u32 security type followed immediately by 16-byte challenge.
+            sock.write_all(&u32::from(security_type::VNC_AUTH).to_be_bytes())
+                .await
+                .unwrap();
+            sock.write_all(&[0xABu8; 16]).await.unwrap();
+            let mut buf = [0u8; 32];
+            // Client drops without reading the 16-byte challenge, so the peer sees either EOF or
+            // TCP RST (macOS/BSD resets when unread receive-buffer bytes remain on close) — never
+            // any credential bytes!
+            match sock.read(&mut buf).await {
+                Ok(0) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => {
+                    panic!(
+                        "expected EOF or ConnectionReset with zero bytes from RFB 3.3 client, got {other:?}"
+                    )
+                }
+            }
+        });
+
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let prompter = MockPrompter::with_decision(InsecureAuthDecision::Cancel, "supersecret");
+        let cfg = SecurityHandshakeConfig::new(
+            "127.0.0.1",
+            port,
+            VncSecurityMode::Auto,
+            VncTlsCertPolicy::Tofu,
+            false,
+        );
+        let res = negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_3, cfg, &prompter).await;
+        assert!(matches!(
+            res,
+            Err(RfbError::InsecureAuthRejected { scheme: "VNC Auth" })
+        ));
+        assert_eq!(
+            prompter
+                .cred_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleartext_vnc_auth_aborts_on_prompt_timeout_without_hanging() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(&[1u8, security_type::VNC_AUTH])
+                .await
+                .unwrap();
+            let mut buf = [0u8; 16];
+            let n = sock.read(&mut buf).await.unwrap();
+            assert_eq!(n, 0);
+        });
+
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let prompter = MockPrompter::hanging("supersecret");
+        let cfg = SecurityHandshakeConfig::new(
+            "127.0.0.1",
+            port,
+            VncSecurityMode::Auto,
+            VncTlsCertPolicy::Tofu,
+            false,
+        )
+        .with_prompt_timeout(Duration::from_millis(60));
+        let res = negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter).await;
+        assert!(matches!(
+            res,
+            Err(RfbError::InsecureAuthTimeout {
+                scheme: "VNC Auth",
+                ..
+            })
+        ));
+        assert_eq!(
+            prompter
+                .cred_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            0
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cleartext_vnc_auth_proceeds_when_confirmed_or_allowed_in_profile() {
+        for (allow_flag, decision, expect_confirm_calls) in [
+            (false, InsecureAuthDecision::ConnectOnce, 1),
+            (false, InsecureAuthDecision::ConnectAndAllowProfile, 1),
+            (true, InsecureAuthDecision::Cancel, 0),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let expected_pw = SecretString::new("despass");
+
+            let server_pw = expected_pw.clone();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.write_all(&[1u8, security_type::VNC_AUTH])
+                    .await
+                    .unwrap();
+                let mut chosen = [0u8; 1];
+                sock.read_exact(&mut chosen).await.unwrap();
+                assert_eq!(chosen[0], security_type::VNC_AUTH);
+                let challenge = [0x11u8; 16];
+                sock.write_all(&challenge).await.unwrap();
+                let mut resp = [0u8; 16];
+                sock.read_exact(&mut resp).await.unwrap();
+                assert_eq!(resp, *encrypt_vnc_challenge(&challenge, &server_pw));
+                sock.write_all(&0u32.to_be_bytes()).await.unwrap();
+            });
+
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let prompter = MockPrompter::with_decision(decision, "despass");
+            let cfg = SecurityHandshakeConfig::new(
+                "127.0.0.1",
+                port,
+                VncSecurityMode::Auto,
+                VncTlsCertPolicy::Tofu,
+                allow_flag,
+            );
+            let outcome =
+                negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter)
+                    .await
+                    .unwrap();
+            assert!(!outcome.encrypted);
+            assert_eq!(outcome.security_label, "VNC Auth");
+            assert!(outcome.insecure_auth_approved);
+            assert_eq!(
+                prompter
+                    .confirm_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                expect_confirm_calls
+            );
+            assert_eq!(
+                prompter
+                    .cred_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                1
+            );
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn cleartext_vencrypt_plain_gates_cancel_timeout_confirm_and_allow_flag() {
+        // 1. Cancel aborts before transmitting subtype or credentials.
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.write_all(&[1u8, security_type::VENCRYPT])
+                    .await
+                    .unwrap();
+                let mut chosen = [0u8; 1];
+                sock.read_exact(&mut chosen).await.unwrap();
+                assert_eq!(chosen[0], security_type::VENCRYPT);
+                sock.write_all(&[0u8, 2]).await.unwrap();
+                let mut cli_ver = [0u8; 2];
+                sock.read_exact(&mut cli_ver).await.unwrap();
+                sock.write_all(&[0u8, 1]).await.unwrap(); // status OK + 1 subtype
+                sock.write_all(&vencrypt_subtype::PLAIN.to_be_bytes())
+                    .await
+                    .unwrap();
+                let mut extra = [0u8; 32];
+                let n = sock.read(&mut extra).await.unwrap();
+                assert_eq!(n, 0, "expected zero bytes after VeNCrypt Plain cancel");
+            });
+
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let prompter = MockPrompter::with_decision(InsecureAuthDecision::Cancel, "plainpw");
+            let cfg = SecurityHandshakeConfig::new(
+                "127.0.0.1",
+                port,
+                VncSecurityMode::Auto,
+                VncTlsCertPolicy::Tofu,
+                false,
+            );
+            let res =
+                negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter).await;
+            assert!(matches!(
+                res,
+                Err(RfbError::InsecureAuthRejected {
+                    scheme: "VeNCrypt Plain"
+                })
+            ));
+            assert_eq!(
+                prompter
+                    .cred_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                0
+            );
+            server.await.unwrap();
+        }
+
+        // 2. Timeout aborts cleanly without hanging or sending credentials.
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.write_all(&[1u8, security_type::VENCRYPT])
+                    .await
+                    .unwrap();
+                let mut chosen = [0u8; 1];
+                sock.read_exact(&mut chosen).await.unwrap();
+                sock.write_all(&[0u8, 2]).await.unwrap();
+                let mut cli_ver = [0u8; 2];
+                sock.read_exact(&mut cli_ver).await.unwrap();
+                sock.write_all(&[0u8, 1]).await.unwrap();
+                sock.write_all(&vencrypt_subtype::PLAIN.to_be_bytes())
+                    .await
+                    .unwrap();
+                let mut extra = [0u8; 32];
+                let n = sock.read(&mut extra).await.unwrap();
+                assert_eq!(n, 0);
+            });
+
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let prompter = MockPrompter::hanging("plainpw");
+            let cfg = SecurityHandshakeConfig::new(
+                "127.0.0.1",
+                port,
+                VncSecurityMode::Auto,
+                VncTlsCertPolicy::Tofu,
+                false,
+            )
+            .with_prompt_timeout(Duration::from_millis(60));
+            let res =
+                negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter).await;
+            assert!(matches!(
+                res,
+                Err(RfbError::InsecureAuthTimeout {
+                    scheme: "VeNCrypt Plain",
+                    ..
+                })
+            ));
+            assert_eq!(
+                prompter
+                    .cred_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                0
+            );
+            server.await.unwrap();
+        }
+
+        // 3. ConnectOnce and allow_insecure_auth == true both complete VeNCrypt Plain auth.
+        for (allow_flag, expect_confirm) in [(false, 1), (true, 0)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.write_all(&[1u8, security_type::VENCRYPT])
+                    .await
+                    .unwrap();
+                let mut chosen = [0u8; 1];
+                sock.read_exact(&mut chosen).await.unwrap();
+                sock.write_all(&[0u8, 2]).await.unwrap();
+                let mut cli_ver = [0u8; 2];
+                sock.read_exact(&mut cli_ver).await.unwrap();
+                sock.write_all(&[0u8, 1]).await.unwrap();
+                sock.write_all(&vencrypt_subtype::PLAIN.to_be_bytes())
+                    .await
+                    .unwrap();
+                let mut sub = [0u8; 4];
+                sock.read_exact(&mut sub).await.unwrap();
+                assert_eq!(u32::from_be_bytes(sub), vencrypt_subtype::PLAIN);
+                sock.write_all(&[1u8]).await.unwrap(); // ACK
+                let mut lens = [0u8; 8];
+                sock.read_exact(&mut lens).await.unwrap();
+                let ulen = u32::from_be_bytes([lens[0], lens[1], lens[2], lens[3]]) as usize;
+                let plen = u32::from_be_bytes([lens[4], lens[5], lens[6], lens[7]]) as usize;
+                let mut payload = vec![0u8; ulen + plen];
+                sock.read_exact(&mut payload).await.unwrap();
+                assert_eq!(&payload[..ulen], b"alice");
+                assert_eq!(&payload[ulen..], b"plainpw");
+                sock.write_all(&0u32.to_be_bytes()).await.unwrap();
+            });
+
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let prompter =
+                MockPrompter::with_decision(InsecureAuthDecision::ConnectOnce, "plainpw");
+            let cfg = SecurityHandshakeConfig::new(
+                "127.0.0.1",
+                port,
+                VncSecurityMode::Auto,
+                VncTlsCertPolicy::Tofu,
+                allow_flag,
+            );
+            let outcome =
+                negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter)
+                    .await
+                    .unwrap();
+            assert!(!outcome.encrypted);
+            assert_eq!(outcome.security_label, "VeNCrypt Plain");
+            assert!(outcome.insecure_auth_approved);
+            assert_eq!(
+                prompter
+                    .confirm_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                expect_confirm
+            );
+            server.await.unwrap();
+        }
     }
 }

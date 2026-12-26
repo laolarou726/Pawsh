@@ -16,13 +16,17 @@ use crate::config::{
 };
 use crate::i18n::VncKey;
 use crate::plugin::{
-    VNC_EVENT_AUTH_PROMPT, VNC_EVENT_TLS_CERT_PROMPT, VncAuthPromptRequest, VncSharedState,
-    VncTlsCertPromptRequest, vnc_capabilities,
+    VNC_EVENT_AUTH_PROMPT, VNC_EVENT_INSECURE_AUTH_DISMISSED, VNC_EVENT_INSECURE_AUTH_PROMPT,
+    VNC_EVENT_TLS_CERT_PROMPT, VncAuthPromptRequest, VncInsecureAuthDismissedEvent,
+    VncInsecureAuthPromptRequest, VncSharedState, VncTlsCertPromptRequest, vnc_capabilities,
 };
-use crate::rfb::auth::{TlsTrustDecision, VncCredentials};
+use crate::rfb::auth::{InsecureAuthDecision, TlsTrustDecision, VncCredentials};
+use crate::ui_insecure_auth::{
+    INSECURE_AUTH_BTN_CANCEL, handle_insecure_auth_key_down, render_insecure_auth_modal,
+};
 use crate::{
-    CMD_OPEN_CONNECT, CMD_SETTINGS, OVERLAY_VNC_AUTH, OVERLAY_VNC_CONNECT, OVERLAY_VNC_TLS_CERT,
-    PLUGIN_ID, TAB_VNC,
+    CMD_OPEN_CONNECT, CMD_SETTINGS, OVERLAY_VNC_AUTH, OVERLAY_VNC_CONNECT,
+    OVERLAY_VNC_INSECURE_AUTH, OVERLAY_VNC_TLS_CERT, PLUGIN_ID, TAB_VNC,
 };
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement, SharedString,
@@ -40,7 +44,7 @@ use pawsh_plugin_api::{
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, IconButton,
     ListRow, Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
-    SettingsGroup, Switch, TextEditOutcome, TextEditState, TextInput, Tone,
+    SettingsGroup, Switch, TextEditOutcome, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
@@ -99,6 +103,7 @@ pub struct VncDraftState {
     pub password_revealed: bool,
     pub security_mode: VncSecurityMode,
     pub tls_cert_policy: VncTlsCertPolicy,
+    pub allow_insecure_auth: bool,
     pub encoding_preset: VncEncodingPreset,
     pub pixel_format: VncPixelFormatPreset,
     pub shared_session: bool,
@@ -120,6 +125,7 @@ impl VncDraftState {
             password_revealed: false,
             security_mode: cfg.default_security_mode,
             tls_cert_policy: cfg.default_tls_cert_policy,
+            allow_insecure_auth: false,
             encoding_preset: cfg.default_encoding_preset,
             pixel_format: cfg.default_pixel_format,
             shared_session: cfg.default_shared_session,
@@ -140,6 +146,7 @@ impl VncDraftState {
         self.wipe_password();
         self.security_mode = profile.security_mode;
         self.tls_cert_policy = profile.tls_cert_policy;
+        self.allow_insecure_auth = profile.allow_insecure_auth;
         self.encoding_preset = profile.encoding_preset;
         self.pixel_format = profile.pixel_format;
         self.shared_session = profile.shared_session;
@@ -202,6 +209,7 @@ impl VncDraftState {
         };
         prof.security_mode = self.security_mode;
         prof.tls_cert_policy = self.tls_cert_policy;
+        prof.allow_insecure_auth = self.allow_insecure_auth;
         prof.encoding_preset = self.encoding_preset;
         prof.pixel_format = self.pixel_format;
         prof.shared_session = self.shared_session;
@@ -232,6 +240,7 @@ pub enum VncUiMsg {
     ToggleDraftPasswordReveal,
     SetDraftSecurity(VncSecurityMode),
     SetDraftTlsPolicy(VncTlsCertPolicy),
+    ToggleDraftAllowInsecureAuth,
     SetDraftEncoding(VncEncodingPreset),
     SetDraftPixelFormat(VncPixelFormatPreset),
     ToggleDraftShared,
@@ -250,6 +259,8 @@ pub enum VncUiMsg {
     CancelAuthPrompt,
     // Interactive TLS TOFU modal
     ResolveTlsPrompt(TlsTrustDecision),
+    // Interactive Unencrypted-Auth Warning modal
+    ResolveInsecureAuthPrompt(InsecureAuthDecision),
     // Global Settings tab actions
     SetDefaultSecurity(VncSecurityMode),
     SetDefaultTlsPolicy(VncTlsCertPolicy),
@@ -279,6 +290,8 @@ pub struct VncUiPlugin {
     auth_password: TextEditState,
     auth_password_revealed: bool,
     active_cert_prompt: Option<VncTlsCertPromptRequest>,
+    active_insecure_auth_prompt: Option<VncInsecureAuthPromptRequest>,
+    insecure_auth_focus_idx: usize,
     ui_refresh_task: Option<Task<()>>,
 }
 
@@ -294,8 +307,15 @@ impl VncUiPlugin {
             auth_password: TextEditState::default(),
             auth_password_revealed: false,
             active_cert_prompt: None,
+            active_insecure_auth_prompt: None,
+            insecure_auth_focus_idx: INSECURE_AUTH_BTN_CANCEL,
             ui_refresh_task: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &Arc<RwLock<VncSharedState>> {
+        &self.shared
     }
 
     fn persist_config_action(&self) -> HostAction {
@@ -367,6 +387,13 @@ impl VncUiPlugin {
                         .broker
                         .resolve_tls_cert_prompt(req.prompt_id, TlsTrustDecision::Reject);
                 }
+                if let Some(req) = self.active_insecure_auth_prompt.take() {
+                    self.shared
+                        .read()
+                        .broker
+                        .resolve_insecure_auth_prompt(req.prompt_id, InsecureAuthDecision::Cancel);
+                }
+                self.insecure_auth_focus_idx = INSECURE_AUTH_BTN_CANCEL;
                 self.focused_input = None;
                 vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
             }
@@ -395,6 +422,10 @@ impl VncUiPlugin {
             }
             VncUiMsg::SetDraftTlsPolicy(pol) => {
                 self.draft.tls_cert_policy = pol;
+                vec![HostAction::NotifyPluginUi]
+            }
+            VncUiMsg::ToggleDraftAllowInsecureAuth => {
+                self.draft.allow_insecure_auth = !self.draft.allow_insecure_auth;
                 vec![HostAction::NotifyPluginUi]
             }
             VncUiMsg::SetDraftEncoding(enc) => {
@@ -534,6 +565,29 @@ impl VncUiPlugin {
                 }
                 actions
             }
+            VncUiMsg::ResolveInsecureAuthPrompt(decision) => {
+                let mut actions = vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
+                self.insecure_auth_focus_idx = INSECURE_AUTH_BTN_CANCEL;
+                if let Some(req) = self.active_insecure_auth_prompt.take() {
+                    if decision == InsecureAuthDecision::ConnectAndAllowProfile {
+                        let changed = self
+                            .shared
+                            .write()
+                            .allow_insecure_auth_for_profile(&req.profile);
+                        if self.draft.editing_id.as_deref() == Some(req.profile.id.as_str()) {
+                            self.draft.allow_insecure_auth = true;
+                        }
+                        if changed {
+                            actions.insert(0, self.persist_config_action());
+                        }
+                    }
+                    self.shared
+                        .read()
+                        .broker
+                        .resolve_insecure_auth_prompt(req.prompt_id, decision);
+                }
+                actions
+            }
             // --- Global Settings tab mutations ---
             VncUiMsg::SetDefaultSecurity(sec) => {
                 self.shared.write().config.default_security_mode = sec;
@@ -636,6 +690,7 @@ impl VncUiPlugin {
         let save_sink = Rc::clone(sink);
         let connect_sink = Rc::clone(sink);
         let tls_sink = Rc::clone(sink);
+        let insecure_auth_sink = Rc::clone(sink);
         let depth_sink = Rc::clone(sink);
         let shared_sink = Rc::clone(sink);
         let vo_sink = Rc::clone(sink);
@@ -1049,6 +1104,45 @@ impl VncUiPlugin {
                     ct,
                 )
                 .tone(Tone::Warning)
+                .motion(motion),
+            );
+        }
+
+        let allow_insecure_label = view.msg(VncKey::DialogFieldAllowInsecureAuth);
+        modal = modal.child(
+            SettingsGroup::new(ct).motion(motion).child(
+                ToggleRow::new(
+                    "vnc-draft-allow-insecure-auth",
+                    allow_insecure_label.clone(),
+                    self.draft.allow_insecure_auth,
+                    ct,
+                )
+                .subtitle(view.msg(VncKey::DialogHintAllowInsecureAuth))
+                .a11y_label(allow_insecure_label)
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_toggle(move |w, cx| {
+                    insecure_auth_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            VncUiMsg::ToggleDraftAllowInsecureAuth,
+                        ),
+                        w,
+                        cx,
+                    );
+                }),
+            ),
+        );
+
+        if self.draft.allow_insecure_auth {
+            modal = modal.child(
+                Banner::new(
+                    "vnc-draft-allow-insecure-warn",
+                    view.msg(VncKey::DialogWarnAllowInsecureAuth),
+                    ct,
+                )
+                .tone(Tone::Warning)
+                .icon(IconName::ShieldAlert)
                 .motion(motion),
             );
         }
@@ -1513,6 +1607,8 @@ impl UiPlugin for VncUiPlugin {
         self.draft.wipe_password();
         self.clear_auth_prompt_state();
         self.active_cert_prompt = None;
+        self.active_insecure_auth_prompt = None;
+        self.insecure_auth_focus_idx = INSECURE_AUTH_BTN_CANCEL;
         self.focused_input = None;
         Vec::new()
     }
@@ -1521,7 +1617,10 @@ impl UiPlugin for VncUiPlugin {
         view.active_overlay.is_some_and(|id| {
             matches!(
                 id.as_str(),
-                OVERLAY_VNC_CONNECT | OVERLAY_VNC_AUTH | OVERLAY_VNC_TLS_CERT
+                OVERLAY_VNC_CONNECT
+                    | OVERLAY_VNC_AUTH
+                    | OVERLAY_VNC_TLS_CERT
+                    | OVERLAY_VNC_INSECURE_AUTH
             )
         })
     }
@@ -1576,6 +1675,28 @@ impl UiPlugin for VncUiPlugin {
                         HostAction::NotifyPluginUi,
                     ];
                 }
+                if ev.kind == VNC_EVENT_INSECURE_AUTH_PROMPT
+                    && let Some(req) = ev.downcast_ref::<VncInsecureAuthPromptRequest>()
+                {
+                    self.active_insecure_auth_prompt = Some(req.clone());
+                    self.insecure_auth_focus_idx = INSECURE_AUTH_BTN_CANCEL;
+                    self.focused_input = None;
+                    return vec![
+                        HostAction::OpenOverlay(OverlayId::new(OVERLAY_VNC_INSECURE_AUTH)),
+                        HostAction::NotifyPluginUi,
+                    ];
+                }
+                if ev.kind == VNC_EVENT_INSECURE_AUTH_DISMISSED
+                    && let Some(dismissed) = ev.downcast_ref::<VncInsecureAuthDismissedEvent>()
+                    && self
+                        .active_insecure_auth_prompt
+                        .as_ref()
+                        .is_some_and(|r| r.prompt_id == dismissed.prompt_id)
+                {
+                    self.active_insecure_auth_prompt = None;
+                    self.insecure_auth_focus_idx = INSECURE_AUTH_BTN_CANCEL;
+                    return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
+                }
             }
             HostEvent::SessionClosed { session_id } => {
                 if self
@@ -1592,6 +1713,15 @@ impl UiPlugin for VncUiPlugin {
                     .is_some_and(|r| r.session_id == *session_id)
                 {
                     self.active_cert_prompt = None;
+                    return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
+                }
+                if self
+                    .active_insecure_auth_prompt
+                    .as_ref()
+                    .is_some_and(|r| r.session_id == *session_id)
+                {
+                    self.active_insecure_auth_prompt = None;
+                    self.insecure_auth_focus_idx = INSECURE_AUTH_BTN_CANCEL;
                     return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
                 }
             }
@@ -1705,6 +1835,18 @@ impl UiPlugin for VncUiPlugin {
                     _ => Some(Vec::new()),
                 }
             }
+            OVERLAY_VNC_INSECURE_AUTH => {
+                let prev = self.insecure_auth_focus_idx;
+                if let Some(msg) =
+                    handle_insecure_auth_key_down(keystroke, &mut self.insecure_auth_focus_idx)
+                {
+                    Some(self.handle_ui_msg(msg))
+                } else if self.insecure_auth_focus_idx != prev {
+                    Some(vec![HostAction::NotifyPluginUi])
+                } else {
+                    Some(Vec::new())
+                }
+            }
             _ => None,
         }
     }
@@ -1751,6 +1893,9 @@ impl UiPlugin for VncUiPlugin {
                 .active_cert_prompt
                 .as_ref()
                 .map(|req| Self::render_tls_cert_modal(req, view, sink)),
+            OVERLAY_VNC_INSECURE_AUTH => self.active_insecure_auth_prompt.as_ref().map(|req| {
+                render_insecure_auth_modal(req, self.insecure_auth_focus_idx, view, sink)
+            }),
             _ => None,
         }
     }
@@ -2791,6 +2936,28 @@ mod tests {
         let tabs = ui.settings_tabs();
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_VNC);
+
+        // Per-profile "Allow insecure auth" toggle defaults off, toggles cleanly, and persists on SaveDraft/EditHost.
+        let _ = ui.handle_ui_msg(VncUiMsg::OpenConnectDialog);
+        assert!(!ui.draft.allow_insecure_auth);
+        ui.draft.host.set_text("10.0.0.8");
+        let _ = ui.handle_ui_msg(VncUiMsg::ToggleDraftAllowInsecureAuth);
+        assert!(ui.draft.allow_insecure_auth);
+        let _ = ui.handle_ui_msg(VncUiMsg::SaveDraft);
+        let saved = ui
+            .shared
+            .read()
+            .config
+            .hosts
+            .iter()
+            .find(|h| h.host == "10.0.0.8")
+            .cloned()
+            .expect("saved host");
+        assert!(saved.allow_insecure_auth);
+        let _ = ui.handle_ui_msg(VncUiMsg::OpenConnectDialog);
+        assert!(!ui.draft.allow_insecure_auth);
+        let _ = ui.handle_ui_msg(VncUiMsg::EditHost(saved));
+        assert!(ui.draft.allow_insecure_auth);
     }
 
     #[gpui_kit::test]

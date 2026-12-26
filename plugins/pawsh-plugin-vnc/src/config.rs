@@ -412,6 +412,10 @@ pub struct VncProfile {
     pub username: Option<String>,
     pub security_mode: VncSecurityMode,
     pub tls_cert_policy: VncTlsCertPolicy,
+    /// Explicitly permits unencrypted authentication (`VncAuth` / `VeNCrypt Plain` over
+    /// plaintext TCP) without prompting. Defaults to `false` (fail-safe cleartext guard).
+    #[serde(default)]
+    pub allow_insecure_auth: bool,
     pub shared_session: bool,
     pub view_only: bool,
     pub connect_timeout_secs: u64,
@@ -451,6 +455,7 @@ impl Default for VncProfile {
             username: None,
             security_mode: VncSecurityMode::Auto,
             tls_cert_policy: VncTlsCertPolicy::Tofu,
+            allow_insecure_auth: false,
             shared_session: true,
             view_only: false,
             connect_timeout_secs: DEFAULT_CONNECT_TIMEOUT_SECS,
@@ -1266,5 +1271,71 @@ mod tests {
             Some("SHA256:abcd")
         );
         assert_eq!(loaded.hosts.len(), 1);
+    }
+
+    #[test]
+    fn allow_insecure_auth_defaults_to_false_for_legacy_profiles_and_roundtrips() {
+        // Default constructor & URI parser always fail safe (`allow_insecure_auth == false`).
+        assert!(!VncProfile::default().allow_insecure_auth);
+        assert!(!VncProfile::new("10.0.0.5", 5900).allow_insecure_auth);
+        assert!(
+            !VncPluginConfig::default()
+                .new_profile_from_defaults()
+                .allow_insecure_auth
+        );
+        assert!(
+            !parse_vnc_uri("vnc://10.0.0.5:5900?allow_insecure_auth=1")
+                .unwrap()
+                .allow_insecure_auth
+        );
+
+        // Legacy TOML config missing `allow_insecure_auth` deserializes cleanly with `false`.
+        let legacy_toml: toml::Value = toml::from_str(
+            r#"
+            default_security_mode = "auto"
+
+            [[hosts]]
+            id = "legacy-host-1"
+            name = "Legacy Server"
+            host = "192.168.10.20"
+            port = 5900
+            security_mode = "auto"
+            tls_cert_policy = "tofu"
+            "#,
+        )
+        .unwrap();
+        let cfg = VncPluginConfig::from_toml_value(Some(&legacy_toml));
+        assert_eq!(cfg.hosts.len(), 1);
+        assert_eq!(cfg.hosts[0].id, "legacy-host-1");
+        assert!(!cfg.hosts[0].allow_insecure_auth);
+
+        // Legacy JSON SessionTarget missing `allow_insecure_auth` decodes with `false`.
+        let legacy_target = SessionTarget {
+            transport_id: VNC_TRANSPORT_ID.to_string(),
+            label: "Legacy".to_string(),
+            subtitle: None,
+            icon_path: None,
+            color_tag: None,
+            env_tag: None,
+            payload: serde_json::json!({
+                "id": "legacy-json-1",
+                "host": "10.0.0.9",
+                "port": 5901
+            }),
+        };
+        let decoded = VncProfile::from_session_target(&legacy_target).unwrap();
+        assert!(!decoded.allow_insecure_auth);
+
+        // Explicit opt-in `allow_insecure_auth = true` round-trips via TOML and SessionTarget.
+        let mut opted_in = VncProfile::new("10.0.0.30", 5900);
+        opted_in.allow_insecure_auth = true;
+        let target = opted_in.to_session_target();
+        let restored = VncProfile::from_session_target(&target).unwrap();
+        assert!(restored.allow_insecure_auth);
+
+        let mut cfg_opt = VncPluginConfig::default();
+        cfg_opt.hosts.push(opted_in);
+        let loaded = VncPluginConfig::from_toml_value(Some(&cfg_opt.to_toml_value()));
+        assert!(loaded.hosts[0].allow_insecure_auth);
     }
 }

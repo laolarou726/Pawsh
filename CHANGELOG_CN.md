@@ -8,6 +8,10 @@
 
 ## [Unreleased]
 
+### 修复
+
+- **VNC 优先使用 TLS VeNCrypt 并拦截明文密码回退（`pawsh.vnc`）**：在 `Auto` 安全模式下严格优先协商加密的 VeNCrypt TLS 子类型（`X509Vnc`/`X509Plain`/`X509None` 优先于 `TLSVnc`/`TLSPlain`/`TLSNone`），新增单主机配置级「允许不安全的身份验证」开关（默认关闭，兼容旧版配置），并在服务器仅提供未加密的 `VncAuth` 或 `VeNCrypt Plain` 时于发送任何凭据前弹出带超时的双语风险确认弹窗。
+
 ## [1.8.0] - 2026-12-26
 
 ### 亮点

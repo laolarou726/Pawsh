@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **VNC TLS VeNCrypt Preference & Cleartext-Auth Guard (`pawsh.vnc`)**: Prioritized encrypted VeNCrypt TLS subtypes (`X509Vnc`/`X509Plain`/`X509None` over `TLSVnc`/`TLSPlain`/`TLSNone`) ahead of unencrypted fallbacks in `Auto` mode, added a per-profile `allow_insecure_auth` toggle (default off, backward-compatible with existing profiles), and gated unencrypted `VncAuth` / `VeNCrypt Plain` connections behind a timed bilingual confirmation modal before any credentials are transmitted.
+
 ## [1.8.0] - 2026-12-26
 
 ### Highlights

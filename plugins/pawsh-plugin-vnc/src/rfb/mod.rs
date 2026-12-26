@@ -228,6 +228,15 @@ pub enum RfbError {
     AuthFailed(String),
     #[error("authentication cancelled by user")]
     AuthCancelled,
+    #[error("unencrypted VNC authentication ({scheme}) blocked by user")]
+    InsecureAuthRejected { scheme: &'static str },
+    #[error(
+        "timed out after {timeout_secs}s waiting for unencrypted VNC authentication ({scheme}) confirmation"
+    )]
+    InsecureAuthTimeout {
+        scheme: &'static str,
+        timeout_secs: u64,
+    },
     #[error("TLS error: {0}")]
     Tls(String),
     #[error("TLS certificate rejected by user or policy: {0}")]

@@ -8,6 +8,7 @@ pub mod i18n;
 pub mod plugin;
 pub mod quick_connect;
 pub mod rfb;
+mod ui_insecure_auth;
 pub mod ui_plugin;
 
 pub use config::{
@@ -20,11 +21,13 @@ pub use config::{
 };
 pub use i18n::{VncCmdKey, VncKey};
 pub use plugin::{
-    VNC_EVENT_AUTH_PROMPT, VNC_EVENT_TLS_CERT_PROMPT, VncAuthPromptRequest,
-    VncDesktopSessionProvider, VncLiveSessionInfo, VncPlugin, VncPromptBroker, VncSharedState,
-    VncTlsCertPromptRequest, vnc_capabilities,
+    VNC_EVENT_AUTH_PROMPT, VNC_EVENT_INSECURE_AUTH_DISMISSED, VNC_EVENT_INSECURE_AUTH_PROMPT,
+    VNC_EVENT_TLS_CERT_PROMPT, VncAuthPromptRequest, VncDesktopSessionProvider,
+    VncInsecureAuthDismissedEvent, VncInsecureAuthPromptRequest, VncLiveSessionInfo, VncPlugin,
+    VncPromptBroker, VncSharedState, VncTlsCertPromptRequest, vnc_capabilities,
 };
 pub use quick_connect::VncQuickConnectProvider;
+pub use rfb::auth::{DEFAULT_INSECURE_AUTH_PROMPT_TIMEOUT, InsecureAuthDecision};
 pub use ui_plugin::{VncDraftState, VncInputFocus, VncUiMsg, VncUiPlugin};
 
 use parking_lot::RwLock;
@@ -46,6 +49,9 @@ pub const OVERLAY_VNC_AUTH: &str = "pawsh.vnc.auth";
 
 /// Overlay ID for the interactive VNC TLS TOFU Certificate Verification Z5 modal.
 pub const OVERLAY_VNC_TLS_CERT: &str = "pawsh.vnc.tls_cert";
+
+/// Overlay ID for the interactive VNC Unencrypted-Authentication Warning Z5 modal.
+pub const OVERLAY_VNC_INSECURE_AUTH: &str = "pawsh.vnc.insecure_auth";
 
 /// Command ID opening the VNC Connection & Saved Hosts modal (`Cmd+Alt+V` / `Ctrl+Alt+V`).
 pub const CMD_OPEN_CONNECT: &str = "pawsh.vnc.open_connect";

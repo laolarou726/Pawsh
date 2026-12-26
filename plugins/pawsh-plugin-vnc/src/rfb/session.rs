@@ -15,10 +15,16 @@
 use crate::config::{
     VncEncodingPreset, VncKeyboardMode, VncLiveConfig, VncProfile, VncSecurityMode,
 };
+use crate::i18n::VncKey;
 use crate::plugin::{
-    VncLiveSessionInfo, VncSharedState, auth_prompt_plugin_event, tls_cert_prompt_plugin_event,
+    VncLiveSessionInfo, VncSharedState, auth_prompt_plugin_event,
+    insecure_auth_dismissed_plugin_event, insecure_auth_prompt_plugin_event,
+    tls_cert_prompt_plugin_event,
 };
-use crate::rfb::auth::{SecurityPrompter, TlsTrustDecision, VncCredentials, negotiate_security};
+use crate::rfb::auth::{
+    DEFAULT_INSECURE_AUTH_PROMPT_TIMEOUT, InsecureAuthDecision, SecurityHandshakeConfig,
+    SecurityPrompter, TlsTrustDecision, VncCredentials, negotiate_security,
+};
 use crate::rfb::cursor::{decode_alpha_cursor, decode_rich_cursor, decode_x_cursor};
 use crate::rfb::damage::DamageCoalescer;
 use crate::rfb::encodings::{
@@ -89,6 +95,7 @@ pub struct VncDesktopSession {
     move_notify: Arc<Notify>,
     closed: Arc<AtomicBool>,
     visible: Arc<AtomicBool>,
+    insecure_auth_prompt_timeout: Duration,
 }
 
 impl VncDesktopSession {
@@ -108,7 +115,14 @@ impl VncDesktopSession {
             move_notify: Arc::new(Notify::new()),
             closed: Arc::new(AtomicBool::new(false)),
             visible: Arc::new(AtomicBool::new(true)),
+            insecure_auth_prompt_timeout: DEFAULT_INSECURE_AUTH_PROMPT_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_insecure_auth_prompt_timeout(mut self, timeout: Duration) -> Self {
+        self.insecure_auth_prompt_timeout = timeout;
+        self
     }
 }
 
@@ -160,6 +174,7 @@ impl DesktopSession for VncDesktopSession {
             closed: Arc::clone(&self.closed),
             visible: Arc::clone(&self.visible),
             initial_viewport,
+            insecure_auth_prompt_timeout: self.insecure_auth_prompt_timeout,
         };
 
         runtime.spawn(async move {
@@ -257,14 +272,41 @@ struct WorkerLaunch {
     closed: Arc<AtomicBool>,
     visible: Arc<AtomicBool>,
     initial_viewport: DesktopSize,
+    insecure_auth_prompt_timeout: Duration,
 }
 
-/// Interactive credential & TOFU certificate prompter backed by [`VncSharedState`].
+/// Interactive credential, TOFU certificate, and cleartext-auth prompter backed by [`VncSharedState`].
 struct SessionPrompter {
     session_id: SessionId,
-    default_username: Option<String>,
+    profile: VncProfile,
+    insecure_auth_prompt_timeout_secs: u64,
     shared: Arc<RwLock<VncSharedState>>,
     control_tx: mpsc::UnboundedSender<SessionControlEvent>,
+}
+
+/// RAII cleanup guard ensuring an expired/cancelled unencrypted-auth prompt is removed from
+/// [`crate::VncPromptBroker`] and dismissed from the UI if `confirm_insecure_auth` times out.
+struct InsecureAuthPromptGuard {
+    prompt_id: u64,
+    session_id: SessionId,
+    shared: Arc<RwLock<VncSharedState>>,
+    control_tx: mpsc::UnboundedSender<SessionControlEvent>,
+    active: bool,
+}
+
+impl Drop for InsecureAuthPromptGuard {
+    fn drop(&mut self) {
+        if self.active {
+            self.shared
+                .read()
+                .broker
+                .cancel_insecure_auth_prompt(self.prompt_id);
+            let _ = self.control_tx.send(SessionControlEvent::PluginEvent(
+                insecure_auth_dismissed_plugin_event(self.session_id, self.prompt_id),
+            ));
+            self.shared.read().bump_ui_revision();
+        }
+    }
 }
 
 impl SecurityPrompter for SessionPrompter {
@@ -276,10 +318,10 @@ impl SecurityPrompter for SessionPrompter {
     ) -> Result<VncCredentials, RfbError> {
         // 1. Check transient one-time password stashed from the Connect modal (wiped immediately).
         if let Some(pw) = self.shared.read().broker.take_transient_password(endpoint)
-            && (!requires_username || self.default_username.is_some())
+            && (!requires_username || self.profile.username.is_some())
         {
             return Ok(VncCredentials {
-                username: self.default_username.clone(),
+                username: self.profile.username.clone(),
                 password: pw,
             });
         }
@@ -290,7 +332,7 @@ impl SecurityPrompter for SessionPrompter {
             endpoint.to_string(),
             scheme_label.to_string(),
             requires_username,
-            self.default_username.clone(),
+            self.profile.username.clone(),
         );
         let _ = self
             .control_tx
@@ -339,6 +381,59 @@ impl SecurityPrompter for SessionPrompter {
             Err(_) => Ok(TlsTrustDecision::Reject),
         }
     }
+
+    async fn confirm_insecure_auth(
+        &self,
+        endpoint: &str,
+        scheme_label: &'static str,
+    ) -> Result<InsecureAuthDecision, RfbError> {
+        let (req, rx) = self.shared.read().broker.open_insecure_auth_prompt(
+            self.session_id,
+            self.profile.clone(),
+            endpoint.to_string(),
+            scheme_label.to_string(),
+            self.insecure_auth_prompt_timeout_secs,
+        );
+        let prompt_id = req.prompt_id;
+        let mut guard = InsecureAuthPromptGuard {
+            prompt_id,
+            session_id: self.session_id,
+            shared: Arc::clone(&self.shared),
+            control_tx: self.control_tx.clone(),
+            active: true,
+        };
+        if self
+            .control_tx
+            .send(SessionControlEvent::PluginEvent(
+                insecure_auth_prompt_plugin_event(req),
+            ))
+            .is_err()
+        {
+            guard.active = false;
+            self.shared
+                .read()
+                .broker
+                .cancel_insecure_auth_prompt(prompt_id);
+            tracing::warn!(
+                session_id = %self.session_id,
+                %endpoint,
+                scheme = scheme_label,
+                "failed to deliver unencrypted VNC authentication prompt to UI; aborting connection"
+            );
+            return Ok(InsecureAuthDecision::Cancel);
+        }
+        self.shared.read().bump_ui_revision();
+
+        let decision = rx.await.unwrap_or(InsecureAuthDecision::Cancel);
+        guard.active = false;
+
+        if decision == InsecureAuthDecision::ConnectAndAllowProfile {
+            self.shared
+                .write()
+                .allow_insecure_auth_for_profile(&self.profile);
+        }
+        Ok(decision)
+    }
 }
 
 /// Top-level supervisor supporting automatic exponential-backoff reconnect while preserving
@@ -386,6 +481,8 @@ async fn run_session_supervisor(mut ctx: WorkerLaunch) {
                     err,
                     RfbError::AuthFailed(_)
                         | RfbError::AuthCancelled
+                        | RfbError::InsecureAuthRejected { .. }
+                        | RfbError::InsecureAuthTimeout { .. }
                         | RfbError::CertRejected(_)
                         | RfbError::NoSupportedSecurity(_)
                         | RfbError::UnsupportedVersion(_)
@@ -393,7 +490,19 @@ async fn run_session_supervisor(mut ctx: WorkerLaunch) {
                 );
                 let can_retry = ctx.profile.auto_reconnect && !fatal_no_retry && attempt < 8;
                 if !can_retry {
-                    let msg = err.to_string();
+                    let msg = match &err {
+                        RfbError::InsecureAuthRejected { scheme } => pawsh_core::global_i18n()
+                            .fmt(VncKey::insecure_auth_err_rejected(*scheme)),
+                        RfbError::InsecureAuthTimeout {
+                            scheme,
+                            timeout_secs,
+                        } => {
+                            let secs = timeout_secs.to_string();
+                            pawsh_core::global_i18n()
+                                .fmt(VncKey::insecure_auth_err_timeout(*scheme, &secs))
+                        }
+                        other => other.to_string(),
+                    };
                     tracing::error!(session_id = %ctx.session_id, fatal = fatal_no_retry, attempt, error = %msg, "VNC session failed");
                     let _ = ctx.control_tx.send(SessionControlEvent::Error(msg.clone()));
                     let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
@@ -460,7 +569,8 @@ async fn run_single_connection(
 
     let prompter = SessionPrompter {
         session_id: ctx.session_id,
-        default_username: ctx.profile.username.clone(),
+        profile: ctx.profile.clone(),
+        insecure_auth_prompt_timeout_secs: ctx.insecure_auth_prompt_timeout.as_secs(),
         shared: Arc::clone(&ctx.shared),
         control_tx: ctx.control_tx.clone(),
     };
@@ -500,20 +610,30 @@ async fn run_single_connection(
     stream.write_all(version.wire_bytes()).await?;
     stream.flush().await?;
 
-    // 2. Security negotiation (None / VNCAuth DES / VeNCrypt TLS).
+    // 2. Security negotiation (None / VNCAuth DES / VeNCrypt TLS) with cleartext-auth guard.
     let _ = ctx.control_tx.send(SessionControlEvent::StateChanged(
         ConnectionState::Authenticating,
     ));
-    let sec_outcome = negotiate_security(
-        stream,
-        version,
+    let handshake_cfg = SecurityHandshakeConfig::new(
         &ctx.profile.host,
         ctx.profile.port,
         ctx.profile.security_mode,
         ctx.profile.tls_cert_policy,
-        &prompter,
+        ctx.profile.allow_insecure_auth,
     )
-    .await?;
+    .with_prompt_timeout(ctx.insecure_auth_prompt_timeout);
+    let sec_outcome = match negotiate_security(stream, version, handshake_cfg, &prompter).await {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            // Ensure any pre-stashed transient password is wiped immediately if handshake fails/aborts.
+            ctx.shared.read().broker.clear_transient_password(&endpoint);
+            return Err(err);
+        }
+    };
+    if sec_outcome.insecure_auth_approved {
+        // Keep session-scoped approval so transient auto-reconnects in this same tab do not re-prompt.
+        ctx.profile.allow_insecure_auth = true;
+    }
     let mut stream = sec_outcome.stream;
 
     // 3. ClientInit + ServerInit.
@@ -2219,6 +2339,7 @@ mod tests {
         // Start client session
         let shared = Arc::new(RwLock::new(VncSharedState::default()));
         let mut profile = VncProfile::new("127.0.0.1", port);
+        profile.allow_insecure_auth = true;
         profile.auto_reconnect = false;
         shared
             .read()
@@ -2336,7 +2457,8 @@ mod tests {
         });
 
         let shared = Arc::new(RwLock::new(VncSharedState::default()));
-        let profile = VncProfile::new("127.0.0.1", port);
+        let mut profile = VncProfile::new("127.0.0.1", port);
+        profile.allow_insecure_auth = true;
         shared
             .read()
             .broker
@@ -2645,6 +2767,7 @@ mod tests {
         let shared = Arc::new(RwLock::new(VncSharedState::default()));
         let mut profile = VncProfile::new("127.0.0.1", port);
         profile.username = Some("alice".to_string());
+        profile.allow_insecure_auth = true;
         profile.auto_reconnect = false;
         shared
             .read()
@@ -2847,3 +2970,7 @@ mod tests {
         session.close();
     }
 }
+
+#[cfg(test)]
+#[path = "session_auth_tests.rs"]
+mod session_auth_tests;
