@@ -35,7 +35,7 @@ use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId, SessionWatermark, TabId, format_hex_color, parse_hex_color};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
-    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
     SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
 };
@@ -43,7 +43,8 @@ use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
 };
 use pawsh_ui::{
-    HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView,
+    BASE_UI_REM_PX, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin,
+    WorkspaceRenderView,
 };
 use std::any::Any;
 use std::path::Path;
@@ -53,6 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const PLUGIN_ID: &str = "pawsh.tabs";
+pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 pub const TAB_SETTINGS_SLUG: &str = "tabs";
 
 pub const OVERLAY_CONTEXT_MENU: &str = "pawsh.tabs.context_menu";
@@ -305,15 +307,6 @@ impl TabsUiPlugin {
             }
         }));
     }
-    fn save_config_actions(cfg: &TabsConfig) -> Vec<HostAction> {
-        vec![
-            HostAction::SavePluginConfig {
-                plugin_id: PluginId::from(PLUGIN_ID),
-                config: cfg.to_toml(),
-            },
-            HostAction::NotifyPluginUi,
-        ]
-    }
 
     /// Pure message processor callable from GPUI `handle_message` and headless unit tests.
     pub fn process_message(&self, msg: TabsMessage) -> Vec<HostAction> {
@@ -351,7 +344,7 @@ impl TabsUiPlugin {
                     anchor_y,
                 });
                 vec![
-                    HostAction::OpenPopover(OverlayId::new(OVERLAY_CONTEXT_MENU)),
+                    ACTIONS.open_popover(OVERLAY_CONTEXT_MENU),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -366,7 +359,7 @@ impl TabsUiPlugin {
                     anchor_y,
                 });
                 vec![
-                    HostAction::OpenPopover(OverlayId::new(OVERLAY_GROUP_MENU)),
+                    ACTIONS.open_popover(OVERLAY_GROUP_MENU),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -411,7 +404,7 @@ impl TabsUiPlugin {
                 st.context_menu = None;
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::InvokeCommand(CommandId::new(format!("core.tabs.detach:{tab_id}"))),
+                    HostAction::invoke_command(format!("core.tabs.detach:{tab_id}")),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -422,9 +415,9 @@ impl TabsUiPlugin {
                 st.context_menu = None;
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::InvokeCommand(CommandId::new(format!(
+                    HostAction::invoke_command(format!(
                         "core.tabs.move_to_window:{tab_id}:{target_window_id}"
-                    ))),
+                    )),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -432,7 +425,7 @@ impl TabsUiPlugin {
                 st.context_menu = None;
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::InvokeCommand(CommandId::new("core.reopen_closed_tab")),
+                    HostAction::invoke_command("core.reopen_closed_tab"),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -513,7 +506,7 @@ impl TabsUiPlugin {
                 });
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RENAME_MODAL)),
+                    ACTIONS.open_overlay(OVERLAY_RENAME_MODAL),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -531,7 +524,7 @@ impl TabsUiPlugin {
                 });
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RENAME_MODAL)),
+                    ACTIONS.open_overlay(OVERLAY_RENAME_MODAL),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -550,7 +543,7 @@ impl TabsUiPlugin {
                 });
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RENAME_MODAL)),
+                    ACTIONS.open_overlay(OVERLAY_RENAME_MODAL),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -568,7 +561,7 @@ impl TabsUiPlugin {
                 });
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_RENAME_MODAL)),
+                    ACTIONS.open_overlay(OVERLAY_RENAME_MODAL),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -661,7 +654,7 @@ impl TabsUiPlugin {
                 });
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_WATERMARK_MODAL)),
+                    ACTIONS.open_overlay(OVERLAY_WATERMARK_MODAL),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -760,10 +753,10 @@ impl TabsUiPlugin {
                     && *source_window_id != target_window_id
                 {
                     return vec![
-                        HostAction::InvokeCommand(CommandId::new(format!(
+                        HostAction::invoke_command(format!(
                             "core.tabs.adopt:{source_window_id}:{tab_id}:{target_tab_id}:{}",
                             usize::from(effective_after),
-                        ))),
+                        )),
                         HostAction::NotifyPluginUi,
                     ];
                 }
@@ -805,9 +798,9 @@ impl TabsUiPlugin {
                     && *source_window_id != target_window_id
                 {
                     return vec![
-                        HostAction::InvokeCommand(CommandId::new(format!(
+                        HostAction::invoke_command(format!(
                             "core.tabs.adopt:{source_window_id}:{tab_id}:none:1",
-                        ))),
+                        )),
                         HostAction::NotifyPluginUi,
                     ];
                 }
@@ -841,9 +834,9 @@ impl TabsUiPlugin {
                         ..
                     } if source_window_id != target_window_id => {
                         return vec![
-                            HostAction::InvokeCommand(CommandId::new(format!(
+                            HostAction::invoke_command(format!(
                                 "core.tabs.adopt:{source_window_id}:{tab_id}:none:1",
-                            ))),
+                            )),
                             HostAction::NotifyPluginUi,
                         ];
                     }
@@ -884,42 +877,42 @@ impl TabsUiPlugin {
                     st.unread_tabs.clear();
                     st.unread_sessions.clear();
                 }
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             TabsMessage::SetAnimateTabs(animate) => {
                 st.config.animate_tabs = animate;
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             TabsMessage::SetCompactPinnedTabs(compact) => {
                 st.config.compact_pinned_tabs = compact;
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             TabsMessage::SetShowSidebarButton(show) => {
                 st.config.show_sidebar_button = show;
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             TabsMessage::SetSidebarOpenByDefault(open_default) => {
                 st.config.sidebar_open_by_default = open_default;
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             TabsMessage::SetDefaultWatermarkOpacity(opacity) => {
                 st.config.default_watermark_opacity = opacity;
                 st.config = st.config.clamped();
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             TabsMessage::SetDefaultWatermarkScale(scale) => {
                 st.config.default_watermark_scale = scale;
                 st.config = st.config.clamped();
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             TabsMessage::SetDefaultWatermarkColor(color) => {
                 st.config.default_watermark_color = color;
                 st.config = st.config.clamped();
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
             TabsMessage::ResetDefaults => {
                 st.config = TabsConfig::default();
-                Self::save_config_actions(&st.config)
+                ACTIONS.save_config_and_notify(st.config.to_toml())
             }
         }
     }
@@ -1018,7 +1011,7 @@ impl TabsUiPlugin {
 
 impl UiPlugin for TabsUiPlugin {
     fn id(&self) -> PluginId {
-        PluginId::from(PLUGIN_ID)
+        ACTIONS.id()
     }
 
     fn capabilities(&self) -> PluginCapabilities {
@@ -1138,8 +1131,11 @@ impl UiPlugin for TabsUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             HostEvent::SessionClosed { session_id } => {
-                self.shared.write().on_session_closed(*session_id);
-                Vec::new()
+                if self.shared.write().on_session_closed(*session_id) {
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
             }
             HostEvent::TerminalProgressChanged {
                 session_id,
@@ -1218,7 +1214,7 @@ impl UiPlugin for TabsUiPlugin {
             CMD_DETACH_TAB => {
                 self.process_message(TabsMessage::DetachTabToNewWindow(view.active_tab))
             }
-            CMD_OPEN_SETTINGS => vec![HostAction::OpenSettingsTab(TAB_SETTINGS_SLUG.to_string())],
+            CMD_OPEN_SETTINGS => vec![HostAction::open_settings_tab(TAB_SETTINGS_SLUG)],
             _ => Vec::new(),
         }
     }
@@ -1323,6 +1319,7 @@ impl UiPlugin for TabsUiPlugin {
         }
         let sidebar_open = st.sidebar_open;
         let ct = &view.theme.components;
+        let chrome = view.chrome_metrics();
         let motion = view.effective_motion();
         let toggle_sink = Rc::clone(sink);
 
@@ -1332,7 +1329,7 @@ impl UiPlugin for TabsUiPlugin {
             .child(
                 IconButton::new("tabs-titlebar-toggle-tree-sidebar", IconName::ListTree, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
+                    .box_size(chrome.titlebar_btn_box)
                     .icon_size(ICON_TOOLBAR)
                     .active(sidebar_open)
                     .tooltip_with_shortcut(
@@ -1345,11 +1342,7 @@ impl UiPlugin for TabsUiPlugin {
                     )
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        toggle_sink(
-                            HostAction::plugin_message(PLUGIN_ID, TabsMessage::ToggleSidebar),
-                            window,
-                            cx,
-                        );
+                        toggle_sink(ACTIONS.message(TabsMessage::ToggleSidebar), window, cx);
                     }),
             )
             .into_any_element();
@@ -1410,19 +1403,18 @@ impl UiPlugin for TabsUiPlugin {
             .write()
             .sync_from_workspace(view.tabs, view.active_tab, view.all_sessions);
         let st = self.shared.read();
-        let scale = view.ui_scale();
-        let vw = f32::from(view.viewport_size.width);
-        let logical_vw = if vw.is_finite() && vw > 0.0 {
-            vw / scale
-        } else {
-            vw
-        };
-        let max_w = if logical_vw.is_finite() && logical_vw > 0.0 {
-            (logical_vw * 0.36).clamp(196.0, 380.0)
-        } else {
-            340.0
-        };
-        let target_width = st.config.sidebar_width.clamp(196.0_f32.min(max_w), max_w);
+        let desired_width =
+            if (st.config.sidebar_width - TabsConfig::DEFAULT_SIDEBAR_WIDTH).abs() < 0.5 {
+                view.density().sidebar_default_w
+            } else {
+                st.config.sidebar_width
+            };
+        let target_width = (view
+            .viewport_metrics()
+            .clamp_drawer_width_rems(desired_width, 0.36, TabsConfig::MIN_SIDEBAR_WIDTH)
+            .0
+            * BASE_UI_REM_PX)
+            .clamp(TabsConfig::MIN_SIDEBAR_WIDTH, TabsConfig::MAX_SIDEBAR_WIDTH);
 
         let panel = sidebar::render_tabs_sidebar(&st, view, sink);
         let is_animating = self.motion_state.sidebar_presence.is_animating();

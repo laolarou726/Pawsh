@@ -1,18 +1,18 @@
 //! `Tabs` Preferences tab UI for `pawsh.tabs`.
 
-use crate::PLUGIN_ID;
+use crate::ACTIONS;
 use crate::config::{TAB_COLOR_PRESETS, UpdateHintStyle};
 use crate::i18n::TabsKey;
 use crate::state::{TabsMessage, TabsState};
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_core::SessionWatermark;
-use pawsh_plugin_api::{ActiveSessionsDisplay, CommandId, HostAction};
+use pawsh_plugin_api::{ActiveSessionsDisplay, HostAction};
 use pawsh_ui::components::{
     Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
     SegmentedPillStyle, SettingRow, SettingsGroup, Slider, SwatchPill, ToggleRow,
 };
 use pawsh_ui::{
-    HostActionSink, IconName, SliderPickHandler, WorkspaceRenderView, resolve_color_tag,
+    HostActionSink, IconName, SliderPickHandler, WorkspaceRenderView, resolve_color_tag, ui_rem,
 };
 use std::rc::Rc;
 
@@ -24,11 +24,7 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -40,6 +36,7 @@ pub fn render_settings_tab(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
+    let density = view.density();
     let motion = view.effective_motion();
     let cfg = &state.config;
 
@@ -62,10 +59,9 @@ pub fn render_settings_tab(
     .motion(motion)
     .on_change(move |idx, window, cx| {
         hint_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                TabsMessage::SetUpdateHintStyle(UpdateHintStyle::from_index(idx)),
-            ),
+            ACTIONS.message(TabsMessage::SetUpdateHintStyle(UpdateHintStyle::from_index(
+                idx,
+            ))),
             window,
             cx,
         );
@@ -95,7 +91,7 @@ pub fn render_settings_tab(
     let op_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let opacity = t.clamp(0.0, 1.0) * SessionWatermark::MAX_OPACITY;
         op_sink(
-            HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetDefaultWatermarkOpacity(opacity)),
+            ACTIONS.message(TabsMessage::SetDefaultWatermarkOpacity(opacity)),
             window,
             cx,
         );
@@ -128,7 +124,7 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         if let Some(&scale) = DEFAULT_SCALE_PRESETS.get(idx) {
             scale_sink(
-                HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetDefaultWatermarkScale(scale)),
+                ACTIONS.message(TabsMessage::SetDefaultWatermarkScale(scale)),
                 window,
                 cx,
             );
@@ -141,7 +137,7 @@ pub fn render_settings_tab(
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             Chip::new(
                 "tabs-settings-wm-color-theme",
@@ -183,11 +179,11 @@ pub fn render_settings_tab(
         .child(
             div()
                 .w_full()
-                .px(px(12.0))
-                .py(px(9.0))
+                .px(ui_rem(density.row_pad_x))
+                .py(ui_rem(density.row_pad_y))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     SectionHeader::new(view.msg(TabsKey::SettingsWatermarkOpacity), ct)
                         .trailing(op_pct),
@@ -209,11 +205,11 @@ pub fn render_settings_tab(
         .child(
             div()
                 .w_full()
-                .px(px(12.0))
-                .py(px(9.0))
+                .px(ui_rem(density.row_pad_x))
+                .py(ui_rem(density.row_pad_y))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(SectionHeader::new(
                     view.msg(TabsKey::SettingsWatermarkColor),
                     ct,
@@ -238,10 +234,10 @@ pub fn render_settings_tab(
     .on_change(move |idx, window, cx| {
         let mode = ActiveSessionsDisplay::from_index(idx);
         placement_sink(
-            HostAction::InvokeCommand(CommandId::new(format!(
+            HostAction::invoke_command(format!(
                 "core.ui.set_active_sessions_display:{}",
                 mode.as_str()
-            ))),
+            )),
             window,
             cx,
         );
@@ -316,7 +312,7 @@ pub fn render_settings_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(SectionHeader::new(
             view.msg(TabsKey::SettingsSectionHints),
             ct,
@@ -333,7 +329,7 @@ pub fn render_settings_tab(
         )
         .child(watermark_group)
         .child(
-            div().w_full().flex().justify_end().pt(px(4.0)).child(
+            div().w_full().flex().justify_end().pt(ui_rem(4.0)).child(
                 Button::new(
                     "tabs-settings-reset",
                     view.msg(TabsKey::SettingsResetDefaults),

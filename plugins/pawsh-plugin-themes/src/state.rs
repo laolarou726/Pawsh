@@ -5,7 +5,7 @@ use crate::color_math::{HslColor, hsl_to_rgb, parse_hex_lenient, rgb_to_hsl};
 use crate::importers::{ContrastWarningKind, ThemeImportFormat, ThemeImportReport};
 use crate::registry::ThemeRegistry;
 use gpui_kit::{App, Keystroke};
-use pawsh_core::{RgbColor, ThemePalette, ThemeTone};
+use pawsh_core::{RgbColor, SystemHighContrast, ThemePalette, ThemeTone};
 use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,12 @@ pub const DEFAULT_DARK_THEME_ID: &str = "pawsh-obsidian";
 
 /// Default light theme used when Follow-System mode is enabled.
 pub const DEFAULT_LIGHT_THEME_ID: &str = "pawsh-porcelain";
+
+/// Default dark high-contrast theme used when OS High Contrast is active.
+pub const DEFAULT_HC_DARK_THEME_ID: &str = "pawsh-hc-dark";
+
+/// Default light high-contrast theme used when OS High Contrast Light is active.
+pub const DEFAULT_HC_LIGHT_THEME_ID: &str = "pawsh-hc-light";
 
 /// Persisted plugin configuration stored under `[plugins.settings."pawsh.themes"]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +38,12 @@ pub struct ThemesConfig {
     pub light_theme_id: String,
     #[serde(default = "default_dark_theme_id")]
     pub dark_theme_id: String,
+    #[serde(default = "default_auto_high_contrast")]
+    pub auto_high_contrast: bool,
+    #[serde(default = "default_hc_dark_theme_id")]
+    pub high_contrast_dark_theme_id: String,
+    #[serde(default = "default_hc_light_theme_id")]
+    pub high_contrast_light_theme_id: String,
 }
 
 fn default_light_theme_id() -> String {
@@ -42,6 +54,18 @@ fn default_dark_theme_id() -> String {
     DEFAULT_DARK_THEME_ID.to_string()
 }
 
+const fn default_auto_high_contrast() -> bool {
+    true
+}
+
+fn default_hc_dark_theme_id() -> String {
+    DEFAULT_HC_DARK_THEME_ID.to_string()
+}
+
+fn default_hc_light_theme_id() -> String {
+    DEFAULT_HC_LIGHT_THEME_ID.to_string()
+}
+
 impl Default for ThemesConfig {
     fn default() -> Self {
         Self {
@@ -50,6 +74,9 @@ impl Default for ThemesConfig {
             use_system_accent: false,
             light_theme_id: default_light_theme_id(),
             dark_theme_id: default_dark_theme_id(),
+            auto_high_contrast: default_auto_high_contrast(),
+            high_contrast_dark_theme_id: default_hc_dark_theme_id(),
+            high_contrast_light_theme_id: default_hc_light_theme_id(),
         }
     }
 }
@@ -69,6 +96,12 @@ impl ThemesConfig {
                 }
                 if cfg.dark_theme_id.trim().is_empty() {
                     cfg.dark_theme_id = default_dark_theme_id();
+                }
+                if cfg.high_contrast_dark_theme_id.trim().is_empty() {
+                    cfg.high_contrast_dark_theme_id = default_hc_dark_theme_id();
+                }
+                if cfg.high_contrast_light_theme_id.trim().is_empty() {
+                    cfg.high_contrast_light_theme_id = default_hc_light_theme_id();
                 }
                 cfg
             }
@@ -91,17 +124,25 @@ pub enum ThemeFilter {
     All,
     Dark,
     Light,
+    HighContrast,
     Custom,
 }
 
 impl ThemeFilter {
-    pub const ALL: [Self; 4] = [Self::All, Self::Dark, Self::Light, Self::Custom];
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Dark,
+        Self::Light,
+        Self::HighContrast,
+        Self::Custom,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::All => "All",
             Self::Dark => "Dark",
             Self::Light => "Light",
+            Self::HighContrast => "Contrast",
             Self::Custom => "Custom",
         }
     }
@@ -111,6 +152,7 @@ impl ThemeFilter {
             Self::All => crate::i18n::ThemesKey::FilterAll,
             Self::Dark => crate::i18n::ThemesKey::FilterDark,
             Self::Light => crate::i18n::ThemesKey::FilterLight,
+            Self::HighContrast => crate::i18n::ThemesKey::FilterHighContrast,
             Self::Custom => crate::i18n::ThemesKey::FilterCustom,
         }
     }
@@ -124,6 +166,7 @@ impl ThemeFilter {
             Self::All => true,
             Self::Dark => !theme.is_light,
             Self::Light => theme.is_light,
+            Self::HighContrast => theme.high_contrast,
             Self::Custom => !theme.builtin,
         }
     }
@@ -398,8 +441,12 @@ pub struct ThemesSharedState {
     pub use_system_accent: bool,
     pub light_theme_id: String,
     pub dark_theme_id: String,
+    pub auto_high_contrast: bool,
+    pub high_contrast_dark_theme_id: String,
+    pub high_contrast_light_theme_id: String,
     pub system_tone: ThemeTone,
     pub system_accent: Option<RgbColor>,
+    pub system_high_contrast: SystemHighContrast,
     pub registry: ThemeRegistry,
     pub cli_theme_override: Option<String>,
 }
@@ -414,8 +461,12 @@ impl ThemesSharedState {
             use_system_accent: false,
             light_theme_id: DEFAULT_LIGHT_THEME_ID.to_string(),
             dark_theme_id: DEFAULT_DARK_THEME_ID.to_string(),
+            auto_high_contrast: true,
+            high_contrast_dark_theme_id: DEFAULT_HC_DARK_THEME_ID.to_string(),
+            high_contrast_light_theme_id: DEFAULT_HC_LIGHT_THEME_ID.to_string(),
             system_tone: ThemeTone::Dark,
             system_accent: None,
+            system_high_contrast: SystemHighContrast::inactive(),
             registry: ThemeRegistry::empty(),
             cli_theme_override: None,
         }
@@ -452,6 +503,15 @@ impl ThemesSharedState {
             .registry
             .find_flexible(&cfg.dark_theme_id)
             .map_or_else(|| DEFAULT_DARK_THEME_ID.to_string(), |t| t.id.clone());
+        self.auto_high_contrast = cfg.auto_high_contrast;
+        self.high_contrast_dark_theme_id = self
+            .registry
+            .find_flexible(&cfg.high_contrast_dark_theme_id)
+            .map_or_else(|| DEFAULT_HC_DARK_THEME_ID.to_string(), |t| t.id.clone());
+        self.high_contrast_light_theme_id = self
+            .registry
+            .find_flexible(&cfg.high_contrast_light_theme_id)
+            .map_or_else(|| DEFAULT_HC_LIGHT_THEME_ID.to_string(), |t| t.id.clone());
 
         let target_id = self
             .cli_theme_override
@@ -471,11 +531,22 @@ impl ThemesSharedState {
         self.registry.clear();
     }
 
-    /// Resolves the effective theme identifier for `tone`, honoring `--theme` CLI overrides
-    /// first and `follow_system` light/dark pairs second.
-    pub fn effective_theme_id_for_tone(&self, tone: ThemeTone) -> &str {
+    /// Resolves the effective theme identifier for `(tone, high_contrast)`, honoring
+    /// `--theme` CLI overrides first, OS High Contrast second (when `auto_high_contrast`
+    /// is enabled), and `follow_system` light/dark pairs third.
+    pub fn effective_theme_id_for_system(
+        &self,
+        tone: ThemeTone,
+        high_contrast: SystemHighContrast,
+    ) -> &str {
         if self.cli_theme_override.is_some() {
             return &self.active_theme_id;
+        }
+        if self.auto_high_contrast && high_contrast.active {
+            return match high_contrast.effective_tone(tone) {
+                ThemeTone::Light => &self.high_contrast_light_theme_id,
+                ThemeTone::Dark => &self.high_contrast_dark_theme_id,
+            };
         }
         if self.follow_system {
             match tone {
@@ -487,36 +558,48 @@ impl ThemesSharedState {
         }
     }
 
-    /// Resolves the effective theme identifier for the currently observed `system_tone`.
-    pub fn effective_theme_id(&self) -> &str {
-        self.effective_theme_id_for_tone(self.system_tone)
+    /// Resolves the effective theme identifier for `tone` using the stored `system_high_contrast`.
+    pub fn effective_theme_id_for_tone(&self, tone: ThemeTone) -> &str {
+        self.effective_theme_id_for_system(tone, self.system_high_contrast)
     }
 
-    /// Returns the resolved [`ThemePalette`] for `(system_tone, system_accent)` when active,
-    /// or `None` when disabled.
-    ///
-    /// Resolves the active theme via `follow_system` / `system_tone`, then if `use_system_accent`
-    /// is enabled and an OS accent (`system_accent.or(self.system_accent)`) is available, applies
-    /// [`ThemePalette::with_accent`] (gently adapting luminance for legibility against the theme's
-    /// tone via [`pawsh_core::adapt_accent_for_tone`]).
-    pub fn active_palette_for_appearance(
+    /// Resolves the effective theme identifier for the currently observed `system_tone`.
+    pub fn effective_theme_id(&self) -> &str {
+        self.effective_theme_id_for_system(self.system_tone, self.system_high_contrast)
+    }
+
+    /// Returns the resolved [`ThemePalette`] for `(system_tone, system_accent, system_high_contrast)`
+    /// when active, or `None` when disabled.
+    pub fn active_palette_for_system(
         &self,
         system_tone: ThemeTone,
         system_accent: Option<RgbColor>,
+        system_high_contrast: SystemHighContrast,
     ) -> Option<ThemePalette> {
         if !self.active {
             return None;
         }
-        let palette = self
-            .registry
-            .get_or_default(self.effective_theme_id_for_tone(system_tone));
+        let palette = self.registry.get_or_default(
+            self.effective_theme_id_for_system(system_tone, system_high_contrast),
+        );
         if self.use_system_accent
+            && !palette.high_contrast
             && let Some(accent) = system_accent.or(self.system_accent)
         {
             Some(palette.with_accent(accent))
         } else {
             Some(palette)
         }
+    }
+
+    /// Returns the resolved [`ThemePalette`] for `(system_tone, system_accent)` when active,
+    /// or `None` when disabled.
+    pub fn active_palette_for_appearance(
+        &self,
+        system_tone: ThemeTone,
+        system_accent: Option<RgbColor>,
+    ) -> Option<ThemePalette> {
+        self.active_palette_for_system(system_tone, system_accent, self.system_high_contrast)
     }
 
     /// Returns the resolved [`ThemePalette`] for `tone` when active, or `None` when disabled.
@@ -552,8 +635,40 @@ impl ThemesSharedState {
         let found = self.registry.find_flexible(id)?.clone();
         self.cli_theme_override = None;
         self.follow_system = false;
+        if self.auto_high_contrast && self.system_high_contrast.active {
+            let hc_tone = self.system_high_contrast.effective_tone(self.system_tone);
+            if found.high_contrast && found.tone() == hc_tone {
+                match hc_tone {
+                    ThemeTone::Light => self.high_contrast_light_theme_id.clone_from(&found.id),
+                    ThemeTone::Dark => self.high_contrast_dark_theme_id.clone_from(&found.id),
+                }
+            } else {
+                self.auto_high_contrast = false;
+            }
+        }
         self.active_theme_id.clone_from(&found.id);
         self.active_palette().or(Some(found))
+    }
+
+    /// Enables or disables automatic high-contrast theme switching when OS High Contrast is active.
+    pub fn set_auto_high_contrast(&mut self, enabled: bool) -> Option<ThemePalette> {
+        self.cli_theme_override = None;
+        self.auto_high_contrast = enabled;
+        self.active_palette()
+    }
+
+    /// Updates the preferred High Contrast Dark theme used when OS High Contrast Dark is active.
+    pub fn set_high_contrast_dark_theme(&mut self, id: &str) -> Option<ThemePalette> {
+        let found = self.registry.find_flexible(id)?.clone();
+        self.high_contrast_dark_theme_id = found.id;
+        self.active_palette()
+    }
+
+    /// Updates the preferred High Contrast Light theme used when OS High Contrast Light is active.
+    pub fn set_high_contrast_light_theme(&mut self, id: &str) -> Option<ThemePalette> {
+        let found = self.registry.find_flexible(id)?.clone();
+        self.high_contrast_light_theme_id = found.id;
+        self.active_palette()
     }
 
     /// Enables or disables Follow-System Light/Dark auto-switching.
@@ -601,6 +716,9 @@ impl ThemesSharedState {
         let next_id = &ordered[next_idx];
         self.cli_theme_override = None;
         self.follow_system = false;
+        if self.auto_high_contrast && self.system_high_contrast.active {
+            self.auto_high_contrast = false;
+        }
         self.active_theme_id.clone_from(next_id);
         self.active_palette()
             .or_else(|| self.registry.get(next_id).cloned())
@@ -628,6 +746,9 @@ impl ThemesSharedState {
             use_system_accent: self.use_system_accent,
             light_theme_id: self.light_theme_id.clone(),
             dark_theme_id: self.dark_theme_id.clone(),
+            auto_high_contrast: self.auto_high_contrast,
+            high_contrast_dark_theme_id: self.high_contrast_dark_theme_id.clone(),
+            high_contrast_light_theme_id: self.high_contrast_light_theme_id.clone(),
         }
         .to_toml()
     }
@@ -1049,6 +1170,9 @@ pub enum ThemesMessage {
     SetUseSystemAccent(bool),
     SetLightTheme(String),
     SetDarkTheme(String),
+    SetAutoHighContrast(bool),
+    SetHighContrastDarkTheme(String),
+    SetHighContrastLightTheme(String),
     DuplicateTheme(String),
     ResetTheme(String),
     ExportActiveThemeToml,

@@ -7,7 +7,7 @@
 //! - Unfocused update hints, color dots, click-to-focus, right-click full context menus, and
 //!   drag-and-drop reordering across tabs and groups.
 
-use crate::PLUGIN_ID;
+use crate::ACTIONS;
 use crate::i18n::TabsKey;
 use crate::state::{DragDropIndicator, TabDragPayload, TabGroup, TabsMessage, TabsState};
 use crate::tab_strip::TabDragPreview;
@@ -22,9 +22,8 @@ use pawsh_ui::components::{ButtonVariant, IconButton, SectionHeader, TooltipView
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, IconName, ResolvedTheme,
-    TabSummary, WorkspaceRenderView, render_icon, render_icon_path, resolve_color_tag,
-    status_dot_color,
+    ActiveSessionSummary, HostActionSink, ICON_SM, IconName, ResolvedTheme, TabSummary,
+    WorkspaceRenderView, render_icon, render_icon_path, resolve_color_tag, status_dot_color,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -38,7 +37,7 @@ pub fn render_tabs_sidebar(
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let glass = GlassTokens::from_theme(theme);
+    let density = view.density();
     let motion = view.effective_motion();
 
     // Map open split-pane sessions by owning TabId
@@ -57,13 +56,14 @@ pub fn render_tabs_sidebar(
     let new_tab_sink = Rc::clone(sink);
     let new_grp_sink = Rc::clone(sink);
     let collapse_all_sink = Rc::clone(sink);
+    let header_btn_box = density.desktop_toolbar_btn;
 
     let mut header_actions = div()
         .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     if !state.groups.is_empty() {
@@ -78,7 +78,7 @@ pub fn render_tabs_sidebar(
                 ct,
             )
             .variant(ButtonVariant::Ghost)
-            .box_size(24.0)
+            .box_size(header_btn_box)
             .icon_size(ICON_SM)
             .tooltip(if all_collapsed {
                 view.msg(TabsKey::SidebarExpandAll)
@@ -88,10 +88,7 @@ pub fn render_tabs_sidebar(
             .motion(motion)
             .on_click(move |window, cx| {
                 collapse_all_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        TabsMessage::SetAllGroupsCollapsed(!all_collapsed),
-                    ),
+                    ACTIONS.message(TabsMessage::SetAllGroupsCollapsed(!all_collapsed)),
                     window,
                     cx,
                 );
@@ -103,13 +100,13 @@ pub fn render_tabs_sidebar(
         .child(
             IconButton::new("tabs-sb-new-group", IconName::FolderPlus, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(24.0)
+                .box_size(header_btn_box)
                 .icon_size(ICON_SM)
                 .tooltip(view.msg(TabsKey::SidebarNewGroup))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     new_grp_sink(
-                        HostAction::plugin_message(PLUGIN_ID, TabsMessage::CreateGroupForActiveTab),
+                        ACTIONS.message(TabsMessage::CreateGroupForActiveTab),
                         window,
                         cx,
                     );
@@ -118,7 +115,7 @@ pub fn render_tabs_sidebar(
         .child(
             IconButton::new("tabs-sb-new-tab", IconName::Plus, ct)
                 .variant(ButtonVariant::Subtle)
-                .box_size(24.0)
+                .box_size(header_btn_box)
                 .icon_size(ICON_SM)
                 .tooltip(view.msg(TabsKey::SidebarNewTab))
                 .motion(motion)
@@ -128,12 +125,12 @@ pub fn render_tabs_sidebar(
         );
 
     let top_bar = div()
-        .h(ui_rem(40.0))
+        .h(ui_rem(density.sidebar_header_h))
         .w_full()
         .flex_shrink_0()
-        .px(ui_rem(12.0))
+        .px(ui_rem(density.row_pad_x))
         .border_b_1()
-        .border_color(glass.divider)
+        .border_color(theme.divider_hairline)
         .flex()
         .flex_row()
         .items_center()
@@ -149,7 +146,7 @@ pub fn render_tabs_sidebar(
                 .child(render_icon(IconName::ListTree, 14.0, theme.accent))
                 .child(
                     div()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
@@ -163,13 +160,13 @@ pub fn render_tabs_sidebar(
     let mut scroll = div()
         .id("tabs-sidebar-tree-scroll")
         .flex_1()
-        .min_h(px(0.0))
+        .min_h(ui_rem(0.0))
         .w_full()
         .overflow_y_scroll()
-        .py(px(8.0))
+        .py(ui_rem(density.scale_custom_pad(8.0, 4.0)))
         .flex()
         .flex_col()
-        .gap(px(10.0));
+        .gap(ui_rem(density.scale_custom_gap(10.0, 6.0)));
 
     // 1. Pinned Tabs section
     let pinned_tabs: Vec<&TabSummary> = view
@@ -178,11 +175,14 @@ pub fn render_tabs_sidebar(
         .filter(|t| pinned_set.contains(&t.id))
         .collect();
     if !pinned_tabs.is_empty() {
-        let mut sec = div().flex().flex_col().gap(px(2.0)).child(
-            div().px(px(12.0)).py(px(2.0)).child(
-                SectionHeader::new(view.msg(TabsKey::SidebarPinned), ct)
-                    .trailing(pinned_tabs.len().to_string()),
-            ),
+        let mut sec = div().flex().flex_col().gap(ui_rem(2.0)).child(
+            div()
+                .px(ui_rem(density.row_pad_x))
+                .py(ui_rem(2.0))
+                .child(
+                    SectionHeader::new(view.msg(TabsKey::SidebarPinned), ct)
+                        .trailing(pinned_tabs.len().to_string()),
+                ),
         );
         for tab in pinned_tabs {
             let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
@@ -195,7 +195,7 @@ pub fn render_tabs_sidebar(
 
     // 2. Tab Groups section
     let mut rendered_any_group = false;
-    let mut groups_sec = div().flex().flex_col().gap(px(4.0));
+    let mut groups_sec = div().flex().flex_col().gap(ui_rem(4.0));
     for group in &state.groups {
         let member_ids = state.group_member_tabs(group.id, &state.known_tab_order);
         let members: Vec<&TabSummary> = member_ids
@@ -208,10 +208,13 @@ pub fn render_tabs_sidebar(
         if !rendered_any_group {
             rendered_any_group = true;
             groups_sec = groups_sec.child(
-                div().px(px(12.0)).py(px(2.0)).child(
-                    SectionHeader::new(view.msg(TabsKey::SidebarGroups), ct)
-                        .trailing(state.groups.len().to_string()),
-                ),
+                div()
+                    .px(ui_rem(density.row_pad_x))
+                    .py(ui_rem(2.0))
+                    .child(
+                        SectionHeader::new(view.msg(TabsKey::SidebarGroups), ct)
+                            .trailing(state.groups.len().to_string()),
+                    ),
             );
         }
 
@@ -231,13 +234,13 @@ pub fn render_tabs_sidebar(
 
         if !group.collapsed {
             let mut branch = div()
-                .ml(px(14.0))
-                .pl(px(6.0))
+                .ml(ui_rem(14.0))
+                .pl(ui_rem(6.0))
                 .border_l_2()
                 .border_color(group_color.alpha(0.55))
                 .flex()
                 .flex_col()
-                .gap(px(2.0));
+                .gap(ui_rem(2.0));
             for tab in members {
                 let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
                 branch = branch.child(render_sidebar_tab_node(
@@ -266,11 +269,14 @@ pub fn render_tabs_sidebar(
         .filter(|t| !pinned_set.contains(&t.id) && !grouped_set.contains(&t.id))
         .collect();
     if !ungrouped_tabs.is_empty() {
-        let mut sec = div().flex().flex_col().gap(px(2.0)).child(
-            div().px(px(12.0)).py(px(2.0)).child(
-                SectionHeader::new(view.msg(TabsKey::SidebarUngrouped), ct)
-                    .trailing(ungrouped_tabs.len().to_string()),
-            ),
+        let mut sec = div().flex().flex_col().gap(ui_rem(2.0)).child(
+            div()
+                .px(ui_rem(density.row_pad_x))
+                .py(ui_rem(2.0))
+                .child(
+                    SectionHeader::new(view.msg(TabsKey::SidebarUngrouped), ct)
+                        .trailing(ungrouped_tabs.len().to_string()),
+                ),
         );
         for tab in ungrouped_tabs {
             let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
@@ -358,6 +364,7 @@ fn render_sidebar_group_header(
     let detach_label = view.msg(TabsKey::DragBadgeNewWindow);
     let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
 
+    let row_py = view.density().sidebar_row_py;
     let row = with_hover_motion(
         ("tabs-sb-grp-hover", group_id),
         true,
@@ -365,40 +372,34 @@ fn render_sidebar_group_header(
         move |hover_t| {
             let mut row = div()
                 .id(ElementId::from(("tabs-sb-grp", group_id)))
-                .mx(px(8.0))
-                .px(px(7.0))
-                .py(px(5.0))
-                .rounded(px(radius_sm))
+                .mx(ui_rem(8.0))
+                .px(ui_rem(7.0))
+                .py(ui_rem(row_py))
+                .rounded(ui_rem(radius_sm))
                 .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
                 .border_1()
                 .border_color(border_col)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                     cx.stop_propagation();
                     ctx_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::OpenGroupContextMenu {
-                                group_id,
-                                anchor_x: f32::from(ev.position.x),
-                                anchor_y: f32::from(ev.position.y),
-                            },
-                        ),
+                        ACTIONS.message(TabsMessage::OpenGroupContextMenu {
+                            group_id,
+                            anchor_x: f32::from(ev.position.x),
+                            anchor_y: f32::from(ev.position.y),
+                        }),
                         window,
                         cx,
                     );
                 })
                 .on_click(move |_, window, cx| {
                     toggle_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::ToggleGroupCollapsed(group_id),
-                        ),
+                        ACTIONS.message(TabsMessage::ToggleGroupCollapsed(group_id)),
                         window,
                         cx,
                     );
@@ -449,10 +450,7 @@ fn render_sidebar_group_header(
                         };
                         if drag_indicator != Some(next) {
                             drag_move_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    TabsMessage::SetDragIndicator(Some(next)),
-                                ),
+                                ACTIONS.message(TabsMessage::SetDragIndicator(Some(next))),
                                 window,
                                 cx,
                             );
@@ -463,15 +461,12 @@ fn render_sidebar_group_header(
                     let place_after =
                         matches!(drag_indicator, Some(DragDropIndicator::AfterGroup(_)));
                     drop_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::DropOnGroup {
-                                payload: payload.clone(),
-                                target_window_id,
-                                target_group_id: group_id,
-                                place_after,
-                            },
-                        ),
+                        ACTIONS.message(TabsMessage::DropOnGroup {
+                            payload: payload.clone(),
+                            target_window_id,
+                            target_group_id: group_id,
+                            place_after,
+                        }),
                         window,
                         cx,
                     );
@@ -487,8 +482,8 @@ fn render_sidebar_group_header(
                 ))
                 .child(
                     div()
-                        .w(px(8.0))
-                        .h(px(8.0))
+                        .w(ui_rem(8.0))
+                        .h(ui_rem(8.0))
                         .rounded_full()
                         .flex_shrink_0()
                         .bg(group_color),
@@ -496,7 +491,7 @@ fn render_sidebar_group_header(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_col)
@@ -513,7 +508,13 @@ fn render_sidebar_group_header(
                 );
 
             if unread_count > 0 && is_collapsed {
-                row = row.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(accent));
+                row = row.child(
+                    div()
+                        .w(ui_rem(6.0))
+                        .h(ui_rem(6.0))
+                        .rounded_full()
+                        .bg(accent),
+                );
             }
             row
         },
@@ -593,9 +594,9 @@ fn render_sidebar_tab_node(
     };
 
     let mut action_pill = div()
-        .px(px(2.0))
-        .py(px(1.5))
-        .rounded(px(ct.radius_sm))
+        .px(ui_rem(2.0))
+        .py(ui_rem(1.5))
+        .rounded(ui_rem(ct.radius_sm))
         .bg(ct.popover_bg)
         .border_1()
         .border_color(ct.border_overlay)
@@ -603,7 +604,7 @@ fn render_sidebar_tab_node(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     action_pill = action_pill.child(
@@ -628,11 +629,7 @@ fn render_sidebar_tab_node(
         .motion(motion)
         .on_click(move |window, cx| {
             cx.stop_propagation();
-            pin_sink(
-                HostAction::plugin_message(PLUGIN_ID, TabsMessage::TogglePinTab(tab_id)),
-                window,
-                cx,
-            );
+            pin_sink(ACTIONS.message(TabsMessage::TogglePinTab(tab_id)), window, cx);
         }),
     );
 
@@ -661,7 +658,7 @@ fn render_sidebar_tab_node(
         .absolute()
         .top_0()
         .bottom_0()
-        .right(px(4.0))
+        .right(ui_rem(4.0))
         .flex()
         .items_center()
         .invisible()
@@ -674,6 +671,8 @@ fn render_sidebar_tab_node(
         gpui_kit::transparent_black()
     };
     let radius_sm = ct.radius_sm;
+    let radius_xs = ct.radius_xs;
+    let row_py = view.density().sidebar_row_py;
     let tab_color_dot = resolve_color_tag(tab.color_tag.as_deref(), theme);
     let tab_title = tab.title.clone();
     let tab_is_active = tab.is_active;
@@ -703,31 +702,28 @@ fn render_sidebar_tab_node(
                 .id(ElementId::from(("tabs-sb-tab", tab_num)))
                 .group(grp_name)
                 .relative()
-                .mx(px(8.0))
-                .px(px(8.0))
-                .py(px(5.0))
-                .rounded(px(radius_sm))
+                .mx(ui_rem(8.0))
+                .px(ui_rem(8.0))
+                .py(ui_rem(row_py))
+                .rounded(ui_rem(radius_sm))
                 .bg(lerp_hsla(row_bg, hover_bg, hover_t))
                 .border_1()
                 .border_color(border_col)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                     cx.stop_propagation();
                     ctx_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::OpenTabContextMenu {
-                                tab_id,
-                                session_id,
-                                anchor_x: f32::from(ev.position.x),
-                                anchor_y: f32::from(ev.position.y),
-                            },
-                        ),
+                        ACTIONS.message(TabsMessage::OpenTabContextMenu {
+                            tab_id,
+                            session_id,
+                            anchor_x: f32::from(ev.position.x),
+                            anchor_y: f32::from(ev.position.y),
+                        }),
                         window,
                         cx,
                     );
@@ -778,10 +774,7 @@ fn render_sidebar_tab_node(
                         };
                         if drag_indicator != Some(next) {
                             drag_move_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    TabsMessage::SetDragIndicator(Some(next)),
-                                ),
+                                ACTIONS.message(TabsMessage::SetDragIndicator(Some(next))),
                                 window,
                                 cx,
                             );
@@ -792,15 +785,12 @@ fn render_sidebar_tab_node(
                     let place_after =
                         matches!(drag_indicator, Some(DragDropIndicator::AfterTab(_)));
                     drop_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::DropOnTab {
-                                payload: payload.clone(),
-                                target_window_id,
-                                target_tab_id: tab_id,
-                                place_after,
-                            },
-                        ),
+                        ACTIONS.message(TabsMessage::DropOnTab {
+                            payload: payload.clone(),
+                            target_window_id,
+                            target_tab_id: tab_id,
+                            place_after,
+                        }),
                         window,
                         cx,
                     );
@@ -809,8 +799,8 @@ fn render_sidebar_tab_node(
             if let Some(color) = tab_color_dot {
                 row = row.child(
                     div()
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .w(ui_rem(6.0))
+                        .h(ui_rem(6.0))
                         .rounded_full()
                         .flex_shrink_0()
                         .bg(color),
@@ -820,7 +810,7 @@ fn render_sidebar_tab_node(
             row = row.child(icon_el).child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(if tab_is_active {
                         FontWeight::SEMIBOLD
@@ -837,8 +827,8 @@ fn render_sidebar_tab_node(
                 row = row.child(
                     div()
                         .id(("tabs-sb-unread", tab_num))
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .w(ui_rem(6.0))
+                        .h(ui_rem(6.0))
                         .rounded_full()
                         .flex_shrink_0()
                         .bg(accent_col)
@@ -851,8 +841,8 @@ fn render_sidebar_tab_node(
                     div()
                         .flex_shrink_0()
                         .whitespace_nowrap()
-                        .px(px(4.0))
-                        .rounded(px(4.0))
+                        .px(ui_rem(4.0))
+                        .rounded(ui_rem(radius_xs))
                         .bg(pill_bg)
                         .text_size(ui_rem(10.0))
                         .text_color(text_muted)
@@ -876,15 +866,16 @@ fn render_sidebar_tab_node(
         return row;
     }
 
-    let mut container = div().flex().flex_col().gap(px(1.5)).child(row);
+    let pane_row_py = view.density().scale_custom_pad(3.5, 2.0);
+    let mut container = div().flex().flex_col().gap(ui_rem(1.5)).child(row);
     let mut pane_list = div()
-        .ml(px(22.0))
-        .pl(px(6.0))
+        .ml(ui_rem(22.0))
+        .pl(ui_rem(6.0))
         .border_l_1()
         .border_color(ct.border_subtle)
         .flex()
         .flex_col()
-        .gap(px(1.5));
+        .gap(ui_rem(1.5));
 
     for &pane in panes {
         let pane_id = pane.pane_id;
@@ -924,15 +915,15 @@ fn render_sidebar_tab_node(
             move |hover_t| {
                 let mut p_row = div()
                     .id(("tabs-sb-pane", pane_key))
-                    .mr(px(8.0))
-                    .px(px(7.0))
-                    .py(px(3.5))
-                    .rounded(px(pane_radius_sm))
+                    .mr(ui_rem(8.0))
+                    .px(ui_rem(7.0))
+                    .py(ui_rem(pane_row_py))
+                    .rounded(ui_rem(pane_radius_sm))
                     .bg(lerp_hsla(pane_bg, pane_hover, hover_t))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(ui_rem(5.0))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
@@ -947,8 +938,8 @@ fn render_sidebar_tab_node(
                     })
                     .child(
                         div()
-                            .w(px(5.0))
-                            .h(px(5.0))
+                            .w(ui_rem(5.0))
+                            .h(ui_rem(5.0))
                             .rounded_full()
                             .flex_shrink_0()
                             .bg(dot),
@@ -957,7 +948,7 @@ fn render_sidebar_tab_node(
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.0))
                             .text_color(pane_title_fg)
                             .whitespace_nowrap()
@@ -965,7 +956,13 @@ fn render_sidebar_tab_node(
                             .child(pane_title),
                     );
                 if pane_unread {
-                    p_row = p_row.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(pane_accent));
+                    p_row = p_row.child(
+                        div()
+                            .w(ui_rem(5.0))
+                            .h(ui_rem(5.0))
+                            .rounded_full()
+                            .bg(pane_accent),
+                    );
                 }
                 p_row
             },
@@ -993,8 +990,8 @@ fn wrap_with_vertical_drop_bars(
             div()
                 .absolute()
                 .top(px(-1.5))
-                .left(px(10.0))
-                .right(px(10.0))
+                .left(ui_rem(10.0))
+                .right(ui_rem(10.0))
                 .h(px(2.5))
                 .rounded_full()
                 .bg(accent),
@@ -1005,8 +1002,8 @@ fn wrap_with_vertical_drop_bars(
             div()
                 .absolute()
                 .bottom(px(-1.5))
-                .left(px(10.0))
-                .right(px(10.0))
+                .left(ui_rem(10.0))
+                .right(ui_rem(10.0))
                 .h(px(2.5))
                 .rounded_full()
                 .bg(accent),

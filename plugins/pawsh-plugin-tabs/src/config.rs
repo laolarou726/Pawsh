@@ -1,7 +1,7 @@
 //! Persistent configuration schema and curated color presets for `pawsh.tabs`.
 
 use crate::i18n::TabsKey;
-use pawsh_core::SessionWatermark;
+use pawsh_core::{SessionWatermark, clamp_finite};
 use serde::{Deserialize, Serialize};
 
 /// Visual indicator rendered on unfocused tabs that have received background terminal output.
@@ -189,15 +189,6 @@ impl TabsConfig {
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         });
         next
-    }
-}
-
-#[inline]
-fn clamp_finite(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(min, max)
-    } else {
-        fallback.clamp(min, max)
     }
 }
 

@@ -6,10 +6,9 @@ use crate::i18n::ThemesKey;
 use crate::importers::{ContrastWarningKind, ThemeImportFormat};
 use crate::registry::ThemeRegistry;
 use crate::state::{ThemeFilter, ThemesMessage, ThemesSharedState, ThemesUiState};
-use crate::{PLUGIN_ID, effective_motion};
+use crate::ACTIONS;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
-use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone, relative_luminance};
-use pawsh_plugin_api::HostAction;
+use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, EmptyState, SectionHeader,
     SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, StatusDot,
@@ -18,7 +17,7 @@ use pawsh_ui::components::{
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, IconName, MotionPolicy, ResolvedTheme, Tone,
-    WorkspaceRenderView, rgb_to_hsla,
+    WorkspaceRenderView, rgb_to_hsla, swatch_dot_border,
 };
 use std::rc::Rc;
 
@@ -28,24 +27,7 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
-    }
-}
-
-/// Computes a contrast-aware hairline border for circular color swatches so bright white/yellow
-/// accents stay visible on Light surfaces and deep dark accents stay visible on Dark surfaces.
-pub(crate) fn swatch_dot_border(swatch_rgb: RgbColor, theme: &ResolvedTheme) -> gpui_kit::Hsla {
-    let lum = relative_luminance(swatch_rgb);
-    if theme.palette.is_light {
-        let alpha = if lum > 0.65 { 0.34 } else { 0.16 };
-        rgb_to_hsla(RgbColor::new(15, 23, 42), alpha)
-    } else {
-        let alpha = if lum < 0.08 { 0.34 } else { 0.16 };
-        rgb_to_hsla(RgbColor::WHITE, alpha)
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -184,7 +166,7 @@ pub fn render_themes_tab(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let i18n = view.i18n.as_ref();
     let registry = &shared.registry;
     let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
@@ -214,8 +196,12 @@ pub fn render_themes_tab(
             } else {
                 i18n.msg_shared(filter.key())
             };
-            SegmentedItem::new(label)
-                .on_select(dispatch_msg(sink, ThemesMessage::SetThemeFilter(filter)))
+            let mut item = SegmentedItem::new(label)
+                .on_select(dispatch_msg(sink, ThemesMessage::SetThemeFilter(filter)));
+            if filter == ThemeFilter::HighContrast {
+                item = item.tooltip(i18n.msg_shared(ThemesKey::FilterHighContrastTooltip));
+            }
+            item
         })
         .collect();
 
@@ -432,10 +418,7 @@ fn render_community_import_section(
         .on_clear(dispatch_msg(sink, ThemesMessage::ClearImportPath))
         .on_selection_change(move |anchor, cursor, window, cx| {
             sel_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    ThemesMessage::SetImportPathSelection { anchor, cursor },
-                ),
+                ACTIONS.message(ThemesMessage::SetImportPathSelection { anchor, cursor }),
                 window,
                 cx,
             );
@@ -687,6 +670,7 @@ fn render_follow_system_section(
     }
 
     let detected_accent = view.system_accent.or(shared.system_accent);
+    let hc_section = render_auto_high_contrast_card(shared, all_themes, view, motion, sink);
     div()
         .w_full()
         .flex()
@@ -694,6 +678,7 @@ fn render_follow_system_section(
         .gap(px(8.0))
         .child(header)
         .child(follow_group)
+        .child(hc_section)
         .child(render_system_accent_card(
             "themes-system-accent",
             shared.use_system_accent,
@@ -704,6 +689,212 @@ fn render_follow_system_section(
             sink,
         ))
         .into_any_element()
+}
+
+fn render_auto_high_contrast_card(
+    shared: &ThemesSharedState,
+    all_themes: &[&ThemePalette],
+    view: &WorkspaceRenderView<'_>,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let i18n = view.i18n.as_ref();
+    let hc_state = shared.system_high_contrast;
+    let hc_tone_label = i18n.msg(match hc_state.effective_tone(view.system_tone) {
+        ThemeTone::Light => ThemesKey::ToneLight,
+        ThemeTone::Dark => ThemesKey::ToneDark,
+    });
+    let status_text = if hc_state.active {
+        i18n.fmt_shared(ThemesKey::hc_detected_active(hc_tone_label.as_str()))
+    } else {
+        i18n.msg_shared(ThemesKey::AutoHighContrastDetectedInactive)
+    };
+
+    let status_row = div()
+        .w_full()
+        .px(px(12.0))
+        .py(px(8.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    StatusDot::from_tone(
+                        if hc_state.active {
+                            Tone::Success
+                        } else {
+                            Tone::Neutral
+                        },
+                        ct,
+                    )
+                    .size(8.0),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_size(ui_rem(11.0))
+                        .text_color(theme.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(status_text),
+                ),
+        )
+        .child(
+            Badge::new(
+                i18n.msg_shared(if hc_state.active {
+                    ThemesKey::BadgeActive
+                } else {
+                    ThemesKey::BadgeInactive
+                }),
+                ct,
+            )
+            .size(ControlSize::Sm)
+            .bordered(true)
+            .tone(if hc_state.active {
+                Tone::Success
+            } else {
+                Tone::Neutral
+            }),
+        );
+
+    let mut group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "theme-toggle-auto-high-contrast",
+                i18n.msg_shared(ThemesKey::AutoHighContrastTitle),
+                shared.auto_high_contrast,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                ThemesMessage::SetAutoHighContrast(!shared.auto_high_contrast),
+            )),
+        )
+        .child(status_row);
+
+    if shared.auto_high_contrast {
+        let hc_dark: Vec<&ThemePalette> = all_themes
+            .iter()
+            .copied()
+            .filter(|t| t.high_contrast && !t.is_light)
+            .collect();
+        let hc_light: Vec<&ThemePalette> = all_themes
+            .iter()
+            .copied()
+            .filter(|t| t.high_contrast && t.is_light)
+            .collect();
+
+        if !hc_dark.is_empty() || !hc_light.is_empty() {
+            let mut dark_swatches = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.0));
+            for (idx, preset) in hc_dark.iter().enumerate() {
+                let is_selected = preset.id == shared.high_contrast_dark_theme_id;
+                dark_swatches = dark_swatches.child(
+                    SwatchPill::new(
+                        format!("hc-dark-{idx}"),
+                        rgb_to_hsla(preset.colors.accent, 1.0),
+                        is_selected,
+                        ct,
+                    )
+                    .label(preset.name.clone())
+                    .max_width(164.0)
+                    .tooltip(preset.name.clone())
+                    .check_icon(IconName::Check)
+                    .motion(motion)
+                    .on_click(dispatch_msg(
+                        sink,
+                        ThemesMessage::SetHighContrastDarkTheme(preset.id.clone()),
+                    )),
+                );
+            }
+
+            let mut light_swatches = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(5.0));
+            for (idx, preset) in hc_light.iter().enumerate() {
+                let is_selected = preset.id == shared.high_contrast_light_theme_id;
+                light_swatches = light_swatches.child(
+                    SwatchPill::new(
+                        format!("hc-light-{idx}"),
+                        rgb_to_hsla(preset.colors.accent, 1.0),
+                        is_selected,
+                        ct,
+                    )
+                    .label(preset.name.clone())
+                    .max_width(164.0)
+                    .tooltip(preset.name.clone())
+                    .check_icon(IconName::Check)
+                    .motion(motion)
+                    .on_click(dispatch_msg(
+                        sink,
+                        ThemesMessage::SetHighContrastLightTheme(preset.id.clone()),
+                    )),
+                );
+            }
+
+            let mut pair_col = div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(9.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0));
+            if !hc_dark.is_empty() {
+                pair_col = pair_col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(SectionHeader::new(
+                            i18n.msg_shared(ThemesKey::AutoHighContrastDarkTheme),
+                            ct,
+                        ))
+                        .child(dark_swatches),
+                );
+            }
+            if !hc_dark.is_empty() && !hc_light.is_empty() {
+                pair_col = pair_col.child(Divider::horizontal(ct));
+            }
+            if !hc_light.is_empty() {
+                pair_col = pair_col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.0))
+                        .child(SectionHeader::new(
+                            i18n.msg_shared(ThemesKey::AutoHighContrastLightTheme),
+                            ct,
+                        ))
+                        .child(light_swatches),
+                );
+            }
+            group = group.child(pair_col);
+        }
+    }
+
+    group.into_any_element()
 }
 
 /// Renders a theme card with animated [`SelectableCard`], check badge, and 7-swatch strip.
@@ -750,6 +941,10 @@ fn render_theme_card(
     let pct = (preset.default_window_opacity.clamp(0.0, 1.0) * 100.0).round() as u32;
     let meta_caption = if !preset.builtin {
         i18n.fmt_shared(ThemesKey::meta_custom(pct))
+    } else if preset.high_contrast && preset.is_light {
+        i18n.msg_shared(ThemesKey::MetaHcLight)
+    } else if preset.high_contrast {
+        i18n.msg_shared(ThemesKey::MetaHcDark)
     } else if preset.is_light {
         i18n.fmt_shared(ThemesKey::meta_light(pct))
     } else {
@@ -763,14 +958,7 @@ fn render_theme_card(
         .check_icon(IconName::Check)
         .motion(motion)
         .on_click(move |window, cx| {
-            sink_click(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    ThemesMessage::SelectTheme(preset_id.clone()),
-                ),
-                window,
-                cx,
-            );
+            sink_click(ACTIONS.message(ThemesMessage::SelectTheme(preset_id.clone())), window, cx);
         })
         .child(
             div()
@@ -791,17 +979,34 @@ fn render_theme_card(
                         .gap(px(1.5))
                         .child(
                             div()
+                                .w_full()
                                 .min_w(px(0.0))
-                                .text_size(ui_rem(12.5))
-                                .font_weight(if is_active {
-                                    FontWeight::SEMIBOLD
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .min_w(px(0.0))
+                                        .text_size(ui_rem(12.5))
+                                        .font_weight(if is_active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(app_theme.text)
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(preset.name.clone()),
+                                )
+                                .child(if preset.high_contrast {
+                                    Badge::new(i18n.msg_shared(ThemesKey::BadgeHighContrast), ct)
+                                        .size(ControlSize::Xs)
+                                        .tone(Tone::Accent)
+                                        .bordered(true)
+                                        .into_any_element()
                                 } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(app_theme.text)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(preset.name.clone()),
+                                    div().into_any_element()
+                                }),
                         )
                         .child(
                             div()

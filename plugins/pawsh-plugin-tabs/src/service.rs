@@ -2,7 +2,7 @@
 //! so other sidebars (e.g. `pawsh.ssh`) can render grouped tab trees, open full tab/group
 //! right-click context menus, and perform drag-and-drop reordering with zero compile-time deps.
 
-use crate::PLUGIN_ID;
+use crate::ACTIONS;
 use crate::state::{TabsMessage, TabsState};
 use parking_lot::RwLock;
 use pawsh_core::{SessionId, SessionWatermark, TabId, WindowId};
@@ -52,15 +52,12 @@ impl TabOrganizationProvider for TabsOrganizationService {
         anchor_x: f32,
         anchor_y: f32,
     ) -> Vec<HostAction> {
-        vec![HostAction::plugin_message(
-            PLUGIN_ID,
-            TabsMessage::OpenTabContextMenu {
-                tab_id,
-                session_id,
-                anchor_x,
-                anchor_y,
-            },
-        )]
+        vec![ACTIONS.message(TabsMessage::OpenTabContextMenu {
+            tab_id,
+            session_id,
+            anchor_x,
+            anchor_y,
+        })]
     }
 
     fn open_group_context_menu(
@@ -69,35 +66,23 @@ impl TabOrganizationProvider for TabsOrganizationService {
         anchor_x: f32,
         anchor_y: f32,
     ) -> Vec<HostAction> {
-        vec![HostAction::plugin_message(
-            PLUGIN_ID,
-            TabsMessage::OpenGroupContextMenu {
-                group_id,
-                anchor_x,
-                anchor_y,
-            },
-        )]
+        vec![ACTIONS.message(TabsMessage::OpenGroupContextMenu {
+            group_id,
+            anchor_x,
+            anchor_y,
+        })]
     }
 
     fn create_group_for_tab(&self, tab_id: TabId) -> Vec<HostAction> {
-        vec![HostAction::plugin_message(
-            PLUGIN_ID,
-            TabsMessage::CreateGroupWithTab(tab_id),
-        )]
+        vec![ACTIONS.message(TabsMessage::CreateGroupWithTab(tab_id))]
     }
 
     fn set_all_groups_collapsed(&self, collapsed: bool) -> Vec<HostAction> {
-        vec![HostAction::plugin_message(
-            PLUGIN_ID,
-            TabsMessage::SetAllGroupsCollapsed(collapsed),
-        )]
+        vec![ACTIONS.message(TabsMessage::SetAllGroupsCollapsed(collapsed))]
     }
 
     fn toggle_pin_tab(&self, tab_id: TabId) -> Vec<HostAction> {
-        vec![HostAction::plugin_message(
-            PLUGIN_ID,
-            TabsMessage::TogglePinTab(tab_id),
-        )]
+        vec![ACTIONS.message(TabsMessage::TogglePinTab(tab_id))]
     }
 
     fn drag_indicator(&self) -> Option<TabDropIndicator> {
@@ -105,10 +90,7 @@ impl TabOrganizationProvider for TabsOrganizationService {
     }
 
     fn set_drag_indicator(&self, indicator: Option<TabDropIndicator>) -> Vec<HostAction> {
-        vec![HostAction::plugin_message(
-            PLUGIN_ID,
-            TabsMessage::SetDragIndicator(indicator),
-        )]
+        vec![ACTIONS.message(TabsMessage::SetDragIndicator(indicator))]
     }
 
     fn drop_on_tab(
@@ -118,15 +100,12 @@ impl TabOrganizationProvider for TabsOrganizationService {
         target_tab_id: TabId,
         place_after: bool,
     ) -> Vec<HostAction> {
-        vec![HostAction::plugin_message(
-            PLUGIN_ID,
-            TabsMessage::DropOnTab {
-                payload,
-                target_window_id,
-                target_tab_id,
-                place_after,
-            },
-        )]
+        vec![ACTIONS.message(TabsMessage::DropOnTab {
+            payload,
+            target_window_id,
+            target_tab_id,
+            place_after,
+        })]
     }
 
     fn drop_on_group(
@@ -136,15 +115,12 @@ impl TabOrganizationProvider for TabsOrganizationService {
         target_group_id: u64,
         place_after: bool,
     ) -> Vec<HostAction> {
-        vec![HostAction::plugin_message(
-            PLUGIN_ID,
-            TabsMessage::DropOnGroup {
-                payload,
-                target_window_id,
-                target_group_id,
-                place_after,
-            },
-        )]
+        vec![ACTIONS.message(TabsMessage::DropOnGroup {
+            payload,
+            target_window_id,
+            target_group_id,
+            place_after,
+        })]
     }
 
     fn resolve_tab_watermark(&self, tab_id: TabId) -> Option<SessionWatermark> {

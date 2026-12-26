@@ -60,6 +60,90 @@ pub struct TelemetrySnapshot {
     pub status: TelemetryStatus,
 }
 
+/// Minimum network rate delta (bytes/sec) required to bypass sub-KiB/s display hysteresis.
+pub const NET_RATE_HYSTERESIS_BYTES: u64 = 512;
+
+/// Minimum CPU percentage delta required to cross a 1% rounding boundary without jitter chatter.
+pub const CPU_PCT_HYSTERESIS: f32 = 0.75;
+
+#[inline]
+const fn usage_color_band(pct: f32) -> u8 {
+    if pct >= 85.0 {
+        2
+    } else if pct >= 65.0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// Returns `true` when `next_bps` differs meaningfully from `prev_bps` for rendered display,
+/// suppressing sub-KiB/s idle trickle and rounding-boundary oscillation (e.g. `12.2K <-> 12.3K`).
+#[inline]
+pub const fn net_rate_changed_significantly(prev_bps: u64, next_bps: u64) -> bool {
+    if (prev_bps == 0) != (next_bps == 0) {
+        return true;
+    }
+    if prev_bps == next_bps {
+        return false;
+    }
+    let diff = prev_bps.abs_diff(next_bps);
+    if diff < NET_RATE_HYSTERESIS_BYTES {
+        return false;
+    }
+    let peak = if prev_bps >= next_bps {
+        prev_bps
+    } else {
+        next_bps
+    };
+    diff.saturating_mul(50) >= peak || (peak < 50 * 1024 && diff >= 1024)
+}
+
+#[inline]
+const fn mem_display_bucket(used: u64, total: u64) -> (u8, u64, u64) {
+    const MIB_U64: u64 = 1024 * 1024;
+    const GIB_U64: u64 = 1024 * 1024 * 1024;
+    if total == 0 {
+        return (0, 0, 0);
+    }
+    if total >= GIB_U64 && used >= GIB_U64 / 10 {
+        // Matches `format_mem_pair_into` 0.1 GiB precision without heap allocation.
+        let used_q = used.saturating_mul(10).saturating_add(GIB_U64 / 2) / GIB_U64;
+        let total_q = total.saturating_mul(10).saturating_add(GIB_U64 / 2) / GIB_U64;
+        (3, used_q, total_q)
+    } else if total >= MIB_U64 && total < GIB_U64 {
+        let used_q = used.saturating_mul(10).saturating_add(MIB_U64 / 2) / MIB_U64;
+        let total_q = total.saturating_mul(10).saturating_add(MIB_U64 / 2) / MIB_U64;
+        (2, used_q, total_q)
+    } else {
+        (1, used, total)
+    }
+}
+
+#[inline]
+const fn uptime_display_bucket(secs: Option<u64>) -> (u8, u64) {
+    match secs {
+        None => (0, 0),
+        Some(s) if s >= 86_400 => (3, s / 3_600),
+        Some(s) if s >= 60 => (2, s / 60),
+        Some(s) => (1, s),
+    }
+}
+
+#[inline]
+fn load_changed_significantly(
+    prev: Option<(f32, f32, f32)>,
+    next: Option<(f32, f32, f32)>,
+) -> bool {
+    match (prev, next) {
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (Some((p1, p5, p15)), Some((n1, n5, n15))) => {
+            (p1 - n1).abs() >= 0.05 || (p5 - n5).abs() >= 0.05 || (p15 - n15).abs() >= 0.05
+        }
+    }
+}
+
 impl TelemetrySnapshot {
     /// Creates an initial "collecting" placeholder snapshot for `source`.
     pub fn collecting(source: TelemetrySource) -> Self {
@@ -112,6 +196,82 @@ impl TelemetrySnapshot {
     /// Returns a concise, display-friendly CPU model name stripped of verbose trademark/clock suffixes.
     pub fn short_cpu_model(&self) -> String {
         compact_cpu_model(&self.cpu_model)
+    }
+
+    /// Returns `true` when `next` would change the rendered telemetry display under `config`,
+    /// applying quantized display buckets (1% CPU, 0.1 GiB RAM, displayed uptime granularity,
+    /// `0.05` load steps) plus sub-KiB/s network and `0.75%` CPU hysteresis to suppress idle
+    /// wakeup chatter without heap allocations.
+    #[must_use]
+    pub fn display_changed(&self, next: &Self, config: &TelemetryConfig) -> bool {
+        if self.source != next.source || self.status != next.status {
+            return true;
+        }
+        if self.status != TelemetryStatus::Ready {
+            return false;
+        }
+
+        if config.show_cpu {
+            let prev_pct = if self.cpu_usage_pct.is_finite() {
+                self.cpu_usage_pct.clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let next_pct = if next.cpu_usage_pct.is_finite() {
+                next.cpu_usage_pct.clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            if usage_color_band(prev_pct) != usage_color_band(next_pct) {
+                return true;
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "prev_pct and next_pct are clamped to [0.0, 100.0] before rounding to u8"
+            )]
+            let (prev_bucket, next_bucket) = (prev_pct.round() as u8, next_pct.round() as u8);
+            if prev_bucket != next_bucket && (prev_pct - next_pct).abs() >= CPU_PCT_HYSTERESIS {
+                return true;
+            }
+        }
+
+        if config.show_mem {
+            if mem_display_bucket(self.mem_used_bytes, self.mem_total_bytes)
+                != mem_display_bucket(next.mem_used_bytes, next.mem_total_bytes)
+            {
+                return true;
+            }
+            if usage_color_band(self.mem_usage_pct()) != usage_color_band(next.mem_usage_pct()) {
+                return true;
+            }
+        }
+
+        if config.show_net
+            && (net_rate_changed_significantly(self.net_rx_bytes_per_sec, next.net_rx_bytes_per_sec)
+                || net_rate_changed_significantly(
+                    self.net_tx_bytes_per_sec,
+                    next.net_tx_bytes_per_sec,
+                ))
+        {
+            return true;
+        }
+
+        if config.show_cpu_model
+            && (self.cpu_cores != next.cpu_cores || self.cpu_model != next.cpu_model)
+        {
+            return true;
+        }
+
+        if config.show_load_uptime
+            && (load_changed_significantly(self.load_avg, next.load_avg)
+                || uptime_display_bucket(self.uptime_secs)
+                    != uptime_display_bucket(next.uptime_secs))
+        {
+            return true;
+        }
+
+        false
     }
 }
 
@@ -597,5 +757,78 @@ mod tests {
         assert_eq!(s, TelemetryStyle::Minimal);
         s = s.next();
         assert_eq!(s, TelemetryStyle::Compact);
+    }
+
+    #[test]
+    fn display_changed_suppresses_idle_jitter_and_detects_real_metric_changes() {
+        let cfg = TelemetryConfig::default();
+        let base = TelemetrySnapshot {
+            source: TelemetrySource::Local,
+            cpu_usage_pct: 4.2,
+            cpu_model: "Intel Core i5-8250U".to_string(),
+            cpu_cores: 8,
+            mem_used_bytes: 7_412_000_000,
+            mem_total_bytes: 16_000_000_000,
+            net_rx_bytes_per_sec: 12_500,
+            net_tx_bytes_per_sec: 4_120,
+            load_avg: Some((1.12, 0.94, 0.88)),
+            uptime_secs: Some(184_320),
+            status: TelemetryStatus::Ready,
+        };
+
+        // ±0.3% CPU jitter, ±4 MB RAM jitter, sub-KiB/s net chatter across 12.25K boundary,
+        // and +30s uptime inside a multi-day display ("2d 3h") must NOT trigger a UI wakeup.
+        let idle_jitter = TelemetrySnapshot {
+            cpu_usage_pct: 4.49,
+            mem_used_bytes: 7_416_000_000,
+            net_rx_bytes_per_sec: 12_560,
+            net_tx_bytes_per_sec: 4_140,
+            load_avg: Some((1.13, 0.94, 0.88)),
+            uptime_secs: Some(184_350),
+            ..base.clone()
+        };
+        assert!(!base.display_changed(&idle_jitter, &cfg));
+
+        // Crossing 0.5% boundary with tiny 0.2% delta still suppressed by CPU hysteresis.
+        let cpu_boundary_chatter = TelemetrySnapshot {
+            cpu_usage_pct: 4.55,
+            ..base.clone()
+        };
+        assert!(!base.display_changed(&cpu_boundary_chatter, &cfg));
+
+        // Real >=1% CPU change triggers wakeup immediately.
+        let cpu_jump = TelemetrySnapshot {
+            cpu_usage_pct: 5.2,
+            ..base.clone()
+        };
+        assert!(base.display_changed(&cpu_jump, &cfg));
+
+        // Crossing semantic color threshold (64.8% -> 65.1%) triggers wakeup immediately.
+        let near_warn = TelemetrySnapshot {
+            cpu_usage_pct: 64.8,
+            ..base.clone()
+        };
+        let warn = TelemetrySnapshot {
+            cpu_usage_pct: 65.1,
+            ..base.clone()
+        };
+        assert!(near_warn.display_changed(&warn, &cfg));
+
+        // Real network burst and zero<->active transition both trigger wakeup immediately.
+        let net_burst = TelemetrySnapshot {
+            net_rx_bytes_per_sec: 45_000,
+            ..base.clone()
+        };
+        assert!(base.display_changed(&net_burst, &cfg));
+        let net_zero = TelemetrySnapshot {
+            net_rx_bytes_per_sec: 0,
+            ..base.clone()
+        };
+        assert!(base.display_changed(&net_zero, &cfg));
+
+        // Disabled metric changes are ignored cleanly.
+        let mut no_net_cfg = cfg;
+        no_net_cfg.show_net = false;
+        assert!(!base.display_changed(&net_burst, &no_net_cfg));
     }
 }

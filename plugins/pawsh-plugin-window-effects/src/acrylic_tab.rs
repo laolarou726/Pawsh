@@ -8,10 +8,9 @@ use crate::state::{
     BackgroundFitMode, MAX_BACKGROUND_OPACITY, MAX_SHADER_INTENSITY, MIN_BACKGROUND_OPACITY,
     MIN_SHADER_INTENSITY, VisualShaderPreset, WindowEffectsConfig, WindowEffectsMessage,
 };
-use crate::{PLUGIN_ID, effective_motion};
+use crate::ACTIONS;
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
 use pawsh_core::{BackdropMode, CoreKey, I18nSnapshot, RgbColor, SurfaceStyle};
-use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, ButtonVariant, Card, Chip, Divider, IconButton, SectionHeader, SegmentedControl,
     SegmentedItem, SettingsGroup, Slider, SwatchPill, TextEditState, TextInput, ToggleRow,
@@ -38,11 +37,7 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
 }
 
@@ -88,7 +83,7 @@ pub fn render_acrylic_tab_with_inputs(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let i18n = view.i18n.as_ref();
     let is_opaque = config.backdrop_mode == BackdropMode::Opaque;
 
@@ -299,10 +294,7 @@ fn render_wallpaper_section(
         .on_clear(dispatch_msg(sink, WindowEffectsMessage::ClearWallpaperPath))
         .on_selection_change(move |anchor, cursor, window, cx| {
             path_sel_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    WindowEffectsMessage::SetWallpaperPathSelection { anchor, cursor },
-                ),
+                ACTIONS.message(WindowEffectsMessage::SetWallpaperPathSelection { anchor, cursor }),
                 window,
                 cx,
             );
@@ -362,10 +354,7 @@ fn render_wallpaper_section(
         .on_clear(dispatch_msg(sink, WindowEffectsMessage::ClearWallpaperTint))
         .on_selection_change(move |anchor, cursor, window, cx| {
             tint_sel_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    WindowEffectsMessage::SetWallpaperTintSelection { anchor, cursor },
-                ),
+                ACTIONS.message(WindowEffectsMessage::SetWallpaperTintSelection { anchor, cursor }),
                 window,
                 cx,
             );
@@ -552,7 +541,7 @@ fn render_wallpaper_blur_control(
     let on_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let v = (t.clamp(0.0, 1.0) * MAX_BLUR).round();
         sink_slider(
-            HostAction::plugin_message(PLUGIN_ID, WindowEffectsMessage::SetBackgroundBlur(v)),
+            ACTIONS.message(WindowEffectsMessage::SetBackgroundBlur(v)),
             window,
             cx,
         );
@@ -699,10 +688,7 @@ fn render_terminal_padding_control(
         let raw = min_pad + t.clamp(0.0, 1.0) * (max_pad - min_pad);
         let snapped = ((raw / 2.0).round() * 2.0).clamp(min_pad, max_pad);
         sink_slider(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                WindowEffectsMessage::SetTerminalPadding(snapped),
-            ),
+            ACTIONS.message(WindowEffectsMessage::SetTerminalPadding(snapped)),
             window,
             cx,
         );
@@ -834,7 +820,7 @@ fn render_blur_radius_control(
     let on_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let v = (MIN_BLUR + t * (MAX_BLUR - MIN_BLUR)).round();
         sink_slider(
-            HostAction::plugin_message(PLUGIN_ID, WindowEffectsMessage::SetBlurRadius(v)),
+            ACTIONS.message(WindowEffectsMessage::SetBlurRadius(v)),
             window,
             cx,
         );
@@ -980,11 +966,7 @@ pub fn render_opacity_control(
     let sink_slider = Rc::clone(sink);
     let on_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let v = ((min_val + t * (max_val - min_val)) * 100.0).round() / 100.0;
-        sink_slider(
-            HostAction::plugin_message(PLUGIN_ID, make_msg(v)),
-            window,
-            cx,
-        );
+        sink_slider(ACTIONS.message(make_msg(v)), window, cx);
     });
     let slider = Slider::new(id_prefix, normalized, ct, on_pick)
         .disabled(disabled)

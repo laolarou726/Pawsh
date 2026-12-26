@@ -16,6 +16,7 @@ pub mod types;
 
 pub use collector::{
     ActiveSessionTarget, LocalCollector, RemoteSessionTracker, TelemetrySharedState,
+    UNFOCUSED_POLL_INTERVAL,
 };
 pub use i18n::{
     TELEMETRY_BUNDLE_EN, TELEMETRY_BUNDLE_ZH_CN, TELEMETRY_BUNDLES, TelemetryCmdKey, TelemetryKey,
@@ -26,13 +27,16 @@ pub use parser::{
     parse_remote_probe,
 };
 pub use types::{
-    TelemetryConfig, TelemetryPosition, TelemetrySnapshot, TelemetrySource, TelemetryStatus,
-    TelemetryStyle, compact_cpu_model, format_bytes, format_bytes_into, format_mem_pair,
-    format_mem_pair_into, format_rate, format_rate_compact, format_rate_into, format_uptime,
-    format_uptime_into,
+    CPU_PCT_HYSTERESIS, NET_RATE_HYSTERESIS_BYTES, TelemetryConfig, TelemetryPosition,
+    TelemetrySnapshot, TelemetrySource, TelemetryStatus, TelemetryStyle, compact_cpu_model,
+    format_bytes, format_bytes_into, format_mem_pair, format_mem_pair_into, format_rate,
+    format_rate_compact, format_rate_into, format_uptime, format_uptime_into,
+    net_rate_changed_significantly,
 };
 
-use gpui_kit::{AnyElement, App, Task, Window};
+use gpui_kit::{
+    AnyElement, App, AppContext, AsyncWindowContext, Entity, EntityId, IntoElement, Task, Window,
+};
 use parking_lot::Mutex;
 use pawsh_core::{ConnectionState, Locale, PluginId, SessionId};
 use pawsh_plugin_api::{
@@ -42,7 +46,9 @@ use pawsh_plugin_api::{
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -231,11 +237,20 @@ impl PawshPlugin for TelemetryPlugin {
 }
 
 /// GPUI 0.3 UI companion plugin rendering telemetry in Top Bar, Bottom Bar, Status Bar, and
-/// Preferences drawer.
+/// Preferences drawer via isolated leaf entities (zero full-workbench refreshes on sample ticks).
 pub struct TelemetryUiPlugin {
     shared: Arc<TelemetrySharedState>,
     ui_refresh_task: Option<Task<()>>,
     bar_presence: Arc<Mutex<bar::TelemetryBarPresence>>,
+    top_bar_ctx: Rc<RefCell<Option<bar::TelemetryLeafCtx>>>,
+    bottom_bar_ctx: Rc<RefCell<Option<bar::TelemetryLeafCtx>>>,
+    status_ctx: Rc<RefCell<Option<bar::TelemetryLeafCtx>>>,
+    settings_ctx: Rc<RefCell<Option<bar::TelemetryLeafCtx>>>,
+    top_bar_entity: Option<Entity<bar::TelemetryBarLeafView>>,
+    bottom_bar_entity: Option<Entity<bar::TelemetryBarLeafView>>,
+    status_entity: Option<Entity<bar::TelemetryStatusLeafView>>,
+    settings_live_entity: Option<Entity<settings_tab::TelemetrySettingsLiveLeafView>>,
+    settings_tab_visible: Arc<AtomicBool>,
     services_dirty: AtomicBool,
     target_dirty: AtomicBool,
 }
@@ -256,6 +271,15 @@ impl TelemetryUiPlugin {
             shared,
             ui_refresh_task: None,
             bar_presence: Arc::new(Mutex::new(bar::TelemetryBarPresence::new())),
+            top_bar_ctx: Rc::new(RefCell::new(None)),
+            bottom_bar_ctx: Rc::new(RefCell::new(None)),
+            status_ctx: Rc::new(RefCell::new(None)),
+            settings_ctx: Rc::new(RefCell::new(None)),
+            top_bar_entity: None,
+            bottom_bar_entity: None,
+            status_entity: None,
+            settings_live_entity: None,
+            settings_tab_visible: Arc::new(AtomicBool::new(false)),
             services_dirty: AtomicBool::new(true),
             target_dirty: AtomicBool::new(true),
         }
@@ -298,10 +322,15 @@ impl TelemetryUiPlugin {
         }
     }
 
-    /// Synchronizes services and active session target only when invalidated by host events,
-    /// keeping steady-state render hooks lock-free and allocation-free.
+    /// Synchronizes services, active session target, window focus, and settings visibility with
+    /// minimal lock-free checks so steady-state render hooks incur zero write contention.
     #[inline]
     fn sync_from_view_if_dirty(&self, view: &WorkspaceRenderView<'_>) {
+        self.shared.set_window_focused(view.window_focused);
+        self.settings_tab_visible.store(
+            view.settings_open && view.active_settings_tab == Some(TAB_TELEMETRY),
+            Ordering::Release,
+        );
         if self.services_dirty.swap(false, Ordering::AcqRel) {
             self.shared.sync_services(view.services);
         }
@@ -315,6 +344,74 @@ impl TelemetryUiPlugin {
             self.shared.set_active_target(active_target);
         }
     }
+}
+
+/// Spawns a leaf-entity-scoped notify watcher so quantized telemetry sample updates ONLY repaint
+/// the active telemetry leaf view (`cx.notify(leaf_entity_id)`) without calling `window.refresh()`
+/// or re-rendering `PawshWorkbench`, tabs, terminal panes, minimap, or overlays.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "watcher threads shared collector state, leaf entity IDs, visibility flag, and GPUI window/cx"
+)]
+fn spawn_leaf_notify_task(
+    shared: Arc<TelemetrySharedState>,
+    top_bar_id: EntityId,
+    bottom_bar_id: EntityId,
+    status_id: EntityId,
+    settings_live_id: EntityId,
+    settings_visible: Arc<AtomicBool>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<()> {
+    if cx.is_test() {
+        return Task::ready(());
+    }
+    let notify = shared.ui_notify();
+    window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+        if !shared.is_running() {
+            return;
+        }
+        let mut last_rev = shared.sample_revision();
+        loop {
+            let mut notified = std::pin::pin!(notify.notified());
+            notified.as_mut().enable();
+            if !shared.is_running() {
+                break;
+            }
+            let rev = shared.sample_revision();
+            if rev == last_rev {
+                notified.await;
+                if !shared.is_running() {
+                    break;
+                }
+                let next_rev = shared.sample_revision();
+                if next_rev == last_rev {
+                    continue;
+                }
+                last_rev = next_rev;
+            } else {
+                last_rev = rev;
+            }
+
+            let pos = shared.config().position;
+            let notify_settings = settings_visible.load(Ordering::Acquire);
+            if cx
+                .update(|_window, cx| {
+                    match pos {
+                        TelemetryPosition::TopBar => cx.notify(top_bar_id),
+                        TelemetryPosition::BottomBar => cx.notify(bottom_bar_id),
+                        TelemetryPosition::StatusBar => cx.notify(status_id),
+                    }
+                    if notify_settings {
+                        cx.notify(settings_live_id);
+                    }
+                })
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
 }
 
 fn save_and_notify_actions(cfg: &TelemetryConfig) -> Vec<HostAction> {
@@ -357,24 +454,73 @@ impl UiPlugin for TelemetryUiPlugin {
     ) -> Vec<HostAction> {
         self.services_dirty.store(true, Ordering::Release);
         self.target_dirty.store(true, Ordering::Release);
+        self.shared.set_window_visible(true);
         self.shared.set_config(&TelemetryConfig::from_toml(config));
         self.shared.start();
 
-        // Event-driven UI repaint trigger: sleeps with zero timers until a new telemetry sample
-        // or config change notifies `ui_notify`.
-        let shared = Arc::clone(&self.shared);
-        self.ui_refresh_task = Some(pawsh_ui::spawn_notify_refresh_task(
-            self.shared.ui_notify(),
-            move || shared.is_running().then(|| shared.sample_revision()),
+        let top_bar_entity = cx.new(|cx| {
+            bar::TelemetryBarLeafView::new(
+                TerminalBarDock::Top,
+                Arc::clone(&self.shared),
+                Arc::clone(&self.bar_presence),
+                Rc::clone(&self.top_bar_ctx),
+                Some(window),
+                cx,
+            )
+        });
+        let bottom_bar_entity = cx.new(|cx| {
+            bar::TelemetryBarLeafView::new(
+                TerminalBarDock::Bottom,
+                Arc::clone(&self.shared),
+                Arc::clone(&self.bar_presence),
+                Rc::clone(&self.bottom_bar_ctx),
+                None,
+                cx,
+            )
+        });
+        let status_entity = cx.new(|_| {
+            bar::TelemetryStatusLeafView::new(Arc::clone(&self.shared), Rc::clone(&self.status_ctx))
+        });
+        let settings_live_entity = cx.new(|_| {
+            settings_tab::TelemetrySettingsLiveLeafView::new(
+                Arc::clone(&self.shared),
+                Rc::clone(&self.settings_ctx),
+            )
+        });
+
+        // Event-driven leaf-entity repaint trigger: sleeps with zero timers until a quantized
+        // display change or config update notifies `ui_notify`, then notifies ONLY the active
+        // telemetry leaf view instead of `window.refresh()`.
+        self.ui_refresh_task = Some(spawn_leaf_notify_task(
+            Arc::clone(&self.shared),
+            top_bar_entity.entity_id(),
+            bottom_bar_entity.entity_id(),
+            status_entity.entity_id(),
+            settings_live_entity.entity_id(),
+            Arc::clone(&self.settings_tab_visible),
             window,
             cx,
         ));
+
+        self.top_bar_entity = Some(top_bar_entity);
+        self.bottom_bar_entity = Some(bottom_bar_entity);
+        self.status_entity = Some(status_entity);
+        self.settings_live_entity = Some(settings_live_entity);
 
         vec![HostAction::NotifyPluginUi]
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.ui_refresh_task = None;
+        self.top_bar_entity = None;
+        self.bottom_bar_entity = None;
+        self.status_entity = None;
+        self.settings_live_entity = None;
+        *self.top_bar_ctx.borrow_mut() = None;
+        *self.bottom_bar_ctx.borrow_mut() = None;
+        *self.status_ctx.borrow_mut() = None;
+        *self.settings_ctx.borrow_mut() = None;
+        self.settings_tab_visible.store(false, Ordering::Release);
         self.bar_presence.lock().reset();
         self.shared.stop();
         vec![HostAction::NotifyPluginUi]
@@ -444,6 +590,35 @@ impl UiPlugin for TelemetryUiPlugin {
         self.sync_from_view_if_dirty(view);
         let cfg = self.shared.config();
         let should_show = cfg.enabled && cfg.position.as_dock() == Some(dock);
+        if !should_show && !self.bar_presence.lock().is_dock_visible(dock) {
+            return Vec::new();
+        }
+        let (ctx_slot, entity) = match dock {
+            TerminalBarDock::Top => (&self.top_bar_ctx, self.top_bar_entity.as_ref()),
+            TerminalBarDock::Bottom => (&self.bottom_bar_ctx, self.bottom_bar_entity.as_ref()),
+        };
+        if let Some(leaf) = entity {
+            let next_ctx = bar::TelemetryLeafCtx::from_view(view, sink, should_show);
+            let next_key = next_ctx.render_key();
+            let same_context = ctx_slot
+                .borrow()
+                .as_ref()
+                .is_some_and(|prev| prev.render_key() == next_key);
+            *ctx_slot.borrow_mut() = Some(next_ctx);
+            let el = if same_context {
+                // Steady-state workbench repaints (typing, hover, scroll) reuse the bar's GPU
+                // scene verbatim via GPUI's `.cached(...)` boundary; telemetry sample changes still
+                // bust this view directly via `cx.notify(leaf_entity_id)`.
+                leaf.clone()
+                    .cached(bar::telemetry_bar_cached_style(view.density()))
+                    .into_any_element()
+            } else {
+                // Theme / locale / density / motion / visibility changed: render uncached once so
+                // the updated styling takes effect on the same frame with zero lag.
+                leaf.clone().into_any_element()
+            };
+            return vec![el];
+        }
         let snapshot = self.shared.current_snapshot();
         bar::render_telemetry_bar_with_presence(
             dock,
@@ -471,6 +646,10 @@ impl UiPlugin for TelemetryUiPlugin {
         let cfg = self.shared.config();
         if !cfg.enabled || cfg.position != TelemetryPosition::StatusBar {
             return Vec::new();
+        }
+        if let Some(leaf) = self.status_entity.as_ref() {
+            *self.status_ctx.borrow_mut() = Some(bar::TelemetryLeafCtx::from_view(view, sink, true));
+            return vec![leaf.clone().into_any_element()];
         }
         let snapshot = self.shared.current_snapshot();
         bar::render_status_bar_segments(&cfg, &snapshot, view, sink)
@@ -532,10 +711,16 @@ impl UiPlugin for TelemetryUiPlugin {
             return None;
         }
         self.sync_from_view_if_dirty(view);
+        self.settings_tab_visible.store(true, Ordering::Release);
         let cfg = self.shared.config();
         let snapshot = self.shared.current_snapshot();
-        Some(settings_tab::render_settings_tab(
-            &cfg, &snapshot, view, sink,
+        let live_slot = self.settings_live_entity.as_ref().map(|leaf| {
+            *self.settings_ctx.borrow_mut() =
+                Some(bar::TelemetryLeafCtx::from_view(view, sink, true));
+            leaf.clone().into_any_element()
+        });
+        Some(settings_tab::render_settings_tab_with_live_slot(
+            &cfg, &snapshot, view, sink, live_slot,
         ))
     }
 }

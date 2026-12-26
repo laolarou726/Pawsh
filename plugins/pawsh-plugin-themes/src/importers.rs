@@ -1325,6 +1325,7 @@ fn build_community_report(
         id,
         name: display_name,
         is_light,
+        high_contrast: false,
         builtin: false,
         default_window_opacity: if is_light { 0.88 } else { 0.84 },
         default_chrome_opacity: if is_light { 0.86 } else { 0.80 },

@@ -25,9 +25,61 @@ pawsh_core::define_catalog! {
             en: "Light",
             zh_cn: "浅色",
         },
+        FilterHighContrast => "filter.high_contrast" {
+            en: "Contrast",
+            zh_cn: "高对比",
+        },
+        FilterHighContrastTooltip => "filter.high_contrast_tooltip" {
+            en: "High Contrast Themes",
+            zh_cn: "高对比度主题",
+        },
         FilterCustom => "filter.custom" {
             en: "Custom",
             zh_cn: "自定义",
+        },
+        AutoHighContrastTitle => "high_contrast.auto_title" {
+            en: "Auto-Apply System High Contrast",
+            zh_cn: "自动应用系统高对比度主题",
+        },
+        AutoHighContrastDetectedActive => "high_contrast.detected_active" (fn hc_detected_active(tone)) {
+            en: "System High Contrast active ({tone})",
+            zh_cn: "检测到系统高对比度（{tone}）",
+        },
+        AutoHighContrastDetectedInactive => "high_contrast.detected_inactive" {
+            en: "System High Contrast inactive",
+            zh_cn: "未检测到系统高对比度",
+        },
+        AutoHighContrastDarkTheme => "high_contrast.dark_theme" {
+            en: "High Contrast Dark",
+            zh_cn: "深色高对比度主题",
+        },
+        AutoHighContrastLightTheme => "high_contrast.light_theme" {
+            en: "High Contrast Light",
+            zh_cn: "浅色高对比度主题",
+        },
+        BadgeHighContrast => "badge.high_contrast" {
+            en: "HC",
+            zh_cn: "高对比",
+        },
+        BadgeActive => "badge.active" {
+            en: "Active",
+            zh_cn: "已启用",
+        },
+        BadgeInactive => "badge.inactive" {
+            en: "Off",
+            zh_cn: "未开启",
+        },
+        MetaHcDark => "meta.hc_dark" {
+            en: "High Contrast · Dark",
+            zh_cn: "高对比度 · 深色",
+        },
+        MetaHcLight => "meta.hc_light" {
+            en: "High Contrast · Light",
+            zh_cn: "高对比度 · 浅色",
+        },
+        PopoverAutoHighContrast => "popover.auto_high_contrast" {
+            en: "Auto High Contrast",
+            zh_cn: "自动高对比度",
         },
         FollowSystemSection => "follow_system.section" {
             en: "SYSTEM APPEARANCE",
@@ -502,6 +554,14 @@ pawsh_core::define_catalog! {
         ToggleSystemAccentDesc => "themes.toggle_system_accent.desc" {
             en: "Use the operating system accent color for UI highlights and controls",
             zh_cn: "使用操作系统强调色作为界面高亮与控件配色",
+        },
+        ToggleAutoHighContrastTitle => "pawsh.themes.toggle_auto_high_contrast.title" {
+            en: "Toggle Auto High Contrast Theme",
+            zh_cn: "切换自动高对比度主题",
+        },
+        ToggleAutoHighContrastDesc => "pawsh.themes.toggle_auto_high_contrast.desc" {
+            en: "Automatically switch to a high-contrast theme when OS High Contrast is active",
+            zh_cn: "当系统开启高对比度模式时自动切换至高对比度主题",
         },
         OpenSettingsTitle => "pawsh.themes.open_settings.title" {
             en: "Open Themes Settings",

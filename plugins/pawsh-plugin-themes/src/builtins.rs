@@ -5,8 +5,8 @@
 
 use pawsh_core::{AnsiPalette, RgbColor, ThemeColors, ThemePalette};
 
-/// Canonical ordering of Pawsh's 10 curated built-in themes.
-pub const BUILTIN_THEME_IDS: [&str; 10] = [
+/// Canonical ordering of Pawsh's 14 curated built-in themes.
+pub const BUILTIN_THEME_IDS: [&str; 14] = [
     "pawsh-obsidian",
     "pawsh-porcelain",
     "tokyo-night",
@@ -17,6 +17,10 @@ pub const BUILTIN_THEME_IDS: [&str; 10] = [
     "nord",
     "rose-pine",
     "gruvbox-dark",
+    "pawsh-hc-dark",
+    "pawsh-hc-light",
+    "pawsh-hc-amber",
+    "pawsh-hc-desert",
 ];
 
 /// Default built-in `Pawsh Obsidian` theme matching `docs/design-spec.md` §4.1 verbatim.
@@ -25,6 +29,7 @@ pub fn pawsh_obsidian() -> ThemePalette {
         id: "pawsh-obsidian".to_string(),
         name: "Pawsh Obsidian".to_string(),
         is_light: false,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.82,
         default_chrome_opacity: 0.78,
@@ -73,6 +78,7 @@ pub fn tokyo_night() -> ThemePalette {
         id: "tokyo-night".to_string(),
         name: "Tokyo Night".to_string(),
         is_light: false,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.84,
         default_chrome_opacity: 0.80,
@@ -121,6 +127,7 @@ pub fn catppuccin_mocha() -> ThemePalette {
         id: "catppuccin-mocha".to_string(),
         name: "Catppuccin Mocha".to_string(),
         is_light: false,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.84,
         default_chrome_opacity: 0.80,
@@ -169,6 +176,7 @@ pub fn catppuccin_latte() -> ThemePalette {
         id: "catppuccin-latte".to_string(),
         name: "Catppuccin Latte".to_string(),
         is_light: true,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.88,
         default_chrome_opacity: 0.86,
@@ -217,6 +225,7 @@ pub fn dracula() -> ThemePalette {
         id: "dracula".to_string(),
         name: "Dracula".to_string(),
         is_light: false,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.84,
         default_chrome_opacity: 0.80,
@@ -265,6 +274,7 @@ pub fn nord() -> ThemePalette {
         id: "nord".to_string(),
         name: "Nord".to_string(),
         is_light: false,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.84,
         default_chrome_opacity: 0.80,
@@ -313,6 +323,7 @@ pub fn rose_pine() -> ThemePalette {
         id: "rose-pine".to_string(),
         name: "Rosé Pine".to_string(),
         is_light: false,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.84,
         default_chrome_opacity: 0.80,
@@ -361,6 +372,7 @@ pub fn gruvbox_dark() -> ThemePalette {
         id: "gruvbox-dark".to_string(),
         name: "Gruvbox Dark".to_string(),
         is_light: false,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.85,
         default_chrome_opacity: 0.82,
@@ -409,6 +421,7 @@ pub fn pawsh_porcelain() -> ThemePalette {
         id: "pawsh-porcelain".to_string(),
         name: "Pawsh Porcelain".to_string(),
         is_light: true,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.90,
         default_chrome_opacity: 0.88,
@@ -457,6 +470,7 @@ pub fn tokyo_night_day() -> ThemePalette {
         id: "tokyo-night-day".to_string(),
         name: "Tokyo Night Day".to_string(),
         is_light: true,
+        high_contrast: false,
         builtin: true,
         default_window_opacity: 0.90,
         default_chrome_opacity: 0.88,
@@ -499,7 +513,203 @@ pub fn tokyo_night_day() -> ThemePalette {
     }
 }
 
-/// Returns all 10 curated built-in themes in canonical display order.
+/// Built-in `High Contrast Dark` theme (WCAG AAA, pure black canvas, crisp cyan accent).
+pub fn pawsh_hc_dark() -> ThemePalette {
+    ThemePalette {
+        id: "pawsh-hc-dark".to_string(),
+        name: "High Contrast Dark".to_string(),
+        is_light: false,
+        high_contrast: true,
+        builtin: true,
+        default_window_opacity: 1.0,
+        default_chrome_opacity: 1.0,
+        colors: ThemeColors {
+            bg: RgbColor::from_u32(0x000000),
+            surface: RgbColor::from_u32(0x0A0A0A),
+            elevated: RgbColor::from_u32(0x161616),
+            border: RgbColor::from_u32(0xA3BDD9),
+            text: RgbColor::from_u32(0xFFFFFF),
+            text_muted: RgbColor::from_u32(0xD8E2F0),
+            accent: RgbColor::from_u32(0x5CE1FF),
+            success: RgbColor::from_u32(0x4ADE80),
+            warning: RgbColor::from_u32(0xFFE042),
+            danger: RgbColor::from_u32(0xFF7070),
+            term_bg: RgbColor::from_u32(0x000000),
+            term_fg: RgbColor::from_u32(0xFFFFFF),
+            cursor: RgbColor::from_u32(0xFFE042),
+            cursor_text: RgbColor::from_u32(0x000000),
+            selection_bg: RgbColor::from_u32(0x163FA8),
+            selection_fg: RgbColor::from_u32(0xFFFFFF),
+        },
+        ansi: AnsiPalette {
+            black: RgbColor::from_u32(0x000000),
+            red: RgbColor::from_u32(0xFF7070),
+            green: RgbColor::from_u32(0x4ADE80),
+            yellow: RgbColor::from_u32(0xFFE042),
+            blue: RgbColor::from_u32(0x66B3FF),
+            magenta: RgbColor::from_u32(0xE892FF),
+            cyan: RgbColor::from_u32(0x47F0FF),
+            white: RgbColor::from_u32(0xE5E7EB),
+            bright_black: RgbColor::from_u32(0x9CA3AF),
+            bright_red: RgbColor::from_u32(0xFF9999),
+            bright_green: RgbColor::from_u32(0x86EFAC),
+            bright_yellow: RgbColor::from_u32(0xFFF08A),
+            bright_blue: RgbColor::from_u32(0x99CCFF),
+            bright_magenta: RgbColor::from_u32(0xF3B8FF),
+            bright_cyan: RgbColor::from_u32(0x8CF7FF),
+            bright_white: RgbColor::from_u32(0xFFFFFF),
+        },
+    }
+}
+
+/// Built-in `High Contrast Light` theme (WCAG AAA, pure white canvas, deep ink & cobalt accent).
+pub fn pawsh_hc_light() -> ThemePalette {
+    ThemePalette {
+        id: "pawsh-hc-light".to_string(),
+        name: "High Contrast Light".to_string(),
+        is_light: true,
+        high_contrast: true,
+        builtin: true,
+        default_window_opacity: 1.0,
+        default_chrome_opacity: 1.0,
+        colors: ThemeColors {
+            bg: RgbColor::from_u32(0xFFFFFF),
+            surface: RgbColor::from_u32(0xF4F5F7),
+            elevated: RgbColor::from_u32(0xE5E7EB),
+            border: RgbColor::from_u32(0x1F2328),
+            text: RgbColor::from_u32(0x000000),
+            text_muted: RgbColor::from_u32(0x24292F),
+            accent: RgbColor::from_u32(0x0044CC),
+            success: RgbColor::from_u32(0x006122),
+            warning: RgbColor::from_u32(0x784400),
+            danger: RgbColor::from_u32(0xB30000),
+            term_bg: RgbColor::from_u32(0xFFFFFF),
+            term_fg: RgbColor::from_u32(0x000000),
+            cursor: RgbColor::from_u32(0x0044CC),
+            cursor_text: RgbColor::from_u32(0xFFFFFF),
+            selection_bg: RgbColor::from_u32(0x0044CC),
+            selection_fg: RgbColor::from_u32(0xFFFFFF),
+        },
+        ansi: AnsiPalette {
+            black: RgbColor::from_u32(0x000000),
+            red: RgbColor::from_u32(0xB30000),
+            green: RgbColor::from_u32(0x006122),
+            yellow: RgbColor::from_u32(0x784400),
+            blue: RgbColor::from_u32(0x0044CC),
+            magenta: RgbColor::from_u32(0x7A0099),
+            cyan: RgbColor::from_u32(0x005A70),
+            white: RgbColor::from_u32(0x4B5563),
+            bright_black: RgbColor::from_u32(0x374151),
+            bright_red: RgbColor::from_u32(0x990000),
+            bright_green: RgbColor::from_u32(0x00521C),
+            bright_yellow: RgbColor::from_u32(0x663800),
+            bright_blue: RgbColor::from_u32(0x0033A0),
+            bright_magenta: RgbColor::from_u32(0x61007A),
+            bright_cyan: RgbColor::from_u32(0x004A5E),
+            bright_white: RgbColor::from_u32(0x111827),
+        },
+    }
+}
+
+/// Built-in `High Contrast Amber` dark theme (WCAG AAA, pitch-black with warm amber ink).
+pub fn pawsh_hc_amber() -> ThemePalette {
+    ThemePalette {
+        id: "pawsh-hc-amber".to_string(),
+        name: "High Contrast Amber".to_string(),
+        is_light: false,
+        high_contrast: true,
+        builtin: true,
+        default_window_opacity: 1.0,
+        default_chrome_opacity: 1.0,
+        colors: ThemeColors {
+            bg: RgbColor::from_u32(0x000000),
+            surface: RgbColor::from_u32(0x0C0A04),
+            elevated: RgbColor::from_u32(0x1A1508),
+            border: RgbColor::from_u32(0xE5B842),
+            text: RgbColor::from_u32(0xFFF5CC),
+            text_muted: RgbColor::from_u32(0xE6CE8A),
+            accent: RgbColor::from_u32(0xFFD43B),
+            success: RgbColor::from_u32(0x6EE787),
+            warning: RgbColor::from_u32(0xFFE066),
+            danger: RgbColor::from_u32(0xFF7A70),
+            term_bg: RgbColor::from_u32(0x000000),
+            term_fg: RgbColor::from_u32(0xFFF5CC),
+            cursor: RgbColor::from_u32(0xFFD43B),
+            cursor_text: RgbColor::from_u32(0x000000),
+            selection_bg: RgbColor::from_u32(0xFFD43B),
+            selection_fg: RgbColor::from_u32(0x000000),
+        },
+        ansi: AnsiPalette {
+            black: RgbColor::from_u32(0x000000),
+            red: RgbColor::from_u32(0xFF7A70),
+            green: RgbColor::from_u32(0x6EE787),
+            yellow: RgbColor::from_u32(0xFFD43B),
+            blue: RgbColor::from_u32(0x7CC4FF),
+            magenta: RgbColor::from_u32(0xF09EFF),
+            cyan: RgbColor::from_u32(0x67F0E8),
+            white: RgbColor::from_u32(0xF5EBC1),
+            bright_black: RgbColor::from_u32(0xC2AD74),
+            bright_red: RgbColor::from_u32(0xFFA39C),
+            bright_green: RgbColor::from_u32(0x9EF5AF),
+            bright_yellow: RgbColor::from_u32(0xFFF099),
+            bright_blue: RgbColor::from_u32(0xA8DAFF),
+            bright_magenta: RgbColor::from_u32(0xF7C2FF),
+            bright_cyan: RgbColor::from_u32(0x9EF9F3),
+            bright_white: RgbColor::from_u32(0xFFFDF0),
+        },
+    }
+}
+
+/// Built-in `High Contrast Desert` light theme (WCAG AAA, warm parchment with deep ink).
+pub fn pawsh_hc_desert() -> ThemePalette {
+    ThemePalette {
+        id: "pawsh-hc-desert".to_string(),
+        name: "High Contrast Desert".to_string(),
+        is_light: true,
+        high_contrast: true,
+        builtin: true,
+        default_window_opacity: 1.0,
+        default_chrome_opacity: 1.0,
+        colors: ThemeColors {
+            bg: RgbColor::from_u32(0xFFFDF5),
+            surface: RgbColor::from_u32(0xF4EFE2),
+            elevated: RgbColor::from_u32(0xE8E0CC),
+            border: RgbColor::from_u32(0x3D3224),
+            text: RgbColor::from_u32(0x14100A),
+            text_muted: RgbColor::from_u32(0x33291E),
+            accent: RgbColor::from_u32(0x00428A),
+            success: RgbColor::from_u32(0x005C1F),
+            warning: RgbColor::from_u32(0x703E00),
+            danger: RgbColor::from_u32(0xA60000),
+            term_bg: RgbColor::from_u32(0xFFFDF5),
+            term_fg: RgbColor::from_u32(0x14100A),
+            cursor: RgbColor::from_u32(0x00428A),
+            cursor_text: RgbColor::from_u32(0xFFFDF5),
+            selection_bg: RgbColor::from_u32(0x00428A),
+            selection_fg: RgbColor::from_u32(0xFFFDF5),
+        },
+        ansi: AnsiPalette {
+            black: RgbColor::from_u32(0x14100A),
+            red: RgbColor::from_u32(0xA60000),
+            green: RgbColor::from_u32(0x005C1F),
+            yellow: RgbColor::from_u32(0x703E00),
+            blue: RgbColor::from_u32(0x00428A),
+            magenta: RgbColor::from_u32(0x6B008A),
+            cyan: RgbColor::from_u32(0x00546B),
+            white: RgbColor::from_u32(0x4A3F2F),
+            bright_black: RgbColor::from_u32(0x3D3224),
+            bright_red: RgbColor::from_u32(0x8C0000),
+            bright_green: RgbColor::from_u32(0x004D19),
+            bright_yellow: RgbColor::from_u32(0x5C3200),
+            bright_blue: RgbColor::from_u32(0x00336E),
+            bright_magenta: RgbColor::from_u32(0x55006E),
+            bright_cyan: RgbColor::from_u32(0x004457),
+            bright_white: RgbColor::from_u32(0x1A140A),
+        },
+    }
+}
+
+/// Returns all 14 curated built-in themes in canonical display order.
 pub fn all_builtins() -> Vec<ThemePalette> {
     vec![
         pawsh_obsidian(),
@@ -512,6 +722,10 @@ pub fn all_builtins() -> Vec<ThemePalette> {
         nord(),
         rose_pine(),
         gruvbox_dark(),
+        pawsh_hc_dark(),
+        pawsh_hc_light(),
+        pawsh_hc_amber(),
+        pawsh_hc_desert(),
     ]
 }
 
@@ -528,11 +742,15 @@ pub fn builtin_theme(id: &str) -> Option<ThemePalette> {
         "nord" => Some(nord()),
         "rose-pine" => Some(rose_pine()),
         "gruvbox-dark" => Some(gruvbox_dark()),
+        "pawsh-hc-dark" => Some(pawsh_hc_dark()),
+        "pawsh-hc-light" => Some(pawsh_hc_light()),
+        "pawsh-hc-amber" => Some(pawsh_hc_amber()),
+        "pawsh-hc-desert" => Some(pawsh_hc_desert()),
         _ => None,
     }
 }
 
-/// Returns `true` if `id` corresponds to one of the 10 built-in curated themes.
+/// Returns `true` if `id` corresponds to one of the 14 built-in curated themes.
 pub fn is_builtin_id(id: &str) -> bool {
     BUILTIN_THEME_IDS.contains(&id)
 }

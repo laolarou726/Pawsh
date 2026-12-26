@@ -7,7 +7,7 @@
 //!   and crisp `2px` drop insertion indicators respecting pinned zone & group boundaries
 //! - Zero-relayout `PrepaintMotionElement` FLIP spring slide offsets
 
-use crate::PLUGIN_ID;
+use crate::ACTIONS;
 use crate::animation::TabMotionState;
 use crate::config::UpdateHintStyle;
 use crate::i18n::TabsKey;
@@ -28,8 +28,8 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    GlassTokens, HostActionSink, IconName, ResolvedTheme, TabSummary, WorkspaceRenderView,
-    render_icon, render_icon_path, resolve_color_tag, rgb_to_hsla, status_dot_color,
+    HostActionSink, IconName, ResolvedTheme, TabSummary, WorkspaceRenderView, render_icon,
+    render_icon_path, resolve_color_tag, rgb_to_hsla, status_dot_color,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -53,28 +53,28 @@ pub(crate) struct TabDragPreview {
 impl Render for TabDragPreview {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let mut pill = div()
-            .px(px(10.0))
-            .py(px(4.0))
-            .rounded(px(7.0))
+            .px(ui_rem(10.0))
+            .py(ui_rem(4.0))
+            .rounded(ui_rem(7.0))
             .bg(self.bg.alpha(0.92))
             .border_1()
             .border_color(self.border)
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 div()
-                    .w(px(7.0))
-                    .h(px(7.0))
+                    .w(ui_rem(7.0))
+                    .h(ui_rem(7.0))
                     .rounded_full()
                     .flex_shrink_0()
                     .bg(self.accent),
             )
             .child(
                 div()
-                    .max_w(px(180.0))
-                    .min_w(px(0.0))
+                    .max_w(ui_rem(180.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(if self.is_group {
                         FontWeight::SEMIBOLD
@@ -90,8 +90,8 @@ impl Render for TabDragPreview {
         if let Some(count) = self.count {
             pill = pill.child(
                 div()
-                    .px(px(4.5))
-                    .py(px(1.0))
+                    .px(ui_rem(4.5))
+                    .py(ui_rem(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.22))
                     .text_size(ui_rem(10.0))
@@ -112,8 +112,8 @@ impl Render for TabDragPreview {
         {
             pill = pill.child(
                 div()
-                    .px(px(5.0))
-                    .py(px(1.0))
+                    .px(ui_rem(5.0))
+                    .py(ui_rem(1.0))
                     .rounded_full()
                     .bg(self.accent.alpha(0.26))
                     .text_size(ui_rem(10.0))
@@ -138,7 +138,7 @@ pub fn render_enhanced_tab_strip(
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
-    let glass = GlassTokens::from_theme(theme);
+    let chrome = view.chrome_metrics();
     let policy = view.effective_motion();
 
     // Build visible layout slot list for FLIP horizontal slide spring computation
@@ -160,8 +160,14 @@ pub fn render_enhanced_tab_strip(
         }
     }
 
-    let flip_offsets =
-        motion_state.step_tab_layout(&visible_slots, state.config.animate_tabs, &policy, window);
+    let flip_offsets = motion_state.step_tab_layout(
+        &visible_slots,
+        chrome,
+        view.scale(),
+        state.config.animate_tabs,
+        &policy,
+        window,
+    );
     let live_group_ids: Vec<u64> = state.groups.iter().map(|g| g.id).collect();
     motion_state.retain_groups(&live_group_ids);
 
@@ -180,28 +186,24 @@ pub fn render_enhanced_tab_strip(
 
     let strip_drop_sink = Rc::clone(sink);
     let target_window_id = view.window_id;
-    let compact = view.chrome_layout.compact_bars;
     let mut strip = div()
         .id("pawsh-tabs-strip")
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .flex_shrink(1.0)
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(3.0))
+        .gap(ui_rem(3.0))
         .h_full()
-        .py(px(if compact { 3.0 } else { 5.0 }))
+        .py(ui_rem(chrome.tab_strip_py))
         .overflow_x_scroll()
         .can_drop(|value, _, _| value.is::<TabDragPayload>())
         .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
             strip_drop_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::DropOnStrip {
-                        payload: payload.clone(),
-                        target_window_id,
-                    },
-                ),
+                ACTIONS.message(TabsMessage::DropOnStrip {
+                    payload: payload.clone(),
+                    target_window_id,
+                }),
                 window,
                 cx,
             );
@@ -215,29 +217,17 @@ pub fn render_enhanced_tab_strip(
         strip = strip
             .on_mouse_up(MouseButton::Left, move |_, window, cx| {
                 if !cx.has_active_drag() {
-                    up_sink(
-                        HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetDragIndicator(None)),
-                        window,
-                        cx,
-                    );
+                    up_sink(ACTIONS.message(TabsMessage::SetDragIndicator(None)), window, cx);
                 }
             })
             .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
                 if !cx.has_active_drag() {
-                    out_sink(
-                        HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetDragIndicator(None)),
-                        window,
-                        cx,
-                    );
+                    out_sink(ACTIONS.message(TabsMessage::SetDragIndicator(None)), window, cx);
                 }
             })
             .on_mouse_move(move |_, window, cx| {
                 if !cx.has_active_drag() {
-                    move_sink(
-                        HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetDragIndicator(None)),
-                        window,
-                        cx,
-                    );
+                    move_sink(ACTIONS.message(TabsMessage::SetDragIndicator(None)), window, cx);
                 }
             });
     }
@@ -285,7 +275,7 @@ pub fn render_enhanced_tab_strip(
         if is_pinned {
             had_pinned = true;
             let item = render_tab_item(
-                tab, true, None, badges, state, flip_dx, view, &glass, &policy, sink,
+                tab, true, None, badges, state, flip_dx, view, &policy, sink,
             );
             strip = strip.child(record_slot(tab.id, item));
             continue;
@@ -295,11 +285,11 @@ pub fn render_enhanced_tab_strip(
             inserted_pin_divider = true;
             strip = strip.child(
                 div()
-                    .h(px(16.0))
+                    .h(ui_rem(16.0))
                     .w(px(1.0))
-                    .mx(px(3.0))
+                    .mx(ui_rem(3.0))
                     .flex_shrink_0()
-                    .bg(glass.divider),
+                    .bg(theme.divider_hairline),
             );
         }
 
@@ -316,7 +306,6 @@ pub fn render_enhanced_tab_strip(
                     unread_count,
                     state.drag_indicator,
                     view,
-                    &glass,
                     &policy,
                     sink,
                 ));
@@ -335,7 +324,6 @@ pub fn render_enhanced_tab_strip(
                     state,
                     flip_dx,
                     view,
-                    &glass,
                     &policy,
                     sink,
                 );
@@ -350,7 +338,7 @@ pub fn render_enhanced_tab_strip(
             }
         } else {
             let item = render_tab_item(
-                tab, false, None, badges, state, flip_dx, view, &glass, &policy, sink,
+                tab, false, None, badges, state, flip_dx, view, &policy, sink,
             );
             strip = strip.child(record_slot(tab.id, item));
         }
@@ -377,7 +365,7 @@ pub fn render_enhanced_tab_strip(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "tab group chip renderer accepts group, counts, drag indicator, view, glass tokens, motion policy, and sink"
+    reason = "tab group chip renderer accepts group, counts, drag indicator, view, motion policy, and sink"
 )]
 fn render_group_chip(
     group: &TabGroup,
@@ -385,7 +373,6 @@ fn render_group_chip(
     unread_count: usize,
     drag_indicator: Option<DragDropIndicator>,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     policy: &MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -445,7 +432,7 @@ fn render_group_chip(
     let chip_label_fg = if view.window_focused {
         ct.text
     } else {
-        glass.tab_inactive_text
+        theme.tab_inactive_text
     };
     let chip_collapsed = group.collapsed;
     let chip_unread = unread_count > 0;
@@ -458,11 +445,7 @@ fn render_group_chip(
     };
     let tip_ct = *ct;
     let tip_policy = *policy;
-    let chip_h = if view.chrome_layout.compact_bars {
-        21.0
-    } else {
-        24.0
-    };
+    let chip_h = view.chrome_metrics().tab_group_chip_h;
     let chip = with_hover_motion(
         ("tabs-group-chip-hover", group_id),
         true,
@@ -472,39 +455,33 @@ fn render_group_chip(
                 .id(ElementId::from(("tabs-group-chip", group_id)))
                 .relative()
                 .h(ui_rem(chip_h))
-                .px(px(8.0))
-                .rounded(px(radius_sm))
+                .px(ui_rem(8.0))
+                .rounded(ui_rem(radius_sm))
                 .bg(lerp_hsla(chip_bg, chip_hover_bg, hover_t))
                 .border_1()
                 .border_color(chip_border)
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(5.0))
+                .gap(ui_rem(5.0))
                 .flex_shrink_0()
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                     cx.stop_propagation();
                     ctx_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::OpenGroupContextMenu {
-                                group_id,
-                                anchor_x: f32::from(ev.position.x),
-                                anchor_y: f32::from(ev.position.y),
-                            },
-                        ),
+                        ACTIONS.message(TabsMessage::OpenGroupContextMenu {
+                            group_id,
+                            anchor_x: f32::from(ev.position.x),
+                            anchor_y: f32::from(ev.position.y),
+                        }),
                         window,
                         cx,
                     );
                 })
                 .on_click(move |_, window, cx| {
                     toggle_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::ToggleGroupCollapsed(group_id),
-                        ),
+                        ACTIONS.message(TabsMessage::ToggleGroupCollapsed(group_id)),
                         window,
                         cx,
                     );
@@ -555,10 +532,7 @@ fn render_group_chip(
                         };
                         if drag_indicator != Some(indicator) {
                             drag_move_sink(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    TabsMessage::SetDragIndicator(Some(indicator)),
-                                ),
+                                ACTIONS.message(TabsMessage::SetDragIndicator(Some(indicator))),
                                 window,
                                 cx,
                             );
@@ -569,31 +543,28 @@ fn render_group_chip(
                     let place_after =
                         matches!(drag_indicator, Some(DragDropIndicator::AfterGroup(_)));
                     drop_sink(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            TabsMessage::DropOnGroup {
-                                payload: payload.clone(),
-                                target_window_id: source_window_id,
-                                target_group_id: group_id,
-                                place_after,
-                            },
-                        ),
+                        ACTIONS.message(TabsMessage::DropOnGroup {
+                            payload: payload.clone(),
+                            target_window_id: source_window_id,
+                            target_group_id: group_id,
+                            place_after,
+                        }),
                         window,
                         cx,
                     );
                 })
                 .child(
                     div()
-                        .w(px(7.0))
-                        .h(px(7.0))
+                        .w(ui_rem(7.0))
+                        .h(ui_rem(7.0))
                         .rounded_full()
                         .flex_shrink_0()
                         .bg(group_color),
                 )
                 .child(
                     div()
-                        .max_w(px(96.0))
-                        .min_w(px(0.0))
+                        .max_w(ui_rem(96.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(chip_label_fg)
@@ -605,7 +576,7 @@ fn render_group_chip(
             if chip_collapsed {
                 el = el.child(
                     div()
-                        .px(px(4.0))
+                        .px(ui_rem(4.0))
                         .rounded_full()
                         .bg(group_color.alpha(0.28))
                         .text_size(ui_rem(10.0))
@@ -614,7 +585,13 @@ fn render_group_chip(
                         .child(chip_count_text),
                 );
                 if chip_unread {
-                    el = el.child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(chip_accent));
+                    el = el.child(
+                        div()
+                            .w(ui_rem(6.0))
+                            .h(ui_rem(6.0))
+                            .rounded_full()
+                            .bg(chip_accent),
+                    );
                 }
             }
 
@@ -632,7 +609,7 @@ fn render_group_chip(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "tab item renderer accepts tab summary, pin/group state, badges, plugin state, FLIP offset, view, glass, policy, and sink"
+    reason = "tab item renderer accepts tab summary, pin/group state, badges, plugin state, FLIP offset, view, policy, and sink"
 )]
 fn render_tab_item(
     tab: &TabSummary,
@@ -642,7 +619,6 @@ fn render_tab_item(
     state: &TabsState,
     flip_dx: f32,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     policy: &MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -659,13 +635,13 @@ fn render_tab_item(
     let is_drop_after = drag_indicator == Some(DragDropIndicator::AfterTab(tab_id));
 
     let mut comp_theme = *ct;
-    comp_theme.elevated = glass.tab_active_bg;
-    comp_theme.border_subtle = glass.subtle_border;
-    comp_theme.specular_rim = glass.specular_top;
-    comp_theme.control_hover = glass.control_hover_bg;
-    comp_theme.text_muted = glass.tab_inactive_text;
+    comp_theme.elevated = theme.tab_active_bg;
+    comp_theme.border_subtle = theme.subtle_border;
+    comp_theme.specular_rim = theme.specular_rim;
+    comp_theme.control_hover = theme.control_hover_bg;
+    comp_theme.text_muted = theme.tab_inactive_text;
     if !view.window_focused {
-        comp_theme.text = glass.tab_inactive_text;
+        comp_theme.text = theme.tab_inactive_text;
     }
 
     let custom_color = resolve_color_tag(tab.color_tag.as_deref(), theme);
@@ -735,7 +711,6 @@ fn render_tab_item(
             has_unread,
             hint_style,
             view,
-            glass,
             &comp_theme,
             policy,
             select_sink,
@@ -751,11 +726,7 @@ fn render_tab_item(
         .animate_enter(state.config.animate_tabs)
         .min_width(if is_pinned { 92.0 } else { 116.0 })
         .max_width(if is_pinned { 148.0 } else { 210.0 })
-        .height(if view.chrome_layout.compact_bars {
-            22.0
-        } else {
-            26.0
-        })
+        .height(view.chrome_metrics().tab_pill_h)
         .motion(*policy)
         .on_select(move |window, cx| {
             select_sink(HostAction::SelectTab(tab_id), window, cx);
@@ -783,7 +754,7 @@ fn render_tab_item(
             pill = pill.status_color(status_dot_color(&tab.connection_state, theme));
         }
 
-        let mut badge_row = div().flex().items_center().gap(px(4.0));
+        let mut badge_row = div().flex().items_center().gap(ui_rem(4.0));
         let mut has_any_badge = false;
 
         if is_pinned {
@@ -813,7 +784,7 @@ fn render_tab_item(
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(ct.radius_sm))
+                    .rounded(ui_rem(ct.radius_sm))
                     .border_1()
                     .border_color(theme.accent.alpha(0.65)),
             );
@@ -829,9 +800,9 @@ fn render_tab_item(
             pill_wrap = pill_wrap.child(
                 div()
                     .absolute()
-                    .bottom(px(-2.0))
-                    .left(px(2.0))
-                    .right(px(2.0))
+                    .bottom(ui_rem(-2.0))
+                    .left(ui_rem(2.0))
+                    .right(ui_rem(2.0))
                     .h(px(2.0))
                     .rounded_full()
                     .bg(gcolor.alpha(if tab.is_active { 0.95 } else { 0.65 })),
@@ -857,15 +828,12 @@ fn render_tab_item(
         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
             cx.stop_propagation();
             ctx_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::OpenTabContextMenu {
-                        tab_id,
-                        session_id,
-                        anchor_x: f32::from(ev.position.x),
-                        anchor_y: f32::from(ev.position.y),
-                    },
-                ),
+                ACTIONS.message(TabsMessage::OpenTabContextMenu {
+                    tab_id,
+                    session_id,
+                    anchor_x: f32::from(ev.position.x),
+                    anchor_y: f32::from(ev.position.y),
+                }),
                 window,
                 cx,
             );
@@ -878,13 +846,10 @@ fn render_tab_item(
             } = payload
             {
                 drag_start_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        TabsMessage::StartTabDrag {
-                            source_window_id: *source_window_id,
-                            tab_id: *tab_id,
-                        },
-                    ),
+                    ACTIONS.message(TabsMessage::StartTabDrag {
+                        source_window_id: *source_window_id,
+                        tab_id: *tab_id,
+                    }),
                     window,
                     cx,
                 );
@@ -929,10 +894,7 @@ fn render_tab_item(
             };
             if drag_indicator != Some(indicator) {
                 drag_move_sink(
-                    HostAction::plugin_message(
-                        PLUGIN_ID,
-                        TabsMessage::SetDragIndicator(Some(indicator)),
-                    ),
+                    ACTIONS.message(TabsMessage::SetDragIndicator(Some(indicator))),
                     window,
                     cx,
                 );
@@ -941,15 +903,12 @@ fn render_tab_item(
         .on_drop::<TabDragPayload>(move |payload: &TabDragPayload, window, cx| {
             let place_after = matches!(drag_indicator, Some(DragDropIndicator::AfterTab(_)));
             drop_sink(
-                HostAction::plugin_message(
-                    PLUGIN_ID,
-                    TabsMessage::DropOnTab {
-                        payload: payload.clone(),
-                        target_window_id: source_window_id,
-                        target_tab_id: tab_id,
-                        place_after,
-                    },
-                ),
+                ACTIONS.message(TabsMessage::DropOnTab {
+                    payload: payload.clone(),
+                    target_window_id: source_window_id,
+                    target_tab_id: tab_id,
+                    place_after,
+                }),
                 window,
                 cx,
             );
@@ -972,7 +931,7 @@ fn render_tab_item(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "compact pinned tab pill renderer accepts tab summary, accent, unread state, hint style, view, glass, theme, policy, and sink"
+    reason = "compact pinned tab pill renderer accepts tab summary, accent, unread state, hint style, view, theme, policy, and sink"
 )]
 fn render_compact_pinned_pill(
     tab: &TabSummary,
@@ -980,32 +939,33 @@ fn render_compact_pinned_pill(
     has_unread: bool,
     hint_style: UpdateHintStyle,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     comp_theme: &pawsh_ui::ComponentTheme,
     policy: &MotionPolicy,
     select_sink: HostActionSink,
 ) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let chrome = view.chrome_metrics();
     let tab_id = tab.id;
     let tab_num = tab_id.as_u64();
     let bg = if tab.is_active {
-        glass.tab_active_bg
+        theme.tab_active_bg
     } else {
         gpui_kit::transparent_black()
     };
-    let hover_bg = glass.control_hover_bg;
+    let hover_bg = theme.control_hover_bg;
     let border = if has_unread && matches!(hint_style, UpdateHintStyle::Ring) {
         accent.alpha(0.75)
     } else if tab.is_active {
-        glass.subtle_border
+        theme.subtle_border
     } else {
         gpui_kit::transparent_black()
     };
     let icon_color = if tab.is_active {
         accent
-    } else if resolve_color_tag(tab.color_tag.as_deref(), view.theme.as_ref()).is_some() {
+    } else if resolve_color_tag(tab.color_tag.as_deref(), theme).is_some() {
         accent.alpha(0.90)
     } else {
-        glass.tab_inactive_text
+        theme.tab_inactive_text
     };
 
     let icon_el = match &tab.icon_path {
@@ -1024,12 +984,9 @@ fn render_compact_pinned_pill(
     let policy_copy = *policy;
     let is_active_tab = tab.is_active;
     let is_unread_dot = has_unread && hint_style.is_enabled();
-    let theme_accent = view.theme.accent;
-    let pill_h = if view.chrome_layout.compact_bars {
-        22.0
-    } else {
-        26.0
-    };
+    let theme_accent = theme.accent;
+    let pill_h = chrome.tab_pill_h;
+    let pill_w = chrome.tab_pinned_w;
     let pill = with_hover_motion(
         ("tabs-pinned-pill-hover", tab_num),
         !is_active_tab,
@@ -1039,8 +996,8 @@ fn render_compact_pinned_pill(
                 .id(ElementId::from(("tabs-pinned-pill", tab_num)))
                 .relative()
                 .h(ui_rem(pill_h))
-                .w(px(36.0))
-                .rounded(px(radius_sm))
+                .w(ui_rem(pill_w))
+                .rounded(ui_rem(radius_sm))
                 .bg(lerp_hsla(bg, hover_bg, hover_t))
                 .border_1()
                 .border_color(border)
@@ -1059,8 +1016,8 @@ fn render_compact_pinned_pill(
                     div()
                         .absolute()
                         .bottom_0()
-                        .left(px(7.0))
-                        .right(px(7.0))
+                        .left(ui_rem(7.0))
+                        .right(ui_rem(7.0))
                         .h(px(2.0))
                         .rounded_full()
                         .bg(accent),
@@ -1072,10 +1029,10 @@ fn render_compact_pinned_pill(
                 el = el.child(
                     div()
                         .absolute()
-                        .top(px(3.0))
-                        .right(px(3.0))
-                        .w(px(6.0))
-                        .h(px(6.0))
+                        .top(ui_rem(3.0))
+                        .right(ui_rem(3.0))
+                        .w(ui_rem(6.0))
+                        .h(ui_rem(6.0))
                         .rounded_full()
                         .bg(theme_accent),
                 );
@@ -1083,10 +1040,10 @@ fn render_compact_pinned_pill(
                 el = el.child(
                     div()
                         .absolute()
-                        .top(px(3.0))
-                        .right(px(3.0))
-                        .w(px(4.0))
-                        .h(px(4.0))
+                        .top(ui_rem(3.0))
+                        .right(ui_rem(3.0))
+                        .w(ui_rem(4.0))
+                        .h(ui_rem(4.0))
                         .rounded_full()
                         .bg(accent.alpha(0.55)),
                 );
@@ -1108,8 +1065,8 @@ fn render_unread_hint(
         UpdateHintStyle::Off => None,
         UpdateHintStyle::Dot | UpdateHintStyle::Ring => Some(
             div()
-                .w(px(7.0))
-                .h(px(7.0))
+                .w(ui_rem(7.0))
+                .h(ui_rem(7.0))
                 .rounded_full()
                 .flex_shrink_0()
                 .bg(theme.accent)
@@ -1119,8 +1076,8 @@ fn render_unread_hint(
         ),
         UpdateHintStyle::Badge => Some(
             div()
-                .px(px(4.5))
-                .py(px(1.0))
+                .px(ui_rem(4.5))
+                .py(ui_rem(1.0))
                 .rounded_full()
                 .bg(theme.accent.alpha(0.22))
                 .border_1()
@@ -1144,8 +1101,8 @@ fn wrap_with_drop_bars(child: AnyElement, before: bool, after: bool, accent: Hsl
             div()
                 .absolute()
                 .left(px(-2.0))
-                .top(px(2.0))
-                .bottom(px(2.0))
+                .top(ui_rem(2.0))
+                .bottom(ui_rem(2.0))
                 .w(px(2.5))
                 .rounded_full()
                 .bg(accent),
@@ -1156,8 +1113,8 @@ fn wrap_with_drop_bars(child: AnyElement, before: bool, after: bool, accent: Hsl
             div()
                 .absolute()
                 .right(px(-2.0))
-                .top(px(2.0))
-                .bottom(px(2.0))
+                .top(ui_rem(2.0))
+                .bottom(ui_rem(2.0))
                 .w(px(2.5))
                 .rounded_full()
                 .bg(accent),
@@ -1182,7 +1139,13 @@ fn render_tab_progress_bar(
     let pct = match progress.state {
         TerminalProgressState::Indeterminate => 0.45_f32,
         TerminalProgressState::Hidden => 0.0_f32,
-        _ => f32::from(progress.progress.unwrap_or(0).min(100)) / 100.0,
+        TerminalProgressState::Error => {
+            f32::from(progress.progress.unwrap_or(100).min(100)) / 100.0
+        }
+        TerminalProgressState::Paused => {
+            f32::from(progress.progress.unwrap_or(50).min(100)) / 100.0
+        }
+        TerminalProgressState::Normal => f32::from(progress.progress.unwrap_or(0).min(100)) / 100.0,
     };
     let is_indeterminate = progress.state == TerminalProgressState::Indeterminate;
     let fill = if is_indeterminate {
@@ -1202,8 +1165,8 @@ fn render_tab_progress_bar(
 
     div()
         .absolute()
-        .left(px(4.0))
-        .right(px(4.0))
+        .left(ui_rem(4.0))
+        .right(ui_rem(4.0))
         .bottom(px(1.0))
         .h(px(2.0))
         .rounded_full()

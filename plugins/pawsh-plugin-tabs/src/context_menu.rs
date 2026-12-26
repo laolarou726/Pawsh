@@ -1,7 +1,7 @@
 //! Z4 right-click context menus (Tab & Group) and Z5 modals (Rename / Custom Hex Color /
 //! Per-Session Watermark Configurator) for `pawsh.tabs`.
 
-use crate::PLUGIN_ID;
+use crate::ACTIONS;
 use crate::config::TAB_COLOR_PRESETS;
 use crate::i18n::TabsKey;
 use crate::state::{
@@ -10,7 +10,7 @@ use crate::state::{
 };
 use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, transparent_black,
+    SharedString, StatefulInteractiveElement, Styled, div, point, px, size, transparent_black,
 };
 use pawsh_core::{SessionWatermark, format_hex_color, parse_hex_color};
 use pawsh_plugin_api::{HostAction, WorkspaceHub};
@@ -23,8 +23,9 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, SliderPickHandler, WorkspaceRenderView, render_icon,
-    render_icon_path, resolve_color_tag, rgb_to_hsla,
+    AnchoredOverlayRect, ChromeLayoutState, HostActionSink, ICON_SM, IconName, SliderPickHandler,
+    ViewportScaleMetrics, WorkspaceRenderView, render_icon, render_icon_path, resolve_color_tag,
+    rgb_to_hsla,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ use std::sync::Arc;
 const MENU_WIDTH_PX: f32 = 248.0;
 const TAB_MENU_EST_HEIGHT_PX: f32 = 430.0;
 const GROUP_MENU_EST_HEIGHT_PX: f32 = 250.0;
+const CONTEXT_MENU_EDGE_MARGIN_PX: f32 = 8.0;
 
 const WATERMARK_OPACITY_PRESETS: [f32; 4] = [0.04, 0.06, 0.12, 0.20];
 const WATERMARK_SCALE_PRESETS: [f32; 4] = [0.75, 1.0, 1.4, 1.8];
@@ -42,12 +44,39 @@ fn dispatch_msg(
 ) -> impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
     let sink = Rc::clone(sink);
     move |window, cx| {
-        sink(
-            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-            window,
-            cx,
-        );
+        sink(ACTIONS.message(msg.clone()), window, cx);
     }
+}
+
+/// Resolves `(top_inset_design, bottom_inset_design)` in `100%`-scale design units from
+/// [`ChromeLayoutState`] so context menus clear scaled & compact titlebar and status bars cleanly
+/// regardless of normal vs swapped Quake chrome layout.
+#[inline]
+pub(crate) const fn context_menu_chrome_insets(chrome: ChromeLayoutState) -> (f32, f32) {
+    if chrome.swap_bars {
+        (chrome.status_bar_height(), chrome.titlebar_height())
+    } else {
+        (chrome.titlebar_height(), chrome.status_bar_height())
+    }
+}
+
+/// Computes the scale- and chrome-aware anchored viewport rect for a Tab or Group context menu.
+#[inline]
+pub(crate) fn compute_context_menu_rect(
+    metrics: ViewportScaleMetrics,
+    chrome: ChromeLayoutState,
+    anchor_x: f32,
+    anchor_y: f32,
+    est_height_design: f32,
+) -> AnchoredOverlayRect {
+    let (top_inset, bottom_inset) = context_menu_chrome_insets(chrome);
+    metrics.clamp_anchored_rect(
+        point(px(anchor_x), px(anchor_y)),
+        size(MENU_WIDTH_PX, est_height_design),
+        top_inset,
+        bottom_inset,
+        CONTEXT_MENU_EDGE_MARGIN_PX,
+    )
 }
 
 /// Renders the anchored Z4 Tab or Group right-click context menu clamped strictly inside viewport.
@@ -60,9 +89,9 @@ pub fn render_context_menu_popover(
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = view.effective_motion();
-
-    let vw = f32::from(view.viewport_size.width).max(320.0);
-    let vh = f32::from(view.viewport_size.height).max(240.0);
+    let vp = view.viewport_metrics();
+    let chrome = view.chrome_layout;
+    let bar_bottom = chrome.titlebar_at_bottom();
 
     match menu {
         ContextMenuState::Tab {
@@ -84,27 +113,13 @@ pub fn render_context_menu_popover(
                 });
             let wm_enabled = current_wm.as_ref().is_some_and(|w| w.enabled);
 
-            let chrome = view.chrome_layout;
-            let bar_bottom = chrome.titlebar_at_bottom();
-            let top_pad = if chrome.status_bar_at_top() {
-                chrome.status_bar_height() + 6.0
-            } else if !bar_bottom {
-                chrome.titlebar_height() + 2.0
-            } else {
-                8.0
-            };
-            let scale = view.ui_scale();
-            let bottom_pad = if bar_bottom {
-                chrome.titlebar_height() * scale + 8.0
-            } else {
-                8.0
-            };
-            let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX * scale - 8.0).max(8.0));
-            let top = anchor_y.clamp(
-                top_pad,
-                (vh - TAB_MENU_EST_HEIGHT_PX * scale - bottom_pad).max(top_pad),
+            let rect = compute_context_menu_rect(
+                vp,
+                chrome,
+                *anchor_x,
+                *anchor_y,
+                TAB_MENU_EST_HEIGHT_PX,
             );
-            let avail_menu_h = (vh - top - bottom_pad - 8.0).max(160.0);
 
             let mut pop = Popover::new("tabs-context-menu-popover", ct)
                 .edge(if bar_bottom {
@@ -112,16 +127,16 @@ pub fn render_context_menu_popover(
                 } else {
                     PopoverEdge::Top
                 })
-                .width(MENU_WIDTH_PX)
-                .max_height(avail_menu_h / scale)
+                .width(rect.width_design())
+                .max_height(rect.max_height_design())
                 .padding(6.0)
                 .motion(motion);
 
             let mut pop_body = div()
                 .id("tabs-context-menu-scroll")
                 .w_full()
-                .min_h(px(0.0))
-                .max_h(px((avail_menu_h - 16.0 * scale).max(120.0)))
+                .min_h(ui_rem(0.0))
+                .max_h(rect.scroll_max_height)
                 .overflow_y_scroll()
                 .flex()
                 .flex_col();
@@ -302,12 +317,12 @@ pub fn render_context_menu_popover(
             // Quick assign to existing groups
             if !state.groups.is_empty() {
                 let mut grp_pills = div()
-                    .px(px(8.0))
-                    .py(px(2.0))
+                    .px(ui_rem(8.0))
+                    .py(ui_rem(2.0))
                     .flex()
                     .flex_row()
                     .flex_wrap()
-                    .gap(px(4.0));
+                    .gap(ui_rem(4.0));
                 for g in &state.groups {
                     let gid = g.id;
                     let is_member = current_group_id == Some(gid);
@@ -332,35 +347,38 @@ pub fn render_context_menu_popover(
                         move |hover_t| {
                             div()
                                 .id(("tabs-ctx-join-grp", gid))
-                                .px(px(7.0))
-                                .py(px(2.5))
+                                .px(ui_rem(7.0))
+                                .py(ui_rem(2.5))
                                 .rounded_full()
                                 .bg(lerp_hsla(rest_bg, hover_bg, hover_t))
                                 .border_1()
                                 .border_color(border_col)
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(ui_rem(4.0))
                                 .cursor_pointer()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(move |_, window, cx| {
                                     assign_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            TabsMessage::AssignTabToGroup {
-                                                tab_id: tid,
-                                                group_id: gid,
-                                            },
-                                        ),
+                                        ACTIONS.message(TabsMessage::AssignTabToGroup {
+                                            tab_id: tid,
+                                            group_id: gid,
+                                        }),
                                         window,
                                         cx,
                                     );
                                 })
-                                .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(gcolor))
+                                .child(
+                                    div()
+                                        .w(ui_rem(6.0))
+                                        .h(ui_rem(6.0))
+                                        .rounded_full()
+                                        .bg(gcolor),
+                                )
                                 .child(
                                     div()
                                         .max_w(ui_rem(84.0))
-                                        .min_w(px(0.0))
+                                        .min_w(ui_rem(0.0))
                                         .text_size(ui_rem(10.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(text_col)
@@ -403,11 +421,7 @@ pub fn render_context_menu_popover(
                 true,
                 ct,
                 move |window, cx| {
-                    close_sink(
-                        HostAction::plugin_message(PLUGIN_ID, TabsMessage::DismissContextMenu),
-                        window,
-                        cx,
-                    );
+                    close_sink(ACTIONS.message(TabsMessage::DismissContextMenu), window, cx);
                     close_sink(HostAction::CloseTab(close_tid), window, cx);
                 },
             ));
@@ -438,8 +452,8 @@ pub fn render_context_menu_popover(
             Some(
                 div()
                     .absolute()
-                    .top(px(top))
-                    .left(px(left))
+                    .top(rect.top)
+                    .left(rect.left)
                     .occlude()
                     .cursor_default()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -454,41 +468,23 @@ pub fn render_context_menu_popover(
             anchor_x,
             anchor_y,
         } => {
-            let chrome = view.chrome_layout;
-            let bar_bottom = chrome.titlebar_at_bottom();
-            let top_pad = if chrome.status_bar_at_top() {
-                chrome.status_bar_height() + 6.0
-            } else if !bar_bottom {
-                chrome.titlebar_height() + 2.0
-            } else {
-                8.0
-            };
-            let bottom_pad = if bar_bottom {
-                chrome.titlebar_height() + 8.0
-            } else {
-                8.0
-            };
-            let scale = view.ui_scale();
             let group = state.group_by_id(*group_id)?;
-            let left = anchor_x.clamp(8.0, (vw - MENU_WIDTH_PX * scale - 8.0).max(8.0));
-            let top = anchor_y.clamp(
-                top_pad,
-                (vh - GROUP_MENU_EST_HEIGHT_PX * scale - bottom_pad).max(top_pad),
+            let rect = compute_context_menu_rect(
+                vp,
+                chrome,
+                *anchor_x,
+                *anchor_y,
+                GROUP_MENU_EST_HEIGHT_PX,
             );
-            let avail_menu_h = (vh - top - bottom_pad - 8.0).max(160.0);
 
-            let mut pop = Popover::new("tabs-group-menu-popover", ct)
-                .edge(if bar_bottom {
-                    PopoverEdge::Bottom
-                } else {
-                    PopoverEdge::Top
-                })
-                .width(MENU_WIDTH_PX)
-                .max_height(avail_menu_h / scale)
-                .padding(6.0)
-                .motion(motion);
-
-            pop = pop
+            let pop_body = div()
+                .id("tabs-group-menu-scroll")
+                .w_full()
+                .min_h(ui_rem(0.0))
+                .max_h(rect.scroll_max_height)
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
                 .child(menu_row(
                     "tabs-gctx-rename",
                     IconName::Edit.asset_path(),
@@ -547,11 +543,23 @@ pub fn render_context_menu_popover(
                     dispatch_msg(sink, TabsMessage::CloseGroup(*group_id)),
                 ));
 
+            let pop = Popover::new("tabs-group-menu-popover", ct)
+                .edge(if bar_bottom {
+                    PopoverEdge::Bottom
+                } else {
+                    PopoverEdge::Top
+                })
+                .width(rect.width_design())
+                .max_height(rect.max_height_design())
+                .padding(6.0)
+                .motion(motion)
+                .child(pop_body.smooth_scroll());
+
             Some(
                 div()
                     .absolute()
-                    .top(px(top))
-                    .left(px(left))
+                    .top(rect.top)
+                    .left(rect.left)
                     .occlude()
                     .cursor_default()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -603,10 +611,7 @@ pub fn render_rename_modal(
     .motion(motion)
     .on_selection_change(move |anchor, cursor, window, cx| {
         sel_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                TabsMessage::SetRenameSelection { anchor, cursor },
-            ),
+            ACTIONS.message(TabsMessage::SetRenameSelection { anchor, cursor }),
             window,
             cx,
         );
@@ -712,24 +717,18 @@ pub fn render_watermark_modal(
     .motion(motion)
     .on_focus(move |window, cx| {
         text_focus_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                TabsMessage::FocusWatermarkField(WatermarkField::Text),
-            ),
+            ACTIONS.message(TabsMessage::FocusWatermarkField(WatermarkField::Text)),
             window,
             cx,
         );
     })
     .on_selection_change(move |anchor, cursor, window, cx| {
         text_sel_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                TabsMessage::SetWatermarkSelection {
-                    field: WatermarkField::Text,
-                    anchor,
-                    cursor,
-                },
-            ),
+            ACTIONS.message(TabsMessage::SetWatermarkSelection {
+                field: WatermarkField::Text,
+                anchor,
+                cursor,
+            }),
             window,
             cx,
         );
@@ -751,24 +750,18 @@ pub fn render_watermark_modal(
     .motion(motion)
     .on_focus(move |window, cx| {
         hex_focus_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                TabsMessage::FocusWatermarkField(WatermarkField::ColorHex),
-            ),
+            ACTIONS.message(TabsMessage::FocusWatermarkField(WatermarkField::ColorHex)),
             window,
             cx,
         );
     })
     .on_selection_change(move |anchor, cursor, window, cx| {
         hex_sel_sink(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                TabsMessage::SetWatermarkSelection {
-                    field: WatermarkField::ColorHex,
-                    anchor,
-                    cursor,
-                },
-            ),
+            ACTIONS.message(TabsMessage::SetWatermarkSelection {
+                field: WatermarkField::ColorHex,
+                anchor,
+                cursor,
+            }),
             window,
             cx,
         );
@@ -787,7 +780,7 @@ pub fn render_watermark_modal(
     let op_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
         let opacity = t.clamp(0.0, 1.0) * SessionWatermark::MAX_OPACITY;
         op_slider_sink(
-            HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetWatermarkModalOpacity(opacity)),
+            ACTIONS.message(TabsMessage::SetWatermarkModalOpacity(opacity)),
             window,
             cx,
         );
@@ -812,7 +805,7 @@ pub fn render_watermark_modal(
     .on_change(move |idx, window, cx| {
         if let Some(&op) = WATERMARK_OPACITY_PRESETS.get(idx) {
             op_preset_sink(
-                HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetWatermarkModalOpacity(op)),
+                ACTIONS.message(TabsMessage::SetWatermarkModalOpacity(op)),
                 window,
                 cx,
             );
@@ -839,7 +832,7 @@ pub fn render_watermark_modal(
     .on_change(move |idx, window, cx| {
         if let Some(&scale) = WATERMARK_SCALE_PRESETS.get(idx) {
             scale_sink(
-                HostAction::plugin_message(PLUGIN_ID, TabsMessage::SetWatermarkModalScale(scale)),
+                ACTIONS.message(TabsMessage::SetWatermarkModalScale(scale)),
                 window,
                 cx,
             );
@@ -1039,13 +1032,13 @@ fn menu_row(
             .id(inner_id.clone())
             .w_full()
             .h(ui_rem(28.0))
-            .px(px(8.0))
-            .rounded(px(radius_sm))
+            .px(ui_rem(8.0))
+            .rounded(ui_rem(radius_sm))
             .bg(lerp_hsla(transparent_black(), hover_bg, hover_t))
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| on_click(window, cx))
@@ -1053,7 +1046,7 @@ fn menu_row(
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
@@ -1083,7 +1076,7 @@ fn render_color_picker_row(
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
 
     for (idx, preset) in TAB_COLOR_PRESETS.iter().enumerate() {
         let color = resolve_color_tag(Some(preset.hex), theme).unwrap_or(theme.accent);
@@ -1110,11 +1103,7 @@ fn render_color_picker_row(
                 .tooltip(TooltipView::for_text(tip, ct, motion))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
-                    click_sink(
-                        HostAction::plugin_message(PLUGIN_ID, msg.clone()),
-                        window,
-                        cx,
-                    );
+                    click_sink(ACTIONS.message(msg.clone()), window, cx);
                 }),
         );
     }
@@ -1152,11 +1141,7 @@ fn render_color_picker_row(
                     .tooltip(TooltipView::for_text(tip, &comp_copy, motion))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
-                        clear_sink(
-                            HostAction::plugin_message(PLUGIN_ID, clear_msg.clone()),
-                            window,
-                            cx,
-                        );
+                        clear_sink(ACTIONS.message(clear_msg.clone()), window, cx);
                     })
                     .child(render_icon(IconName::Close, 10.0, icon_fg))
             },
@@ -1191,11 +1176,7 @@ fn render_color_picker_row(
                     .tooltip(TooltipView::for_text(tip, &comp_copy, motion))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(move |_, window, cx| {
-                        custom_sink(
-                            HostAction::plugin_message(PLUGIN_ID, custom_msg.clone()),
-                            window,
-                            cx,
-                        );
+                        custom_sink(ACTIONS.message(custom_msg.clone()), window, cx);
                     })
                     .child(
                         div()
@@ -1209,11 +1190,11 @@ fn render_color_picker_row(
     }
 
     div()
-        .px(px(8.0))
-        .py(px(4.0))
+        .px(ui_rem(8.0))
+        .py(ui_rem(4.0))
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(ui_rem(5.0))
         .child(
             div()
                 .text_size(ui_rem(10.5))
@@ -1231,4 +1212,62 @@ fn nearest_index(presets: &[f32], value: f32) -> usize {
         .enumerate()
         .min_by(|(_, a), (_, b)| (*a - value).abs().total_cmp(&(*b - value).abs()))
         .map_or(1, |(idx, _)| idx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_ui::UiScale;
+
+    #[test]
+    fn context_menu_clears_scaled_and_compact_chrome_bars_in_normal_and_swapped_layouts() {
+        let vp_2x = ViewportScaleMetrics::new(size(px(1280.0), px(720.0)), UiScale::new(2.0));
+
+        // Normal comfortable layout at 2.0x: titlebar=38*2=76, statusbar=26*2=52
+        let normal = ChromeLayoutState::default();
+        let tab_top = compute_context_menu_rect(vp_2x, normal, 100.0, 10.0, TAB_MENU_EST_HEIGHT_PX);
+        assert_eq!(f32::from(tab_top.top), 38.0 * 2.0 + CONTEXT_MENU_EDGE_MARGIN_PX);
+
+        let grp_bottom =
+            compute_context_menu_rect(vp_2x, normal, 100.0, 700.0, GROUP_MENU_EST_HEIGHT_PX);
+        let expected_bottom_pad = 26.0 * 2.0 + CONTEXT_MENU_EDGE_MARGIN_PX;
+        assert!(
+            f32::from(grp_bottom.top) + GROUP_MENU_EST_HEIGHT_PX * 2.0
+                <= 720.0 - expected_bottom_pad + 0.01
+        );
+
+        // Compact layout at 1.5x: titlebar=30*1.5=45, statusbar=22*1.5=33
+        let compact = ChromeLayoutState {
+            compact_bars: true,
+            ..ChromeLayoutState::default()
+        };
+        let vp_15 = ViewportScaleMetrics::new(size(px(1280.0), px(720.0)), UiScale::new(1.5));
+        let compact_top =
+            compute_context_menu_rect(vp_15, compact, 50.0, 0.0, GROUP_MENU_EST_HEIGHT_PX);
+        assert_eq!(
+            f32::from(compact_top.top),
+            30.0 * 1.5 + CONTEXT_MENU_EDGE_MARGIN_PX
+        );
+
+        // Swapped compact Quake layout (status bar on top=22, tab bar on bottom=30) at 2.0x
+        let swapped = ChromeLayoutState {
+            quake_active: true,
+            swap_bars: true,
+            compact_bars: true,
+            ..ChromeLayoutState::default()
+        };
+        let swapped_top =
+            compute_context_menu_rect(vp_2x, swapped, 50.0, 0.0, GROUP_MENU_EST_HEIGHT_PX);
+        assert_eq!(
+            f32::from(swapped_top.top),
+            22.0 * 2.0 + CONTEXT_MENU_EDGE_MARGIN_PX
+        );
+        let swapped_bottom =
+            compute_context_menu_rect(vp_2x, swapped, 50.0, 720.0, GROUP_MENU_EST_HEIGHT_PX);
+        let expected_swapped_bottom_pad = 30.0 * 2.0 + CONTEXT_MENU_EDGE_MARGIN_PX;
+        assert!(
+            f32::from(swapped_bottom.top) + GROUP_MENU_EST_HEIGHT_PX * 2.0
+                <= 720.0 - expected_swapped_bottom_pad + 0.01
+        );
+    }
 }

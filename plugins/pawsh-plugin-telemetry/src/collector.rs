@@ -25,6 +25,10 @@ use tokio::sync::Notify;
 const REMOTE_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BACKOFF_SECS: u64 = 60;
 
+/// Minimum polling interval when the host window is unfocused so backgrounded windows stop
+/// waking the CPU and iGPU every 2 seconds.
+pub const UNFOCUSED_POLL_INTERVAL: Duration = Duration::from_secs(10);
+
 /// Active terminal session target observed by the background collector.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveSessionTarget {
@@ -379,6 +383,8 @@ pub struct TelemetrySharedState {
     runtime_handle: RwLock<Option<tokio::runtime::Handle>>,
     sample_revision: AtomicU64,
     local_samples_published: AtomicU64,
+    window_focused: AtomicBool,
+    window_visible: AtomicBool,
     running: Arc<AtomicBool>,
     wake_notify: Arc<Notify>,
     ui_notify: Arc<Notify>,
@@ -403,6 +409,8 @@ impl TelemetrySharedState {
             runtime_handle: RwLock::new(None),
             sample_revision: AtomicU64::new(0),
             local_samples_published: AtomicU64::new(0),
+            window_focused: AtomicBool::new(true),
+            window_visible: AtomicBool::new(true),
             running: Arc::new(AtomicBool::new(false)),
             wake_notify: Arc::new(Notify::new()),
             ui_notify: Arc::new(Notify::new()),
@@ -452,6 +460,51 @@ impl TelemetrySharedState {
     #[inline]
     pub fn local_samples_published(&self) -> u64 {
         self.local_samples_published.load(Ordering::Acquire)
+    }
+
+    /// Updates whether the host window currently has OS focus (lock-free).
+    ///
+    /// When unfocused, the background collector backs off to at least [`UNFOCUSED_POLL_INTERVAL`]
+    /// (`10s`); refocusing wakes the collector immediately so fresh telemetry appears right away.
+    #[inline]
+    pub fn set_window_focused(&self, focused: bool) {
+        let prev = self.window_focused.swap(focused, Ordering::AcqRel);
+        if prev != focused && focused {
+            self.wake_notify.notify_waiters();
+        }
+    }
+
+    /// Returns `true` when the host window is currently focused.
+    #[inline]
+    pub fn is_window_focused(&self) -> bool {
+        self.window_focused.load(Ordering::Acquire)
+    }
+
+    /// Updates whether the host window is currently visible (not minimized/hidden).
+    ///
+    /// When `false`, background polling pauses completely (`0 Hz`) until visible again.
+    #[inline]
+    pub fn set_window_visible(&self, visible: bool) {
+        let prev = self.window_visible.swap(visible, Ordering::AcqRel);
+        if prev != visible {
+            self.wake_notify.notify_waiters();
+        }
+    }
+
+    /// Resolves the effective polling interval for `cfg`, returning `None` when disabled or
+    /// hidden (`0 Hz` parked) and backing off to [`UNFOCUSED_POLL_INTERVAL`] when unfocused.
+    #[inline]
+    #[must_use]
+    pub fn effective_poll_interval(&self, cfg: &TelemetryConfig) -> Option<Duration> {
+        if !cfg.enabled || !self.window_visible.load(Ordering::Acquire) {
+            return None;
+        }
+        let base = cfg.refresh_duration();
+        if self.window_focused.load(Ordering::Acquire) {
+            Some(base)
+        } else {
+            Some(base.max(UNFOCUSED_POLL_INTERVAL))
+        }
     }
 
     #[inline]
@@ -608,15 +661,50 @@ impl TelemetrySharedState {
         self.running.load(Ordering::Acquire)
     }
 
-    fn publish_local(&self, snapshot: TelemetrySnapshot) {
-        *self.local_snapshot.write() = snapshot;
-        self.local_samples_published.fetch_add(1, Ordering::Release);
-        self.bump_revision();
+    fn publish_local(&self, snapshot: TelemetrySnapshot) -> bool {
+        let cfg = self.config.read().clone();
+        let changed = {
+            let mut guard = self.local_snapshot.write();
+            if guard.display_changed(&snapshot, &cfg) {
+                *guard = snapshot;
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.local_samples_published.fetch_add(1, Ordering::Release);
+            self.bump_revision();
+        }
+        changed
     }
 
-    fn publish_remote(&self, session_id: SessionId, snapshot: TelemetrySnapshot) {
-        self.remote_snapshots.write().insert(session_id, snapshot);
-        self.bump_revision();
+    fn publish_remote(&self, session_id: SessionId, snapshot: TelemetrySnapshot) -> bool {
+        let cfg = self.config.read().clone();
+        let changed = {
+            let mut guard = self.remote_snapshots.write();
+            match guard.get_mut(&session_id) {
+                Some(existing) if !existing.display_changed(&snapshot, &cfg) => false,
+                Some(existing) => {
+                    *existing = snapshot;
+                    true
+                }
+                None => {
+                    guard.insert(session_id, snapshot);
+                    true
+                }
+            }
+        };
+        if changed {
+            self.bump_revision();
+        }
+        changed
+    }
+
+    /// Benchmark and white-box test hook exercising quantized display-bucket gating directly.
+    #[doc(hidden)]
+    pub fn publish_local_for_bench(&self, snapshot: TelemetrySnapshot) -> bool {
+        self.publish_local(snapshot)
     }
 }
 
@@ -638,16 +726,15 @@ async fn run_collector_loop(shared: Arc<TelemetrySharedState>) {
         wake.as_mut().enable();
 
         let cfg = shared.config();
-        if !cfg.enabled {
+        let Some(interval) = shared.effective_poll_interval(&cfg) else {
             if !shared.running.load(Ordering::Acquire) {
                 break;
             }
-            // Park with zero CPU and zero sysinfo initialization until re-enabled or stopped.
+            // Park with zero CPU and zero sysinfo initialization until re-enabled, visible, or stopped.
             wake.await;
             continue;
-        }
+        };
 
-        let interval = cfg.refresh_duration();
         let active = shared.active_target.read().clone();
         let wants_remote = active
             .as_ref()
@@ -700,11 +787,11 @@ async fn run_collector_loop(shared: Arc<TelemetrySharedState>) {
             }
         } else if last_local_sample.is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
             let min_freshness =
-                (interval / 2).clamp(Duration::from_millis(250), Duration::from_millis(900));
+                (interval / 2).clamp(Duration::from_millis(250), Duration::from_millis(2_500));
             if let Ok(snap) =
                 tokio::task::spawn_blocking(move || sample_shared_local(min_freshness)).await
             {
-                shared.publish_local(snap);
+                let _ = shared.publish_local(snap);
                 last_local_sample = Some(Instant::now());
             }
         }
@@ -1002,5 +1089,86 @@ MemAvailable:    6144000 kB
         assert_eq!(shared.current_snapshot().status, TelemetryStatus::Ready);
 
         shared.stop();
+    }
+
+    #[test]
+    fn quantized_publish_suppresses_30_idle_jitter_ticks_with_zero_revision_bumps() {
+        let shared = TelemetrySharedState::new();
+        let base = TelemetrySnapshot {
+            source: TelemetrySource::Local,
+            cpu_usage_pct: 4.1,
+            cpu_model: "Intel(R) Core(TM) i5-8250U CPU @ 1.60GHz".to_string(),
+            cpu_cores: 8,
+            mem_used_bytes: 7_412_000_000,
+            mem_total_bytes: 16_000_000_000,
+            net_rx_bytes_per_sec: 12_500,
+            net_tx_bytes_per_sec: 4_120,
+            load_avg: Some((1.12, 0.94, 0.88)),
+            uptime_secs: Some(184_320),
+            status: TelemetryStatus::Ready,
+        };
+
+        // First Ready sample transitions Collecting -> Ready and bumps revision once.
+        assert!(shared.publish_local_for_bench(base.clone()));
+        let baseline_rev = shared.sample_revision();
+        assert_eq!(shared.local_samples_published(), 1);
+
+        // 30 consecutive idle ticks with ±0.3% CPU, ±4 MB RAM, and sub-KiB/s net jitter
+        // must produce ZERO revision bumps.
+        let mut wakeups = 0usize;
+        for i in 1..30usize {
+            let tick = TelemetrySnapshot {
+                cpu_usage_pct: 4.1 + ((i % 4) as f32) * 0.1,
+                mem_used_bytes: 7_412_000_000 + ((i % 3) as u64) * 2_000_000,
+                net_rx_bytes_per_sec: 12_500 + ((i % 5) as u64) * 15,
+                net_tx_bytes_per_sec: 4_120 + ((i % 3) as u64) * 10,
+                uptime_secs: Some(184_320 + (i as u64) * 2),
+                ..base.clone()
+            };
+            if shared.publish_local_for_bench(tick) {
+                wakeups += 1;
+            }
+        }
+        assert_eq!(wakeups, 0);
+        assert_eq!(shared.sample_revision(), baseline_rev);
+        assert_eq!(shared.local_samples_published(), 1);
+
+        // A genuine metric change immediately publishes and bumps sample_revision.
+        let spike = TelemetrySnapshot {
+            cpu_usage_pct: 22.0,
+            ..base
+        };
+        assert!(shared.publish_local_for_bench(spike));
+        assert_eq!(shared.sample_revision(), baseline_rev + 1);
+    }
+
+    #[test]
+    fn effective_poll_interval_backs_off_when_unfocused_and_pauses_when_hidden() {
+        let shared = TelemetrySharedState::new();
+        let cfg = TelemetryConfig {
+            enabled: true,
+            refresh_interval_secs: 2,
+            ..TelemetryConfig::default()
+        };
+        assert_eq!(
+            shared.effective_poll_interval(&cfg),
+            Some(Duration::from_secs(2))
+        );
+
+        shared.set_window_focused(false);
+        assert_eq!(
+            shared.effective_poll_interval(&cfg),
+            Some(UNFOCUSED_POLL_INTERVAL)
+        );
+
+        shared.set_window_visible(false);
+        assert_eq!(shared.effective_poll_interval(&cfg), None);
+
+        shared.set_window_visible(true);
+        shared.set_window_focused(true);
+        assert_eq!(
+            shared.effective_poll_interval(&cfg),
+            Some(Duration::from_secs(2))
+        );
     }
 }

@@ -29,8 +29,8 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ActiveSessionSummary, GlassTokens, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName,
-    PANE_HEADER_HEIGHT, ResolvedTheme, TabSummary, WorkspaceRenderView, status_dot_color,
+    ActiveSessionSummary, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
+    TabSummary, WorkspaceRenderView, status_dot_color,
 };
 
 /// Active drag state for a 1px split divider inside a specific tab and binary tree path.
@@ -86,6 +86,7 @@ pub fn render_titlebar_split_buttons(
     sink: &HostActionSink,
 ) -> Vec<AnyElement> {
     let policy = view.effective_motion();
+    let btn_box = view.chrome_metrics().titlebar_btn_box;
     let split_right_sink = sink.clone();
     let split_down_sink = sink.clone();
 
@@ -102,6 +103,7 @@ pub fn render_titlebar_split_buttons(
         titlebar_icon_button(
             "titlebar-split-right",
             IconName::SplitHorizontal,
+            btn_box,
             view.msg(SplitPanesCmdKey::SplitRightTitle),
             right_shortcut,
             &view.theme.components,
@@ -120,6 +122,7 @@ pub fn render_titlebar_split_buttons(
         titlebar_icon_button(
             "titlebar-split-down",
             IconName::SplitVertical,
+            btn_box,
             view.msg(SplitPanesCmdKey::SplitDownTitle),
             down_shortcut,
             &view.theme.components,
@@ -138,9 +141,14 @@ pub fn render_titlebar_split_buttons(
     ]
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "titlebar icon button helper binds id, icon, chrome box size, tooltip, shortcut, theme, motion, and click callback"
+)]
 fn titlebar_icon_button(
     id: &'static str,
     icon: IconName,
+    box_size: f32,
     tooltip: SharedString,
     shortcut: Option<&str>,
     components: &pawsh_ui::ComponentTheme,
@@ -149,9 +157,9 @@ fn titlebar_icon_button(
 ) -> AnyElement {
     let mut btn = IconButton::new(id, icon, components)
         .variant(ButtonVariant::Ghost)
-        .box_size(26.0)
+        .box_size(box_size)
         .icon_size(ICON_TOOLBAR)
-        .radius(6.0)
+        .radius(components.radius_sm)
         .motion(policy)
         .on_click(on_click);
 
@@ -200,7 +208,6 @@ pub fn render_split_workspace_layout(
     sink: &HostActionSink,
     render_leaf: &mut dyn FnMut(PaneId, SessionId, bool) -> AnyElement,
 ) -> AnyElement {
-    let glass = GlassTokens::from_theme(view.theme);
     let total_panes = layout.pane_count();
 
     // Zoomed single-pane mode: display only the zoomed pane with an unzoom banner/control
@@ -216,7 +223,6 @@ pub fn render_split_workspace_layout(
             false,
             true,
             view,
-            &glass,
             sink,
             render_leaf,
         );
@@ -230,7 +236,6 @@ pub fn render_split_workspace_layout(
         multi_pane,
         multi_pane,
         view,
-        &glass,
         sink,
         render_leaf,
         1,
@@ -240,7 +245,7 @@ pub fn render_split_workspace_layout(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "recursive layout tree renderer threads focus, header flags, view, glass tokens, sink, leaf callback, key, and path"
+    reason = "recursive layout tree renderer threads focus, header flags, view, sink, leaf callback, key, and path"
 )]
 fn render_node(
     node: &LayoutNode,
@@ -248,7 +253,6 @@ fn render_node(
     show_header: bool,
     multi_pane: bool,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     sink: &HostActionSink,
     render_leaf: &mut dyn FnMut(PaneId, SessionId, bool) -> AnyElement,
     tree_key: u64,
@@ -266,7 +270,6 @@ fn render_node(
             multi_pane,
             false,
             view,
-            glass,
             sink,
             render_leaf,
         ),
@@ -287,7 +290,6 @@ fn render_node(
                 show_header,
                 multi_pane,
                 view,
-                glass,
                 sink,
                 render_leaf,
                 tree_key.wrapping_mul(2),
@@ -302,7 +304,6 @@ fn render_node(
                 show_header,
                 multi_pane,
                 view,
-                glass,
                 sink,
                 render_leaf,
                 tree_key.wrapping_mul(2).wrapping_add(1),
@@ -325,171 +326,97 @@ fn render_node(
 
             let move_sink = sink.clone();
             let move_path = split_path;
+            let is_horizontal = matches!(direction, SplitDirection::Horizontal);
 
-            match direction {
-                SplitDirection::Horizontal => div()
-                    .id(("split-container", tree_key))
-                    .size_full()
-                    .min_w(px(0.0))
-                    .min_h(px(0.0))
-                    .flex()
-                    .flex_row()
-                    .items_stretch()
-                    .on_drag_move::<SplitDividerDrag>(move |ev, window, cx| {
-                        let drag = ev.drag(cx);
-                        if drag.tab_id != tab_id || drag.path != move_path {
-                            return;
-                        }
-                        if let Some(next_ratio) =
-                            compute_drag_ratio(drag.direction, ev.event.position, ev.bounds)
-                        {
-                            move_sink(
-                                HostAction::SetSplitRatio {
-                                    tab_id,
-                                    path: drag.path.clone(),
-                                    ratio: next_ratio,
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                    })
-                    .child(
-                        div()
-                            .flex_grow(first_grow)
-                            .flex_basis(px(0.0))
-                            .min_w(px(0.0))
-                            .h_full()
-                            .overflow_hidden()
-                            .child(first_el),
-                    )
-                    .child(with_hover_motion(
-                        ("split-divider-hover", tree_key),
-                        true,
-                        view.motion,
-                        move |hover_t| {
-                            let line_w = lerp_f32(1.0, 2.0, hover_t);
-                            let line_bg = lerp_hsla(divider_hairline, divider_hover, hover_t);
-                            div()
-                                .id(("split-divider", tree_key))
-                                .w(px(6.0))
-                                .h_full()
-                                .flex_shrink_0()
-                                .flex()
-                                .flex_row()
-                                .justify_center()
-                                .items_stretch()
-                                .cursor_col_resize()
-                                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                                    cx.stop_propagation();
-                                    if ev.click_count >= 2 {
-                                        reset_sink(
-                                            HostAction::SetSplitRatio {
-                                                tab_id,
-                                                path: reset_path.clone(),
-                                                ratio: 0.5,
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                })
-                                .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-                                .child(div().w(px(line_w)).h_full().bg(line_bg))
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex_grow(second_grow)
-                            .flex_basis(px(0.0))
-                            .min_w(px(0.0))
-                            .h_full()
-                            .overflow_hidden()
-                            .child(second_el),
-                    )
-                    .into_any_element(),
+            let wrap_child = |grow: f32, child: AnyElement| {
+                let d = div()
+                    .flex_grow(grow)
+                    .flex_basis(px(0.0))
+                    .overflow_hidden()
+                    .child(child);
+                if is_horizontal {
+                    d.min_w(px(0.0)).h_full()
+                } else {
+                    d.min_h(px(0.0)).w_full()
+                }
+            };
 
-                SplitDirection::Vertical => div()
-                    .id(("split-container", tree_key))
-                    .size_full()
-                    .min_w(px(0.0))
-                    .min_h(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .items_stretch()
-                    .on_drag_move::<SplitDividerDrag>(move |ev, window, cx| {
-                        let drag = ev.drag(cx);
-                        if drag.tab_id != tab_id || drag.path != move_path {
-                            return;
-                        }
-                        if let Some(next_ratio) =
-                            compute_drag_ratio(drag.direction, ev.event.position, ev.bounds)
-                        {
-                            move_sink(
-                                HostAction::SetSplitRatio {
-                                    tab_id,
-                                    path: drag.path.clone(),
-                                    ratio: next_ratio,
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                    })
-                    .child(
-                        div()
-                            .flex_grow(first_grow)
-                            .flex_basis(px(0.0))
-                            .min_h(px(0.0))
-                            .w_full()
-                            .overflow_hidden()
-                            .child(first_el),
-                    )
-                    .child(with_hover_motion(
-                        ("split-divider-hover", tree_key),
-                        true,
-                        view.motion,
-                        move |hover_t| {
-                            let line_h = lerp_f32(1.0, 2.0, hover_t);
-                            let line_bg = lerp_hsla(divider_hairline, divider_hover, hover_t);
-                            div()
-                                .id(("split-divider", tree_key))
-                                .h(px(6.0))
-                                .w_full()
-                                .flex_shrink_0()
-                                .flex()
-                                .flex_col()
-                                .justify_center()
-                                .items_stretch()
-                                .cursor_row_resize()
-                                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                                    cx.stop_propagation();
-                                    if ev.click_count >= 2 {
-                                        reset_sink(
-                                            HostAction::SetSplitRatio {
-                                                tab_id,
-                                                path: reset_path.clone(),
-                                                ratio: 0.5,
-                                            },
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                })
-                                .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
-                                .child(div().h(px(line_h)).w_full().bg(line_bg))
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex_grow(second_grow)
-                            .flex_basis(px(0.0))
-                            .min_h(px(0.0))
-                            .w_full()
-                            .overflow_hidden()
-                            .child(second_el),
-                    )
-                    .into_any_element(),
+            let divider = with_hover_motion(
+                ("split-divider-hover", tree_key),
+                true,
+                view.motion,
+                move |hover_t| {
+                    let thickness = lerp_f32(1.0, 2.0, hover_t);
+                    let line_bg = lerp_hsla(divider_hairline, divider_hover, hover_t);
+                    let line = if is_horizontal {
+                        div().w(px(thickness)).h_full().bg(line_bg)
+                    } else {
+                        div().h(px(thickness)).w_full().bg(line_bg)
+                    };
+                    let strip = div()
+                        .id(("split-divider", tree_key))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_center()
+                        .items_stretch()
+                        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                            cx.stop_propagation();
+                            if ev.click_count >= 2 {
+                                reset_sink(
+                                    HostAction::SetSplitRatio {
+                                        tab_id,
+                                        path: reset_path.clone(),
+                                        ratio: 0.5,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })
+                        .on_drag(drag_payload, |_, _, _, cx| cx.new(|_| EmptyDragPreview))
+                        .child(line);
+                    if is_horizontal {
+                        strip.w(px(6.0)).h_full().flex_row().cursor_col_resize()
+                    } else {
+                        strip.h(px(6.0)).w_full().flex_col().cursor_row_resize()
+                    }
+                },
+            );
+
+            let container = div()
+                .id(("split-container", tree_key))
+                .size_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .flex()
+                .items_stretch()
+                .on_drag_move::<SplitDividerDrag>(move |ev, window, cx| {
+                    let drag = ev.drag(cx);
+                    if drag.tab_id != tab_id || drag.path != move_path {
+                        return;
+                    }
+                    if let Some(next_ratio) =
+                        compute_drag_ratio(drag.direction, ev.event.position, ev.bounds)
+                    {
+                        move_sink(
+                            HostAction::SetSplitRatio {
+                                tab_id,
+                                path: drag.path.clone(),
+                                ratio: next_ratio,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .child(wrap_child(first_grow, first_el))
+                .child(divider)
+                .child(wrap_child(second_grow, second_el));
+
+            if is_horizontal {
+                container.flex_row().into_any_element()
+            } else {
+                container.flex_col().into_any_element()
             }
         }
     }
@@ -555,7 +482,7 @@ fn resolve_leaf_meta<'a>(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "leaf pane renderer threads pane/session ids, focus/zoom flags, view, glass tokens, sink, and leaf callback"
+    reason = "leaf pane renderer threads pane/session ids, focus/zoom flags, view, sink, and leaf callback"
 )]
 fn render_leaf_pane(
     pane_id: PaneId,
@@ -565,7 +492,6 @@ fn render_leaf_pane(
     multi_pane: bool,
     is_zoomed: bool,
     view: &WorkspaceRenderView<'_>,
-    glass: &GlassTokens,
     sink: &HostActionSink,
     render_leaf: &mut dyn FnMut(PaneId, SessionId, bool) -> AnyElement,
 ) -> AnyElement {
@@ -618,7 +544,7 @@ fn render_leaf_pane(
         }
     }
 
-    // Conditional compact 24px pane header bar (>1 pane or zoomed)
+    // Conditional compact pane header bar (>1 pane or zoomed)
     if show_header {
         let meta = resolve_leaf_meta(session_id, view);
         container = container.child(render_pane_header(
@@ -630,7 +556,6 @@ fn render_leaf_pane(
             hover_group,
             view,
             theme,
-            glass,
             sink,
         ));
     }
@@ -657,7 +582,7 @@ fn render_leaf_pane(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "pane header renderer threads pane id, display metadata, focus/zoom flags, hover group, view, theme, glass, and sink"
+    reason = "pane header renderer threads pane id, display metadata, focus/zoom flags, hover group, view, theme, and sink"
 )]
 fn render_pane_header(
     pane_id: PaneId,
@@ -668,12 +593,13 @@ fn render_pane_header(
     hover_group: Option<SharedString>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
-    glass: &GlassTokens,
     sink: &HostActionSink,
 ) -> AnyElement {
     let pane_key = pane_id.as_u64();
     let policy = view.effective_motion();
     let components = theme.components;
+    let chrome = view.chrome_metrics();
+    let micro_box = chrome.pane_micro_btn_box;
     let dot_color = status_dot_color(&meta.connection_state, theme);
     let is_connecting = matches!(
         meta.connection_state,
@@ -681,10 +607,10 @@ fn render_pane_header(
             | ConnectionState::Authenticating
             | ConnectionState::Reconnecting { .. }
     );
-    let focused_bg = glass.pane_header_bg;
-    let unfocused_bg = glass.titlebar_bg;
+    let focused_bg = theme.pane_header_bg;
+    let unfocused_bg = theme.titlebar_bg;
     let focused_fg = theme.text;
-    let unfocused_fg = glass.tab_inactive_text;
+    let unfocused_fg = theme.tab_inactive_text;
     let divider_color = components.border_divider;
 
     let focus_hdr = sink.clone();
@@ -713,11 +639,12 @@ fn render_pane_header(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(2.0))
+        .gap(ui_rem(2.0))
         .flex_shrink_0()
         .child(pane_micro_btn(
             ("pane-sr", pane_key),
             IconName::SplitHorizontal,
+            micro_box,
             false,
             false,
             view.msg(SplitPanesCmdKey::SplitRightTitle),
@@ -738,6 +665,7 @@ fn render_pane_header(
         .child(pane_micro_btn(
             ("pane-sd", pane_key),
             IconName::SplitVertical,
+            micro_box,
             false,
             false,
             view.msg(SplitPanesCmdKey::SplitDownTitle),
@@ -760,6 +688,7 @@ fn render_pane_header(
         controls = controls.child(pane_micro_btn(
             ("pane-br", pane_key),
             IconName::ExternalLink,
+            micro_box,
             false,
             false,
             view.msg(SplitPanesCmdKey::BreakToTabTitle),
@@ -767,11 +696,7 @@ fn render_pane_header(
             policy,
             move |window, cx| {
                 break_act(HostAction::FocusPane(pane_id), window, cx);
-                break_act(
-                    HostAction::InvokeCommand(CommandId::from(CMD_BREAK_TO_TAB)),
-                    window,
-                    cx,
-                );
+                break_act(HostAction::invoke_command(CMD_BREAK_TO_TAB), window, cx);
             },
         ));
     }
@@ -784,6 +709,7 @@ fn render_pane_header(
             } else {
                 IconName::Maximize
             },
+            micro_box,
             is_zoomed,
             false,
             view.msg(SplitPanesCmdKey::SplitToggleZoomTitle),
@@ -796,6 +722,7 @@ fn render_pane_header(
         .child(pane_micro_btn(
             ("pane-cl", pane_key),
             IconName::Close,
+            micro_box,
             false,
             true,
             view.msg(SplitPanesCmdKey::SplitClosePaneTitle),
@@ -813,6 +740,7 @@ fn render_pane_header(
     }
 
     let focus_target = if is_focused { 1.0 } else { 0.0 };
+    let header_h = chrome.pane_header_h;
     let header_body = with_motion_value(
         ("pane-hdr-focus", pane_key),
         div(),
@@ -829,8 +757,8 @@ fn render_pane_header(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
-                .min_w(px(0.0))
+                .gap(ui_rem(6.0))
+                .min_w(ui_rem(0.0))
                 .flex_1()
                 .overflow_hidden()
                 .child(
@@ -843,7 +771,7 @@ fn render_pane_header(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(title_fg)
@@ -862,16 +790,16 @@ fn render_pane_header(
 
             div().w_full().flex_shrink_0().child(
                 root.id(("pane-hdr", pane_key))
-                    .h(ui_rem(PANE_HEADER_HEIGHT))
+                    .h(ui_rem(header_h))
                     .w_full()
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .px(px(8.0))
+                    .px(ui_rem(8.0))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .bg(header_bg)
                     .border_b_1()
                     .border_color(divider_color)
@@ -904,11 +832,12 @@ fn render_pane_header(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "micro action button helper takes element id, icon, state flags, tooltip, theme, motion, and click handler"
+    reason = "micro action button helper takes element id, icon, chrome box size, state flags, tooltip, theme, motion, and click handler"
 )]
 fn pane_micro_btn(
     id: (&'static str, u64),
     icon: IconName,
+    box_size: f32,
     active: bool,
     danger_hover: bool,
     tooltip: SharedString,
@@ -916,6 +845,7 @@ fn pane_micro_btn(
     policy: MotionPolicy,
     on_click: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
 ) -> AnyElement {
+    let icon_size = (box_size - 5.0).clamp(11.0, 13.0);
     // Stop mouse-down and click propagation so pane micro actions never fire FocusPane on the
     // header or enclosing leaf container.
     div()
@@ -927,9 +857,9 @@ fn pane_micro_btn(
             IconButton::new(id, icon, components)
                 .variant(ButtonVariant::Ghost)
                 .danger_hover(danger_hover)
-                .box_size(19.0)
-                .icon_size(13.0)
-                .radius(4.0)
+                .box_size(box_size)
+                .icon_size(icon_size)
+                .radius(components.radius_xs)
                 .active(active)
                 .tooltip(tooltip)
                 .motion(policy)
@@ -1010,11 +940,9 @@ pub fn resize_pane_in_direction(
     direction: SpatialDirection,
     delta: f32,
 ) -> Vec<SplitRatioUpdate> {
-    let before = collect_split_ratios(layout);
-    if !layout.resize_pane(active_pane, direction, delta) {
-        return Vec::new();
-    }
-    diff_split_ratios(&before, &collect_split_ratios(layout))
+    layout
+        .resize_pane_with_path(active_pane, direction, delta)
+        .map_or_default(|(path, ratio)| vec![SplitRatioUpdate { path, ratio }])
 }
 
 /// Grows (`delta > 0.0`) or shrinks (`delta < 0.0`) `active_pane` along `axis` and returns
@@ -1025,18 +953,18 @@ pub fn resize_pane_along_axis(
     axis: SplitDirection,
     delta: f32,
 ) -> Vec<SplitRatioUpdate> {
-    let before = collect_split_ratios(layout);
-    if !layout.resize_pane_axis(active_pane, axis, delta) {
-        return Vec::new();
-    }
-    diff_split_ratios(&before, &collect_split_ratios(layout))
+    layout
+        .resize_pane_axis_with_path(active_pane, axis, delta)
+        .map_or_default(|(path, ratio)| vec![SplitRatioUpdate { path, ratio }])
 }
 
 /// Recursively equalizes all split ratios in `layout` and returns every modified `(path, ratio)`.
 pub fn equalize_panes(layout: &mut LayoutNode) -> Vec<SplitRatioUpdate> {
-    let before = collect_split_ratios(layout);
-    layout.equalize();
-    diff_split_ratios(&before, &collect_split_ratios(layout))
+    layout
+        .equalize_with_changes()
+        .into_iter()
+        .map(|(path, ratio)| SplitRatioUpdate { path, ratio })
+        .collect()
 }
 
 /// Swaps `active_pane` with the next pane in cyclical DFS order, returning the partner pane ID.
@@ -1072,10 +1000,10 @@ pub fn break_pane_to_tab(
     if layout.pane_count() <= 1 {
         return Err(layout);
     }
-    let backup = layout.clone();
-    match layout.remove_and_extract(active_pane) {
-        Some((extracted, Some(remaining))) => Ok((extracted, remaining)),
-        _ => Err(backup),
+    match layout.extract_pane(active_pane) {
+        Ok((extracted, Some(remaining))) => Ok((extracted, remaining)),
+        Ok((extracted, None)) => Err(LayoutNode::leaf(extracted.pane_id, extracted.session_id)),
+        Err(unchanged) => Err(unchanged),
     }
 }
 
@@ -1188,47 +1116,4 @@ pub fn apply_layout_command(
         }
         _ => None,
     }
-}
-
-fn collect_split_ratios(layout: &LayoutNode) -> Vec<(Vec<bool>, f32)> {
-    fn walk(node: &LayoutNode, path: &mut Vec<bool>, out: &mut Vec<(Vec<bool>, f32)>) {
-        if let LayoutNode::Split {
-            ratio,
-            first,
-            second,
-            ..
-        } = node
-        {
-            out.push((path.clone(), *ratio));
-            path.push(false);
-            walk(first, path, out);
-            path.pop();
-            path.push(true);
-            walk(second, path, out);
-            path.pop();
-        }
-    }
-    let mut path = Vec::new();
-    let mut out = Vec::new();
-    walk(layout, &mut path, &mut out);
-    out
-}
-
-fn diff_split_ratios(
-    before: &[(Vec<bool>, f32)],
-    after: &[(Vec<bool>, f32)],
-) -> Vec<SplitRatioUpdate> {
-    after
-        .iter()
-        .filter_map(|(path, new_ratio)| {
-            let changed = before
-                .iter()
-                .find(|(p, _)| p == path)
-                .is_none_or(|(_, old_ratio)| (new_ratio - old_ratio).abs() > 1e-5);
-            changed.then(|| SplitRatioUpdate {
-                path: path.clone(),
-                ratio: *new_ratio,
-            })
-        })
-        .collect()
 }

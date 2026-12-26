@@ -32,19 +32,19 @@ pub use state::{
 
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px, rgba,
+    StatefulInteractiveElement, Styled, Window, div, rgba,
 };
 use pawsh_core::{PluginId, SurfaceStyle};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
-    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
     SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState, TooltipView};
 use pawsh_ui::{
-    GlassTokens, HostActionSink, ICON_SM, IconName, MotionPolicy, UiPlugin, WorkspaceRenderView,
-    apply_opaque_surface, apply_surface_backdrop, render_icon,
+    BackdropQualityTier, HostActionSink, ICON_SM, IconName, UiPlugin, WorkspaceRenderView,
+    apply_opaque_surface, apply_surface_backdrop, apply_surface_backdrop_with_tier, render_icon,
 };
 use std::any::Any;
 use std::path::{Path, PathBuf};
@@ -53,6 +53,7 @@ use std::sync::{Arc, RwLock};
 
 /// Canonical plugin identifier for Pawsh's Window Effects plugin.
 pub const PLUGIN_ID: &str = "pawsh.window_effects";
+pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Command ID cycling `Acrylic -> Transparent -> Opaque -> Acrylic`.
 pub const CMD_CYCLE_BACKDROP: &str = "pawsh.window_effects.cycle_backdrop";
@@ -68,12 +69,6 @@ pub const OVERLAY_ACRYLIC_POPOVER: &str = "pawsh.window_effects.popover";
 
 /// Settings tab slug contributed to Core's Preferences drawer.
 pub const TAB_ACRYLIC: &str = "acrylic";
-
-/// Resolves the effective [`MotionPolicy`] for a render frame, honoring `view.reduce_motion`.
-#[inline]
-pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    view.effective_motion()
-}
 
 fn plugin_capabilities() -> PluginCapabilities {
     PluginCapabilities::COMMANDS
@@ -194,10 +189,7 @@ impl PawshPlugin for WindowEffectsPlugin {
             && let Ok(mut guard) = self.shared.write()
             && guard.apply_cli_flag(flag, value.as_deref())
         {
-            return vec![
-                HostAction::NotifyAppearanceChanged,
-                HostAction::RefreshWindowSurface,
-            ];
+            return vec![HostAction::NotifyAppearanceChanged];
         }
         Vec::new()
     }
@@ -214,13 +206,6 @@ pub struct WindowEffectsUiPlugin {
 }
 
 impl WindowEffectsUiPlugin {
-    fn save_config_action(config: &WindowEffectsConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: config.to_toml(),
-        }
-    }
-
     /// Returns a decoupled visual effects descriptor (surface + wallpaper + visual shaders).
     pub fn visual_descriptor(&self) -> WindowEffectsVisualDescriptor {
         self.shared
@@ -265,7 +250,7 @@ impl WindowEffectsUiPlugin {
         }
         guard.config.background_image_path = next_path;
         guard.config = guard.config.clamped();
-        let save = Self::save_config_action(&guard.config);
+        let save = ACTIONS.save_config(guard.config.to_toml());
         vec![
             save,
             HostAction::NotifyAppearanceChanged,
@@ -281,7 +266,7 @@ impl WindowEffectsUiPlugin {
                 return Vec::new();
             };
             guard.config.background_tint = None;
-            let save = Self::save_config_action(&guard.config);
+            let save = ACTIONS.save_config(guard.config.to_toml());
             return vec![
                 save,
                 HostAction::NotifyAppearanceChanged,
@@ -294,7 +279,7 @@ impl WindowEffectsUiPlugin {
                 return Vec::new();
             };
             guard.config.background_tint = Some(hex);
-            let save = Self::save_config_action(&guard.config);
+            let save = ACTIONS.save_config(guard.config.to_toml());
             vec![
                 save,
                 HostAction::NotifyAppearanceChanged,
@@ -309,7 +294,7 @@ impl WindowEffectsUiPlugin {
 
 impl UiPlugin for WindowEffectsUiPlugin {
     fn id(&self) -> PluginId {
-        PluginId::from(PLUGIN_ID)
+        ACTIONS.id()
     }
 
     fn capabilities(&self) -> PluginCapabilities {
@@ -348,10 +333,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
         self.sync_text_inputs_from_config();
         self.wallpaper_path_focused = false;
         self.wallpaper_tint_focused = false;
-        vec![
-            HostAction::NotifyAppearanceChanged,
-            HostAction::RefreshWindowSurface,
-        ]
+        vec![HostAction::NotifyAppearanceChanged]
     }
 
     fn on_deactivate(&mut self, window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
@@ -362,11 +344,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
             guard.deactivate();
         }
         apply_opaque_surface(window);
-        vec![
-            HostAction::ClosePopover,
-            HostAction::NotifyAppearanceChanged,
-            HostAction::RefreshWindowSurface,
-        ]
+        vec![HostAction::ClosePopover, HostAction::NotifyAppearanceChanged]
     }
 
     fn decorate_surface(&self, style: &mut SurfaceStyle) {
@@ -381,6 +359,20 @@ impl UiPlugin for WindowEffectsUiPlugin {
         {
             let style = guard.config.to_surface_style();
             apply_surface_backdrop(window, &style, is_light);
+        }
+    }
+
+    fn apply_window_surface_with_tier(
+        &self,
+        window: &mut Window,
+        is_light: bool,
+        tier: BackdropQualityTier,
+    ) {
+        if let Ok(guard) = self.shared.read()
+            && guard.active
+        {
+            let style = guard.config.to_surface_style();
+            let _ = apply_surface_backdrop_with_tier(window, &style, is_light, tier);
         }
     }
 
@@ -507,8 +499,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
 
         let theme = view.theme.as_ref();
         let ct = &theme.components;
-        let glass = GlassTokens::from_theme(theme);
-        let motion = effective_motion(view);
+        let motion = view.effective_motion();
         let popover_open = view
             .active_popover
             .is_some_and(|id| id.as_str() == OVERLAY_ACRYLIC_POPOVER);
@@ -523,9 +514,9 @@ impl UiPlugin for WindowEffectsUiPlugin {
             theme.text_muted
         };
         let hover_bg = if popover_open {
-            glass.control_active_bg
+            theme.control_active_bg
         } else {
-            glass.control_hover_bg
+            theme.control_hover_bg
         };
         let hover_fg = if popover_open {
             theme.accent
@@ -540,10 +531,11 @@ impl UiPlugin for WindowEffectsUiPlugin {
         let sink_click = Rc::clone(sink);
 
         let rest_bg = if popover_open {
-            glass.control_active_bg
+            theme.control_active_bg
         } else {
             rgba(0x00000000).into()
         };
+        let segment_h = view.chrome_metrics().status_segment_h;
         let radius_xs = ct.radius_xs;
         let tip = view.msg(i18n::WindowEffectsKey::StatusbarTooltip);
         let comp_copy = *ct;
@@ -557,9 +549,9 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     let cur_fg = pawsh_ui::motion::lerp_hsla(fg, hover_fg, hover_t);
                     div()
                         .id("statusbar-acrylic-popover")
-                        .h(px(20.0))
-                        .px(px(6.0))
-                        .rounded(px(radius_xs))
+                        .h(ui_rem(segment_h))
+                        .px(ui_rem(6.0))
+                        .rounded(ui_rem(radius_xs))
                         .flex_shrink_0()
                         .whitespace_nowrap()
                         .cursor_pointer()
@@ -567,16 +559,12 @@ impl UiPlugin for WindowEffectsUiPlugin {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(ui_rem(4.0))
                         .text_size(ui_rem(11.0))
                         .text_color(cur_fg)
                         .tooltip(TooltipView::for_shortcut(tip, shortcut, &comp_copy, motion))
                         .on_click(move |_ev, window, cx| {
-                            sink_click(
-                                HostAction::TogglePopover(OverlayId::from(OVERLAY_ACRYLIC_POPOVER)),
-                                window,
-                                cx,
-                            );
+                            sink_click(ACTIONS.toggle_popover(OVERLAY_ACRYLIC_POPOVER), window, cx);
                         })
                         .child(render_icon(IconName::Blend, ICON_SM, cur_fg))
                         .child(div().whitespace_nowrap().child(badge))
@@ -609,10 +597,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
             && let Ok(mut guard) = self.shared.write()
             && guard.apply_cli_flag(flag, value.as_deref())
         {
-            return vec![
-                HostAction::NotifyAppearanceChanged,
-                HostAction::RefreshWindowSurface,
-            ];
+            return vec![HostAction::NotifyAppearanceChanged];
         }
         Vec::new()
     }
@@ -620,8 +605,8 @@ impl UiPlugin for WindowEffectsUiPlugin {
     fn handle_command(
         &mut self,
         command_id: &CommandId,
-        view: &WorkspaceRenderView<'_>,
-        window: &mut Window,
+        _view: &WorkspaceRenderView<'_>,
+        _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
         match command_id.as_str() {
@@ -630,26 +615,18 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     return Vec::new();
                 };
                 guard.cycle_backdrop_mode();
-                let style = guard.config.to_surface_style();
-                let save = Self::save_config_action(&guard.config);
+                let save = ACTIONS.save_config(guard.config.to_toml());
                 drop(guard);
-                apply_surface_backdrop(window, &style, view.theme.palette.is_light);
-                vec![
-                    save,
-                    HostAction::NotifyAppearanceChanged,
-                    HostAction::RefreshWindowSurface,
-                ]
+                vec![save, HostAction::NotifyAppearanceChanged]
             }
             CMD_TOGGLE_ACRYLIC_POPOVER => {
-                vec![HostAction::TogglePopover(OverlayId::from(
-                    OVERLAY_ACRYLIC_POPOVER,
-                ))]
+                vec![ACTIONS.toggle_popover(OVERLAY_ACRYLIC_POPOVER)]
             }
             CMD_OPEN_ACRYLIC_SETTINGS => {
                 self.sync_text_inputs_from_config();
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenSettingsTab(TAB_ACRYLIC.to_string()),
+                    HostAction::open_settings_tab(TAB_ACRYLIC),
                 ]
             }
             _ => Vec::new(),
@@ -670,7 +647,7 @@ impl UiPlugin for WindowEffectsUiPlugin {
                 self.sync_text_inputs_from_config();
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenSettingsTab(TAB_ACRYLIC.to_string()),
+                    HostAction::open_settings_tab(TAB_ACRYLIC),
                 ]
             }
             WindowEffectsMessage::FocusWallpaperPath(focused) => {
@@ -715,12 +692,13 @@ impl UiPlugin for WindowEffectsUiPlugin {
                 let Ok(mut guard) = self.shared.write() else {
                     return Vec::new();
                 };
-                let mut refresh_surface = false;
                 let mut sync_inputs = false;
                 match other {
                     WindowEffectsMessage::SetBackdropMode(mode) => {
+                        if guard.config.backdrop_mode == mode {
+                            return Vec::new();
+                        }
                         guard.config.backdrop_mode = mode;
-                        refresh_surface = true;
                     }
                     WindowEffectsMessage::SetWindowOpacity(opacity) => {
                         let clamped = opacity
@@ -809,22 +787,21 @@ impl UiPlugin for WindowEffectsUiPlugin {
                     | WindowEffectsMessage::ClearWallpaperTint => unreachable!(),
                 }
                 guard.config = guard.config.clamped();
-                let save = Self::save_config_action(&guard.config);
+                let save = ACTIONS.save_config(guard.config.to_toml());
                 drop(guard);
 
                 if sync_inputs {
                     self.sync_text_inputs_from_config();
                 }
 
-                let mut actions = vec![
+                // `NotifyAppearanceChanged` already triggers `refresh_appearance()` ->
+                // `apply_window_surface()` + `refresh_visual_effects()`, so never emit a
+                // redundant second `RefreshWindowSurface`.
+                vec![
                     save,
                     HostAction::NotifyAppearanceChanged,
                     HostAction::NotifyPluginUi,
-                ];
-                if refresh_surface {
-                    actions.push(HostAction::RefreshWindowSurface);
-                }
-                actions
+                ]
             }
         }
     }
@@ -967,8 +944,10 @@ impl UiPlugin for WindowEffectsUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::px;
     use pawsh_core::{BackdropMode, RgbColor};
     use pawsh_plugin_api::PluginHost;
+    use pawsh_ui::MotionPolicy;
     use std::path::PathBuf;
 
     #[test]
@@ -1420,5 +1399,70 @@ terminal_padding = 99.0
                 );
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn set_backdrop_mode_does_not_emit_redundant_refresh_window_surface(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+
+        struct DummyWin;
+        impl gpui_kit::Render for DummyWin {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let (_, mut ui) = create_plugin();
+        let win = cx.open_window(gpui_kit::size(px(320.0), px(200.0)), |_, _| DummyWin);
+        cx.update_window(win.into(), |_, window, cx| {
+            let act_actions = ui.on_activate(None, Path::new("/tmp"), window, cx);
+            assert!(
+                act_actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+            );
+            assert!(
+                !act_actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::RefreshWindowSurface)),
+                "on_activate must not emit redundant RefreshWindowSurface alongside NotifyAppearanceChanged"
+            );
+
+            let msg_actions = ui.handle_message(
+                Box::new(WindowEffectsMessage::SetBackdropMode(
+                    BackdropMode::Transparent,
+                )),
+                window,
+                cx,
+            );
+            assert!(
+                msg_actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+            );
+            assert!(
+                !msg_actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::RefreshWindowSurface)),
+                "SetBackdropMode must not emit redundant RefreshWindowSurface"
+            );
+
+            // Setting the same backdrop mode again is a no-op.
+            let noop = ui.handle_message(
+                Box::new(WindowEffectsMessage::SetBackdropMode(
+                    BackdropMode::Transparent,
+                )),
+                window,
+                cx,
+            );
+            assert_eq!(noop.len(), 0);
+        })
+        .unwrap();
     }
 }

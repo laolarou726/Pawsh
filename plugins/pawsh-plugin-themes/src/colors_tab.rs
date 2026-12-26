@@ -3,18 +3,17 @@
 //! with 2×8 ANSI matrix, 6 Terminal Core tokens, and 10 UI Chrome tokens.
 
 use crate::color_math::{
-    HslColor, contrast_ratio, contrasting_label_rgb, curated_swatches, hsl_to_rgb, rgb_to_hsl,
-    wcag_grade,
+    HslColor, contrasting_label_rgb, curated_swatches, hsl_to_rgb, rgb_to_hsl,
 };
 use crate::i18n::ThemesKey;
 use crate::state::{ColorSliderMode, ColorSlotId, ThemesMessage, ThemesSharedState, ThemesUiState};
-use crate::themes_tab::{render_system_accent_card, render_toast_banner, swatch_dot_border};
-use crate::{PLUGIN_ID, effective_motion};
+use crate::themes_tab::{render_system_accent_card, render_toast_banner};
+use crate::PLUGIN_ID;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_core::{I18nSnapshot, RgbColor};
+use pawsh_core::{I18nSnapshot, RgbColor, WcagLevel};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, ButtonVariant, Card, CardRow, Divider, GradientSlider, IconButton, NumericStepper,
@@ -26,7 +25,7 @@ use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, MotionExt, MotionPolicy,
     ResolvedTheme, SliderPickHandler, TextEditState, Tone, TransitionPreset, WhenExt,
-    WorkspaceRenderView, rgb_to_hsla,
+    WorkspaceRenderView, rgb_to_hsla, swatch_dot_border,
 };
 use std::rc::Rc;
 
@@ -53,7 +52,7 @@ pub fn render_colors_tab(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let i18n = view.i18n.as_ref();
     let detected_accent = view.system_accent.or(shared.system_accent);
 
@@ -234,14 +233,12 @@ fn render_inline_color_editor(
 
     // Optional quiet WCAG AA/AAA contrast badge for text/fg tokens
     let contrast_badge = slot.contrast_background(&theme.palette).map(|bg_ref| {
-        let ratio = contrast_ratio(current, bg_ref);
-        let grade = wcag_grade(ratio);
-        let tone = if ratio >= 4.5 {
-            Tone::Success
-        } else if ratio >= 3.0 {
-            Tone::Warning
-        } else {
-            Tone::Danger
+        let ratio = pawsh_core::contrast_ratio(current, bg_ref);
+        let (grade, tone) = match pawsh_core::wcag_contrast_level(ratio) {
+            WcagLevel::Aaa => ("AAA", Tone::Success),
+            WcagLevel::Aa => ("AA", Tone::Success),
+            WcagLevel::AaLarge => ("AA Large", Tone::Warning),
+            WcagLevel::Fail => ("Low", Tone::Danger),
         };
         Badge::new(format!("{ratio:.1}:1 {grade}"), ct)
             .tone(tone)

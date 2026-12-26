@@ -2,8 +2,7 @@
 
 use crate::i18n::ThemesKey;
 use crate::state::{ThemesMessage, ThemesSharedState};
-use crate::themes_tab::swatch_dot_border;
-use crate::{PLUGIN_ID, effective_motion};
+use crate::ACTIONS;
 use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
     StatefulInteractiveElement, Styled, div, px,
@@ -16,8 +15,8 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge, ResolvedTheme,
-    STATUSBAR_HEIGHT, Tone, WorkspaceRenderView, render_icon, rgb_to_hsla,
+    BASE_UI_REM_PX, ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge,
+    ResolvedTheme, Tone, WorkspaceRenderView, render_icon, rgb_to_hsla, swatch_dot_border,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -52,49 +51,48 @@ pub fn render_theme_popover_with_scroll(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let i18n = view.i18n.as_ref();
     let active_theme_id = shared.effective_theme_id_for_tone(view.system_tone);
     let follow_system = shared.follow_system;
     let use_system_accent = shared.use_system_accent;
+    let auto_high_contrast = shared.auto_high_contrast;
     let detected_accent = view.system_accent.or(shared.system_accent);
     let themes = shared.registry.list();
 
-    let scale = view.ui_scale();
-    let vw = f32::from(view.viewport_size.width);
-    let vh = f32::from(view.viewport_size.height);
-    let card_w = if vw > 1.0 {
-        ((vw - 24.0) / scale).clamp(220.0, 296.0)
-    } else {
-        296.0
-    };
+    let vp = view.viewport_metrics();
+    let card_w = vp.clamp_width_rems(296.0, 220.0, 296.0, 24.0).0 * BASE_UI_REM_PX;
     let status_h = if view.chrome_layout.show_status_bar {
         view.chrome_layout.status_bar_height()
     } else {
-        STATUSBAR_HEIGHT
+        view.chrome_metrics().status_bar_h
     };
     let anchored_top = view.chrome_layout.status_bar_at_top();
-    let list_max_h = if vh > 1.0 {
-        (vh - (status_h + 208.0) * scale).clamp(96.0 * scale, 248.0 * scale)
+    let list_max_h = vp.clamp_height_px(
+        248.0,
+        vp.scale.to_px_f32(96.0),
+        248.0,
+        status_h + 208.0,
+        0.0,
+    );
+    let card_w_px = vp.scale.to_px_f32(card_w);
+    let right_offset = if vp.has_valid_width() {
+        vp.scale
+            .to_px_f32(92.0)
+            .min((vp.viewport_width_px() - card_w_px - 12.0).max(12.0))
     } else {
-        248.0 * scale
-    };
-    let right_offset = if vw > 1.0 {
-        let card_w_px = card_w * scale;
-        (92.0 * scale).min((vw - card_w_px - 12.0).max(12.0))
-    } else {
-        92.0 * scale
+        vp.scale.to_px_f32(92.0)
     };
 
     let mut list = div()
         .id("theme-popover-list")
         .w_full()
-        .min_h(px(0.0))
-        .max_h(px(list_max_h))
+        .min_h(ui_rem(0.0))
+        .max_h(list_max_h)
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap(px(2.0));
+        .gap(ui_rem(2.0));
 
     let mut active_idx = None;
     for (idx, preset) in themes.into_iter().enumerate() {
@@ -144,12 +142,21 @@ pub fn render_theme_popover_with_scroll(
             i18n.msg_shared(ThemesKey::ToneDark)
         };
 
-        let trailing = div()
+        let mut trailing = div()
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(4.0))
-            .child(mini_swatches)
+            .child(mini_swatches);
+        if preset.high_contrast {
+            trailing = trailing.child(
+                Badge::new(i18n.msg_shared(ThemesKey::BadgeHighContrast), ct)
+                    .size(ControlSize::Xs)
+                    .tone(Tone::Accent)
+                    .bordered(true),
+            );
+        }
+        trailing = trailing
             .child(Badge::new(tone_label, ct).size(ControlSize::Xs))
             .child(active_check_slot(is_active, theme));
 
@@ -160,14 +167,7 @@ pub fn render_theme_popover_with_scroll(
                 .trailing(trailing)
                 .motion(motion)
                 .on_click(move |window, cx| {
-                    sink_select(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            ThemesMessage::SelectTheme(id.clone()),
-                        ),
-                        window,
-                        cx,
-                    );
+                    sink_select(ACTIONS.message(ThemesMessage::SelectTheme(id.clone())), window, cx);
                 }),
         );
     }
@@ -183,6 +183,7 @@ pub fn render_theme_popover_with_scroll(
     let sink_open = Rc::clone(sink);
     let sink_follow = Rc::clone(sink);
     let sink_accent = Rc::clone(sink);
+    let sink_hc = Rc::clone(sink);
 
     let header = SectionHeader::new(i18n.msg_shared(ThemesKey::PopoverTitle), ct)
         .icon(IconName::Palette)
@@ -225,7 +226,7 @@ pub fn render_theme_popover_with_scroll(
     .motion(motion)
     .on_click(move |window, cx| {
         sink_follow(
-            HostAction::plugin_message(PLUGIN_ID, ThemesMessage::SetFollowSystem(!follow_system)),
+            ACTIONS.message(ThemesMessage::SetFollowSystem(!follow_system)),
             window,
             cx,
         );
@@ -280,10 +281,7 @@ pub fn render_theme_popover_with_scroll(
     .motion(motion)
     .on_click(move |window, cx| {
         sink_accent(
-            HostAction::plugin_message(
-                PLUGIN_ID,
-                ThemesMessage::SetUseSystemAccent(!use_system_accent),
-            ),
+            ACTIONS.message(ThemesMessage::SetUseSystemAccent(!use_system_accent)),
             window,
             cx,
         );
@@ -300,8 +298,37 @@ pub fn render_theme_popover_with_scroll(
     .full_width()
     .motion(motion)
     .on_click(move |window, cx| {
-        sink_open(
-            HostAction::plugin_message(PLUGIN_ID, ThemesMessage::OpenColorsTab),
+        sink_open(ACTIONS.message(ThemesMessage::OpenColorsTab), window, cx);
+    });
+
+    let auto_hc_badge = Badge::new(
+        i18n.msg_shared(if auto_high_contrast {
+            ThemesKey::PopoverOn
+        } else {
+            ThemesKey::PopoverOff
+        }),
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .tone(if auto_high_contrast {
+        Tone::Accent
+    } else {
+        Tone::Neutral
+    });
+
+    let auto_hc_row = ListRow::new(
+        "theme-popover-auto-hc",
+        i18n.msg_shared(ThemesKey::PopoverAutoHighContrast),
+        ct,
+    )
+    .icon(IconName::Eye)
+    .selected(auto_high_contrast && shared.system_high_contrast.active)
+    .compact(true)
+    .trailing(auto_hc_badge)
+    .motion(motion)
+    .on_click(move |window, cx| {
+        sink_hc(
+            ACTIONS.message(ThemesMessage::SetAutoHighContrast(!auto_high_contrast)),
             window,
             cx,
         );
@@ -319,6 +346,7 @@ pub fn render_theme_popover_with_scroll(
         .child(header)
         .child(follow_row)
         .child(system_accent_row)
+        .child(auto_hc_row)
         .child(Divider::horizontal(ct))
         .child(list.smooth_scroll_opt(scroll.map(|(h, _)| h)))
         .child(Divider::horizontal(ct))
@@ -330,9 +358,9 @@ pub fn render_theme_popover_with_scroll(
 
     let mut container = div().absolute().right(px(right_offset));
     container = if anchored_top {
-        container.top(px(status_h + 6.0))
+        container.top(ui_rem(status_h + 6.0))
     } else {
-        container.bottom(px(status_h + 6.0))
+        container.bottom(ui_rem(status_h + 6.0))
     };
     if !exiting {
         container = container

@@ -1,5 +1,7 @@
 //! Pure color-space conversion (`RGB <-> HSL`), lenient hex parsing,
 //! WCAG contrast calculation, and curated harmony swatch generation.
+//!
+//! Delegates core sRGB/HSL conversion and WCAG 2.1 contrast math to [`pawsh_core::color`].
 
 use pawsh_core::{RgbColor, ThemePalette};
 
@@ -29,49 +31,9 @@ impl HslColor {
     }
 }
 
-/// Converts a normalized `f32` channel (`0.0..=1.0`) to a rounded, clamped `u8` (`0..=255`).
-#[inline]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "value is rounded and clamped to the exact u8 range 0.0..=255.0"
-)]
-fn unit_f32_to_u8(v: f32) -> u8 {
-    (v * 255.0).round().clamp(0.0, 255.0) as u8
-}
-
 /// Converts an sRGB [`RgbColor`] into [`HslColor`] (`h: 0..=360`, `s: 0..=100`, `l: 0..=100`).
 pub fn rgb_to_hsl(rgb: RgbColor) -> HslColor {
-    let r = f32::from(rgb.r) / 255.0;
-    let g = f32::from(rgb.g) / 255.0;
-    let b = f32::from(rgb.b) / 255.0;
-
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let delta = max - min;
-    let l = f32::midpoint(max, min);
-
-    if delta <= f32::EPSILON {
-        return HslColor {
-            h: 0.0,
-            s: 0.0,
-            l: (l * 100.0).clamp(0.0, 100.0),
-        };
-    }
-
-    let s = delta / (1.0 - (2.0 * l - 1.0).abs());
-    let mut h = if (max - r).abs() <= f32::EPSILON {
-        60.0 * (((g - b) / delta).rem_euclid(6.0))
-    } else if (max - g).abs() <= f32::EPSILON {
-        60.0 * (((b - r) / delta) + 2.0)
-    } else {
-        60.0 * (((r - g) / delta) + 4.0)
-    };
-
-    if h < 0.0 {
-        h += 360.0;
-    }
-
+    let (h, s, l) = pawsh_core::rgb_to_hsl(rgb);
     HslColor {
         h: h.rem_euclid(360.0),
         s: (s * 100.0).clamp(0.0, 100.0),
@@ -81,32 +43,10 @@ pub fn rgb_to_hsl(rgb: RgbColor) -> HslColor {
 
 /// Converts [`HslColor`] (`h: 0..=360`, `s: 0..=100`, `l: 0..=100`) into an sRGB [`RgbColor`].
 pub fn hsl_to_rgb(hsl: HslColor) -> RgbColor {
-    let h = hsl.h.rem_euclid(360.0);
-    let s = (hsl.s / 100.0).clamp(0.0, 1.0);
-    let l = (hsl.l / 100.0).clamp(0.0, 1.0);
-
-    if s <= f32::EPSILON {
-        let v = unit_f32_to_u8(l);
-        return RgbColor::new(v, v, v);
-    }
-
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-    let m = l - c * 0.5;
-
-    let (r1, g1, b1) = match h {
-        h if h < 60.0 => (c, x, 0.0),
-        h if h < 120.0 => (x, c, 0.0),
-        h if h < 180.0 => (0.0, c, x),
-        h if h < 240.0 => (0.0, x, c),
-        h if h < 300.0 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-
-    RgbColor::new(
-        unit_f32_to_u8(r1 + m),
-        unit_f32_to_u8(g1 + m),
-        unit_f32_to_u8(b1 + m),
+    pawsh_core::hsl_to_rgb(
+        hsl.h,
+        (hsl.s / 100.0).clamp(0.0, 1.0),
+        (hsl.l / 100.0).clamp(0.0, 1.0),
     )
 }
 
@@ -119,30 +59,23 @@ pub fn parse_hex_lenient(input: &str) -> Option<RgbColor> {
     RgbColor::from_hex(trimmed).ok()
 }
 
-/// Computes WCAG 2.1 contrast ratio (`1.0..=21.0`) between two sRGB colors.
-pub fn contrast_ratio(a: RgbColor, b: RgbColor) -> f32 {
-    pawsh_core::contrast_ratio(a, b)
-}
-
-/// Returns a concise WCAG accessibility grade for a contrast ratio.
-pub fn wcag_grade(ratio: f32) -> &'static str {
-    if ratio >= 7.0 {
-        "AAA"
-    } else if ratio >= 4.5 {
-        "AA"
-    } else if ratio >= 3.0 {
-        "AA Large"
-    } else {
-        "Low"
-    }
-}
-
-/// Picks crisp dark or light foreground text over an arbitrary swatch background.
+/// Picks crisp dark or light foreground text over an arbitrary swatch background, guaranteed to
+/// achieve at least WCAG 2.1 AA (`>= 4.5:1`) contrast across every 24-bit sRGB color.
+///
+/// Prefers soft ink (`#111621` / `#F8FAFC`) whenever it meets `>= 4.5:1`, falling back to pure
+/// `#000000` / `#FFFFFF` in the narrow mid-luminance band where softened inks dip below `4.5:1`.
 pub fn contrasting_label_rgb(bg: RgbColor) -> RgbColor {
-    if bg.relative_luminance() > 0.36 {
-        RgbColor::from_u32(0x111621)
+    const DARK_INK: RgbColor = RgbColor::from_u32(0x111621);
+    const LIGHT_INK: RgbColor = RgbColor::from_u32(0xF8FAFC);
+
+    let dark_ratio = pawsh_core::contrast_ratio(DARK_INK, bg);
+    let light_ratio = pawsh_core::contrast_ratio(LIGHT_INK, bg);
+    if dark_ratio >= light_ratio && dark_ratio >= 4.5 {
+        DARK_INK
+    } else if light_ratio >= 4.5 {
+        LIGHT_INK
     } else {
-        RgbColor::from_u32(0xF8FAFC)
+        pawsh_core::best_contrast_text(bg)
     }
 }
 
@@ -221,9 +154,10 @@ mod tests {
 
     #[test]
     fn wcag_contrast_obsidian_passes_aaa() {
-        let ratio = contrast_ratio(RgbColor::from_u32(0xE6EDF7), RgbColor::from_u32(0x0B0E14));
+        let ratio =
+            pawsh_core::contrast_ratio(RgbColor::from_u32(0xE6EDF7), RgbColor::from_u32(0x0B0E14));
         assert!(ratio > 14.0, "expected AAA contrast, got {ratio}");
-        assert_eq!(wcag_grade(ratio), "AAA");
+        assert_eq!(pawsh_core::wcag_contrast_level(ratio), pawsh_core::WcagLevel::Aaa);
     }
 
     #[test]
@@ -244,5 +178,41 @@ mod tests {
             hsl_to_rgb(HslColor::new(180.0, 0.0, 50.0)),
             RgbColor::new(128, 128, 128)
         );
+    }
+
+    #[test]
+    fn contrasting_label_rgb_always_meets_wcag_aa_including_mid_luminance_swatches() {
+        // Sweeps the entire grayscale ramp (including the critical 0.17..=0.36 mid-luminance
+        // band where the legacy 0.36 heuristic dropped to ~2.51:1) plus vivid chromatic accents.
+        for v in (0..=255).step_by(3) {
+            let bg = RgbColor::new(v, v, v);
+            let fg = contrasting_label_rgb(bg);
+            let ratio = pawsh_core::contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "grayscale {bg} got contrast {ratio:.2}:1 with {fg} (< 4.5 WCAG AA)"
+            );
+        }
+        let chromatic = [
+            RgbColor::from_u32(0x0B0E14),
+            RgbColor::from_u32(0x4B5568),
+            RgbColor::from_u32(0x60A5FA),
+            RgbColor::from_u32(0x22C55E),
+            RgbColor::from_u32(0xEAB308),
+            RgbColor::from_u32(0xF97316),
+            RgbColor::from_u32(0xEC4899),
+            RgbColor::from_u32(0x06B6D4),
+            RgbColor::from_u32(0x8B95A8),
+            RgbColor::from_u32(0xA3A3A3),
+            RgbColor::from_u32(0xFFFFFF),
+        ];
+        for bg in chromatic {
+            let fg = contrasting_label_rgb(bg);
+            let ratio = pawsh_core::contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "swatch {bg} got contrast {ratio:.2}:1 with {fg} (< 4.5 WCAG AA)"
+            );
+        }
     }
 }

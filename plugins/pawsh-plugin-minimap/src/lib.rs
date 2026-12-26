@@ -14,8 +14,8 @@ pub mod state;
 
 pub use config::MinimapConfig;
 pub use element::{
-    MinimapElement, compute_viewport_slider, extract_mask_runs, resolve_minimap_run_color,
-    y_to_display_offset,
+    MinimapElement, MinimapSearchTickCache, compute_viewport_slider, extract_mask_runs,
+    resolve_minimap_run_color, y_to_display_offset,
 };
 pub use state::{MinimapMessage, MinimapState};
 
@@ -103,7 +103,7 @@ impl PawshPlugin for MinimapPlugin {
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         let mut st = self.shared.write();
         st.active = false;
-        st.drag_flags.clear();
+        st.clear_sessions();
         Ok(())
     }
 
@@ -129,13 +129,6 @@ pub struct MinimapUiPlugin {
 }
 
 impl MinimapUiPlugin {
-    fn save_config_action(config: MinimapConfig) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config: config.to_toml(),
-        }
-    }
-
     fn apply_config_change(&self, f: impl FnOnce(&mut MinimapConfig)) -> Vec<HostAction> {
         let cfg = {
             let mut st = self.shared.write();
@@ -144,7 +137,7 @@ impl MinimapUiPlugin {
             st.config
         };
         vec![
-            Self::save_config_action(cfg),
+            HostAction::save_plugin_config(PLUGIN_ID, cfg.to_toml()),
             HostAction::RefreshScrollbarStyle,
             HostAction::NotifyPluginUi,
         ]
@@ -190,7 +183,7 @@ impl UiPlugin for MinimapUiPlugin {
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         let mut st = self.shared.write();
         st.active = false;
-        st.drag_flags.clear();
+        st.clear_sessions();
         vec![
             HostAction::RefreshScrollbarStyle,
             HostAction::NotifyPluginUi,
@@ -227,7 +220,7 @@ impl UiPlugin for MinimapUiPlugin {
                 st.config
             };
             return vec![
-                Self::save_config_action(cfg),
+                HostAction::save_plugin_config(PLUGIN_ID, cfg.to_toml()),
                 HostAction::RefreshScrollbarStyle,
                 HostAction::NotifyPluginUi,
             ];
@@ -292,14 +285,28 @@ impl UiPlugin for MinimapUiPlugin {
         _window: &Window,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
-        let (cfg, drag_flag) = {
-            let mut st = self.shared.write();
-            if !st.active || st.config.mode != ScrollbarMode::Minimap {
-                return None;
+        // Fast-path shared read when session handles are already initialized (zero write-lock
+        // contention on steady-state render frames).
+        let (cfg, drag_flag, search_tick_cache) = {
+            let existing = {
+                let st = self.shared.read();
+                if !st.active || st.config.mode != ScrollbarMode::Minimap {
+                    return None;
+                }
+                st.try_session_handles(ctx.session_id)
+                    .map(|(flag, cache)| (st.config, flag, cache))
+            };
+            if let Some(found) = existing {
+                found
+            } else {
+                let mut st = self.shared.write();
+                if !st.active || st.config.mode != ScrollbarMode::Minimap {
+                    return None;
+                }
+                let cfg = st.config;
+                let (flag, cache) = st.session_handles(ctx.session_id);
+                (cfg, flag, cache)
             }
-            let cfg = st.config;
-            let flag = st.drag_flag_for(ctx.session_id);
-            (cfg, flag)
         };
 
         let inspector = view.services.get::<Arc<dyn TerminalSessionInspector>>()?;
@@ -310,6 +317,7 @@ impl UiPlugin for MinimapUiPlugin {
             reason = "pane_h is clamped >= 64.0 and the resulting bucket count is clamped to [32, 512]"
         )]
         let max_buckets = ((pane_h * 0.5).ceil() as usize).clamp(32, 512);
+        // Reads from `SessionWorkerHandle`'s lock-free `ArcSwap` minimap publication.
         let minimap = inspector.sample_minimap(ctx.session_id, max_buckets)?;
 
         let search_matches = cfg
@@ -336,7 +344,8 @@ impl UiPlugin for MinimapUiPlugin {
             view.terminal_settings.bold_as_bright,
             drag_flag,
             Rc::clone(sink),
-        );
+        )
+        .with_search_tick_cache(search_tick_cache);
 
         Some(
             div()
@@ -455,5 +464,26 @@ mod tests {
         host.deactivate_plugin(&id).unwrap();
         assert!(!ui.provides_pane_scrollbar());
         assert_eq!(ui.pane_scrollbar_inset_px(), 0.0);
+    }
+
+    #[test]
+    fn minimap_state_caches_and_cleans_up_per_session_search_tick_caches() {
+        let mut state = MinimapState::default();
+        let sid = pawsh_core::SessionId::new();
+        assert!(state.try_session_handles(sid).is_none());
+
+        let (drag1, cache1) = state.session_handles(sid);
+        let (drag2, cache2) = state
+            .try_session_handles(sid)
+            .expect("read fast-path should find initialized session handles");
+        assert!(Arc::ptr_eq(&drag1, &drag2));
+        assert!(Arc::ptr_eq(&cache1, &cache2));
+
+        state.forget_session(sid);
+        assert!(state.try_session_handles(sid).is_none());
+
+        let _ = state.session_handles(sid);
+        state.clear_sessions();
+        assert!(state.try_session_handles(sid).is_none());
     }
 }

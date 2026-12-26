@@ -4,8 +4,10 @@
 use crate::i18n::StatusBarKey;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    StatefulInteractiveElement, Styled, div,
 };
+#[cfg(target_os = "macos")]
+use gpui_kit::px;
 use pawsh_core::{ConnectionState, I18nSnapshot, TerminalSize};
 use pawsh_plugin_api::{HostAction, TerminalProgressState, TerminalProgressUpdate};
 use pawsh_ui::components::{
@@ -15,9 +17,8 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionExt, MotionPolicy, TransitionPreset};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, ComponentTheme, GlassTokens, HostActionSink, I18nUiExt,
-    ICON_SM, IconName, STATUSBAR_HEIGHT, WorkspaceRenderView, status_dot_color,
-    status_label_shared,
+    AcrylicBackdrop, AcrylicSurfaceKind, ComponentTheme, HostActionSink, I18nUiExt, ICON_SM,
+    IconName, WorkspaceRenderView, status_dot_color, status_label_shared,
 };
 
 /// Formats the compact terminal dimensions segment (`·  149×38`).
@@ -230,12 +231,12 @@ pub fn render_status_bar_with_progress(
     let theme = view.theme;
     let components = &theme.components;
     let policy = view.effective_motion();
-    let glass = GlassTokens::from_theme(theme);
     let chrome = view.chrome_layout;
+    let chrome_metrics = view.chrome_metrics();
     let bar_h = if chrome.status_bar_height() > 0.0 {
         chrome.status_bar_height()
     } else {
-        STATUSBAR_HEIGHT
+        chrome_metrics.status_bar_h
     };
     let status_at_top = chrome.status_bar_at_top();
 
@@ -304,7 +305,7 @@ pub fn render_status_bar_with_progress(
     let mut left = div()
         .h_full()
         .flex_1()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .overflow_hidden()
         .flex()
         .flex_row()
@@ -320,7 +321,7 @@ pub fn render_status_bar_with_progress(
         .child(
             div()
                 .flex_shrink(1.0)
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .max_w(ui_rem(240.0))
                 .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
@@ -344,7 +345,7 @@ pub fn render_status_bar_with_progress(
     if !is_connected {
         left = left.child(
             div()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -364,7 +365,7 @@ pub fn render_status_bar_with_progress(
         left = left.child(
             div()
                 .flex_shrink(1.0)
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .max_w(ui_rem(320.0))
                 .text_size(ui_rem(11.0))
                 .text_color(theme.text_muted)
@@ -390,7 +391,7 @@ pub fn render_status_bar_with_progress(
     // followed by pinned divider + Settings quick icon so Settings never clips off on narrow viewports.
     let progress_spec =
         active_progress.and_then(|update| build_progress_display(update, view.i18n.as_ref()));
-    let vw = f32::from(view.viewport_size.width);
+    let vp = view.viewport_metrics();
     let show_right_plugins = !chrome.hide_status_plugins && !right_segments.is_empty();
     let has_leading_right =
         progress_spec.is_some() || view.font_zoom_percent.is_some() || show_right_plugins;
@@ -400,7 +401,7 @@ pub fn render_status_bar_with_progress(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .flex_shrink_0();
 
     if has_leading_right {
@@ -409,10 +410,16 @@ pub fn render_status_bar_with_progress(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .overflow_hidden();
-        if vw > 1.0 {
-            right_items = right_items.max_w(px((vw - 156.0 * view.ui_scale()).max(120.0)));
+        if vp.has_valid_width() {
+            let max_right_w = vp.clamp_width_px(
+                vp.design_width(),
+                120.0,
+                vp.design_width(),
+                vp.scale.to_px_f32(156.0),
+            );
+            right_items = right_items.max_w(max_right_w);
         }
 
         if let Some(ref spec) = progress_spec {
@@ -457,9 +464,9 @@ pub fn render_status_bar_with_progress(
     right = right.child(
         IconButton::new("statusbar-settings", IconName::Settings, components)
             .variant(ButtonVariant::Ghost)
-            .box_size(if chrome.compact_bars { 18.0 } else { 20.0 })
+            .box_size(chrome_metrics.status_btn_box)
             .icon_size(ICON_SM)
-            .radius(4.0)
+            .radius(components.radius_xs)
             .active(view.settings_open)
             .rotate_deg(if view.settings_open { 45.0 } else { 0.0 })
             .animate_rotation(true)
@@ -482,7 +489,7 @@ pub fn render_status_bar_with_progress(
         .items_center()
         .justify_between()
         .gap(ui_rem(10.0))
-        .bg(glass.status_bar_bg)
+        .bg(theme.status_bar_bg)
         .border_color(components.border_divider);
 
     #[cfg(target_os = "macos")]
@@ -507,7 +514,7 @@ pub fn render_status_bar_with_progress(
 
     bar.child(AcrylicBackdrop::new(
         AcrylicSurfaceKind::DockedPanel,
-        glass.status_bar_bg,
+        theme.status_bar_bg,
         components,
     ))
     .child(left)

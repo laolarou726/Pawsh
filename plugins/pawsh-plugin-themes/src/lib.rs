@@ -2,9 +2,10 @@
 //! Color Studio plugin (`pawsh.themes`).
 //!
 //! Contributes:
-//! - All 10 curated built-in themes (`Pawsh Obsidian`, `Pawsh Porcelain`, `Tokyo Night`,
+//! - All 14 curated built-in themes (`Pawsh Obsidian`, `Pawsh Porcelain`, `Tokyo Night`,
 //!   `Tokyo Night Day`, `Catppuccin Mocha`, `Catppuccin Latte`, `Dracula`, `Nord`,
-//!   `Rosé Pine`, `Gruvbox Dark`)
+//!   `Rosé Pine`, `Gruvbox Dark`, `Pawsh High Contrast Dark`, `Pawsh High Contrast Light`,
+//!   `Pawsh High Contrast Amber`, `Pawsh High Contrast Desert`)
 //! - Lazy `themes/*.toml` custom theme persistence (loaded ONLY on `activate()`, cleared on `deactivate()`)
 //! - `Themes` & `Colors` Preferences tabs (2-col preset grid, filter, duplicate/reset, TOML/JSON
 //!   clipboard export & import, 32-slot Hex/RGB/HSL live editor, harmony swatches, WCAG AA/AAA pills)
@@ -25,12 +26,11 @@ pub mod themes_tab;
 
 pub use builtins::{
     BUILTIN_THEME_IDS, all_builtins, builtin_theme, catppuccin_latte, catppuccin_mocha, dracula,
-    gruvbox_dark, is_builtin_id, nord, pawsh_obsidian, pawsh_porcelain, rose_pine, tokyo_night,
-    tokyo_night_day,
+    gruvbox_dark, is_builtin_id, nord, pawsh_hc_amber, pawsh_hc_dark, pawsh_hc_desert,
+    pawsh_hc_light, pawsh_obsidian, pawsh_porcelain, rose_pine, tokyo_night, tokyo_night_day,
 };
 pub use color_math::{
-    HslColor, contrast_ratio, contrasting_label_rgb, curated_swatches, hsl_to_rgb,
-    parse_hex_lenient, rgb_to_hsl, wcag_grade,
+    HslColor, contrasting_label_rgb, curated_swatches, hsl_to_rgb, parse_hex_lenient, rgb_to_hsl,
 };
 pub use importers::{
     ContrastWarningKind, ThemeImportFormat, ThemeImportReport, WCAG_AA_MIN_RATIO,
@@ -38,27 +38,26 @@ pub use importers::{
 };
 pub use registry::{ThemeError, ThemeRegistry};
 pub use state::{
-    ColorSliderMode, ColorSlotId, DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID, DEFAULT_THEME_ID,
-    HexInputOutcome, ThemeFilter, ThemeImportFeedback, ThemesConfig, ThemesMessage,
-    ThemesSharedState, ThemesUiState,
+    ColorSliderMode, ColorSlotId, DEFAULT_DARK_THEME_ID, DEFAULT_HC_DARK_THEME_ID,
+    DEFAULT_HC_LIGHT_THEME_ID, DEFAULT_LIGHT_THEME_ID, DEFAULT_THEME_ID, HexInputOutcome,
+    ThemeFilter, ThemeImportFeedback, ThemesConfig, ThemesMessage, ThemesSharedState,
+    ThemesUiState,
 };
 
 use crate::i18n::ThemesKey;
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement, ScrollHandle,
-    StatefulInteractiveElement, Styled, Window, div, px, rgba,
+    StatefulInteractiveElement, Styled, Window, div, rgba,
 };
-use pawsh_core::{CoreKey, PluginId, RgbColor, ThemePalette, ThemeTone};
+use pawsh_core::{CoreKey, PluginId, RgbColor, SystemHighContrast, ThemePalette, ThemeTone};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
-    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
     SettingsTabDescriptor, StatusAlign,
 };
 use pawsh_ui::components::{StatusDot, TooltipView};
-use pawsh_ui::{
-    GlassTokens, HostActionSink, IconName, MotionPolicy, UiPlugin, WorkspaceRenderView,
-};
+use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -67,6 +66,7 @@ use std::sync::{Arc, RwLock};
 
 /// Canonical plugin identifier for Pawsh's Themes plugin.
 pub const PLUGIN_ID: &str = "pawsh.themes";
+pub(crate) const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 /// Command ID toggling the Quick Theme Switcher popover (`Cmd+Alt+T` / `Ctrl+Alt+T`).
 pub const CMD_TOGGLE_THEME_SWITCHER: &str = "pawsh.themes.toggle_switcher";
@@ -79,6 +79,9 @@ pub const CMD_TOGGLE_FOLLOW_SYSTEM: &str = "pawsh.themes.toggle_follow_system";
 
 /// Command ID toggling Use System Accent Color synchronization.
 pub const CMD_TOGGLE_SYSTEM_ACCENT: &str = "themes.toggle_system_accent";
+
+/// Command ID toggling automatic OS High Contrast theme switching.
+pub const CMD_TOGGLE_AUTO_HIGH_CONTRAST: &str = "pawsh.themes.toggle_auto_high_contrast";
 
 /// Command ID opening Preferences directly on the `Themes` tab.
 pub const CMD_OPEN_THEMES_SETTINGS: &str = "pawsh.themes.open_settings";
@@ -98,12 +101,6 @@ pub const TAB_COLORS: &str = "colors";
 /// Convenience helper resolving `<config_root>/themes`.
 pub fn default_themes_dir(config_root: &Path) -> PathBuf {
     config_root.join("themes")
-}
-
-/// Resolves the effective [`MotionPolicy`] for a render frame, honoring `view.reduce_motion`.
-#[inline]
-pub(crate) fn effective_motion(view: &WorkspaceRenderView<'_>) -> MotionPolicy {
-    view.effective_motion()
 }
 
 fn plugin_capabilities() -> PluginCapabilities {
@@ -149,7 +146,7 @@ impl PawshPlugin for ThemesPlugin {
             id: PluginId::from(PLUGIN_ID),
             name: "Themes & Color Studio",
             version: env!("CARGO_PKG_VERSION"),
-            description: "10 curated built-in themes, custom themes/*.toml persistence, Quick Theme Switcher, and 32-slot live color editor.",
+            description: "14 curated built-in themes (including 4 WCAG AAA high-contrast palettes), custom themes/*.toml persistence, Quick Theme Switcher, and 32-slot live color editor.",
             author: "Pawsh",
             category: PluginCategory::Appearance,
             capabilities: plugin_capabilities(),
@@ -216,6 +213,18 @@ impl PawshPlugin for ThemesPlugin {
             .with_icon(IconName::Palette.asset_path()),
         )?;
         ctx.register_command(
+            CommandSpec::new(
+                CMD_TOGGLE_AUTO_HIGH_CONTRAST,
+                PLUGIN_ID,
+                "Toggle Auto High Contrast Theme",
+            )
+            .with_description(
+                "Automatically switch to a high-contrast theme when OS High Contrast is active",
+            )
+            .with_category("Appearance")
+            .with_icon(IconName::SunMoon.asset_path()),
+        )?;
+        ctx.register_command(
             CommandSpec::new(CMD_OPEN_THEMES_SETTINGS, PLUGIN_ID, "Open Themes Settings")
                 .with_description("Open Preferences to the curated Themes catalog")
                 .with_category("Appearance")
@@ -251,6 +260,7 @@ impl PawshPlugin for ThemesPlugin {
             }
             guard.follow_system = cfg.follow_system;
             guard.use_system_accent = cfg.use_system_accent;
+            guard.auto_high_contrast = cfg.auto_high_contrast;
             if let Some(id) = guard
                 .registry
                 .find_flexible(&cfg.light_theme_id)
@@ -264,6 +274,20 @@ impl PawshPlugin for ThemesPlugin {
                 .map(|t| t.id.clone())
             {
                 guard.dark_theme_id = id;
+            }
+            if let Some(id) = guard
+                .registry
+                .find_flexible(&cfg.high_contrast_dark_theme_id)
+                .map(|t| t.id.clone())
+            {
+                guard.high_contrast_dark_theme_id = id;
+            }
+            if let Some(id) = guard
+                .registry
+                .find_flexible(&cfg.high_contrast_light_theme_id)
+                .map(|t| t.id.clone())
+            {
+                guard.high_contrast_light_theme_id = id;
             }
             if let Some(id) = guard
                 .registry
@@ -315,6 +339,22 @@ impl PawshPlugin for ThemesPlugin {
                     }
                 }
             }
+            HostEvent::SystemHighContrastChanged { state } => {
+                if let Ok(mut guard) = self.shared.write() {
+                    let changed = guard.system_high_contrast != *state;
+                    guard.system_high_contrast = *state;
+                    if guard.active && changed {
+                        if guard.auto_high_contrast {
+                            return vec![
+                                HostAction::NotifyAppearanceChanged,
+                                HostAction::RefreshWindowSurface,
+                                HostAction::NotifyPluginUi,
+                            ];
+                        }
+                        return vec![HostAction::NotifyPluginUi];
+                    }
+                }
+            }
             _ => {}
         }
         Vec::new()
@@ -330,13 +370,6 @@ pub struct ThemesUiPlugin {
 }
 
 impl ThemesUiPlugin {
-    fn save_config_action(config: toml::Value) -> HostAction {
-        HostAction::SavePluginConfig {
-            plugin_id: PluginId::from(PLUGIN_ID),
-            config,
-        }
-    }
-
     fn apply_live_color(&mut self, slot: ColorSlotId, color: RgbColor) -> Vec<HostAction> {
         let Ok(mut guard) = self.shared.write() else {
             return Vec::new();
@@ -363,7 +396,7 @@ impl ThemesUiPlugin {
 
         self.ui.record_color_applied(slot, color);
         vec![
-            Self::save_config_action(cfg),
+            ACTIONS.save_config(cfg),
             HostAction::NotifyAppearanceChanged,
             HostAction::NotifyPluginUi,
         ]
@@ -392,7 +425,7 @@ impl ThemesUiPlugin {
             false,
         );
         vec![
-            Self::save_config_action(cfg),
+            ACTIONS.save_config(cfg),
             HostAction::NotifyAppearanceChanged,
             HostAction::RefreshWindowSurface,
             HostAction::NotifyPluginUi,
@@ -463,7 +496,7 @@ impl ThemesUiPlugin {
 
 impl UiPlugin for ThemesUiPlugin {
     fn id(&self) -> PluginId {
-        PluginId::from(PLUGIN_ID)
+        ACTIONS.id()
     }
 
     fn capabilities(&self) -> PluginCapabilities {
@@ -528,6 +561,18 @@ impl UiPlugin for ThemesUiPlugin {
             .read()
             .ok()
             .and_then(|g| g.active_palette_for_appearance(system_tone, system_accent))
+    }
+
+    fn provide_theme_palette_for_system(
+        &self,
+        system_tone: ThemeTone,
+        system_accent: Option<RgbColor>,
+        system_high_contrast: SystemHighContrast,
+    ) -> Option<ThemePalette> {
+        self.shared
+            .read()
+            .ok()
+            .and_then(|g| g.active_palette_for_system(system_tone, system_accent, system_high_contrast))
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
@@ -598,6 +643,20 @@ impl UiPlugin for ThemesUiPlugin {
                         ThemesKey::SystemAccentEditingHint.key(),
                         "accent color",
                         "os accent",
+                    ]),
+                SettingsSearchItem::new(TAB_THEMES, ThemesKey::AutoHighContrastTitle.key())
+                    .with_section(ThemesKey::FollowSystemSection.key())
+                    .with_keywords([
+                        ThemesKey::AutoHighContrastDarkTheme.key(),
+                        ThemesKey::AutoHighContrastLightTheme.key(),
+                        ThemesKey::FilterHighContrast.key(),
+                        "high contrast",
+                        "contrast",
+                        "accessibility",
+                        "a11y",
+                        "hc",
+                        "高对比度",
+                        "无障碍",
                     ]),
                 SettingsSearchItem::new(TAB_THEMES, ThemesKey::SectionCommunityImport.key())
                     .with_keywords([
@@ -691,8 +750,18 @@ impl UiPlugin for ThemesUiPlugin {
         else {
             return Vec::new();
         };
+        let hc_auto = guard.auto_high_contrast
+            && guard.system_high_contrast.active
+            && guard.cli_theme_override.is_none();
         let follow_system = guard.follow_system && guard.cli_theme_override.is_none();
-        let theme_name = if follow_system {
+        let theme_name = if hc_auto {
+            format!(
+                "{} ({} · {})",
+                palette.name,
+                view.msg(ThemesKey::BadgeHighContrast),
+                view.msg(CoreKey::CommonAuto)
+            )
+        } else if follow_system {
             format!("{} ({})", palette.name, view.msg(CoreKey::CommonAuto))
         } else {
             palette.name
@@ -701,8 +770,7 @@ impl UiPlugin for ThemesUiPlugin {
 
         let theme = view.theme.as_ref();
         let ct = &theme.components;
-        let glass = GlassTokens::from_theme(theme);
-        let motion = effective_motion(view);
+        let motion = view.effective_motion();
         let popover_open = view
             .active_popover
             .is_some_and(|id| id.as_str() == OVERLAY_THEME_POPOVER);
@@ -712,9 +780,9 @@ impl UiPlugin for ThemesUiPlugin {
             theme.text_muted
         };
         let hover_bg = if popover_open {
-            glass.control_active_bg
+            theme.control_active_bg
         } else {
-            glass.control_hover_bg
+            theme.control_hover_bg
         };
         let hover_fg = if popover_open {
             theme.accent
@@ -729,10 +797,11 @@ impl UiPlugin for ThemesUiPlugin {
         let sink_click = Rc::clone(sink);
 
         let rest_bg = if popover_open {
-            glass.control_active_bg
+            theme.control_active_bg
         } else {
             rgba(0x00000000).into()
         };
+        let segment_h = view.chrome_metrics().status_segment_h;
         let radius_xs = ct.radius_xs;
         let accent = theme.accent;
         let tip = view.msg(ThemesKey::StatusbarTooltip);
@@ -746,9 +815,9 @@ impl UiPlugin for ThemesUiPlugin {
                 move |hover_t| {
                     div()
                         .id("statusbar-theme-popover")
-                        .h(px(20.0))
-                        .px(px(6.0))
-                        .rounded(px(radius_xs))
+                        .h(ui_rem(segment_h))
+                        .px(ui_rem(6.0))
+                        .rounded(ui_rem(radius_xs))
                         .flex_shrink_0()
                         .whitespace_nowrap()
                         .cursor_pointer()
@@ -756,22 +825,18 @@ impl UiPlugin for ThemesUiPlugin {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(ui_rem(5.0))
                         .text_size(ui_rem(11.0))
                         .text_color(pawsh_ui::motion::lerp_hsla(fg, hover_fg, hover_t))
                         .tooltip(TooltipView::for_shortcut(tip, shortcut, &comp_copy, motion))
                         .on_click(move |_ev, window, cx| {
-                            sink_click(
-                                HostAction::TogglePopover(OverlayId::from(OVERLAY_THEME_POPOVER)),
-                                window,
-                                cx,
-                            );
+                            sink_click(ACTIONS.toggle_popover(OVERLAY_THEME_POPOVER), window, cx);
                         })
                         .child(StatusDot::new(accent).size(6.5))
                         .child(
                             div()
-                                .max_w(px(140.0))
-                                .min_w(px(0.0))
+                                .max_w(ui_rem(140.0))
+                                .min_w(ui_rem(0.0))
                                 .whitespace_nowrap()
                                 .truncate()
                                 .child(theme_name),
@@ -884,6 +949,26 @@ impl UiPlugin for ThemesUiPlugin {
                     return vec![HostAction::NotifyPluginUi];
                 }
             }
+            HostEvent::SystemHighContrastChanged { state } => {
+                let (changed, active, auto_hc) = if let Ok(mut g) = self.shared.write() {
+                    let changed = g.system_high_contrast != *state;
+                    g.system_high_contrast = *state;
+                    (changed, g.active, g.auto_high_contrast)
+                } else {
+                    (false, false, false)
+                };
+                if active && changed {
+                    if auto_hc {
+                        self.sync_ui_from_active(true);
+                        return vec![
+                            HostAction::NotifyAppearanceChanged,
+                            HostAction::RefreshWindowSurface,
+                            HostAction::NotifyPluginUi,
+                        ];
+                    }
+                    return vec![HostAction::NotifyPluginUi];
+                }
+            }
             HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_)
                 if self.ui.hex_focused =>
             {
@@ -906,9 +991,7 @@ impl UiPlugin for ThemesUiPlugin {
         match command_id.as_str() {
             CMD_TOGGLE_THEME_SWITCHER => {
                 self.popover_scroll_pending.set(true);
-                vec![HostAction::TogglePopover(OverlayId::from(
-                    OVERLAY_THEME_POPOVER,
-                ))]
+                vec![ACTIONS.toggle_popover(OVERLAY_THEME_POPOVER)]
             }
             CMD_CYCLE_NEXT_THEME => {
                 let Ok(mut guard) = self.shared.write() else {
@@ -921,7 +1004,7 @@ impl UiPlugin for ThemesUiPlugin {
                 drop(guard);
                 self.ui.sync_selected_slot(&next, true);
                 vec![
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
                     HostAction::RefreshWindowSurface,
                 ]
@@ -938,7 +1021,7 @@ impl UiPlugin for ThemesUiPlugin {
                     self.ui.sync_selected_slot(&palette, true);
                 }
                 vec![
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
                     HostAction::RefreshWindowSurface,
                     HostAction::NotifyPluginUi,
@@ -956,22 +1039,40 @@ impl UiPlugin for ThemesUiPlugin {
                     self.ui.sync_selected_slot(&palette, true);
                 }
                 vec![
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            CMD_TOGGLE_AUTO_HIGH_CONTRAST => {
+                let Ok(mut guard) = self.shared.write() else {
+                    return Vec::new();
+                };
+                let next_enabled = !guard.auto_high_contrast;
+                let resolved = guard.set_auto_high_contrast(next_enabled);
+                let cfg = guard.config_toml();
+                drop(guard);
+                if let Some(palette) = resolved {
+                    self.ui.sync_selected_slot(&palette, true);
+                }
+                vec![
+                    ACTIONS.save_config(cfg),
+                    HostAction::NotifyAppearanceChanged,
+                    HostAction::RefreshWindowSurface,
                     HostAction::NotifyPluginUi,
                 ]
             }
             CMD_OPEN_THEMES_SETTINGS => {
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenSettingsTab(TAB_THEMES.to_string()),
+                    HostAction::open_settings_tab(TAB_THEMES),
                 ]
             }
             CMD_OPEN_COLORS_SETTINGS => {
                 self.sync_ui_from_active(true);
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenSettingsTab(TAB_COLORS.to_string()),
+                    HostAction::open_settings_tab(TAB_COLORS),
                 ]
             }
             _ => Vec::new(),
@@ -1001,7 +1102,7 @@ impl UiPlugin for ThemesUiPlugin {
                 self.sync_ui_from_active(true);
                 vec![
                     HostAction::ClosePopover,
-                    HostAction::OpenSettingsTab(TAB_COLORS.to_string()),
+                    HostAction::open_settings_tab(TAB_COLORS),
                 ]
             }
             ThemesMessage::SelectColorSlot(slot) => {
@@ -1044,7 +1145,7 @@ impl UiPlugin for ThemesUiPlugin {
                 self.ui.clear_toast();
                 vec![
                     HostAction::ClosePopover,
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
                     HostAction::RefreshWindowSurface,
                     HostAction::NotifyPluginUi,
@@ -1064,7 +1165,7 @@ impl UiPlugin for ThemesUiPlugin {
                 }
                 self.ui.clear_toast();
                 vec![
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
                     HostAction::RefreshWindowSurface,
                     HostAction::NotifyPluginUi,
@@ -1084,7 +1185,7 @@ impl UiPlugin for ThemesUiPlugin {
                 }
                 self.ui.clear_toast();
                 vec![
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
                     HostAction::NotifyPluginUi,
                 ]
@@ -1101,7 +1202,7 @@ impl UiPlugin for ThemesUiPlugin {
                     self.ui.sync_selected_slot(&palette, true);
                 }
                 vec![
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
                     HostAction::RefreshWindowSurface,
                     HostAction::NotifyPluginUi,
@@ -1119,7 +1220,63 @@ impl UiPlugin for ThemesUiPlugin {
                     self.ui.sync_selected_slot(&palette, true);
                 }
                 vec![
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
+                    HostAction::NotifyAppearanceChanged,
+                    HostAction::RefreshWindowSurface,
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            ThemesMessage::SetAutoHighContrast(enabled) => {
+                let Ok(mut guard) = self.shared.write() else {
+                    return Vec::new();
+                };
+                let resolved = guard.set_auto_high_contrast(enabled);
+                let cfg = guard.config_toml();
+                drop(guard);
+
+                self.ui.hex_focused = false;
+                if let Some(palette) = resolved {
+                    self.ui.sync_selected_slot(&palette, true);
+                }
+                self.ui.clear_toast();
+                vec![
+                    ACTIONS.save_config(cfg),
+                    HostAction::NotifyAppearanceChanged,
+                    HostAction::RefreshWindowSurface,
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            ThemesMessage::SetHighContrastDarkTheme(theme_id) => {
+                let Ok(mut guard) = self.shared.write() else {
+                    return Vec::new();
+                };
+                let resolved = guard.set_high_contrast_dark_theme(&theme_id);
+                let cfg = guard.config_toml();
+                drop(guard);
+
+                if let Some(palette) = resolved {
+                    self.ui.sync_selected_slot(&palette, true);
+                }
+                vec![
+                    ACTIONS.save_config(cfg),
+                    HostAction::NotifyAppearanceChanged,
+                    HostAction::RefreshWindowSurface,
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            ThemesMessage::SetHighContrastLightTheme(theme_id) => {
+                let Ok(mut guard) = self.shared.write() else {
+                    return Vec::new();
+                };
+                let resolved = guard.set_high_contrast_light_theme(&theme_id);
+                let cfg = guard.config_toml();
+                drop(guard);
+
+                if let Some(palette) = resolved {
+                    self.ui.sync_selected_slot(&palette, true);
+                }
+                vec![
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
                     HostAction::RefreshWindowSurface,
                     HostAction::NotifyPluginUi,
@@ -1146,9 +1303,9 @@ impl UiPlugin for ThemesUiPlugin {
                     false,
                 );
                 vec![
-                    Self::save_config_action(cfg),
+                    ACTIONS.save_config(cfg),
                     HostAction::NotifyAppearanceChanged,
-                    HostAction::OpenSettingsTab(TAB_COLORS.to_string()),
+                    HostAction::open_settings_tab(TAB_COLORS),
                     HostAction::NotifyPluginUi,
                 ]
             }
@@ -1172,7 +1329,7 @@ impl UiPlugin for ThemesUiPlugin {
                         false,
                     );
                     vec![
-                        Self::save_config_action(cfg),
+                        ACTIONS.save_config(cfg),
                         HostAction::NotifyAppearanceChanged,
                         HostAction::RefreshWindowSurface,
                         HostAction::NotifyPluginUi,
@@ -1191,7 +1348,7 @@ impl UiPlugin for ThemesUiPlugin {
                         false,
                     );
                     vec![
-                        Self::save_config_action(cfg),
+                        ACTIONS.save_config(cfg),
                         HostAction::NotifyAppearanceChanged,
                         HostAction::RefreshWindowSurface,
                         HostAction::NotifyPluginUi,
@@ -1340,7 +1497,7 @@ impl UiPlugin for ThemesUiPlugin {
                     self.popover_scroll_pending.set(true);
                     self.ui.sync_selected_slot(&next, true);
                     return Some(vec![
-                        Self::save_config_action(cfg),
+                        ACTIONS.save_config(cfg),
                         HostAction::NotifyAppearanceChanged,
                         HostAction::RefreshWindowSurface,
                     ]);
@@ -1478,8 +1635,10 @@ impl UiPlugin for ThemesUiPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::px;
     use pawsh_config::PluginsConfig;
     use pawsh_core::ThemeColorSlot;
+    use pawsh_ui::MotionPolicy;
     use pawsh_plugin_api::PluginHost;
     use tempfile::TempDir;
 
@@ -1738,6 +1897,7 @@ mod tests {
             use_system_accent: false,
             light_theme_id: "tokyo-night-day".to_string(),
             dark_theme_id: "tokyo-night".to_string(),
+            ..ThemesConfig::default()
         };
         let mut plugins_cfg = PluginsConfig::default();
         plugins_cfg.set_raw(PLUGIN_ID, follow_cfg.to_toml());
@@ -1808,6 +1968,7 @@ mod tests {
             use_system_accent: true,
             light_theme_id: "pawsh-porcelain".to_string(),
             dark_theme_id: "pawsh-obsidian".to_string(),
+            ..ThemesConfig::default()
         };
         let encoded = cfg.to_toml();
         let decoded = ThemesConfig::from_toml(Some(&encoded));
@@ -1828,6 +1989,7 @@ mod tests {
             use_system_accent: true,
             light_theme_id: "pawsh-porcelain".to_string(),
             dark_theme_id: "pawsh-obsidian".to_string(),
+            ..ThemesConfig::default()
         };
         let mut plugins_cfg = PluginsConfig::default();
         plugins_cfg.set_raw(PLUGIN_ID, cfg.to_toml());
@@ -1960,6 +2122,102 @@ mod tests {
             .colors
             .accent,
             original_accent
+        );
+    }
+
+    #[test]
+    fn auto_high_contrast_defaults_true_switches_and_reverts_and_suppresses_system_accent() {
+        let legacy: toml::Value = toml::from_str(r#"active_theme = "nord""#).unwrap();
+        let parsed = ThemesConfig::from_toml(Some(&legacy));
+        assert!(parsed.auto_high_contrast);
+        assert_eq!(parsed.high_contrast_dark_theme_id, DEFAULT_HC_DARK_THEME_ID);
+        assert_eq!(
+            parsed.high_contrast_light_theme_id,
+            DEFAULT_HC_LIGHT_THEME_ID
+        );
+
+        let dir = TempDir::new().unwrap();
+        let (domain, ui) = create_plugin(dir.path().join("themes"));
+        let mut host = PluginHost::new();
+        let id = host.register(domain).unwrap();
+
+        let cfg = ThemesConfig {
+            active_theme: "nord".to_string(),
+            follow_system: true,
+            use_system_accent: true,
+            light_theme_id: "pawsh-porcelain".to_string(),
+            dark_theme_id: "pawsh-obsidian".to_string(),
+            auto_high_contrast: true,
+            high_contrast_dark_theme_id: DEFAULT_HC_DARK_THEME_ID.to_string(),
+            high_contrast_light_theme_id: DEFAULT_HC_LIGHT_THEME_ID.to_string(),
+        };
+        let mut plugins_cfg = PluginsConfig::default();
+        plugins_cfg.set_raw(PLUGIN_ID, cfg.to_toml());
+        host.activate_configured(&plugins_cfg, dir.path());
+
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_TOGGLE_AUTO_HIGH_CONTRAST))
+                .is_some()
+        );
+
+        // OS High Contrast Dark switches to pawsh-hc-dark and ignores OS accent override.
+        let pink = RgbColor::from_u32(0xFF2D55);
+        let actions = host.dispatch_host_event(&HostEvent::SystemHighContrastChanged {
+            state: SystemHighContrast {
+                active: true,
+                preferred_tone: Some(ThemeTone::Dark),
+            },
+        });
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyAppearanceChanged))
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::RefreshWindowSurface))
+        );
+        let hc_dark = ui
+            .provide_theme_palette_for_appearance(ThemeTone::Dark, Some(pink))
+            .unwrap();
+        assert_eq!(hc_dark.id, DEFAULT_HC_DARK_THEME_ID);
+        assert!(hc_dark.high_contrast);
+        assert_eq!(hc_dark.colors.accent, pawsh_hc_dark().colors.accent);
+        assert_ne!(hc_dark.colors.accent, pink);
+
+        // OS High Contrast Light switches to pawsh-hc-light.
+        let _ = host.dispatch_host_event(&HostEvent::SystemHighContrastChanged {
+            state: SystemHighContrast {
+                active: true,
+                preferred_tone: Some(ThemeTone::Light),
+            },
+        });
+        let hc_light = ui
+            .provide_theme_palette_for_appearance(ThemeTone::Dark, Some(pink))
+            .unwrap();
+        assert_eq!(hc_light.id, DEFAULT_HC_LIGHT_THEME_ID);
+        assert!(hc_light.high_contrast);
+        assert!(hc_light.is_light);
+        assert_eq!(hc_light.colors.accent, pawsh_hc_light().colors.accent);
+
+        // Turning OS High Contrast off cleanly restores the normal theme (with OS accent active again).
+        let _ = host.dispatch_host_event(&HostEvent::SystemHighContrastChanged {
+            state: SystemHighContrast::inactive(),
+        });
+        let reverted = ui
+            .provide_theme_palette_for_appearance(ThemeTone::Dark, Some(pink))
+            .unwrap();
+        assert_eq!(reverted.id, "pawsh-obsidian");
+        assert!(!reverted.high_contrast);
+        assert_eq!(reverted.colors.accent, pink);
+
+        host.deactivate_plugin(&id).unwrap();
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_TOGGLE_AUTO_HIGH_CONTRAST))
+                .is_none()
         );
     }
 

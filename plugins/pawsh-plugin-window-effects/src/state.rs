@@ -249,15 +249,6 @@ impl WindowEffectsDescriptorHandle {
     }
 }
 
-#[inline]
-fn clamp_finite(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
-    if value.is_finite() {
-        value.clamp(min, max)
-    } else {
-        fallback.clamp(min, max)
-    }
-}
-
 /// Normalizes an optional hex tint string (`#RRGGBB` or `#RGB`) into uppercase `#RRGGBB`.
 pub fn normalize_tint_hex(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
@@ -366,27 +357,27 @@ impl WindowEffectsConfig {
             blur_radius: surface.blur_radius,
             background_image_path: sanitize_image_path(self.background_image_path.as_ref()),
             background_fit: self.background_fit,
-            background_opacity: clamp_finite(
+            background_opacity: pawsh_core::clamp_finite(
                 self.background_opacity,
                 DEFAULT_BACKGROUND_OPACITY,
                 MIN_BACKGROUND_OPACITY,
                 MAX_BACKGROUND_OPACITY,
             ),
-            background_blur: clamp_finite(
+            background_blur: pawsh_core::clamp_finite(
                 self.background_blur,
                 DEFAULT_BACKGROUND_BLUR,
                 MIN_BACKGROUND_BLUR,
                 MAX_BACKGROUND_BLUR,
             ),
             background_tint: normalize_tint_hex(self.background_tint.as_deref()),
-            background_tint_opacity: clamp_finite(
+            background_tint_opacity: pawsh_core::clamp_finite(
                 self.background_tint_opacity,
                 DEFAULT_BACKGROUND_TINT_OPACITY,
                 MIN_BACKGROUND_OPACITY,
                 MAX_BACKGROUND_OPACITY,
             ),
             shader_preset: self.shader_preset,
-            shader_intensity: clamp_finite(
+            shader_intensity: pawsh_core::clamp_finite(
                 self.shader_intensity,
                 DEFAULT_SHADER_INTENSITY,
                 MIN_SHADER_INTENSITY,

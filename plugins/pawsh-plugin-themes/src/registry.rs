@@ -10,7 +10,7 @@ pub use crate::importers::{
     ContrastWarningKind, ThemeImportFormat, ThemeImportReport, WCAG_AA_MIN_RATIO,
     detect_theme_format, ensure_wcag_contrast, parse_community_color, parse_theme_with_report,
 };
-use pawsh_config::{ConfigError, store::atomic_write};
+use pawsh_config::ConfigError;
 use pawsh_core::{ThemePalette, is_valid_theme_id, slugify_theme_id};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -576,7 +576,12 @@ impl ThemeRegistry {
         let sanitized = theme.clamped();
         sanitized.validate().map_err(ThemeError::Validation)?;
         let serialized = toml::to_string_pretty(&sanitized)?;
-        atomic_write(&path, serialized.as_bytes())?;
+        pawsh_core::fs::atomic_write(&path, serialized.as_bytes()).map_err(|source| {
+            ThemeError::Io {
+                path: path.clone(),
+                source,
+            }
+        })?;
         invalidate_dir_cache(themes_dir);
         Ok(path)
     }
@@ -772,7 +777,7 @@ mod tests {
         let unique: HashSet<&str> = ids.iter().copied().collect();
         assert_eq!(unique.len(), BUILTIN_THEME_IDS.len());
 
-        // 3 curated light themes: Pawsh Porcelain, Tokyo Night Day, and Catppuccin Latte.
+        // 5 curated light themes: Pawsh Porcelain, Tokyo Night Day, Catppuccin Latte, HC Light, HC Desert.
         let light_ids: Vec<&str> = all
             .iter()
             .filter(|t| t.is_light)
@@ -780,8 +785,71 @@ mod tests {
             .collect();
         assert_eq!(
             light_ids,
-            vec!["pawsh-porcelain", "tokyo-night-day", "catppuccin-latte"]
+            vec![
+                "pawsh-porcelain",
+                "tokyo-night-day",
+                "catppuccin-latte",
+                "pawsh-hc-light",
+                "pawsh-hc-desert"
+            ]
         );
+
+        // Verify all 4 high-contrast built-ins meet strict WCAG AAA (>= 7.0:1 across text, borders, semantic, selection, chromatic ANSI).
+        for hc_id in [
+            "pawsh-hc-dark",
+            "pawsh-hc-light",
+            "pawsh-hc-amber",
+            "pawsh-hc-desert",
+        ] {
+            let theme = reg.get(hc_id).unwrap();
+            assert!(theme.high_contrast, "{hc_id} must set high_contrast = true");
+            assert!(theme.builtin);
+            assert_eq!(theme.default_window_opacity, 1.0);
+            assert_eq!(theme.default_chrome_opacity, 1.0);
+            theme.validate().unwrap();
+            let c = &theme.colors;
+            assert!(
+                pawsh_core::contrast_ratio(c.text, c.bg) >= 12.0,
+                "{hc_id} text/bg"
+            );
+            assert!(
+                pawsh_core::contrast_ratio(c.text_muted, c.bg) >= 7.0,
+                "{hc_id} text_muted/bg"
+            );
+            assert!(
+                pawsh_core::contrast_ratio(c.border, c.bg) >= 7.0,
+                "{hc_id} border/bg"
+            );
+            assert!(
+                pawsh_core::contrast_ratio(c.accent, c.bg) >= 7.0,
+                "{hc_id} accent/bg"
+            );
+            assert!(
+                pawsh_core::contrast_ratio(c.success, c.bg) >= 7.0,
+                "{hc_id} success/bg"
+            );
+            assert!(
+                pawsh_core::contrast_ratio(c.warning, c.bg) >= 7.0,
+                "{hc_id} warning/bg"
+            );
+            assert!(
+                pawsh_core::contrast_ratio(c.danger, c.bg) >= 7.0,
+                "{hc_id} danger/bg"
+            );
+            assert!(
+                pawsh_core::contrast_ratio(c.term_fg, c.term_bg) >= 12.0,
+                "{hc_id} term_fg/term_bg"
+            );
+            assert!(
+                pawsh_core::contrast_ratio(c.selection_fg, c.selection_bg) >= 7.0,
+                "{hc_id} selection_fg/selection_bg"
+            );
+            let ansi = theme.ansi.as_array();
+            for idx in [1usize, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14] {
+                let r = pawsh_core::contrast_ratio(ansi[idx], c.term_bg);
+                assert!(r >= 7.0, "{hc_id} ansi[{idx}] contrast {r:.2} < 7.0");
+            }
+        }
 
         // Verify the two additional light themes meet WCAG AA and >= 7:1 terminal contrast.
         for extra_light in ["pawsh-porcelain", "tokyo-night-day"] {

@@ -1,13 +1,17 @@
 //! Preferences slide-over drawer settings tab for `pawsh.telemetry`.
 
-use crate::bar::{effective_motion, usage_threshold_tone};
+use crate::bar::{TelemetryLeafCtx, TelemetryRenderEnv, effective_motion, usage_threshold_tone};
+use crate::collector::TelemetrySharedState;
 use crate::i18n::TelemetryKey;
 use crate::types::{
     TelemetryConfig, TelemetryPosition, TelemetrySnapshot, TelemetrySource, TelemetryStatus,
     TelemetryStyle, format_mem_pair, format_rate, format_uptime,
 };
 use crate::{PLUGIN_ID, TelemetryUiMsg};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div,
+};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Card, ControlSize, Divider, ProgressBar, SectionHeader, SegmentedControl,
@@ -15,7 +19,34 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
+use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+
+/// Isolated GPUI leaf view for the live telemetry snapshot card inside Settings -> Telemetry.
+pub struct TelemetrySettingsLiveLeafView {
+    shared: Arc<TelemetrySharedState>,
+    ctx: Rc<RefCell<Option<TelemetryLeafCtx>>>,
+}
+
+impl TelemetrySettingsLiveLeafView {
+    pub(crate) fn new(
+        shared: Arc<TelemetrySharedState>,
+        ctx: Rc<RefCell<Option<TelemetryLeafCtx>>>,
+    ) -> Self {
+        Self { shared, ctx }
+    }
+}
+
+impl Render for TelemetrySettingsLiveLeafView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(ctx) = self.ctx.borrow().clone() else {
+            return div().into_any_element();
+        };
+        let snap = self.shared.current_snapshot();
+        render_live_snapshot_section(&snap, &ctx.as_env())
+    }
+}
 
 /// Renders the `Telemetry` settings tab inside Core's Preferences drawer.
 pub fn render_settings_tab(
@@ -23,6 +54,16 @@ pub fn render_settings_tab(
     snapshot: &TelemetrySnapshot,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
+) -> AnyElement {
+    render_settings_tab_with_live_slot(config, snapshot, view, sink, None)
+}
+
+pub(crate) fn render_settings_tab_with_live_slot(
+    config: &TelemetryConfig,
+    snapshot: &TelemetrySnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+    live_slot: Option<AnyElement>,
 ) -> AnyElement {
     let ct = &view.theme.components;
     let motion = effective_motion(view);
@@ -235,231 +276,8 @@ pub fn render_settings_tab(
         );
     });
 
-    // Live Snapshot Summary Card / Status Banner
-    let (source_label, source_tone, source_icon): (SharedString, Tone, IconName) =
-        match &snapshot.source {
-            TelemetrySource::Local => (
-                view.msg(TelemetryKey::BadgeLocal),
-                Tone::Neutral,
-                IconName::Cpu,
-            ),
-            TelemetrySource::Remote { host } => (
-                SharedString::from(format!("{} · {host}", view.msg(TelemetryKey::BadgeSsh))),
-                Tone::Accent,
-                IconName::Server,
-            ),
-        };
-
-    let live_section: AnyElement = match &snapshot.status {
-        TelemetryStatus::Ready => {
-            let cpu_pct = snapshot.cpu_usage_pct;
-            let mem_pct = snapshot.mem_usage_pct();
-            let cpu_label = view.msg(TelemetryKey::MetricCpu);
-            let mem_label = view.msg(TelemetryKey::MetricMem);
-            let mem_pair = format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes);
-
-            let mut detail_parts = vec![format!(
-                "↓{}  ↑{}",
-                format_rate(snapshot.net_rx_bytes_per_sec),
-                format_rate(snapshot.net_tx_bytes_per_sec),
-            )];
-            let model = snapshot.short_cpu_model();
-            if !model.is_empty() {
-                let cores_tag = view.fmt(TelemetryKey::metric_cores(snapshot.cpu_cores));
-                detail_parts.push(format!("{model} ({cores_tag})"));
-            }
-            if let Some(up) = snapshot.uptime_secs {
-                detail_parts.push(format!(
-                    "{} {}",
-                    view.msg(TelemetryKey::MetricUp),
-                    format_uptime(up)
-                ));
-            }
-
-            let mut body = div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            Badge::new(source_label, ct)
-                                .tone(source_tone)
-                                .size(ControlSize::Sm)
-                                .max_width(220.0)
-                                .icon(source_icon),
-                        )
-                        .child(StatusDot::from_tone(Tone::Success, ct).size(7.0)),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(ui_rem(11.0))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ct.text_muted)
-                                        .child(cpu_label),
-                                )
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(ct.text)
-                                        .child(format!("{cpu_pct:.0}%")),
-                                ),
-                        )
-                        .child(
-                            ProgressBar::new(
-                                "telemetry-settings-cpu-bar",
-                                (cpu_pct / 100.0).clamp(0.0, 1.0),
-                                ct,
-                            )
-                            .height(5.0)
-                            .tone(usage_threshold_tone(cpu_pct))
-                            .motion(motion),
-                        ),
-                );
-
-            if snapshot.mem_total_bytes > 0 {
-                body = body.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_size(ui_rem(11.0))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(ct.text_muted)
-                                        .child(mem_label),
-                                )
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(ct.text)
-                                        .child(mem_pair),
-                                ),
-                        )
-                        .child(
-                            ProgressBar::new(
-                                "telemetry-settings-mem-bar",
-                                (mem_pct / 100.0).clamp(0.0, 1.0),
-                                ct,
-                            )
-                            .height(5.0)
-                            .tone(usage_threshold_tone(mem_pct))
-                            .motion(motion),
-                        ),
-                );
-            }
-
-            let mut details_col = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(2.0));
-            for part in detail_parts {
-                details_col = details_col.child(
-                    div()
-                        .w_full()
-                        .min_w(px(0.0))
-                        .text_size(ui_rem(11.0))
-                        .text_color(ct.text_muted)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(part),
-                );
-            }
-            body = body.child(details_col);
-
-            Card::new(ct)
-                .padding(11.0)
-                .motion(motion)
-                .child(body)
-                .into_any_element()
-        }
-        TelemetryStatus::Collecting => Card::new(ct)
-            .padding(11.0)
-            .motion(motion)
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                StatusDot::from_tone(Tone::Accent, ct)
-                                    .size(7.0)
-                                    .pulsing("telemetry-settings-collecting-dot", true)
-                                    .motion(motion),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .text_size(ui_rem(11.5))
-                                    .text_color(ct.text_muted)
-                                    .whitespace_nowrap()
-                                    .truncate()
-                                    .child(view.msg(TelemetryKey::StatusCollecting)),
-                            ),
-                    )
-                    .child(
-                        Badge::new(source_label, ct)
-                            .tone(source_tone)
-                            .size(ControlSize::Xs)
-                            .max_width(180.0)
-                            .icon(source_icon),
-                    ),
-            )
-            .into_any_element(),
-        TelemetryStatus::Unsupported => Banner::new(
-            "telemetry-settings-unsupported",
-            view.msg(TelemetryKey::StatusUnsupported),
-            ct,
-        )
-        .title(source_label)
-        .tone(Tone::Neutral)
-        .icon(IconName::AlertCircle)
-        .motion(motion)
-        .into_any_element(),
-        TelemetryStatus::Unavailable(reason) => Banner::new(
-            "telemetry-settings-unavailable",
-            format!("{} ({reason})", view.msg(TelemetryKey::StatusUnavailable)),
-            ct,
-        )
-        .title(source_label)
-        .tone(Tone::Warning)
-        .icon(IconName::AlertCircle)
-        .motion(motion)
-        .into_any_element(),
-    };
+    let live_section = live_slot
+        .unwrap_or_else(|| render_live_snapshot_section(snapshot, &TelemetryRenderEnv::from_view(view)));
 
     let display_group = SettingsGroup::new(ct)
         .motion(motion)
@@ -516,7 +334,7 @@ pub fn render_settings_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(SectionHeader::new(
             view.msg(TelemetryKey::SectionDisplay),
             ct,
@@ -538,4 +356,244 @@ pub fn render_settings_tab(
         .child(SectionHeader::new(view.msg(TelemetryKey::SectionLive), ct))
         .child(live_section)
         .into_any_element()
+}
+
+fn render_live_snapshot_section(
+    snapshot: &TelemetrySnapshot,
+    env: &TelemetryRenderEnv<'_>,
+) -> AnyElement {
+    let ct = &env.theme.components;
+    let motion = env.motion;
+
+    let (source_label, source_tone, source_icon): (SharedString, Tone, IconName) =
+        match &snapshot.source {
+            TelemetrySource::Local => (
+                env.msg(TelemetryKey::BadgeLocal),
+                Tone::Neutral,
+                IconName::Cpu,
+            ),
+            TelemetrySource::Remote { host } => (
+                SharedString::from(format!("{} · {host}", env.msg(TelemetryKey::BadgeSsh))),
+                Tone::Accent,
+                IconName::Server,
+            ),
+        };
+
+    match &snapshot.status {
+        TelemetryStatus::Ready => {
+            let cpu_pct = snapshot.cpu_usage_pct;
+            let mem_pct = snapshot.mem_usage_pct();
+            let cpu_label = env.msg(TelemetryKey::MetricCpu);
+            let mem_label = env.msg(TelemetryKey::MetricMem);
+            let mem_pair = format_mem_pair(snapshot.mem_used_bytes, snapshot.mem_total_bytes);
+
+            let mut detail_parts = vec![format!(
+                "↓{}  ↑{}",
+                format_rate(snapshot.net_rx_bytes_per_sec),
+                format_rate(snapshot.net_tx_bytes_per_sec),
+            )];
+            let model = snapshot.short_cpu_model();
+            if !model.is_empty() {
+                let cores_tag = env.fmt(TelemetryKey::metric_cores(snapshot.cpu_cores));
+                detail_parts.push(format!("{model} ({cores_tag})"));
+            }
+            if let Some(up) = snapshot.uptime_secs {
+                detail_parts.push(format!(
+                    "{} {}",
+                    env.msg(TelemetryKey::MetricUp),
+                    format_uptime(up)
+                ));
+            }
+
+            let mut body = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(8.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui_rem(8.0))
+                        .child(
+                            Badge::new(source_label, ct)
+                                .tone(source_tone)
+                                .size(ControlSize::Sm)
+                                .max_width(220.0)
+                                .icon(source_icon),
+                        )
+                        .child(StatusDot::from_tone(Tone::Success, ct).size(7.0)),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(ui_rem(3.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(ui_rem(11.0))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(ct.text_muted)
+                                        .child(cpu_label),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ct.text)
+                                        .child(format!("{cpu_pct:.0}%")),
+                                ),
+                        )
+                        .child(
+                            ProgressBar::new(
+                                "telemetry-settings-cpu-bar",
+                                (cpu_pct / 100.0).clamp(0.0, 1.0),
+                                ct,
+                            )
+                            .height(5.0)
+                            .tone(usage_threshold_tone(cpu_pct))
+                            .animated(false)
+                            .motion(motion),
+                        ),
+                );
+
+            if snapshot.mem_total_bytes > 0 {
+                body = body.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(ui_rem(3.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(ui_rem(11.0))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(ct.text_muted)
+                                        .child(mem_label),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(ct.text)
+                                        .child(mem_pair),
+                                ),
+                        )
+                        .child(
+                            ProgressBar::new(
+                                "telemetry-settings-mem-bar",
+                                (mem_pct / 100.0).clamp(0.0, 1.0),
+                                ct,
+                            )
+                            .height(5.0)
+                            .tone(usage_threshold_tone(mem_pct))
+                            .animated(false)
+                            .motion(motion),
+                        ),
+                );
+            }
+
+            let mut details_col = div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(2.0));
+            for part in detail_parts {
+                details_col = details_col.child(
+                    div()
+                        .w_full()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(part),
+                );
+            }
+            body = body.child(details_col);
+
+            Card::new(ct)
+                .padding(11.0)
+                .motion(motion)
+                .child(body)
+                .into_any_element()
+        }
+        TelemetryStatus::Collecting => Card::new(ct)
+            .padding(11.0)
+            .motion(motion)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui_rem(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui_rem(0.0))
+                            .flex()
+                            .items_center()
+                            .gap(ui_rem(6.0))
+                            .child(
+                                StatusDot::from_tone(Tone::Accent, ct)
+                                    .size(7.0)
+                                    .pulsing("telemetry-settings-collecting-dot", true)
+                                    .motion(motion),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(ui_rem(0.0))
+                                    .text_size(ui_rem(11.5))
+                                    .text_color(ct.text_muted)
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(env.msg(TelemetryKey::StatusCollecting)),
+                            ),
+                    )
+                    .child(
+                        Badge::new(source_label, ct)
+                            .tone(source_tone)
+                            .size(ControlSize::Xs)
+                            .max_width(180.0)
+                            .icon(source_icon),
+                    ),
+            )
+            .into_any_element(),
+        TelemetryStatus::Unsupported => Banner::new(
+            "telemetry-settings-unsupported",
+            env.msg(TelemetryKey::StatusUnsupported),
+            ct,
+        )
+        .title(source_label)
+        .tone(Tone::Neutral)
+        .icon(IconName::AlertCircle)
+        .motion(motion)
+        .into_any_element(),
+        TelemetryStatus::Unavailable(reason) => Banner::new(
+            "telemetry-settings-unavailable",
+            format!("{} ({reason})", env.msg(TelemetryKey::StatusUnavailable)),
+            ct,
+        )
+        .title(source_label)
+        .tone(Tone::Warning)
+        .icon(IconName::AlertCircle)
+        .motion(motion)
+        .into_any_element(),
+    }
 }

@@ -3,9 +3,9 @@
 use crate::acrylic_tab::{backdrop_mode_index, render_opacity_control};
 use crate::i18n::WindowEffectsKey;
 use crate::state::{WindowEffectsConfig, WindowEffectsMessage};
-use crate::{PLUGIN_ID, effective_motion};
+use crate::ACTIONS;
 use gpui_kit::{
-    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div, px,
+    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled, div,
 };
 use pawsh_core::{BackdropMode, CoreKey, SurfaceStyle};
 use pawsh_plugin_api::HostAction;
@@ -14,8 +14,8 @@ use pawsh_ui::components::{
     SegmentedItem,
 };
 use pawsh_ui::{
-    ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge, STATUSBAR_HEIGHT,
-    WorkspaceRenderView,
+    BASE_UI_REM_PX, ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge,
+    WorkspaceRenderView, ui_rem,
 };
 use std::rc::Rc;
 
@@ -27,7 +27,7 @@ pub fn render_acrylic_popover(
 ) -> AnyElement {
     let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = effective_motion(view);
+    let motion = view.effective_motion();
     let i18n = view.i18n.as_ref();
     let is_opaque = config.backdrop_mode == BackdropMode::Opaque;
 
@@ -35,7 +35,7 @@ pub fn render_acrylic_popover(
         let sink = Rc::clone(sink);
         move |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
             sink(
-                HostAction::plugin_message(PLUGIN_ID, WindowEffectsMessage::SetBackdropMode(mode)),
+                ACTIONS.message(WindowEffectsMessage::SetBackdropMode(mode)),
                 window,
                 cx,
             );
@@ -78,13 +78,8 @@ pub fn render_acrylic_popover(
     let sink_close = Rc::clone(sink);
     let sink_open = Rc::clone(sink);
 
-    let scale = view.ui_scale();
-    let vw = f32::from(view.viewport_size.width);
-    let card_w = if vw > 1.0 {
-        ((vw - 24.0) / scale).clamp(220.0, 280.0)
-    } else {
-        280.0
-    };
+    let vp = view.viewport_metrics();
+    let card_w = vp.clamp_width_rems(280.0, 220.0, 280.0, 24.0).0 * BASE_UI_REM_PX;
 
     let header = SectionHeader::new(i18n.msg_shared(WindowEffectsKey::PopoverTitle), ct)
         .icon(IconName::Blend)
@@ -112,7 +107,7 @@ pub fn render_acrylic_popover(
     .motion(motion)
     .on_click(move |window, cx| {
         sink_open(
-            HostAction::plugin_message(PLUGIN_ID, WindowEffectsMessage::OpenAcrylicSettings),
+            ACTIONS.message(WindowEffectsMessage::OpenAcrylicSettings),
             window,
             cx,
         );
@@ -121,7 +116,7 @@ pub fn render_acrylic_popover(
     let status_h = if view.chrome_layout.show_status_bar {
         view.chrome_layout.status_bar_height()
     } else {
-        STATUSBAR_HEIGHT
+        view.chrome_metrics().status_bar_h
     };
     let anchored_top = view.chrome_layout.status_bar_at_top();
 
@@ -144,11 +139,11 @@ pub fn render_acrylic_popover(
         .active_popover
         .is_none_or(|id| id.as_str() != crate::OVERLAY_ACRYLIC_POPOVER);
 
-    let mut container = div().absolute().right(px(12.0));
+    let mut container = div().absolute().right(ui_rem(12.0));
     container = if anchored_top {
-        container.top(px(status_h + 6.0))
+        container.top(ui_rem(status_h + 6.0))
     } else {
-        container.bottom(px(status_h + 6.0))
+        container.bottom(ui_rem(status_h + 6.0))
     };
     if !exiting {
         container = container

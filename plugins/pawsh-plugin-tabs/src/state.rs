@@ -422,6 +422,7 @@ impl TabsState {
         self.pinned_tabs.retain(|id| live_tabs.contains(id));
         self.tab_group.retain(|id, _| live_tabs.contains(id));
         self.unread_tabs.retain(|id| live_tabs.contains(id));
+        self.tab_progress.retain(|id, _| live_tabs.contains(id));
         self.prune_empty_groups();
 
         for tab in tabs {
@@ -585,20 +586,32 @@ impl TabsState {
         self.prune_empty_groups();
     }
 
-    /// Cleans up state tied to a closed session.
-    pub fn on_session_closed(&mut self, session_id: SessionId) {
+    /// Cleans up state tied to a closed session. Returns `true` if visible tab progress changed.
+    pub fn on_session_closed(&mut self, session_id: SessionId) -> bool {
         let owner_tab = self.session_to_tab.remove(&session_id);
         self.unread_sessions.remove(&session_id);
         self.session_watermarks.remove(&session_id);
-        self.session_progress.remove(&session_id);
+        let removed_progress = self.session_progress.remove(&session_id).is_some();
+        let mut changed = false;
         if let Some(tid) = owner_tab
-            && !self
+            && removed_progress
+        {
+            let next_tab_prog = self
                 .session_to_tab
                 .iter()
-                .any(|(sid, t)| *t == tid && self.session_progress.contains_key(sid))
-        {
-            self.tab_progress.remove(&tid);
+                .filter(|(_, t)| **t == tid)
+                .filter_map(|(sid, _)| self.session_progress.get(sid).copied())
+                .find(|p| p.state != TerminalProgressState::Hidden);
+            match next_tab_prog {
+                Some(p) => {
+                    changed |= self.tab_progress.insert(tid, p) != Some(p);
+                }
+                None => {
+                    changed |= self.tab_progress.remove(&tid).is_some();
+                }
+            }
         }
+        changed
     }
 
     /// Resolves a per-session watermark override (session override takes precedence over tab fallback).
@@ -1363,5 +1376,35 @@ mod tests {
             strip_running_command_from_title("PowerShell", None),
             "PowerShell"
         );
+    }
+
+    #[test]
+    fn session_closed_recomputes_or_clears_split_tab_progress() {
+        let mut st = TabsState::default();
+        let tid = TabId::new();
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+        st.on_tab_opened(tid, s1);
+        st.session_to_tab.insert(s2, tid);
+
+        let p1 = TerminalProgressUpdate {
+            state: TerminalProgressState::Normal,
+            progress: Some(40),
+        };
+        let p2 = TerminalProgressUpdate {
+            state: TerminalProgressState::Paused,
+            progress: Some(75),
+        };
+        assert!(st.set_progress(Some(tid), s1, p1));
+        assert!(st.set_progress(Some(tid), s2, p2));
+        assert_eq!(st.progress_for_tab(tid), Some(p2));
+
+        // Closing s2 falls back to sibling session s1's active progress.
+        assert!(st.on_session_closed(s2));
+        assert_eq!(st.progress_for_tab(tid), Some(p1));
+
+        // Closing s1 removes tab progress completely.
+        assert!(st.on_session_closed(s1));
+        assert_eq!(st.progress_for_tab(tid), None);
     }
 }

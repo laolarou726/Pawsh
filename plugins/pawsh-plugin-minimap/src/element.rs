@@ -7,6 +7,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, fill, outline, point, px,
     relative, size,
 };
+use parking_lot::Mutex;
 use pawsh_core::{MinimapRun, MinimapSnapshot, SearchMatchSnapshot, SessionId};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::{HostActionSink, ResolvedTheme, rgb_to_hsla};
@@ -18,6 +19,101 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const TRACK_PAD_Y: f32 = 6.0;
 const MIN_SLIDER_HEIGHT: f32 = 18.0;
 const MAX_RUNS_PER_ROW: usize = 6;
+
+/// Per-session cache of deduplicated 2 px Y-bucketed search tick offsets (relative to `track_top`)
+/// keyed by `(snapshot_ptr, search_generation, total_lines, abs_top_line, track_h_bits)`.
+///
+/// Mirrors `TerminalCanvasCache::ensure_search_tick_offsets`, eliminating the `O(matches)`
+/// per-paint scan over up to 100k search matches when painting the minimap rail.
+#[derive(Debug, Default)]
+pub struct MinimapSearchTickCache {
+    snapshot: Option<Arc<SearchMatchSnapshot>>,
+    search_generation: u64,
+    total_lines: usize,
+    abs_top_line: u64,
+    track_h_bits: u32,
+    offsets: Vec<f32>,
+    rebuilds: u64,
+}
+
+impl MinimapSearchTickCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ensures deduplicated 2 px Y-bucketed marker offsets (relative to `track_top`) are
+    /// up-to-date for `(search, total_lines, abs_top_line, track_h)` and returns them.
+    pub fn ensure_offsets(
+        &mut self,
+        search: &Arc<SearchMatchSnapshot>,
+        total_lines: usize,
+        abs_top_line: u64,
+        track_h: f32,
+    ) -> &[f32] {
+        let track_h_bits = track_h.to_bits();
+        let hit = self.snapshot.as_ref().is_some_and(|cached| {
+            Arc::ptr_eq(cached, search)
+                && self.search_generation == search.generation
+                && self.total_lines == total_lines
+                && self.abs_top_line == abs_top_line
+                && self.track_h_bits == track_h_bits
+        });
+        if !hit {
+            self.offsets.clear();
+            if total_lines > 0 && !search.matches.is_empty() {
+                let denom = total_lines as f32;
+                let span_h = (track_h - 2.0).max(0.0);
+                let mut last_bucket_y: i32 = i32::MIN;
+                for m in search.matches.iter() {
+                    let rel = m.abs_line.saturating_sub(abs_top_line) as f32;
+                    let frac = (rel / denom).clamp(0.0, 1.0);
+                    let rel_y = frac * span_h;
+                    let bucket_f = (rel_y * 0.5).floor();
+                    let y_bucket = if bucket_f.is_finite() {
+                        let clamped = f64::from(bucket_f).clamp(0.0, f64::from(i32::MAX));
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "minimap search-tick vertical bucket index is finite and clamped into i32 bounds via exact f64 bounds"
+                        )]
+                        {
+                            clamped as i32
+                        }
+                    } else {
+                        i32::MAX
+                    };
+                    if y_bucket == last_bucket_y {
+                        continue;
+                    }
+                    last_bucket_y = y_bucket;
+                    self.offsets.push(rel_y);
+                }
+            }
+            self.snapshot = Some(Arc::clone(search));
+            self.search_generation = search.generation;
+            self.total_lines = total_lines;
+            self.abs_top_line = abs_top_line;
+            self.track_h_bits = track_h_bits;
+            self.rebuilds = self.rebuilds.saturating_add(1);
+        }
+        &self.offsets
+    }
+
+    /// Drops any retained [`SearchMatchSnapshot`] reference and clears cached offsets.
+    pub fn clear(&mut self) {
+        if self.snapshot.is_some() {
+            self.snapshot = None;
+            self.offsets.clear();
+        }
+    }
+
+    /// Total number of cache rebuilds executed (diagnostic / test verification).
+    #[inline]
+    #[must_use]
+    pub const fn rebuilds(&self) -> u64 {
+        self.rebuilds
+    }
+}
 
 /// Custom GPU-quad GPUI [`Element`] painting a terminal scrollback minimap rail.
 pub struct MinimapElement {
@@ -32,6 +128,7 @@ pub struct MinimapElement {
     screen_rows: usize,
     minimap: Arc<MinimapSnapshot>,
     search_matches: Option<Arc<SearchMatchSnapshot>>,
+    search_tick_cache: Arc<Mutex<MinimapSearchTickCache>>,
     theme: Arc<ResolvedTheme>,
     bold_as_bright: bool,
     dragging: Arc<AtomicBool>,
@@ -71,11 +168,21 @@ impl MinimapElement {
             screen_rows: screen_rows.max(1),
             minimap,
             search_matches,
+            search_tick_cache: Arc::new(Mutex::new(MinimapSearchTickCache::new())),
             theme,
             bold_as_bright,
             dragging,
             sink,
         }
+    }
+
+    /// Attaches a persistent per-session [`MinimapSearchTickCache`] so deduplicated 2 px search
+    /// tick offsets are computed once per `(search_generation, total_lines, abs_top_line, track_h)`
+    /// rather than rescanning every match on every paint.
+    #[must_use]
+    pub fn with_search_tick_cache(mut self, cache: Arc<Mutex<MinimapSearchTickCache>>) -> Self {
+        self.search_tick_cache = cache;
+        self
     }
 }
 
@@ -330,7 +437,7 @@ impl Element for MinimapElement {
                 }
             }
 
-            // 4) Search match markers mapped vertically across scrollback (deduplicated by 2px bucket)
+            // 4) Search match markers mapped vertically across scrollback (cached 2px Y-buckets)
             if let Some(search) = &self.search_matches
                 && !search.matches.is_empty()
             {
@@ -353,27 +460,19 @@ impl Element for MinimapElement {
                     a: 0.98,
                 };
 
-                let mut last_bucket_y: i32 = i32::MIN;
-                for m in search.matches.iter() {
-                    let rel = m.abs_line.saturating_sub(base_abs) as f32;
-                    let frac = (rel / denom).clamp(0.0, 1.0);
-                    let y = track_top + frac * (track_h - 2.0).max(0.0);
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "y is a finite viewport pixel coordinate well within i32 range"
-                    )]
-                    let y_bucket = (y * 0.5).floor() as i32;
-                    if y_bucket == last_bucket_y {
-                        continue;
+                {
+                    let mut tick_cache = self.search_tick_cache.lock();
+                    let offsets = tick_cache.ensure_offsets(search, total_lines, base_abs, track_h);
+                    let marker_w = (bounds_w - 6.0).max(4.0);
+                    for &rel_y in offsets {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(bounds_x + 3.0), px(track_top + rel_y)),
+                                size(px(marker_w), px(2.0)),
+                            ),
+                            marker_color,
+                        ));
                     }
-                    last_bucket_y = y_bucket;
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(px(bounds_x + 3.0), px(y)),
-                            size(px((bounds_w - 6.0).max(4.0)), px(2.0)),
-                        ),
-                        marker_color,
-                    ));
                 }
 
                 // Paint active match marker prominently on top.
@@ -389,6 +488,8 @@ impl Element for MinimapElement {
                         active_marker_color,
                     ));
                 }
+            } else {
+                self.search_tick_cache.lock().clear();
             }
         });
     }
@@ -650,5 +751,69 @@ mod tests {
             0.8,
         );
         assert!((rgb_bg.a - 0.55 * 0.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn search_tick_cache_deduplicates_hits_and_invalidates_on_key_changes() {
+        use pawsh_core::{SearchMatch, SearchQuery};
+
+        let make_snap = |count: usize, generation: u64| {
+            let matches: Vec<SearchMatch> = (0..count)
+                .map(|i| SearchMatch {
+                    abs_line: i as u64,
+                    start_col: 0,
+                    end_col: 8,
+                })
+                .collect();
+            Arc::new(SearchMatchSnapshot {
+                query: SearchQuery::default(),
+                matches: Arc::from(matches),
+                active_index: Some(0),
+                capped: false,
+                generation,
+                error: None,
+            })
+        };
+
+        let mut cache = MinimapSearchTickCache::new();
+        let snap1 = make_snap(100_000, 1);
+
+        // Cold build deduplicates 100k matches into <= 360 2px buckets for a 720px track.
+        let first_len = cache.ensure_offsets(&snap1, 100_000, 0, 720.0).len();
+        assert_eq!(cache.rebuilds(), 1);
+        assert!(
+            first_len > 100 && first_len <= 360,
+            "expected deduplicated 2px buckets in (100, 360], got {first_len}"
+        );
+
+        // Repeated paints with identical key hit cache (0 rebuilds).
+        for _ in 0..10 {
+            let offsets = cache.ensure_offsets(&snap1, 100_000, 0, 720.0);
+            assert_eq!(offsets.len(), first_len);
+        }
+        assert_eq!(cache.rebuilds(), 1);
+
+        // Changing track height invalidates cache.
+        let half_len = cache.ensure_offsets(&snap1, 100_000, 0, 360.0).len();
+        assert_eq!(cache.rebuilds(), 2);
+        assert!(half_len < first_len);
+
+        // Changing total_lines invalidates cache.
+        let _ = cache.ensure_offsets(&snap1, 120_000, 0, 360.0);
+        assert_eq!(cache.rebuilds(), 3);
+
+        // Changing abs_top_line invalidates cache.
+        let _ = cache.ensure_offsets(&snap1, 120_000, 500, 360.0);
+        assert_eq!(cache.rebuilds(), 4);
+
+        // New SearchMatchSnapshot / generation invalidates cache.
+        let snap2 = make_snap(100_000, 2);
+        let _ = cache.ensure_offsets(&snap2, 120_000, 500, 360.0);
+        assert_eq!(cache.rebuilds(), 5);
+
+        // Clearing releases retained snapshot so next call rebuilds cleanly.
+        cache.clear();
+        let _ = cache.ensure_offsets(&snap2, 120_000, 500, 360.0);
+        assert_eq!(cache.rebuilds(), 6);
     }
 }

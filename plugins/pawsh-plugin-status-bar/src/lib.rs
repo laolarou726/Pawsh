@@ -14,9 +14,9 @@ pub use bar::{ProgressDisplaySpec, build_progress_display, render_progress_pill}
 use gpui_kit::{AnyElement, App, Window};
 use pawsh_core::{PluginId, SessionId};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
-    PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, TerminalProgressState, TerminalProgressUpdate,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActions,
+    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
+    PluginInitContext, PluginManifest, PluginResult, TerminalProgressState, TerminalProgressUpdate,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 pub const PLUGIN_ID: &str = "pawsh.status_bar";
+const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 pub const CMD_TOGGLE_STATUS_BAR: &str = "status_bar.toggle";
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
@@ -334,13 +335,7 @@ impl StatusBarUiPlugin {
         let next = !self.visible.load(Ordering::Relaxed);
         self.visible.store(next, Ordering::Relaxed);
         let cfg = StatusBarConfig { visible: next };
-        vec![
-            HostAction::SavePluginConfig {
-                plugin_id: PluginId::from(PLUGIN_ID),
-                config: cfg.to_toml_value(),
-            },
-            HostAction::NotifyPluginUi,
-        ]
+        ACTIONS.save_config_and_notify(cfg.to_toml_value())
     }
 
     /// Pure command handler callable without a live GPUI window.
@@ -355,7 +350,7 @@ impl StatusBarUiPlugin {
 
 impl UiPlugin for StatusBarUiPlugin {
     fn id(&self) -> PluginId {
-        PluginId::from(PLUGIN_ID)
+        ACTIONS.id()
     }
 
     fn capabilities(&self) -> PluginCapabilities {
