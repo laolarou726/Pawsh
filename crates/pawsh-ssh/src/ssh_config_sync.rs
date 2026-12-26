@@ -10,9 +10,7 @@ use crate::ssh_config::{
     is_concrete_host_alias, parse_config_line, split_shell_tokens, unquote_single_value,
 };
 use crate::types::{SshAuthMethod, SshProfile, SshProfileSource};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 /// Managed OpenSSH directives synchronized by Pawsh. All other directives inside a `Host`
@@ -509,84 +507,13 @@ impl SshConfigDocument {
             }
         }
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("config");
-        let tmp_path = parent.join(format!(
-            ".{file_name}.pawsh-tmp-{}-{nanos}",
-            std::process::id()
-        ));
-
         let contents = self.to_string_lossless();
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp_path)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-            }
-            file.write_all(contents.as_bytes())?;
-            file.sync_all()?;
-            Ok(())
-        })();
-
-        if let Err(source) = write_result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(SshConfigSyncError::Io {
-                path: tmp_path,
+        pawsh_core::fs::atomic_write_with_mode(path, contents.as_bytes(), Some(0o600)).map_err(
+            |source| SshConfigSyncError::Io {
+                path: path.to_path_buf(),
                 source,
-            });
-        }
-
-        #[cfg(unix)]
-        {
-            if let Err(source) = std::fs::rename(&tmp_path, path) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(SshConfigSyncError::Io {
-                    path: path.to_path_buf(),
-                    source,
-                });
-            }
-        }
-
-        #[cfg(not(unix))]
-        {
-            if path.exists() {
-                let backup_path = parent.join(format!(
-                    ".{file_name}.pawsh-bak-{}-{nanos}",
-                    std::process::id()
-                ));
-                if let Err(source) = std::fs::rename(path, &backup_path) {
-                    let _ = std::fs::remove_file(&tmp_path);
-                    return Err(SshConfigSyncError::Io {
-                        path: path.to_path_buf(),
-                        source,
-                    });
-                }
-                if let Err(source) = std::fs::rename(&tmp_path, path) {
-                    let _ = std::fs::rename(&backup_path, path);
-                    let _ = std::fs::remove_file(&tmp_path);
-                    return Err(SshConfigSyncError::Io {
-                        path: path.to_path_buf(),
-                        source,
-                    });
-                }
-                let _ = std::fs::remove_file(&backup_path);
-            } else if let Err(source) = std::fs::rename(&tmp_path, path) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(SshConfigSyncError::Io {
-                    path: path.to_path_buf(),
-                    source,
-                });
-            }
-        }
+            },
+        )?;
 
         Ok(())
     }
@@ -974,6 +901,7 @@ mod tests {
     use super::*;
     use crate::ssh_config::{SshConfigLoader, SshConfigWatchSnapshot};
     use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()

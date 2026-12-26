@@ -1,8 +1,6 @@
 //! Cross-platform SSH agent endpoint discovery (System OpenSSH, Pageant, 1Password, `IdentityAgent`).
 
 use super::SshAgentPreference;
-#[cfg(unix)]
-use crate::ssh_config::expand_tilde;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -150,7 +148,7 @@ impl AgentDiscovery {
 
             match preference {
                 SshAgentPreference::CustomPath { path } => {
-                    let expanded = expand_tilde(&path.to_string_lossy(), home_dir);
+                    let expanded = pawsh_core::fs::expand_tilde_with_home(path, home_dir);
                     let available = expanded.exists();
                     let is_1p = path_looks_like_one_password(&expanded);
                     push_unique(DiscoveredAgent {

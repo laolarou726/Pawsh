@@ -1,8 +1,8 @@
 use crate::commands::CommandId;
 use pawsh_core::{
     CommandBlockId, ConnectionState, DesktopLiveSettings, Locale, LogLevel, Osc133Marker, PaneId,
-    PluginId, RgbColor, SessionId, SessionTarget, SplitDirection, TabId, TerminalSize, ThemeTone,
-    TransportControl, TransportPluginEvent,
+    PluginId, RgbColor, SessionId, SessionTarget, SplitDirection, SystemHighContrast, TabId,
+    TerminalSize, ThemeTone, TransportControl, TransportPluginEvent,
 };
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -613,6 +613,9 @@ pub enum HostEvent {
     SystemAccentChanged {
         accent: Option<RgbColor>,
     },
+    SystemHighContrastChanged {
+        state: SystemHighContrast,
+    },
     CwdChanged {
         session_id: SessionId,
         cwd: String,
@@ -869,6 +872,126 @@ impl HostAction {
             plugin_id: plugin_id.into(),
             payload: Box::new(payload),
         }
+    }
+
+    /// Helper for constructing [`HostAction::SavePluginConfig`].
+    pub fn save_plugin_config(
+        plugin_id: impl Into<PluginId>,
+        config: impl Into<toml::Value>,
+    ) -> Self {
+        Self::SavePluginConfig {
+            plugin_id: plugin_id.into(),
+            config: config.into(),
+        }
+    }
+
+    /// Serializes `config` into a [`toml::Value`] and wraps it in [`HostAction::SavePluginConfig`].
+    pub fn try_save_plugin_config<T: Serialize>(
+        plugin_id: impl Into<PluginId>,
+        config: &T,
+    ) -> Result<Self, toml::ser::Error> {
+        toml::Value::try_from(config).map(|value| Self::save_plugin_config(plugin_id, value))
+    }
+
+    /// Builds `[HostAction::SavePluginConfig, HostAction::NotifyPluginUi]` for plugin settings
+    /// updates that also refresh plugin UI immediately.
+    pub fn save_plugin_config_and_notify(
+        plugin_id: impl Into<PluginId>,
+        config: impl Into<toml::Value>,
+    ) -> Vec<Self> {
+        vec![
+            Self::save_plugin_config(plugin_id, config),
+            Self::NotifyPluginUi,
+        ]
+    }
+
+    /// Helper for constructing [`HostAction::InvokeCommand`].
+    pub fn invoke_command(command_id: impl Into<CommandId>) -> Self {
+        Self::InvokeCommand(command_id.into())
+    }
+
+    /// Helper for constructing [`HostAction::OpenSettingsTab`].
+    pub fn open_settings_tab(tab_slug: impl Into<String>) -> Self {
+        Self::OpenSettingsTab(tab_slug.into())
+    }
+}
+
+/// Zero-overhead plugin-scoped factory for constructing [`HostAction`]s without repeating
+/// `PluginId::from(PLUGIN_ID)` across every button, toggle, and settings handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PluginActions {
+    plugin_id: &'static str,
+}
+
+impl PluginActions {
+    /// Creates a compile-time action factory scoped to `plugin_id`.
+    #[inline]
+    pub const fn new(plugin_id: &'static str) -> Self {
+        Self { plugin_id }
+    }
+
+    /// Returns the raw plugin identifier string.
+    #[inline]
+    pub const fn plugin_id(self) -> &'static str {
+        self.plugin_id
+    }
+
+    /// Allocates a [`PluginId`] for this scope.
+    #[inline]
+    pub fn id(self) -> PluginId {
+        PluginId::from(self.plugin_id)
+    }
+
+    /// Builds a typed [`HostAction::PluginMessage`] targeting this plugin.
+    #[inline]
+    pub fn message<T: 'static>(self, payload: T) -> HostAction {
+        HostAction::plugin_message(self.plugin_id, payload)
+    }
+
+    /// Builds [`HostAction::SavePluginConfig`] targeting this plugin.
+    #[inline]
+    pub fn save_config(self, config: impl Into<toml::Value>) -> HostAction {
+        HostAction::save_plugin_config(self.plugin_id, config)
+    }
+
+    /// Serializes `config` into [`toml::Value`] and builds [`HostAction::SavePluginConfig`].
+    #[inline]
+    pub fn try_save_config<T: Serialize>(self, config: &T) -> Result<HostAction, toml::ser::Error> {
+        HostAction::try_save_plugin_config(self.plugin_id, config)
+    }
+
+    /// Builds `[HostAction::SavePluginConfig, HostAction::NotifyPluginUi]` targeting this plugin.
+    #[inline]
+    pub fn save_config_and_notify(self, config: impl Into<toml::Value>) -> Vec<HostAction> {
+        HostAction::save_plugin_config_and_notify(self.plugin_id, config)
+    }
+
+    /// Builds [`HostAction::OpenOverlay`].
+    #[inline]
+    pub fn open_overlay(self, overlay_id: impl Into<OverlayId>) -> HostAction {
+        let _ = self;
+        HostAction::OpenOverlay(overlay_id.into())
+    }
+
+    /// Builds [`HostAction::ToggleOverlay`].
+    #[inline]
+    pub fn toggle_overlay(self, overlay_id: impl Into<OverlayId>) -> HostAction {
+        let _ = self;
+        HostAction::ToggleOverlay(overlay_id.into())
+    }
+
+    /// Builds [`HostAction::OpenPopover`].
+    #[inline]
+    pub fn open_popover(self, overlay_id: impl Into<OverlayId>) -> HostAction {
+        let _ = self;
+        HostAction::OpenPopover(overlay_id.into())
+    }
+
+    /// Builds [`HostAction::TogglePopover`].
+    #[inline]
+    pub fn toggle_popover(self, overlay_id: impl Into<OverlayId>) -> HostAction {
+        let _ = self;
+        HostAction::TogglePopover(overlay_id.into())
     }
 }
 
@@ -1190,5 +1313,62 @@ mod tests {
         }
         .clamped();
         assert_eq!(indet.progress, None);
+    }
+
+    #[test]
+    fn host_action_and_plugin_actions_builders_construct_expected_variants() {
+        #[derive(Serialize)]
+        struct SampleCfg {
+            enabled: bool,
+            limit: u32,
+        }
+
+        const ACTIONS: PluginActions = PluginActions::new("pawsh.sample");
+        assert_eq!(ACTIONS.plugin_id(), "pawsh.sample");
+        assert_eq!(ACTIONS.id(), PluginId::from("pawsh.sample"));
+
+        let saved = ACTIONS
+            .try_save_config(&SampleCfg {
+                enabled: true,
+                limit: 42,
+            })
+            .expect("serialize sample config");
+        match saved {
+            HostAction::SavePluginConfig { plugin_id, config } => {
+                assert_eq!(plugin_id.as_str(), "pawsh.sample");
+                assert_eq!(
+                    config.get("enabled").and_then(toml::Value::as_bool),
+                    Some(true)
+                );
+                assert_eq!(
+                    config.get("limit").and_then(toml::Value::as_integer),
+                    Some(42)
+                );
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+
+        let batch = ACTIONS.save_config_and_notify(toml::Value::Table(toml::Table::new()));
+        assert_eq!(batch.len(), 2);
+        assert!(matches!(batch[0], HostAction::SavePluginConfig { .. }));
+        assert!(matches!(batch[1], HostAction::NotifyPluginUi));
+
+        let msg = ACTIONS.message(123_u32);
+        match msg {
+            HostAction::PluginMessage { plugin_id, payload } => {
+                assert_eq!(plugin_id.as_str(), "pawsh.sample");
+                assert_eq!(payload.downcast_ref::<u32>(), Some(&123_u32));
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+
+        assert!(matches!(
+            HostAction::invoke_command("sample.run"),
+            HostAction::InvokeCommand(ref id) if id.as_str() == "sample.run"
+        ));
+        assert!(matches!(
+            HostAction::open_settings_tab("sample"),
+            HostAction::OpenSettingsTab(ref slug) if slug == "sample"
+        ));
     }
 }

@@ -13,7 +13,6 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-use crate::ssh_config::expand_tilde;
 use async_trait::async_trait;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -115,7 +114,7 @@ impl CredentialKey {
     /// `~/.ssh/id_ed25519` and its absolute path share the same vault entry.
     pub fn key_passphrase(path: &Path) -> Self {
         let home = dirs::home_dir();
-        let expanded = expand_tilde(&path.to_string_lossy(), home.as_deref());
+        let expanded = pawsh_core::fs::expand_tilde_with_home(path, home.as_deref());
         let normalized = std::fs::canonicalize(&expanded).unwrap_or(expanded);
         Self::KeyPassphrase {
             key_path: normalized,

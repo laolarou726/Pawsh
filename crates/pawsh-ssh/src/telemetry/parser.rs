@@ -3,8 +3,6 @@
 //! Designed to consume tiny ~120-byte lines emitted from a single persistent SSH `exec` channel
 //! across Linux (`/proc`), macOS (`sysctl`/`vm_stat`/`netstat`), and BSD hosts.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 /// Wire prefix identifying valid Pawsh remote telemetry frames.
 pub const TELEM_PREFIX: &str = "PAWSH_TELEM_V1";
 
@@ -195,7 +193,7 @@ pub fn parse_telemetry_line(line: &str) -> Option<TelemetryWireLine> {
             if fields.len() < 18 {
                 return None;
             }
-            let ts_ms = parse_u64_opt(fields[2]).unwrap_or_else(now_unix_ms);
+            let ts_ms = parse_u64_opt(fields[2]).unwrap_or_else(pawsh_core::time::unix_epoch_ms);
             let cpu_busy = parse_u64_opt(fields[3]).unwrap_or(0);
             let cpu_total = parse_u64_opt(fields[4]).unwrap_or(0);
             let cpu_pct_x10 = parse_u32_opt(fields[5]);
@@ -281,12 +279,6 @@ fn f64_to_f32_clamped(value: f64, min: f64, max: f64) -> f32 {
 )]
 fn rate_to_u64(rate: f64) -> u64 {
     rate.max(0.0).round() as u64
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Builds the POSIX shell probe command targeting Linux (`/proc`), macOS (`sysctl`/`vm_stat`/`netstat`),

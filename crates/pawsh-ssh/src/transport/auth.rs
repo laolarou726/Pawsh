@@ -16,7 +16,6 @@ use crate::credentials::{
 };
 use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
-use crate::ssh_config::expand_tilde;
 use crate::transport::gssapi::{GssapiProvider, UnsupportedGssapiProvider};
 use crate::transport::handler::PawshClientHandler;
 use crate::types::{AuthPromptKind, SshAuthMethod, SshPluginEvent, SshProfile};
@@ -187,7 +186,7 @@ pub(crate) async fn authenticate_handle(
             path,
             passphrase_protected,
         } => {
-            let expanded = expand_tilde(&path.to_string_lossy(), dirs::home_dir().as_deref());
+            let expanded = pawsh_core::fs::expand_tilde_with_home(path, dirs::home_dir().as_deref());
             let key = load_private_key_with_prompt(
                 &expanded,
                 *passphrase_protected,
@@ -273,8 +272,8 @@ pub(crate) async fn authenticate_handle(
             // 2. Try explicit or default `id_ed25519_sk` / `id_ecdsa_sk` key-handle files directly via Fido2Provider.
             let mut sk_paths = Vec::new();
             if let Some(p) = key_path {
-                sk_paths.push(expand_tilde(
-                    &p.to_string_lossy(),
+                sk_paths.push(pawsh_core::fs::expand_tilde_with_home(
+                    p,
                     dirs::home_dir().as_deref(),
                 ));
             } else if let Some(home) = dirs::home_dir() {
@@ -624,7 +623,7 @@ pub(crate) fn load_matching_user_certificate(
     let expected_pubkey = key.public_key().key_data();
     let mut candidates: Vec<PathBuf> = Vec::with_capacity(explicit_cert_files.len() + 1);
     for cert_path in explicit_cert_files {
-        candidates.push(expand_tilde(&cert_path.to_string_lossy(), home.as_deref()));
+        candidates.push(pawsh_core::fs::expand_tilde_with_home(cert_path, home.as_deref()));
     }
     candidates.push(crate::key_manager::certificate_path_for(key_path));
 
@@ -1633,14 +1632,14 @@ fn candidate_key_paths(profile: &SshProfile) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
 
     if let Some(ref id_file) = profile.identity_file {
-        let expanded = expand_tilde(&id_file.to_string_lossy(), home.as_deref());
+        let expanded = pawsh_core::fs::expand_tilde_with_home(id_file, home.as_deref());
         if seen.insert(expanded.clone()) {
             paths.push(expanded);
         }
     }
 
     for id_file in &profile.identity_files {
-        let expanded = expand_tilde(&id_file.to_string_lossy(), home.as_deref());
+        let expanded = pawsh_core::fs::expand_tilde_with_home(id_file, home.as_deref());
         if seen.insert(expanded.clone()) {
             paths.push(expanded);
         }

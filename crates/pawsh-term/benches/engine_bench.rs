@@ -15,8 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwap;
 use criterion::{BenchmarkId, Criterion, Throughput};
-use pawsh_core::{SearchQuery, TerminalSize};
+use parking_lot::Mutex;
+use pawsh_core::{SearchMatch, SearchMatchSnapshot, SearchQuery, TerminalSize};
 use pawsh_term::{SearchIndex, TerminalEngine};
 use std::hint::black_box;
 
@@ -859,6 +861,140 @@ fn bench_suite_d_search_and_minimap(c: &mut Criterion) {
             black_box(snap.buckets.len())
         });
     });
+
+    // Incremental 1-line append cache miss cost on a 100k-line scrollback buffer.
+    let mut engine_dirty = populate_engine_grid(size, 100_000, 100_000);
+    black_box(engine_dirty.sample_minimap(512));
+    let one_line = b"[dirty] INFO pawsh::minimap incremental line append\r\n";
+    mm_group.bench_function("sample_100k_dirty_1_line", |b| {
+        b.iter_custom(|iters| {
+            let mut total = Duration::ZERO;
+            for _ in 0..iters {
+                engine_dirty.process_bytes(one_line);
+                let start = Instant::now();
+                let snap = black_box(engine_dirty.sample_minimap(512));
+                total += start.elapsed();
+                drop(snap);
+            }
+            total
+        });
+    });
+
+    // Contended `Mutex<TerminalEngine>` read (current `SessionWorkerHandle::sample_minimap` path)
+    // vs lock-free `ArcSwap<MinimapSnapshot>` read under an active background VTE stream.
+    {
+        let stream_payload = gen_plain_ascii_flood(128 * 1024);
+        let shared_engine = Arc::new(Mutex::new(populate_engine_grid(size, 100_000, 100_000)));
+        {
+            let mut guard = shared_engine.lock();
+            black_box(guard.sample_minimap(512));
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let bg_engine = Arc::clone(&shared_engine);
+        let bg_stop = Arc::clone(&stop);
+        let bg_payload = stream_payload.clone();
+        let producer = std::thread::spawn(move || {
+            let mut offset = 0usize;
+            while !bg_stop.load(Ordering::Relaxed) {
+                let end = (offset + 4096).min(bg_payload.len());
+                {
+                    let mut guard = bg_engine.lock();
+                    guard.process_bytes(&bg_payload[offset..end]);
+                }
+                offset = if end >= bg_payload.len() { 0 } else { end };
+                std::thread::yield_now();
+            }
+        });
+
+        mm_group.bench_function("mutex_contended_read_100k", |b| {
+            b.iter(|| {
+                let snap = shared_engine.lock().sample_minimap(black_box(512));
+                black_box(snap.buckets.len())
+            });
+        });
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = producer.join();
+
+        let initial_mm = shared_engine.lock().sample_minimap(512);
+        let published = Arc::new(ArcSwap::from(initial_mm));
+        let stop_lf = Arc::new(AtomicBool::new(false));
+        let bg_pub = Arc::clone(&published);
+        let bg_stop_lf = Arc::clone(&stop_lf);
+        let bg_engine_lf = Arc::clone(&shared_engine);
+        let producer_lf = std::thread::spawn(move || {
+            let mut offset = 0usize;
+            while !bg_stop_lf.load(Ordering::Relaxed) {
+                let end = (offset + 4096).min(stream_payload.len());
+                let snap = {
+                    let mut guard = bg_engine_lf.lock();
+                    guard.process_bytes(&stream_payload[offset..end]);
+                    guard.sample_minimap(512)
+                };
+                bg_pub.store(snap);
+                offset = if end >= stream_payload.len() { 0 } else { end };
+                std::thread::yield_now();
+            }
+        });
+
+        mm_group.bench_function("arcswap_lockfree_read_100k", |b| {
+            b.iter(|| {
+                let snap = published.load();
+                black_box(snap.buckets.len())
+            });
+        });
+
+        stop_lf.store(true, Ordering::Relaxed);
+        let _ = producer_lf.join();
+    }
+
+    // Search match 2px Y-bucket deduplication scan (mirrors `MinimapElement::paint` uncached loop).
+    for (label, count) in [("1k", 1_000usize), ("50k", 50_000), ("100k", 100_000)] {
+        let matches: Vec<SearchMatch> = (0..count)
+            .map(|i| SearchMatch {
+                abs_line: i as u64,
+                start_col: 0,
+                end_col: 12,
+            })
+            .collect();
+        let search_snap = SearchMatchSnapshot {
+            query: SearchQuery::default(),
+            matches: Arc::from(matches),
+            active_index: Some(0),
+            capped: false,
+            generation: 1,
+            error: None,
+        };
+        let total_lines = count.max(1) as f32;
+        let track_h = 720.0_f32;
+        let mut out_buckets: Vec<f32> = Vec::with_capacity(512);
+
+        mm_group.bench_with_input(
+            BenchmarkId::new("search_tick_bucketing", label),
+            &search_snap,
+            |b, snap| {
+                b.iter(|| {
+                    out_buckets.clear();
+                    let mut last_bucket_y: i32 = i32::MIN;
+                    for m in snap.matches.iter() {
+                        let frac = (m.abs_line as f32 / total_lines).clamp(0.0, 1.0);
+                        let y = frac * (track_h - 2.0);
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            reason = "y is a finite viewport coordinate in [0.0, 720.0]"
+                        )]
+                        let y_bucket = (y * 0.5).floor() as i32;
+                        if y_bucket == last_bucket_y {
+                            continue;
+                        }
+                        last_bucket_y = y_bucket;
+                        out_buckets.push(y);
+                    }
+                    black_box(out_buckets.len())
+                });
+            },
+        );
+    }
 
     mm_group.finish();
 }

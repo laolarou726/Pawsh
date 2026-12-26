@@ -20,8 +20,8 @@ use pawsh_core::{
 use tokio::sync::{mpsc, watch};
 
 use crate::engine::{
-    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, PromptSnapshot, SearchIndex, TerminalEngine,
-    ViKeyOutcome, ViModeState, encode_input_with_protocols,
+    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_MINIMAP_BUCKETS, PromptSnapshot, SearchIndex,
+    TerminalEngine, ViKeyOutcome, ViModeState, encode_input_with_protocols,
 };
 use crate::export::{ExportOptions, ExportScope};
 use crate::observers::{
@@ -67,10 +67,24 @@ enum WorkerLoopOutcome {
     Replace(Box<dyn SessionTransport>),
 }
 
+struct PublishedMinimap {
+    max_buckets: usize,
+    highlight_rev: u64,
+    content_generation: u64,
+    snapshot: Arc<MinimapSnapshot>,
+}
+
 struct WorkerShared {
     session_id: SessionId,
     engine: Mutex<TerminalEngine>,
     latest_snapshot: ArcSwap<TerminalSnapshot>,
+    latest_minimap: ArcSwap<Option<PublishedMinimap>>,
+    /// Requested minimap bucket count (`0` = minimap inactive, zero worker overhead).
+    minimap_requested_buckets: AtomicUsize,
+    /// Active row highlighter revision requested by the most recent minimap read.
+    minimap_requested_hl_rev: AtomicU64,
+    /// Atomically mirrored `TerminalEngine::content_generation()`.
+    content_generation: AtomicU64,
     latest_visible_images: ArcSwap<Arc<[VisibleImagePlacement]>>,
     images_populated: AtomicBool,
     latest_prompt: ArcSwap<Option<PromptSnapshot>>,
@@ -162,6 +176,40 @@ impl WorkerShared {
         let next = engine.visible_images();
         self.latest_visible_images.store(Arc::new(next));
         self.images_populated.store(true, Ordering::Release);
+    }
+
+    /// Publishes an updated [`MinimapSnapshot`] into `latest_minimap` on the worker thread
+    /// whenever minimap sampling is enabled for this session and content mutated.
+    #[inline]
+    fn sync_minimap_if_requested(&self, engine: &mut TerminalEngine) {
+        let cur_content_gen = engine.content_generation();
+        if self.content_generation.load(Ordering::Relaxed) != cur_content_gen {
+            self.content_generation
+                .store(cur_content_gen, Ordering::Release);
+        }
+        let req_buckets = self.minimap_requested_buckets.load(Ordering::Acquire);
+        if req_buckets == 0 {
+            return;
+        }
+        // Highlighted minimap snapshots require the caller's `&dyn RowHighlighter` and are
+        // refreshed lazily in `sample_minimap_with_highlighter` when `content_generation` changes.
+        if self.minimap_requested_hl_rev.load(Ordering::Acquire) != 0 {
+            return;
+        }
+        if let Some(ref existing) = **self.latest_minimap.load()
+            && existing.content_generation == cur_content_gen
+            && existing.max_buckets == req_buckets
+            && existing.highlight_rev == 0
+        {
+            return;
+        }
+        let snap = engine.sample_minimap(req_buckets);
+        self.latest_minimap.store(Arc::new(Some(PublishedMinimap {
+            max_buckets: req_buckets,
+            highlight_rev: 0,
+            content_generation: cur_content_gen,
+            snapshot: snap,
+        })));
     }
 
     #[inline]
@@ -278,10 +326,15 @@ impl SessionWorkerHandle {
         let (close_tx, close_rx) = watch::channel(false);
         let (replace_tx, mut replace_rx) = mpsc::unbounded_channel::<Box<dyn SessionTransport>>();
 
+        let initial_content_gen = engine.content_generation();
         let shared = Arc::new(WorkerShared {
             session_id,
             engine: Mutex::new(engine),
             latest_snapshot: ArcSwap::new(initial_snap),
+            latest_minimap: ArcSwap::from_pointee(None),
+            minimap_requested_buckets: AtomicUsize::new(0),
+            minimap_requested_hl_rev: AtomicU64::new(0),
+            content_generation: AtomicU64::new(initial_content_gen),
             latest_visible_images: ArcSwap::from_pointee(empty_visible_images()),
             images_populated: AtomicBool::new(false),
             latest_prompt: ArcSwap::from_pointee(initial_prompt),
@@ -430,6 +483,22 @@ impl SessionWorkerHandle {
                 let _ = transport_watch_tx.send(None);
                 let _ = transport_arc.close().await;
 
+                // Clear any stale OSC 9;4 progress left behind when a transport disconnects,
+                // exits, or hot-swaps so parked/reconnected sessions never carry old indicators.
+                if !matches!(outcome, WorkerLoopOutcome::Closed) {
+                    let cleared_progress = {
+                        let mut eng = worker_shared.engine.lock();
+                        let cleared = eng.clear_progress();
+                        worker_shared.sync_mode_atomics(&eng);
+                        cleared
+                    };
+                    if cleared_progress {
+                        let ev = TerminalProtocolEvent::ProgressChanged(TerminalProgress::HIDDEN)
+                            .into_plugin_event(session_id);
+                        let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
+                    }
+                }
+
                 match outcome {
                     WorkerLoopOutcome::Closed => break 'lifecycle,
                     WorkerLoopOutcome::Replace(next) => {
@@ -499,6 +568,7 @@ impl SessionWorkerHandle {
         }
         self.shared.sync_prompt_if_subscribed(&eng);
         self.shared.sync_visible_images(&eng);
+        self.shared.sync_minimap_if_requested(&mut eng);
         let snap = eng.sync_snapshot();
         self.shared.sync_mode_atomics(&eng);
         drop(eng);
@@ -567,6 +637,17 @@ impl SessionWorkerHandle {
     #[inline]
     pub fn progress(&self) -> TerminalProgress {
         TerminalProgress::from_packed_u16(self.shared.progress_packed.load(Ordering::Acquire))
+    }
+
+    /// Clears any stale OSC 9;4 progress indicator in the underlying terminal engine and
+    /// lock-free atomic mirror (e.g., when a foreground process exits or session disconnects).
+    pub fn clear_progress(&self) -> bool {
+        let cleared = self.with_engine(TerminalEngine::clear_progress);
+        let hidden = TerminalProgress::HIDDEN.to_packed_u16();
+        if self.shared.progress_packed.load(Ordering::Relaxed) != hidden {
+            self.shared.progress_packed.store(hidden, Ordering::Release);
+        }
+        cleared
     }
 
     /// Lock-free read of the active Kitty Keyboard Protocol enhancement flags.
@@ -738,6 +819,7 @@ impl SessionWorkerHandle {
             self.shared.snapshot_stale.store(false, Ordering::Release);
             self.shared.sync_prompt_if_subscribed(&engine);
             self.shared.sync_visible_images(&engine);
+            self.shared.sync_minimap_if_requested(&mut engine);
             Some(engine.sync_snapshot())
         } else {
             self.shared.snapshot_stale.store(true, Ordering::Release);
@@ -946,20 +1028,124 @@ impl SessionWorkerHandle {
         self.with_engine(TerminalEngine::select_all);
     }
 
-    /// Returns a cached strided [`MinimapSnapshot`] (`O(max_buckets <= 512)`).
-    /// Does not trigger snapshot republication when the engine state is unchanged.
-    pub fn sample_minimap(&self, max_buckets: usize) -> Arc<MinimapSnapshot> {
-        self.with_engine(|engine| engine.sample_minimap(max_buckets))
+    /// Lock-free read of the latest published [`MinimapSnapshot`], if minimap publication
+    /// has been primed for this session (`None` when Standard scrollbar mode is active).
+    #[inline]
+    pub fn latest_minimap(&self) -> Option<Arc<MinimapSnapshot>> {
+        if self.shared.snapshot_stale.load(Ordering::Acquire) {
+            self.sync_if_stale_under_lock();
+        }
+        self.shared
+            .latest_minimap
+            .load()
+            .as_ref()
+            .as_ref()
+            .map(|published| Arc::clone(&published.snapshot))
     }
 
-    /// Returns a cached strided [`MinimapSnapshot`] incorporating an optional active
-    /// [`RowHighlighter`]. Does not trigger snapshot republication when unchanged.
+    /// Configures background lock-free minimap publication bucket budget (`0` disables
+    /// background sampling and clears any published minimap snapshot).
+    pub fn set_minimap_buckets(&self, max_buckets: usize) {
+        let next = if max_buckets == 0 {
+            0
+        } else {
+            max_buckets.clamp(1, MAX_MINIMAP_BUCKETS)
+        };
+        let prev = self
+            .shared
+            .minimap_requested_buckets
+            .swap(next, Ordering::AcqRel);
+        if next == 0 {
+            if prev != 0 {
+                self.shared.latest_minimap.store(Arc::new(None));
+            }
+            return;
+        }
+        if prev != next {
+            self.shared
+                .minimap_requested_hl_rev
+                .store(0, Ordering::Release);
+        }
+    }
+
+    /// Returns a strided [`MinimapSnapshot`] (`O(max_buckets <= 512)`), reading lock-free
+    /// from `ArcSwap` whenever the published snapshot matches `max_buckets` (zero mutex
+    /// contention with active VTE streams).
+    pub fn sample_minimap(&self, max_buckets: usize) -> Arc<MinimapSnapshot> {
+        self.sample_minimap_with_highlighter(max_buckets, None)
+    }
+
+    /// Returns a strided [`MinimapSnapshot`] incorporating an optional active [`RowHighlighter`].
+    ///
+    /// Serves directly from `ArcSwap` with **zero** `Mutex<TerminalEngine>` contention during
+    /// `PawshWorkbench::render()` once primed; only acquires the engine mutex on cold-start,
+    /// bucket-count resize, or highlighter revision change (and uses non-blocking `try_lock`
+    /// for live highlighted updates so heavy VTE bursts never stall the UI thread).
     pub fn sample_minimap_with_highlighter(
         &self,
         max_buckets: usize,
         highlighter: Option<&dyn RowHighlighter>,
     ) -> Arc<MinimapSnapshot> {
-        self.with_engine(|engine| engine.sample_minimap_with_highlighter(max_buckets, highlighter))
+        let clamped = max_buckets.clamp(1, MAX_MINIMAP_BUCKETS);
+        let active_hl = highlighter.filter(|h| h.is_enabled());
+        let highlight_rev = active_hl.map_or(0, |h| h.revision().max(1));
+
+        if self.shared.snapshot_stale.load(Ordering::Acquire) {
+            self.sync_if_stale_under_lock();
+        }
+
+        if self.shared.minimap_requested_buckets.load(Ordering::Relaxed) != clamped {
+            self.shared
+                .minimap_requested_buckets
+                .store(clamped, Ordering::Release);
+        }
+        if self.shared.minimap_requested_hl_rev.load(Ordering::Relaxed) != highlight_rev {
+            self.shared
+                .minimap_requested_hl_rev
+                .store(highlight_rev, Ordering::Release);
+        }
+
+        let published = self.shared.latest_minimap.load();
+        if let Some(ref pub_mm) = **published
+            && pub_mm.max_buckets == clamped
+            && pub_mm.highlight_rev == highlight_rev
+        {
+            if highlight_rev == 0 {
+                return Arc::clone(&pub_mm.snapshot);
+            }
+            let cur_content_gen = self.shared.content_generation.load(Ordering::Acquire);
+            if pub_mm.content_generation == cur_content_gen {
+                return Arc::clone(&pub_mm.snapshot);
+            }
+            if let Some(mut eng) = self.shared.engine.try_lock() {
+                let snap = eng.sample_minimap_with_highlighter(clamped, active_hl);
+                let cg = eng.content_generation();
+                self.shared.latest_minimap.store(Arc::new(Some(PublishedMinimap {
+                    max_buckets: clamped,
+                    highlight_rev,
+                    content_generation: cg,
+                    snapshot: Arc::clone(&snap),
+                })));
+                return snap;
+            }
+            return Arc::clone(&pub_mm.snapshot);
+        }
+        drop(published);
+
+        self.with_engine(|engine| {
+            let snap = engine.sample_minimap_with_highlighter(clamped, active_hl);
+            let cg = engine.content_generation();
+            if self.shared.content_generation.load(Ordering::Relaxed) != cg {
+                self.shared.content_generation.store(cg, Ordering::Release);
+            }
+            self.shared.latest_minimap.store(Arc::new(Some(PublishedMinimap {
+                max_buckets: clamped,
+                highlight_rev,
+                content_generation: cg,
+                snapshot: Arc::clone(&snap),
+            })));
+            snap
+        })
     }
 
     /// Executes a high-performance console search against this session's scrollback & live grid
@@ -1595,6 +1781,7 @@ fn drain_and_sync_engine_locked(
         shared.snapshot_stale.store(false, Ordering::Release);
         shared.sync_prompt_if_subscribed(eng);
         shared.sync_visible_images(eng);
+        shared.sync_minimap_if_requested(eng);
         Some(eng.sync_snapshot())
     } else {
         shared.snapshot_stale.store(true, Ordering::Release);
@@ -2744,6 +2931,241 @@ mod tests {
                 () = tokio::time::sleep(Duration::from_millis(10)) => {}
             }
         }
+
+        worker.close();
+    }
+
+    #[tokio::test]
+    async fn worker_clears_progress_on_clear_progress_and_transport_eof() {
+        use pawsh_core::{TerminalProgress, TerminalProgressState, TerminalProtocolEvent};
+
+        let rt = tokio::runtime::Handle::current();
+        let sid = SessionId::new();
+        let (control_tx, mut control_rx) = mpsc::unbounded_channel();
+        let mock = MockTransportHandle::new(sid);
+        let worker = SessionWorkerHandle::spawn(
+            &rt,
+            sid,
+            mock.transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(80, 10),
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            control_tx,
+        );
+
+        // Emit Paused progress and wait until the worker mirrors it.
+        mock.out_tx
+            .send(Bytes::from_static(b"\x1b]9;4;4;45\x07"))
+            .await
+            .unwrap();
+        let deadline = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline);
+        loop {
+            if worker.progress() == TerminalProgress::new(TerminalProgressState::Paused, Some(45)) {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline => panic!("timed out waiting for paused progress"),
+                _ = control_rx.recv() => {}
+            }
+        }
+
+        // Manual clear_progress() resets both engine state and lock-free atomic mirror.
+        assert!(worker.clear_progress());
+        assert_eq!(worker.progress(), TerminalProgress::HIDDEN);
+        assert!(!worker.clear_progress());
+
+        // Set progress again and close the transport output stream (EOF without OSC 9;4;0).
+        mock.out_tx
+            .send(Bytes::from_static(b"\x1b]9;4;1;60\x07"))
+            .await
+            .unwrap();
+        let deadline2 = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline2);
+        loop {
+            if worker.progress() == TerminalProgress::new(TerminalProgressState::Normal, Some(60)) {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline2 => panic!("timed out waiting for normal progress"),
+                _ = control_rx.recv() => {}
+            }
+        }
+        drop(mock.out_tx);
+        drop(mock.ctrl_tx);
+
+        // Transport stream EOF must emit ProgressChanged(HIDDEN) and clear worker.progress().
+        let deadline3 = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline3);
+        let mut saw_hidden = false;
+        while !saw_hidden {
+            tokio::select! {
+                () = &mut deadline3 => panic!("timed out waiting for EOF hidden progress"),
+                ev = control_rx.recv() => {
+                    if let Some((_, SessionControlEvent::PluginEvent(pe))) = ev
+                        && let Some(TerminalProtocolEvent::ProgressChanged(p)) =
+                            TerminalProtocolEvent::from_plugin_event(&pe)
+                        && p == TerminalProgress::HIDDEN
+                    {
+                        saw_hidden = true;
+                    }
+                }
+            }
+        }
+        assert_eq!(worker.progress(), TerminalProgress::HIDDEN);
+        worker.close();
+    }
+
+    #[tokio::test]
+    async fn worker_publishes_minimap_lock_free_via_arcswap_and_never_blocks_on_engine_mutex() {
+        let rt = tokio::runtime::Handle::current();
+        let sid = SessionId::new();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let mock = MockTransportHandle::new(sid);
+        let worker = SessionWorkerHandle::spawn(
+            &rt,
+            sid,
+            mock.transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(64, 8),
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            control_tx,
+        );
+
+        // Inactive by default: zero background minimap snapshots published until requested.
+        assert!(worker.latest_minimap().is_none());
+
+        // First call primes `latest_minimap` via ArcSwap.
+        let initial = worker.sample_minimap(64);
+        assert!(worker.latest_minimap().is_some());
+        assert!(Arc::ptr_eq(&initial, &worker.sample_minimap(64)));
+
+        // Streaming PTY output updates `latest_minimap` automatically on the background worker thread.
+        mock.out_tx
+            .send(Bytes::from_static(b"\x1b[31mERROR_LINE_ONE\x1b[0m\r\n"))
+            .await
+            .unwrap();
+        let deadline = tokio::time::sleep(Duration::from_secs(2));
+        tokio::pin!(deadline);
+        let updated = loop {
+            let mm = worker.sample_minimap(64);
+            if !Arc::ptr_eq(&mm, &initial) && mm.buckets[0].has_content {
+                break mm;
+            }
+            tokio::select! {
+                () = &mut deadline => panic!("timed out waiting for worker-published minimap"),
+                () = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+        };
+        assert!(updated.buckets[0].has_content);
+
+        // Even while `shared.engine` mutex is actively held, `sample_minimap` returns lock-free
+        // from `ArcSwap` with zero deadlock or contention.
+        {
+            let _held_lock = worker.shared.engine.lock();
+            let lock_free = worker.sample_minimap(64);
+            assert!(Arc::ptr_eq(&lock_free, &updated));
+            let latest = worker.latest_minimap().expect("published minimap present");
+            assert!(Arc::ptr_eq(&latest, &updated));
+        }
+
+        // Disabling minimap clears the published snapshot so Standard scrollbar mode pays zero cost.
+        worker.set_minimap_buckets(0);
+        assert!(worker.latest_minimap().is_none());
+
+        worker.close();
+    }
+
+    #[tokio::test]
+    async fn worker_minimap_with_highlighter_hits_arcswap_and_never_stalls_when_contended() {
+        use pawsh_core::{HighlightSpan, HighlightStyle};
+
+        struct FixedHighlighter(u64);
+        impl RowHighlighter for FixedHighlighter {
+            fn revision(&self) -> u64 {
+                self.0
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            fn highlight_row(
+                &self,
+                row_text: &str,
+                _col_map: Option<&[u16]>,
+                out: &mut Vec<HighlightSpan>,
+            ) {
+                if let Some(pos) = row_text.find("WARN") {
+                    out.push(HighlightSpan::new(
+                        u16::try_from(pos).unwrap_or(0),
+                        u16::try_from(pos + 4).unwrap_or(4),
+                        HighlightStyle {
+                            fg: Some(RgbColor::new(250, 204, 21)),
+                            bold: true,
+                            ..HighlightStyle::default()
+                        },
+                        0,
+                    ));
+                }
+            }
+        }
+
+        let rt = tokio::runtime::Handle::current();
+        let sid = SessionId::new();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let mock = MockTransportHandle::new(sid);
+        let worker = SessionWorkerHandle::spawn(
+            &rt,
+            sid,
+            mock.transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(64, 8),
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            control_tx,
+        );
+
+        worker.with_engine(|eng| eng.process_bytes(b"status WARN ok\r\n"));
+        let hl1 = FixedHighlighter(1);
+        let mm1 = worker.sample_minimap_with_highlighter(64, Some(&hl1));
+        assert!(mm1.buckets[0].has_content);
+
+        // Steady-state hit: same revision & content_generation returns ArcSwap snapshot even
+        // while `shared.engine` mutex is actively held.
+        {
+            let _held = worker.shared.engine.lock();
+            let hit = worker.sample_minimap_with_highlighter(64, Some(&hl1));
+            assert!(Arc::ptr_eq(&mm1, &hit));
+        }
+
+        // Content mutates while mutex is held: non-blocking `try_lock` falls back to last
+        // published snapshot instead of stalling the UI thread.
+        worker.with_engine(|eng| eng.process_bytes(b"second WARN line\r\n"));
+        {
+            let _held = worker.shared.engine.lock();
+            let nonblocking = worker.sample_minimap_with_highlighter(64, Some(&hl1));
+            assert!(Arc::ptr_eq(&mm1, &nonblocking));
+        }
+
+        // Once unlocked, next read refreshes cleanly and reflects the new line.
+        let refreshed = worker.sample_minimap_with_highlighter(64, Some(&hl1));
+        assert!(!Arc::ptr_eq(&mm1, &refreshed));
+        assert!(refreshed.buckets[1].has_content);
+
+        // Bumping highlighter revision invalidates and refreshes cleanly.
+        let hl2 = FixedHighlighter(2);
+        let mm2 = worker.sample_minimap_with_highlighter(64, Some(&hl2));
+        assert!(!Arc::ptr_eq(&refreshed, &mm2));
 
         worker.close();
     }

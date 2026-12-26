@@ -2399,3 +2399,63 @@ fn wsl_classified_as_interactive_remote_and_subshell_command() {
     assert!(is_interactive_subshell_command("wsl.exe"));
     assert!(!is_interactive_remote_command("git status"));
 }
+
+#[test]
+fn osc133_command_finished_and_prompt_start_clear_stale_progress() {
+    use pawsh_core::{TerminalProgress, TerminalProgressState};
+
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 8), 50);
+
+    // Command starts, emits Paused progress, then exits without emitting OSC 9;4;0.
+    engine.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07cargo test\x1b]133;C\x07\r\n");
+    engine.process_bytes(b"\x1b]9;4;4;50\x07");
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::new(
+            TerminalProgressState::Paused,
+            Some(50)
+        ))
+    );
+
+    // OSC 133;D (CommandFinished) clears the stale indicator automatically.
+    engine.process_bytes(b"\x1b]133;D;130\x07");
+    assert_eq!(engine.progress(), TerminalProgress::HIDDEN);
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::HIDDEN)
+    );
+
+    // OSC 133;A (PromptStart) without a preceding 133;D also clears stale progress (e.g. Ctrl+C).
+    engine.process_bytes(b"\x1b]9;4;3\x07");
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::new(
+            TerminalProgressState::Indeterminate,
+            None
+        ))
+    );
+    engine.process_bytes(b"\x1b]133;A\x07$ ");
+    assert_eq!(engine.progress(), TerminalProgress::HIDDEN);
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::HIDDEN)
+    );
+
+    // Explicit clear_progress() resets active progress cleanly.
+    engine.process_bytes(b"\x1b]9;4;1;70\x07");
+    assert!(engine.clear_progress());
+    assert!(!engine.clear_progress());
+    assert_eq!(engine.progress(), TerminalProgress::HIDDEN);
+    assert_eq!(engine.take_progress_change(), None);
+
+    // RIS reset flushed via force_flush_sync_update() also clears progress.
+    engine.process_bytes(b"\x1b]9;4;2;80\x07");
+    let _ = engine.take_progress_change();
+    engine.process_bytes(b"\x1b[?2026h\x1bc");
+    assert!(engine.force_flush_sync_update());
+    assert_eq!(engine.progress(), TerminalProgress::HIDDEN);
+    assert_eq!(
+        engine.take_progress_change(),
+        Some(TerminalProgress::HIDDEN)
+    );
+}

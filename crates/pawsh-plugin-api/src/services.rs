@@ -14,9 +14,9 @@ use bitflags::bitflags;
 use parking_lot::{Mutex, RwLock};
 use pawsh_config::{KeybindingConflict, KeybindingsConfig};
 use pawsh_core::{
-    EnvironmentVisualStyle, MinimapSnapshot, PaneId, PluginId, SearchMatchSnapshot, SearchQuery,
-    SessionId, SessionScrollMetrics, SessionTarget, SessionTransport, SessionWatermark, TabId,
-    TerminalSize, TransportError, WindowId,
+    EnvironmentVisualStyle, MinimapSnapshot, PaneId, PluginId, RgbColor, SearchMatchSnapshot,
+    SearchQuery, SessionId, SessionScrollMetrics, SessionTarget, SessionTransport,
+    SessionWatermark, TabId, TerminalSize, ThemePalette, TransportError, WindowId,
 };
 use serde::{Deserialize, Serialize};
 use std::any::{Any, TypeId};
@@ -994,6 +994,32 @@ pub struct SnippetSummary {
     pub auto_execute: bool,
 }
 
+/// Execution mode when launching a command snippet through [`SnippetProvider`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnippetExecutionMode {
+    /// Paste expanded command text into the active terminal without pressing Enter.
+    Insert,
+    /// Paste expanded command text and immediately submit it (`\r`).
+    #[default]
+    Execute,
+    /// Broadcast-execute expanded command text across all `broadcast_targets`.
+    BroadcastExecute,
+}
+
+/// Decoupled launch context passed to [`SnippetProvider::build_launch_actions`] so Core can
+/// trigger rich variable-expanded snippet launches without importing `pawsh-plugin-snippets`.
+#[derive(Clone, Debug)]
+pub struct SnippetLaunchContext {
+    pub snippet_id: String,
+    pub mode: SnippetExecutionMode,
+    pub active_session: Option<SessionId>,
+    pub target: Option<SessionTarget>,
+    pub session_title: Option<String>,
+    pub cwd: Option<String>,
+    pub broadcast_targets: Vec<SessionId>,
+}
+
 /// Read-only snippet discovery service registered by `pawsh.snippets` in [`ServiceRegistry`].
 pub trait SnippetProvider: Send + Sync {
     /// Searches snippets matching `query` (empty query returns all/top snippets).
@@ -1003,6 +1029,137 @@ pub trait SnippetProvider: Send + Sync {
     fn get_snippet(&self, id: &str) -> Option<SnippetSummary> {
         self.search_snippets("").into_iter().find(|s| s.id == id)
     }
+
+    /// Builds deferred [`HostAction`]s to launch `req` (e.g. routing through the snippets plugin's
+    /// template expansion & parameter-prompt modal). Returning `None` falls back to raw
+    /// [`Self::get_snippet`] + [`HostAction::SendSessionInput`].
+    fn build_launch_actions(&self, _req: SnippetLaunchContext) -> Option<Vec<HostAction>> {
+        None
+    }
+}
+
+/// Plugin-agnostic transcript export format shared between Core and session-recorder plugins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptExportFormat {
+    /// Clean plain-text transcript (`.txt`).
+    PlainText,
+    /// Raw ANSI escape stream (`.ans`).
+    RawAnsi,
+    /// Styled HTML5 document with active theme palette (`.html`).
+    StyledHtml,
+}
+
+impl TranscriptExportFormat {
+    /// Short uppercase format label suitable for status toasts and badges.
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PlainText => "TXT",
+            Self::RawAnsi => "ANSI",
+            Self::StyledHtml => "HTML",
+        }
+    }
+
+    /// Canonical lowercase file extension without leading dot.
+    #[inline]
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::PlainText => "txt",
+            Self::RawAnsi => "ans",
+            Self::StyledHtml => "html",
+        }
+    }
+}
+
+/// Read-only metadata passed to [`SessionExporter`] when exporting an active session transcript.
+#[derive(Clone, Copy, Debug)]
+pub struct TranscriptExportContext<'a> {
+    pub session_id: SessionId,
+    pub format: TranscriptExportFormat,
+    pub palette: &'a ThemePalette,
+    pub target: &'a SessionTarget,
+}
+
+/// Decoupled transcript export service implemented by recorder plugins (e.g. `pawsh.recorder`)
+/// and registered in [`ServiceRegistry`] so Core never imports concrete recorder plugin types.
+pub trait SessionExporter: Send + Sync {
+    /// Exports a live terminal engine referenced via `engine_any` (downcast by the implementing
+    /// plugin, e.g. `&pawsh_term::TerminalEngine`) and returns the saved output path.
+    fn export_live_engine(
+        &self,
+        engine_any: &dyn Any,
+        ctx: &TranscriptExportContext<'_>,
+    ) -> Result<PathBuf, String>;
+
+    /// Fallback export using captured session output buffers when no live engine is available.
+    fn export_captured_session(&self, _ctx: &TranscriptExportContext<'_>) -> Result<PathBuf, String> {
+        Err("captured session export is not supported by this exporter".to_string())
+    }
+}
+
+/// Scaling mode for custom terminal wallpaper backgrounds exposed via [`VisualEffectsProvider`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperFitKind {
+    #[default]
+    Cover,
+    Contain,
+    Fill,
+    Tile,
+    Center,
+}
+
+/// Built-in terminal viewport post-process shader preset exposed via [`VisualEffectsProvider`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShaderEffectPreset {
+    #[default]
+    None,
+    SubtleCrt,
+    SoftBloom,
+    CursorTrail,
+}
+
+/// Plugin-agnostic terminal wallpaper descriptor consumed by Core's terminal canvas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WallpaperVisualSpec {
+    pub path: PathBuf,
+    pub fit: WallpaperFitKind,
+    pub opacity: f32,
+    pub blur_radius: f32,
+    pub tint_rgb: Option<RgbColor>,
+    pub tint_opacity: f32,
+}
+
+/// Plugin-agnostic terminal shader effect descriptor consumed by Core's terminal canvas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShaderVisualSpec {
+    pub preset: ShaderEffectPreset,
+    pub intensity: f32,
+    pub scanline_opacity: f32,
+    pub vignette_strength: f32,
+    pub bloom_radius_px: f32,
+    pub bloom_strength: f32,
+    pub cursor_trail_decay_ms: u32,
+    pub cursor_trail_opacity: f32,
+}
+
+/// Combined read-only snapshot of active wallpaper & shader visual effects resolved by
+/// [`VisualEffectsProvider`] without coupling Core to `pawsh-plugin-window-effects`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VisualEffectsDescriptor {
+    pub active: bool,
+    pub wallpaper: Option<WallpaperVisualSpec>,
+    pub shader: Option<ShaderVisualSpec>,
+}
+
+/// Decoupled service trait registered by visual-effects plugins (e.g. `pawsh.window_effects`)
+/// in [`ServiceRegistry`] so Core reads terminal wallpaper & shader specs with zero concrete
+/// plugin imports.
+pub trait VisualEffectsProvider: Send + Sync {
+    /// Returns the current active visual effects snapshot for terminal viewports.
+    fn visual_effects_descriptor(&self) -> VisualEffectsDescriptor;
 }
 
 /// Decoupled environment-isolation policy service registered by `pawsh.env_isolation`
@@ -1280,5 +1437,118 @@ mod tests {
         reg.unregister_owner(&p_snip);
         assert!(reg.get("pawsh.snippets").is_none());
         assert_eq!(reg.len(), 1);
+    }
+
+    struct DummyExporter;
+
+    impl SessionExporter for DummyExporter {
+        fn export_live_engine(
+            &self,
+            engine_any: &dyn Any,
+            ctx: &TranscriptExportContext<'_>,
+        ) -> Result<PathBuf, String> {
+            let tag = engine_any
+                .downcast_ref::<&'static str>()
+                .copied()
+                .unwrap_or("unknown");
+            Ok(PathBuf::from(format!(
+                "{tag}-{}.{}",
+                ctx.session_id.as_u64(),
+                ctx.format.extension()
+            )))
+        }
+    }
+
+    struct DummyVisualEffects;
+
+    impl VisualEffectsProvider for DummyVisualEffects {
+        fn visual_effects_descriptor(&self) -> VisualEffectsDescriptor {
+            VisualEffectsDescriptor {
+                active: true,
+                wallpaper: Some(WallpaperVisualSpec {
+                    path: PathBuf::from("bg.png"),
+                    fit: WallpaperFitKind::Cover,
+                    opacity: 0.35,
+                    blur_radius: 8.0,
+                    tint_rgb: Some(RgbColor::new(12, 16, 24)),
+                    tint_opacity: 0.25,
+                }),
+                shader: Some(ShaderVisualSpec {
+                    preset: ShaderEffectPreset::SubtleCrt,
+                    intensity: 0.5,
+                    scanline_opacity: 0.11,
+                    vignette_strength: 0.17,
+                    bloom_radius_px: 0.0,
+                    bloom_strength: 0.0,
+                    cursor_trail_decay_ms: 0,
+                    cursor_trail_opacity: 0.0,
+                }),
+            }
+        }
+    }
+
+    struct DummySnippets;
+
+    impl SnippetProvider for DummySnippets {
+        fn search_snippets(&self, _query: &str) -> Vec<SnippetSummary> {
+            Vec::new()
+        }
+
+        fn build_launch_actions(&self, req: SnippetLaunchContext) -> Option<Vec<HostAction>> {
+            Some(vec![HostAction::plugin_message("pawsh.snippets", req.snippet_id)])
+        }
+    }
+
+    #[test]
+    fn decoupled_exporter_visual_effects_and_snippet_launch_traits_register_cleanly() {
+        let reg = ServiceRegistry::new();
+        let exporter: Arc<dyn SessionExporter> = Arc::new(DummyExporter);
+        let fx: Arc<dyn VisualEffectsProvider> = Arc::new(DummyVisualEffects);
+        let snippets: Arc<dyn SnippetProvider> = Arc::new(DummySnippets);
+
+        reg.register(PluginId::new("pawsh.recorder"), Arc::new(exporter));
+        reg.register(PluginId::new("pawsh.window_effects"), Arc::new(fx));
+        reg.register(PluginId::new("pawsh.snippets"), Arc::new(snippets));
+
+        let palette = ThemePalette::core_default();
+        let target = SessionTarget::local_default();
+        let ctx = TranscriptExportContext {
+            session_id: SessionId::new(),
+            format: TranscriptExportFormat::StyledHtml,
+            palette: &palette,
+            target: &target,
+        };
+        assert_eq!(ctx.format.label(), "HTML");
+        let exp = reg.get::<Arc<dyn SessionExporter>>().expect("exporter");
+        let engine_stub: &'static str = "term";
+        let out = exp
+            .export_live_engine(&engine_stub, &ctx)
+            .expect("export path");
+        assert!(out.to_string_lossy().ends_with(".html"));
+
+        let fx_svc = reg
+            .get::<Arc<dyn VisualEffectsProvider>>()
+            .expect("visual effects");
+        let desc = fx_svc.visual_effects_descriptor();
+        assert!(desc.active);
+        assert!(desc.wallpaper.is_some());
+        assert_eq!(
+            desc.shader.as_ref().map(|s| s.preset),
+            Some(ShaderEffectPreset::SubtleCrt)
+        );
+
+        let snips = reg.get::<Arc<dyn SnippetProvider>>().expect("snippets");
+        let actions = snips
+            .build_launch_actions(SnippetLaunchContext {
+                snippet_id: "deploy-prod".to_string(),
+                mode: SnippetExecutionMode::Execute,
+                active_session: Some(ctx.session_id),
+                target: Some(target),
+                session_title: Some("prod".to_string()),
+                cwd: Some("/srv".to_string()),
+                broadcast_targets: Vec::new(),
+            })
+            .expect("launch actions");
+        assert_eq!(actions.len(), 1);
     }
 }

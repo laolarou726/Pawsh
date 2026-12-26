@@ -699,7 +699,7 @@ fn parse_blocks(
                 out.push(current);
 
                 for pattern in split_shell_tokens(&value) {
-                    let expanded = expand_tilde(&pattern, home_dir);
+                    let expanded = pawsh_core::fs::expand_tilde_with_home(&pattern, home_dir);
                     let full_pattern = if expanded.is_absolute() {
                         expanded
                     } else {
@@ -1075,7 +1075,7 @@ fn resolve_single_profile(
                 &resolved_user,
                 home_dir,
             );
-            expand_tilde(&tokenized, home_dir)
+            pawsh_core::fs::expand_tilde_with_home(&tokenized, home_dir)
         })
         .collect();
     let expanded_identity = expanded_identities.first().cloned();
@@ -1091,7 +1091,7 @@ fn resolve_single_profile(
                 &resolved_user,
                 home_dir,
             );
-            expand_tilde(&tokenized, home_dir)
+            pawsh_core::fs::expand_tilde_with_home(&tokenized, home_dir)
         })
         .collect();
 
@@ -1100,7 +1100,7 @@ fn resolve_single_profile(
         Some(raw) if raw.eq_ignore_ascii_case("none") => SshAgentPreference::Disabled,
         Some(raw) if raw.eq_ignore_ascii_case("ssh_auth_sock") => SshAgentPreference::System,
         Some(raw) => {
-            let expanded = expand_tilde(&raw, home_dir);
+            let expanded = pawsh_core::fs::expand_tilde_with_home(&raw, home_dir);
             SshAgentPreference::CustomPath { path: expanded }
         }
     };
@@ -1481,22 +1481,9 @@ fn expand_path_tokens(
     out
 }
 
-/// Expands a leading `~`, `~/...`, or `~\...` against `home_dir`.
-pub(crate) fn expand_tilde(raw: &str, home_dir: Option<&Path>) -> PathBuf {
-    if let Some(home) = home_dir {
-        if raw == "~" {
-            return home.to_path_buf();
-        }
-        if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
-            return home.join(rest);
-        }
-    }
-    PathBuf::from(raw)
-}
-
 /// Resolves an OpenSSH `Include` pattern (supporting `~/`, relative paths, and filename globs).
 fn resolve_include_paths(pattern: &str, base_dir: &Path, home_dir: Option<&Path>) -> Vec<PathBuf> {
-    let expanded = expand_tilde(pattern, home_dir);
+    let expanded = pawsh_core::fs::expand_tilde_with_home(pattern, home_dir);
     let full_pattern = if expanded.is_absolute() {
         expanded
     } else {

@@ -861,7 +861,9 @@ fn event_hook_flag(event: &HostEvent) -> Option<HookFlags> {
         HostEvent::AppearanceChanged => Some(HookFlags::ON_APPEARANCE_CHANGED),
         HostEvent::TerminalConfigChanged => Some(HookFlags::ON_TERMINAL_CONFIG),
         HostEvent::LocaleChanged(_) => Some(HookFlags::ON_LOCALE_CHANGED),
-        HostEvent::SystemAppearanceChanged { .. } | HostEvent::SystemAccentChanged { .. } => {
+        HostEvent::SystemAppearanceChanged { .. }
+        | HostEvent::SystemAccentChanged { .. }
+        | HostEvent::SystemHighContrastChanged { .. } => {
             Some(HookFlags::ON_SYSTEM_APPEARANCE_CHANGED)
         }
         HostEvent::CwdChanged { .. } | HostEvent::SessionCwdUpdated(_) => {

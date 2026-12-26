@@ -24,9 +24,9 @@ pub use commands::{
 };
 pub use events::{
     CliFlagSpec, CommandExecutionContext, CommandInterceptDecision, GuardSeverity, HostAction,
-    HostEvent, MAX_TERMINAL_LINE_EVENT_BYTES, NotificationUrgency, OverlayId, SessionCwdUpdate,
-    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock, TerminalInputKind,
-    TerminalLineEvent, TerminalNotificationPayload, TerminalNotificationSource,
+    HostEvent, MAX_TERMINAL_LINE_EVENT_BYTES, NotificationUrgency, OverlayId, PluginActions,
+    SessionCwdUpdate, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
+    TerminalInputKind, TerminalLineEvent, TerminalNotificationPayload, TerminalNotificationSource,
     TerminalProgressState, TerminalProgressUpdate, TerminalRawChunkEvent, TitlebarSlot,
 };
 pub use hooks::{ActiveHookMask, HookFlags};
@@ -47,10 +47,13 @@ pub use services::{
     AdoptedTabGroupInfo, AdoptedTabOrgMetadata, AsyncRuntimeService, BroadcastTargetInfo,
     CORE_SERVICE_OWNER, CommandExecutionInterceptor, EnvironmentStylePolicy,
     KeybindingsSnapshotProvider, ObserverInterest, RemoteCommandRunner, SearchOverlayStore,
-    ServiceRegistry, SettingsSnapshotProvider, SnippetProvider, SnippetSummary, SyncContributor,
-    SyncContributorRegistry, SyncScopeDescriptor, TabDragPayload, TabDragVisualMode,
-    TabDropIndicator, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider, TabSlotRect,
-    TerminalOutputObserver, TerminalOutputObserverRegistry, TerminalSessionInspector, WorkspaceHub,
+    ServiceRegistry, SessionExporter, SettingsSnapshotProvider, ShaderEffectPreset,
+    ShaderVisualSpec, SnippetExecutionMode, SnippetLaunchContext, SnippetProvider, SnippetSummary,
+    SyncContributor, SyncContributorRegistry, SyncScopeDescriptor, TabDragPayload,
+    TabDragVisualMode, TabDropIndicator, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider,
+    TabSlotRect, TerminalOutputObserver, TerminalOutputObserverRegistry, TerminalSessionInspector,
+    TranscriptExportContext, TranscriptExportFormat, VisualEffectsDescriptor,
+    VisualEffectsProvider, WallpaperFitKind, WallpaperVisualSpec, WorkspaceHub,
     WorkspaceWindowInfo,
 };
 pub use transport::{

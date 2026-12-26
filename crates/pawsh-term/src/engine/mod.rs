@@ -39,7 +39,7 @@ use alacritty_terminal::vte::ansi::{ClearMode, Handler, NamedColor, Processor, R
 use parking_lot::Mutex;
 use pawsh_core::{
     ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId, CommandBlockState,
-    InlineImageData, KittyKeyboardFlags, MinimapSnapshot, ModifyOtherKeysMode, Osc133Marker,
+    InlineImageData, KittyKeyboardFlags, ModifyOtherKeysMode, Osc133Marker,
     RgbColor, SessionId, TerminalInputEvent, TerminalModeFlags, TerminalNotification,
     TerminalProgress, TerminalRow, TerminalSize, TerminalSnapshot, ThemePalette,
     VisibleImagePlacement, resolve_xterm_256,
@@ -376,8 +376,9 @@ pub struct TerminalEngine {
     /// Monotonically bumped on reflow/reset/clear-scrollback/capacity changes to invalidate
     /// cached historical search pages cleanly without affecting normal output bursts.
     pub(crate) layout_epoch: u64,
-    /// Lazily populated minimap cache keyed by `(content_generation, max_buckets, highlight_rev)` — `None` unless queried.
-    pub(crate) cached_minimap: Option<(u64, usize, u64, Arc<MinimapSnapshot>)>,
+    /// Lazily populated minimap cache keyed by `(content_generation, max_buckets, highlight_rev)`
+    /// plus layout/column invariants for incremental bucket reuse — `None` unless queried.
+    pub(crate) cached_minimap: Option<minimap::CachedMinimap>,
 
     // OSC 133 semantic command block + OSC 7 CWD tracking
     osc_scanner: osc133::OscScanner,
@@ -658,6 +659,17 @@ impl TerminalEngine {
                             if term.mode().contains(TermMode::ALT_SCREEN) {
                                 return;
                             }
+                            // A finished command or fresh prompt guarantees the previous command
+                            // is no longer running; clear any stale OSC 9;4 indicator left behind
+                            // by an interrupted or crashing process that omitted `OSC 9;4;0`.
+                            if matches!(
+                                marker,
+                                Osc133Marker::CommandFinished { .. } | Osc133Marker::PromptStart
+                            ) && *progress != TerminalProgress::HIDDEN
+                            {
+                                *progress = TerminalProgress::HIDDEN;
+                                *progress_dirty = true;
+                            }
                             let cursor = term.grid().cursor.point;
                             let cursor_abs_line = abs_tracker.line_to_abs(cursor.line);
                             let cursor_col = usize_to_u16_sat(cursor.column.0);
@@ -886,6 +898,10 @@ impl TerminalEngine {
                 self.blocks.clear();
                 self.graphics.clear_all();
                 self.notification_assembler.clear();
+                if self.progress != TerminalProgress::HIDDEN {
+                    self.progress = TerminalProgress::HIDDEN;
+                    self.progress_dirty = true;
+                }
             }
             if self.abs_tracker.saw_clear_saved {
                 self.abs_tracker.saw_clear_saved = false;
@@ -914,6 +930,16 @@ impl TerminalEngine {
     #[inline]
     pub const fn progress(&self) -> TerminalProgress {
         self.progress
+    }
+
+    /// Clears any active OSC 9;4 progress indicator back to [`TerminalProgress::HIDDEN`].
+    ///
+    /// Returns `true` if a non-hidden progress indicator was cleared.
+    pub fn clear_progress(&mut self) -> bool {
+        let was_active = self.progress != TerminalProgress::HIDDEN;
+        self.progress = TerminalProgress::HIDDEN;
+        self.progress_dirty = false;
+        was_active
     }
 
     /// Returns `Some(progress)` if the OSC 9;4 progress state changed since the last call.
@@ -1514,6 +1540,13 @@ impl TerminalEngine {
     /// Monotonically increasing generation counter incremented on state changes.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Monotonically increasing counter incremented only on grid content or layout mutations
+    /// (unchanged by viewport scrolling, focus, or selection changes).
+    #[inline]
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation
     }
 
     #[inline]

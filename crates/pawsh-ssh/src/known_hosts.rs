@@ -9,12 +9,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
-
-static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Maximum number of distinct `known_hosts` file paths retained in the process-wide cache.
 const MAX_CACHED_KNOWN_HOSTS_FILES: usize = 32;
@@ -622,36 +619,11 @@ impl KnownHostsStore {
         let mut content = kept_lines.join("\n");
         content.push('\n');
 
-        let tmp_path = unique_sibling_tmp_path(&self.path);
-        let write_result: std::io::Result<()> = (|| {
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut f = opts.open(&tmp_path)?;
-            f.write_all(content.as_bytes())?;
-            f.sync_all()?;
-            Ok(())
-        })();
-
-        if let Err(source) = write_result {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(KnownHostsError::Io {
-                path: tmp_path,
-                source,
-            });
-        }
-
-        if let Err(source) = rename_replacing(&tmp_path, &self.path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(KnownHostsError::Io {
+        pawsh_core::fs::atomic_write_with_mode(&self.path, content.as_bytes(), Some(0o600))
+            .map_err(|source| KnownHostsError::Io {
                 path: self.path.clone(),
                 source,
-            });
-        }
+            })?;
         invalidate_known_hosts_cache(&self.path);
         Ok(())
     }
@@ -767,38 +739,6 @@ impl KnownHostsStore {
             })?;
         invalidate_known_hosts_cache(&self.path);
         Ok(())
-    }
-}
-
-fn unique_sibling_tmp_path(target: &Path) -> PathBuf {
-    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("known_hosts");
-    let tmp_name = format!(".{file_name}.tmp.{pid}.{seq}");
-    match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
-        _ => PathBuf::from(tmp_name),
-    }
-}
-
-fn rename_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    {
-        match std::fs::rename(from, to) {
-            Ok(()) => Ok(()),
-            Err(_) if to.exists() => {
-                std::fs::remove_file(to)?;
-                std::fs::rename(from, to)
-            }
-            Err(err) => Err(err),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(from, to)
     }
 }
 
