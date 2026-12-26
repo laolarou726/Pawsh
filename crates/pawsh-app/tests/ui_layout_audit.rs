@@ -2895,4 +2895,201 @@ mod tests {
             }
         }
     }
+
+    #[gpui_kit::test]
+    fn visual_bell_overlay_renders_zero_reflow_across_all_high_contrast_themes_and_scales(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::terminal_pane::visual_bell::{
+            VisualBellFrame, VisualBellMode, render_visual_bell_overlay, resolve_visual_bell_style,
+        };
+        use pawsh_core::{ThemeColors, contrast_ratio};
+
+        struct VisualBellHarness {
+            pane_id: PaneId,
+            theme: Arc<ResolvedTheme>,
+            frame: VisualBellFrame,
+            ui_scale: f32,
+            pane_w: f32,
+            pane_h: f32,
+            content_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            overlay_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for VisualBellHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let style = resolve_visual_bell_style(&self.theme, self.frame);
+                let content_slot = Rc::clone(&self.content_bounds);
+                let overlay_slot = Rc::clone(&self.overlay_bounds);
+
+                div()
+                    .w(px(self.pane_w))
+                    .h(px(self.pane_h))
+                    .relative()
+                    .overflow_hidden()
+                    .bg(self.theme.term_bg)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *content_slot.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(render_visual_bell_overlay(self.pane_id, style))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *overlay_slot.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+            }
+        }
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0xFFF5CC,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0x14100A,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let pane_w = 520.0_f32;
+        let pane_h = 340.0_f32;
+        for (name, base_theme) in themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme =
+                        Arc::new((*base_theme).clone().with_ui_preferences(ui_scale, compact));
+                    for mode in [
+                        VisualBellMode::Animated,
+                        VisualBellMode::ReducedMotionStatic,
+                    ] {
+                        let frame = VisualBellFrame {
+                            mode,
+                            intensity: 1.0,
+                        };
+                        let style = resolve_visual_bell_style(&theme, frame);
+                        if theme.palette.high_contrast {
+                            assert!(
+                                style.wash_color.is_none(),
+                                "[{name}] HC visual bell must keep zero text wash"
+                            );
+                            assert!(
+                                contrast_ratio(style.border_rgb, theme.palette.colors.term_bg)
+                                    >= 7.0,
+                                "[{name}] HC visual bell border must satisfy WCAG AAA (>= 7.0:1)"
+                            );
+                        }
+                        let content_bounds = Rc::new(RefCell::new(None));
+                        let overlay_bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(pane_w), px(pane_h)), {
+                            let theme = Arc::clone(&theme);
+                            let content_bounds = Rc::clone(&content_bounds);
+                            let overlay_bounds = Rc::clone(&overlay_bounds);
+                            move |_, _| VisualBellHarness {
+                                pane_id: PaneId::new(),
+                                theme,
+                                frame,
+                                ui_scale,
+                                pane_w,
+                                pane_h,
+                                content_bounds,
+                                overlay_bounds,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+
+                        let cb = content_bounds.borrow().expect("content bounds");
+                        let ob = overlay_bounds.borrow().expect("overlay bounds");
+                        assert!(
+                            (f32::from(cb.size.width) - pane_w).abs() <= 1.0
+                                && (f32::from(cb.size.height) - pane_h).abs() <= 1.0,
+                            "[{name} scale={ui_scale} compact={compact} {mode:?}] visual bell must not shrink canvas: {cb:?}"
+                        );
+                        assert!(
+                            (f32::from(ob.size.width) - pane_w).abs() <= 1.0
+                                && (f32::from(ob.size.height) - pane_h).abs() <= 1.0,
+                            "[{name} scale={ui_scale} compact={compact} {mode:?}] overlay bounds drifted: {ob:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

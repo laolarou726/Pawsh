@@ -395,6 +395,8 @@ pub struct TerminalSettings {
     pub font_features: Vec<String>,
     /// Show the currently executing foreground command in tab, pane, and window titles.
     pub show_running_command_in_title: bool,
+    /// Flash a brief, motion-aware perimeter highlight on the terminal pane receiving BEL (`0x07`).
+    /// Respects reduced motion (static non-flickering border) and High-Contrast WCAG AAA themes.
     pub visual_bell: bool,
     pub bold_as_bright: bool,
     /// Audible bell mode (`off`, `system`, or `{ custom = "<path>" }`).
@@ -1266,5 +1268,44 @@ cursor_blink_rate_ms = 9999
             assert_eq!(decoded.terminal.option_as_alt, mode);
             assert_eq!(decoded.terminal.clamped().option_as_alt, mode);
         }
+    }
+
+    #[test]
+    fn visual_bell_defaults_roundtrip_and_unknown_legacy_keys_ignored() {
+        // Default & omitted TOML both default to `visual_bell = true`.
+        assert!(TerminalSettings::default().visual_bell);
+        let legacy: TerminalSettings = toml::from_str("font_size = 14.0\n").unwrap();
+        assert!(legacy.visual_bell);
+
+        // Explicit false/true round-trip cleanly alongside table fields like AudioBellMode::Custom.
+        for enabled in [false, true] {
+            let cfg = crate::AppConfig {
+                terminal: TerminalSettings {
+                    visual_bell: enabled,
+                    audio_bell: AudioBellMode::Custom(PathBuf::from("/sounds/bell.wav")),
+                    ..TerminalSettings::default()
+                },
+                ..crate::AppConfig::default()
+            };
+            let encoded = toml::to_string_pretty(&cfg).unwrap();
+            let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.terminal.visual_bell, enabled);
+        }
+
+        // Unknown / removed legacy keys inside [terminal] or top-level AppConfig are ignored
+        // gracefully without erroring on existing user config.toml files.
+        let with_unknown: crate::AppConfig = toml::from_str(
+            r#"
+obsolete_top_level_key = "legacy"
+
+[terminal]
+font_size = 15.0
+visual_bell = false
+obsolete_terminal_flag = true
+"#,
+        )
+        .unwrap();
+        assert!(!with_unknown.terminal.visual_bell);
+        assert!((with_unknown.terminal.font_size - 15.0).abs() < f32::EPSILON);
     }
 }

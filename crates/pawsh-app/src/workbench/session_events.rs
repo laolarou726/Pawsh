@@ -434,6 +434,13 @@ impl PawshWorkbench {
                 }
                 SessionControlEvent::Bell => {
                     window_modes::play_audio_bell(&self.state.config.terminal.audio_bell);
+                    if self.state.config.terminal.visual_bell
+                        && let Some(pane) = self.find_pane_entity_by_session(session_id)
+                    {
+                        pane.update(cx, |view, cx| {
+                            view.trigger_visual_bell(cx);
+                        });
+                    }
                     self.broadcast_host_event(
                         &HostEvent::SessionBell { session_id },
                         &mut follow,

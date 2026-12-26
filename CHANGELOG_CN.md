@@ -10,6 +10,7 @@
 
 ### 新增
 
+- **动效感知视觉响铃与无效配置项审计（`pawsh-config`、`pawsh-app`）**：完整接入 `terminal.visual_bell`，在对应终端窗格收到 `BEL` 时呈现无回流、窗格隔离的边缘高亮提示（常规模式采用受 `MotionPolicy` 驱动的单调缓出脉冲并在结束后彻底停止零空转重绘；减弱动态效果 / `Off` 预设下切换为固定时长静态无闪烁边框；在全部 4 套高对比度主题下采用无文本遮罩的 WCAG AAA 边框保持文字对比度；完整适配 `ui_rem`、`DensityMetrics` 与 `--no-default-features` 核心模式）；在「偏好设置 → 终端 → 终端响铃」新增中英双语开关与搜索索引，并完成全部 80 个 `AppConfig` 字段审计确认无遗留无效配置项。
 - **macOS Option 作为 Alt 与非美式键盘布局支持（`pawsh-config`、`pawsh-app`）**：新增 `terminal.option_as_alt` 配置（`none` / `left` / `right` / `both`，默认 `none`），在保留德语（QWERTZ）、法语（AZERTY）、瑞典/北欧及日语（JIS）键盘的 `@`、`€`、`{`、`}`、`[`、`]`、`\`、`|`、`~` 符号组合与死键输入的同时，支持按硬件左/右 Option 发送 Meta/Alt 转义序列；移除移位可打印按键的美式 QWERTY 布局假设并保持 Kitty 键盘协议编码精确无误；新增「偏好设置 → 终端 → 键盘」控件与命令面板快速切换项。
 - **AI 助手敏感信息自动脱敏（`pawsh-core`、`pawsh.ai`、`pawsh.recorder`）**：将 `SecretRedactor` 抽取至 `pawsh-core` 并与会话录制插件共享，在发送任何 AI 请求前自动脱敏 AWS 密钥、JWT、密码/令牌（命令行/JSON/YAML）、PEM 私钥、GitHub/GitLab/Slack/API 密钥、HTTP 认证头及数据库连接凭据；AI 面板新增实时脱敏计数徽标与可折叠的「预览即将发送的内容」检查区，并在 AI 偏好设置中支持持久化配置黑名单/白名单正则表达式。
 

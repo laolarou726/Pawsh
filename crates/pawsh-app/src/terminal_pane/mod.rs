@@ -12,6 +12,7 @@ pub mod modes;
 pub mod paste_guard;
 pub mod prep;
 pub mod vector_glyphs;
+pub mod visual_bell;
 
 mod a11y_sync;
 mod context_menu;
@@ -281,6 +282,10 @@ pub struct TerminalPaneView {
     visual_effects: TerminalVisualEffects,
     cursor_trail: CursorTrailTracker,
     cursor_trail_task: Option<Task<()>>,
+
+    // P1.8 Motion-aware per-pane visual bell highlight (0 timers / 0 elements when idle)
+    visual_bell: visual_bell::VisualBellState,
+    visual_bell_task: Option<Task<()>>,
 }
 
 impl TerminalPaneView {
@@ -401,6 +406,8 @@ impl TerminalPaneView {
             visual_effects: TerminalVisualEffects::default(),
             cursor_trail: CursorTrailTracker::default(),
             cursor_trail_task: None,
+            visual_bell: visual_bell::VisualBellState::default(),
+            visual_bell_task: None,
         };
         view.sync_blink_timer(cx);
         view
@@ -860,6 +867,15 @@ impl TerminalPaneView {
             }
         }
 
+        if !self.terminal_settings.visual_bell
+            || ((self.reduce_motion
+                || self.motion.effective_reduced_motion
+                || !self.motion.enabled)
+                && self.visual_bell.mode() == Some(visual_bell::VisualBellMode::Animated))
+        {
+            self.clear_visual_bell();
+        }
+
         if blink_changed {
             self.cursor_phase_start = Instant::now();
             self.sync_blink_timer(cx);
@@ -899,6 +915,10 @@ impl TerminalPaneView {
                 let _ = worker.take_dirty();
                 self.snapshot = worker.latest_snapshot();
             }
+        }
+
+        if !visible {
+            self.clear_visual_bell();
         }
 
         if focused {
@@ -954,6 +974,103 @@ impl TerminalPaneView {
 
     pub fn set_suppress_scroll(&mut self, suppress: bool) {
         self.suppress_scroll = suppress;
+    }
+
+    /// Triggers a motion-aware visual bell flash on this specific terminal pane when
+    /// `[terminal].visual_bell` is enabled and the pane is visible.
+    ///
+    /// Returns `true` if a visual bell pulse was started, extended, or coalesced.
+    pub fn trigger_visual_bell(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.terminal_settings.visual_bell || !self.is_visible {
+            return false;
+        }
+        let reduce_motion = cx.reduce_motion();
+        self.reduce_motion = reduce_motion;
+        let now = cx.background_executor().now();
+        let schedule = self.visual_bell.trigger(now, &self.motion, reduce_motion);
+        match schedule {
+            visual_bell::VisualBellSchedule::OneShot {
+                duration,
+                generation,
+            } => {
+                self.visual_bell_task = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(duration).await;
+                    let _ = this.update(cx, |pane, cx| {
+                        if pane.visual_bell.clear_if_generation(generation) {
+                            pane.visual_bell_task = None;
+                            cx.notify();
+                        }
+                    });
+                }));
+                cx.notify();
+            }
+            visual_bell::VisualBellSchedule::Animate {
+                interval,
+                generation,
+            } => {
+                self.visual_bell_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(interval).await;
+                        let keep_going = this
+                            .update(cx, |pane, cx| {
+                                if pane.visual_bell.generation() != Some(generation) {
+                                    return false;
+                                }
+                                let reduced = cx.reduce_motion();
+                                pane.reduce_motion = reduced;
+                                if !pane.terminal_settings.visual_bell
+                                    || !pane.is_visible
+                                    || reduced
+                                    || pane.motion.effective_reduced_motion
+                                    || !pane.motion.enabled
+                                {
+                                    pane.visual_bell.clear();
+                                    pane.visual_bell_task = None;
+                                    cx.notify();
+                                    return false;
+                                }
+                                let now = cx.background_executor().now();
+                                let still_active = pane.visual_bell.advance(now);
+                                if !still_active {
+                                    pane.visual_bell_task = None;
+                                }
+                                cx.notify();
+                                still_active
+                            })
+                            .unwrap_or(false);
+                        if !keep_going {
+                            break;
+                        }
+                    }
+                }));
+                cx.notify();
+            }
+            visual_bell::VisualBellSchedule::Coalesced => {}
+        }
+        true
+    }
+
+    /// Immediately cancels any active visual bell highlight and drops its timer task.
+    pub fn clear_visual_bell(&mut self) {
+        self.visual_bell.clear();
+        self.visual_bell_task = None;
+    }
+
+    /// Returns `true` while this pane currently has an active visual bell pulse.
+    #[inline]
+    #[must_use]
+    pub const fn is_visual_bell_active(&self) -> bool {
+        self.visual_bell.is_active()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visual_bell_mode_for_test(&self) -> Option<visual_bell::VisualBellMode> {
+        self.visual_bell.mode()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_visual_bell_task_for_test(&self) -> bool {
+        self.visual_bell_task.is_some()
     }
 
     /// Updates wallpaper and visual shader effects pushed from `pawsh.window_effects`.
@@ -1888,6 +2005,15 @@ impl Render for TerminalPaneView {
                     cx,
                 ));
             }
+        }
+
+        // Non-layout visual bell perimeter highlight (0 elements / 0 timers when idle).
+        if self.terminal_settings.visual_bell
+            && self.is_visible
+            && let Some(frame) = self.visual_bell.frame_at(cx.background_executor().now())
+        {
+            let style = visual_bell::resolve_visual_bell_style(&self.theme, frame);
+            root = root.child(visual_bell::render_visual_bell_overlay(self.pane_id, style));
         }
 
         // Non-layout 2px perimeter drop highlight overlay (avoids shrinking canvas & triggering SIGWINCH).

@@ -468,10 +468,18 @@ pawsh_core::define_catalog! {
             zh_cn: "受保护环境中始终确认",
         },
 
-        // Audio bell settings
+        // Bell settings (visual + audio)
         AudioBellSection => "audio_bell.section" {
-            en: "AUDIO BELL",
-            zh_cn: "声音响铃",
+            en: "BELL",
+            zh_cn: "终端响铃",
+        },
+        VisualBellTitle => "bell.visual_bell.title" {
+            en: "Visual Bell",
+            zh_cn: "视觉响铃",
+        },
+        VisualBellSubtitle => "bell.visual_bell.subtitle" {
+            en: "Briefly highlight the terminal pane border when a bell (BEL) is received",
+            zh_cn: "收到终端响铃 (BEL) 时在对应窗格边缘短暂高亮提示",
         },
         AudioBellModeLabel => "audio_bell.mode_label" {
             en: "Sound",

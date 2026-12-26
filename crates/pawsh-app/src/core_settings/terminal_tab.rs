@@ -98,7 +98,7 @@ pub enum CoreTerminalAction {
 pub type CoreTerminalCallback = Rc<dyn Fn(CoreTerminalAction, &mut Window, &mut App)>;
 
 /// Extended Wave 2 terminal settings actions (font ligatures/OpenType features, OSC 52
-/// clipboard read policy, multi-line paste safety, and audio bell mode).
+/// clipboard read policy, multi-line paste safety, visual bell, and audio bell mode).
 ///
 /// Kept as a dedicated enum so existing exhaustive matches on [`CoreTerminalAction`] remain
 /// 100% backward-compatible.
@@ -117,6 +117,7 @@ pub enum TerminalAdvancedAction {
     SetPasteMultilineThreshold(usize),
     SetPasteSkipWhenBracketedPaste(bool),
     SetPasteAlwaysConfirmInProtectedEnv(bool),
+    SetVisualBell(bool),
     SetAudioBellMode(AudioBellMode),
     SetAudioBellPathInputFocus(bool),
     SetAudioBellPathInputSelection {
@@ -195,6 +196,13 @@ pub fn apply_terminal_advanced_action(
                 return false;
             }
             settings.paste_safety.always_confirm_in_protected_env = *enabled;
+            true
+        }
+        TerminalAdvancedAction::SetVisualBell(enabled) => {
+            if settings.visual_bell == *enabled {
+                return false;
+            }
+            settings.visual_bell = *enabled;
             true
         }
         TerminalAdvancedAction::SetAudioBellMode(mode) => {
@@ -1252,16 +1260,36 @@ fn render_audio_bell_section(
                 );
             });
 
-    let mut group = SettingsGroup::new(comp).motion(*motion).child(
-        SettingRow::new(
-            "term-audio-bell-row",
-            i18n.msg_shared(AppSettingsKey::AudioBellModeLabel),
-            comp,
+    let next_visual_bell = !terminal.visual_bell;
+    let mut group = SettingsGroup::new(comp)
+        .motion(*motion)
+        .child(
+            ToggleRow::new(
+                "term-visual-bell-toggle",
+                i18n.msg_shared(AppSettingsKey::VisualBellTitle),
+                terminal.visual_bell,
+                comp,
+            )
+            .subtitle(i18n.msg_shared(AppSettingsKey::VisualBellSubtitle))
+            .motion(*motion)
+            .on_toggle(move |window, cx| {
+                dispatch_advanced_action(
+                    TerminalAdvancedAction::SetVisualBell(next_visual_bell),
+                    window,
+                    cx,
+                );
+            }),
         )
-        .stacked(true)
-        .control(bell_segmented)
-        .motion(*motion),
-    );
+        .child(
+            SettingRow::new(
+                "term-audio-bell-row",
+                i18n.msg_shared(AppSettingsKey::AudioBellModeLabel),
+                comp,
+            )
+            .stacked(true)
+            .control(bell_segmented)
+            .motion(*motion),
+        );
 
     if matches!(terminal.audio_bell, AudioBellMode::Custom(_)) {
         let display_path = if ui.audio_bell_path_focused || !ui.audio_bell_path_input.is_empty() {
@@ -3398,6 +3426,23 @@ mod tests {
         ));
         assert!(!settings.paste_safety.confirm_multiline);
 
+        // Visual bell toggle + idempotence
+        assert!(settings.visual_bell);
+        assert!(apply_terminal_advanced_action(
+            &mut settings,
+            &TerminalAdvancedAction::SetVisualBell(false),
+        ));
+        assert!(!settings.visual_bell);
+        assert!(!apply_terminal_advanced_action(
+            &mut settings,
+            &TerminalAdvancedAction::SetVisualBell(false),
+        ));
+        assert!(apply_terminal_advanced_action(
+            &mut settings,
+            &TerminalAdvancedAction::SetVisualBell(true),
+        ));
+        assert!(settings.visual_bell);
+
         // Audio bell mode + blank custom path sanitization
         assert!(apply_terminal_advanced_action(
             &mut settings,
@@ -3439,5 +3484,15 @@ mod tests {
             AppSettingsKey::paste_safety_lines(5usize).format_static(Locale::ZhCn),
             "5 行"
         );
+        assert_eq!(
+            AppSettingsKey::VisualBellTitle.resolve(Locale::En),
+            "Visual Bell"
+        );
+        assert_eq!(
+            AppSettingsKey::VisualBellTitle.resolve(Locale::ZhCn),
+            "视觉响铃"
+        );
+        assert_ne!(AppSettingsKey::VisualBellSubtitle.resolve(Locale::En), "");
+        assert_ne!(AppSettingsKey::VisualBellSubtitle.resolve(Locale::ZhCn), "");
     }
 }

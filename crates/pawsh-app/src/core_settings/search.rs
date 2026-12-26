@@ -1044,13 +1044,33 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         ],
     );
 
+    push_term(
+        &mut out,
+        "audio_bell",
+        AppSettingsKey::AudioBellSection,
+        AppSettingsKey::VisualBellTitle,
+        Some(AppSettingsKey::VisualBellSubtitle),
+        &[
+            "visual bell",
+            "flash",
+            "bell",
+            "bel",
+            "视觉响铃",
+            "闪烁",
+            "响铃",
+        ],
+    );
+
     let mut bell_kws = vec![
+        AppSettingsKey::VisualBellTitle.key().to_string(),
         AppSettingsKey::AudioBellModeLabel.key().to_string(),
         AppSettingsKey::AudioBellModeOff.key().to_string(),
         AppSettingsKey::AudioBellModeSystem.key().to_string(),
         AppSettingsKey::AudioBellModeCustom.key().to_string(),
         AppSettingsKey::AudioBellCustomFile.key().to_string(),
         "bell".to_string(),
+        "visual bell".to_string(),
+        "flash".to_string(),
         "sound".to_string(),
         "wav".to_string(),
         "beep".to_string(),
@@ -3401,5 +3421,90 @@ mod tests {
             "20 queries including initial index build took {elapsed:?}"
         );
         let _ = std::fs::remove_dir_all(&cfg_dir);
+    }
+
+    #[test]
+    fn settings_search_finds_visual_bell_in_en_and_zh_cn() {
+        for (locale, queries) in [
+            (Locale::En, &["visual bell", "flash"][..]),
+            (Locale::ZhCn, &["视觉响铃", "闪烁"][..]),
+        ] {
+            let i18n = test_snapshot_for_locale(locale);
+            let theme = Arc::new(ResolvedTheme::resolve(
+                &ThemePalette::core_default(),
+                &SurfaceStyle::core_opaque(),
+            ));
+            let motion = MotionPolicy::instant();
+            let term = TerminalSettings::default();
+            let ui_ext = UiExtensionRegistry::default();
+            let services = ServiceRegistry::new();
+            let cmds = CommandRegistry::default();
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme: &theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &term,
+                active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                tabs: &[],
+                active_tab: TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: size(px(1100.0), px(760.0)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: true,
+                active_settings_tab: Some(TAB_TERMINAL),
+                reduce_motion: false,
+                commands: &cmds,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            };
+            let kb_cfg = KeybindingsConfig::default();
+            let ws_cfg = WorkspaceSettings::default();
+            let win_cfg = WindowSettings::default();
+            let ui_cfg = UiSettings::default();
+            let log_cfg = LogConfig::default();
+            let profiles = LocalProfileCatalog::default();
+            let upd_snap = make_update_snap();
+            let upd_cfg = UpdateSettings::default();
+            let cfg_dir = std::path::PathBuf::from("/tmp/pawsh-visual-bell-search");
+            let ctx = make_search_context(
+                &view,
+                &ui_ext,
+                &kb_cfg,
+                &[],
+                &ws_cfg,
+                &win_cfg,
+                &ui_cfg,
+                &log_cfg,
+                &cfg_dir,
+                &profiles,
+                &upd_snap,
+                &upd_cfg,
+            );
+
+            let mut search_ui = CoreSettingsSearchUiState::default();
+            for query in queries {
+                search_ui.search_input.set_text(*query);
+                let res = search_ui.evaluate(&ctx);
+                assert!(
+                    res.displayed.iter().any(|m| {
+                        m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("audio_bell")
+                    }),
+                    "expected Visual Bell match in TAB_TERMINAL for ({locale:?}, '{query}')"
+                );
+            }
+        }
     }
 }

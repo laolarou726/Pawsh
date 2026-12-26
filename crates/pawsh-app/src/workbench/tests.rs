@@ -3785,3 +3785,137 @@ fn workbench_config_recovery_preserves_last_good_reloads_fix_and_resets_safely(
     assert_eq!(reloaded_disk, AppConfig::default());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[gpui_kit::test]
+fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::terminal_tab::{TerminalAdvancedAction, dispatch_advanced_action};
+    use crate::terminal_pane::visual_bell::{
+        VISUAL_BELL_ANIMATED_MAX_MS, VISUAL_BELL_REDUCED_MOTION_MS, VisualBellMode,
+    };
+    use pawsh_core::SessionControlEvent;
+    use pawsh_motion::MotionPolicy;
+
+    let mut ids = None;
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (mut wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
+        wb.motion = MotionPolicy::balanced();
+        wb.state.config.terminal.visual_bell = true;
+        wb.push_appearance_to_all_panes(cx);
+        ids = Some((p1, s1, p2, s2));
+        wb
+    });
+    let (pane_1_id, session_1, pane_2_id, session_2) = ids.expect("split pane IDs");
+    cx.run_until_parked();
+
+    // 1. Animated mode: BEL on session_1 triggers visual bell ONLY on pane_1 (pane isolation!).
+    win.update(cx, |wb, window, cx| {
+        wb.motion = MotionPolicy::balanced();
+        cx.set_reduce_motion(false);
+        wb.push_appearance_to_all_panes(cx);
+        wb.handle_control_event_batch(vec![(session_1, SessionControlEvent::Bell)], window, cx);
+        let p1 = wb.pane_views[&pane_1_id].read(cx);
+        let p2 = wb.pane_views[&pane_2_id].read(cx);
+        assert!(p1.is_visual_bell_active());
+        assert_eq!(
+            p1.visual_bell_mode_for_test(),
+            Some(VisualBellMode::Animated)
+        );
+        assert!(p1.has_visual_bell_task_for_test());
+        assert!(!p2.is_visual_bell_active());
+        assert!(!p2.has_visual_bell_task_for_test());
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+
+    // Advancing past the animation duration cleans up both state and timer task (0 idle churn).
+    cx.executor()
+        .advance_clock(Duration::from_millis(VISUAL_BELL_ANIMATED_MAX_MS + 50));
+    cx.run_until_parked();
+    win.update(cx, |wb, _, cx| {
+        let p1 = wb.pane_views[&pane_1_id].read(cx);
+        assert!(!p1.is_visual_bell_active());
+        assert!(!p1.has_visual_bell_task_for_test());
+    })
+    .unwrap();
+
+    // 2. Reduced Motion: BEL on session_2 uses static border with one-shot timer, never flickering.
+    win.update(cx, |wb, window, cx| {
+        cx.set_reduce_motion(true);
+        wb.motion = MotionPolicy::instant();
+        wb.push_appearance_to_all_panes(cx);
+        wb.handle_control_event_batch(vec![(session_2, SessionControlEvent::Bell)], window, cx);
+        let p1 = wb.pane_views[&pane_1_id].read(cx);
+        let p2 = wb.pane_views[&pane_2_id].read(cx);
+        assert!(!p1.is_visual_bell_active());
+        assert!(p2.is_visual_bell_active());
+        assert_eq!(
+            p2.visual_bell_mode_for_test(),
+            Some(VisualBellMode::ReducedMotionStatic)
+        );
+        assert!(p2.has_visual_bell_task_for_test());
+    })
+    .unwrap();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+
+    // Rapid repeat BEL mid-hold extends static hold without clearing or flickering.
+    cx.executor()
+        .advance_clock(Duration::from_millis(VISUAL_BELL_REDUCED_MOTION_MS / 2));
+    win.update(cx, |wb, window, cx| {
+        wb.handle_control_event_batch(vec![(session_2, SessionControlEvent::Bell)], window, cx);
+        let p2 = wb.pane_views[&pane_2_id].read(cx);
+        assert!(p2.is_visual_bell_active());
+        assert_eq!(
+            p2.visual_bell_mode_for_test(),
+            Some(VisualBellMode::ReducedMotionStatic)
+        );
+    })
+    .unwrap();
+
+    // After the extended hold expires, the one-shot timer stops cleanly.
+    cx.executor()
+        .advance_clock(Duration::from_millis(VISUAL_BELL_REDUCED_MOTION_MS + 50));
+    cx.run_until_parked();
+    win.update(cx, |wb, _, cx| {
+        let p2 = wb.pane_views[&pane_2_id].read(cx);
+        assert!(!p2.is_visual_bell_active());
+        assert!(!p2.has_visual_bell_task_for_test());
+    })
+    .unwrap();
+
+    // 3. Disabling `visual_bell` via Preferences action clears active flash and suppresses future BELs.
+    win.update(cx, |wb, window, cx| {
+        wb.handle_control_event_batch(vec![(session_1, SessionControlEvent::Bell)], window, cx);
+        assert!(wb.pane_views[&pane_1_id].read(cx).is_visual_bell_active());
+
+        dispatch_advanced_action(TerminalAdvancedAction::SetVisualBell(false), window, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        assert!(!wb.state.config.terminal.visual_bell);
+        assert!(!wb.pane_views[&pane_1_id].read(cx).is_visual_bell_active());
+        assert!(
+            !wb.pane_views[&pane_1_id]
+                .read(cx)
+                .has_visual_bell_task_for_test()
+        );
+
+        wb.handle_control_event_batch(
+            vec![
+                (session_1, SessionControlEvent::Bell),
+                (session_2, SessionControlEvent::Bell),
+            ],
+            window,
+            cx,
+        );
+        assert!(!wb.pane_views[&pane_1_id].read(cx).is_visual_bell_active());
+        assert!(!wb.pane_views[&pane_2_id].read(cx).is_visual_bell_active());
+        wb.sessions.close_all();
+    })
+    .unwrap();
+}
