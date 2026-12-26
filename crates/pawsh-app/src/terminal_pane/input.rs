@@ -2,8 +2,250 @@
 //! and legacy VT/xterm fallback) plus smooth trackpad/mouse scrollback accumulation.
 
 use gpui_kit::{KeyDownEvent, KeyUpEvent, Keystroke, ScrollDelta, TouchPhase};
+use pawsh_config::OptionAsAlt;
 use pawsh_core::{KeyCode, KeyEventKind, Modifiers, TerminalInputEvent, TerminalKeyEvent};
 use std::time::{Duration, Instant};
+
+/// Physical macOS `Option` (`⌥`) key side inferred from AppKit's device-dependent
+/// `NSEvent.modifierFlags` (`NX_DEVICELALTKEYMASK` / `NX_DEVICERALTKEYMASK`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OptionKeySide {
+    /// Physical left/right side could not be determined (non-macOS platforms, headless unit
+    /// tests, or synthetic macOS events carrying only device-independent `NSEventModifierFlagOption`).
+    #[default]
+    Unknown,
+    /// Left Option (`NX_DEVICELALTKEYMASK = 0x0000_0020`).
+    Left,
+    /// Right Option (`NX_DEVICERALTKEYMASK = 0x0000_0040`).
+    Right,
+    /// Both Left and Right Option keys held simultaneously.
+    Both,
+}
+
+impl OptionKeySide {
+    /// Device-dependent macOS IOKit modifier bit for Left Option (`NX_DEVICELALTKEYMASK`).
+    pub const MACOS_LEFT_OPTION_MASK: usize = 0x0000_0020;
+    /// Device-dependent macOS IOKit modifier bit for Right Option (`NX_DEVICERALTKEYMASK`).
+    pub const MACOS_RIGHT_OPTION_MASK: usize = 0x0000_0040;
+    /// Device-independent AppKit modifier bit for Option (`NSEventModifierFlagOption`).
+    pub const MACOS_OPTION_MASK: usize = 1 << 19;
+
+    /// Extracts [`OptionKeySide`] from a raw macOS `NSEvent.modifierFlags` bitmask.
+    #[inline]
+    #[must_use]
+    pub const fn from_macos_modifier_flags(flags: usize) -> Self {
+        if (flags & Self::MACOS_OPTION_MASK) == 0 {
+            return Self::Unknown;
+        }
+        let left = (flags & Self::MACOS_LEFT_OPTION_MASK) != 0;
+        let right = (flags & Self::MACOS_RIGHT_OPTION_MASK) != 0;
+        match (left, right) {
+            (true, true) => Self::Both,
+            (true, false) => Self::Left,
+            (false, true) => Self::Right,
+            (false, false) => Self::Unknown,
+        }
+    }
+}
+
+/// Queries the physical macOS Option key side from the live AppKit `[NSApp currentEvent]`
+/// currently being dispatched synchronously on the main thread.
+///
+/// GPUI 0.3.0 (`gpui::Modifiers` / `gpui::Keystroke`) exposes only a single device-independent
+/// `alt: bool` flag (`NSEventModifierFlags::Option`). Because `gpui_platform_macos` dispatches
+/// `KeyDown` and `KeyUp` synchronously inside AppKit's `-[GPUIView keyDown:]`, `keyUp:`, and
+/// `performKeyEquivalent:`, reading `[NSApp currentEvent].modifierFlags` recovers Apple IOKit's
+/// `NX_DEVICELALTKEYMASK` (`0x20`) and `NX_DEVICERALTKEYMASK` (`0x40`) bits with zero
+/// Accessibility or Input Monitoring permissions.
+///
+/// Returns [`OptionKeySide::Unknown`] safely when called off the main thread, in headless tests
+/// where `NSApp` is uninitialized (`null`), on non-macOS targets, or for synthetic events that
+/// omit device-dependent flags.
+#[must_use]
+pub fn detect_current_macos_option_side() -> OptionKeySide {
+    #[cfg(target_os = "macos")]
+    {
+        macos_option_side::current_event_option_side()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        OptionKeySide::Unknown
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_option_side {
+    use super::OptionKeySide;
+    use std::ffi::{c_char, c_void};
+
+    type ObjcId = *mut c_void;
+    type ObjcSel = *mut c_void;
+
+    // AppKit `NSEventType`: KeyDown = 10, KeyUp = 11, FlagsChanged = 12.
+    const NS_EVENT_TYPE_KEY_DOWN: usize = 10;
+    const NS_EVENT_TYPE_KEY_UP: usize = 11;
+    const NS_EVENT_TYPE_FLAGS_CHANGED: usize = 12;
+
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        static NSApp: ObjcId;
+    }
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn sel_registerName(name: *const c_char) -> ObjcSel;
+        fn objc_msgSend();
+    }
+
+    unsafe fn msg_send_id(obj: ObjcId, sel: ObjcSel) -> ObjcId {
+        let raw: unsafe extern "C" fn() = objc_msgSend;
+        // SAFETY: Exact non-variadic `extern "C"` ABI signature for `(id, SEL) -> id`.
+        let func = unsafe {
+            std::mem::transmute::<
+                unsafe extern "C" fn(),
+                unsafe extern "C" fn(ObjcId, ObjcSel) -> ObjcId,
+            >(raw)
+        };
+        // SAFETY: Caller supplies a live Objective-C object on the AppKit main thread and a valid
+        // selector returning an object pointer.
+        unsafe { func(obj, sel) }
+    }
+
+    unsafe fn msg_send_usize(obj: ObjcId, sel: ObjcSel) -> usize {
+        let raw: unsafe extern "C" fn() = objc_msgSend;
+        // SAFETY: Exact non-variadic `extern "C"` ABI signature for `(id, SEL) -> NSUInteger`.
+        let func = unsafe {
+            std::mem::transmute::<
+                unsafe extern "C" fn(),
+                unsafe extern "C" fn(ObjcId, ObjcSel) -> usize,
+            >(raw)
+        };
+        // SAFETY: Caller supplies a live Objective-C object on the AppKit main thread and a valid
+        // selector returning `NSUInteger`.
+        unsafe { func(obj, sel) }
+    }
+
+    pub(super) fn current_event_option_side() -> OptionKeySide {
+        // SAFETY: `pthread_main_np` is thread-safe and returns 1 only on the macOS main thread.
+        let is_main_thread = unsafe { libc::pthread_main_np() == 1 };
+        if !is_main_thread {
+            return OptionKeySide::Unknown;
+        }
+        // SAFETY: Reading the AppKit `NSApp` global pointer does not initialize AppKit; it is
+        // null in headless tests and CLI subcommands.
+        let app = unsafe { NSApp };
+        if app.is_null() {
+            return OptionKeySide::Unknown;
+        }
+        // SAFETY: `app` is the live `NSApplication` singleton on the AppKit main thread. We verify
+        // `currentEvent` is non-null and a keyboard/flags event before reading `modifierFlags`.
+        unsafe {
+            let current_event = msg_send_id(app, sel_registerName(c"currentEvent".as_ptr()));
+            if current_event.is_null() {
+                return OptionKeySide::Unknown;
+            }
+            let event_type = msg_send_usize(current_event, sel_registerName(c"type".as_ptr()));
+            if !matches!(
+                event_type,
+                NS_EVENT_TYPE_KEY_DOWN | NS_EVENT_TYPE_KEY_UP | NS_EVENT_TYPE_FLAGS_CHANGED
+            ) {
+                return OptionKeySide::Unknown;
+            }
+            let flags = msg_send_usize(current_event, sel_registerName(c"modifierFlags".as_ptr()));
+            OptionKeySide::from_macos_modifier_flags(flags)
+        }
+    }
+}
+
+/// Platform-aware keyboard translation policy passed into terminal input encoders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyInputPolicy {
+    /// Whether `Alt` represents macOS `Option` (controlled by [`Self::option_as_alt`]).
+    /// On Windows and Linux (`is_macos = false`), `Alt` always acts as Meta/Alt while AltGr
+    /// character composition arrives via `KeyDownEvent::prefer_character_input`.
+    pub is_macos: bool,
+    /// Configured `terminal.option_as_alt` mode (`none`, `left`, `right`, `both`).
+    pub option_as_alt: OptionAsAlt,
+    /// Physical macOS Option key side detected for the current event.
+    pub option_side: OptionKeySide,
+}
+
+impl KeyInputPolicy {
+    /// Builds the live translation policy for the current OS, probing AppKit's current `NSEvent`
+    /// only when running on macOS with `alt_pressed == true` and `Left` or `Right` mode active.
+    #[inline]
+    #[must_use]
+    pub fn for_keystroke_on_current_platform(
+        option_as_alt: OptionAsAlt,
+        alt_pressed: bool,
+    ) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            let option_side =
+                if alt_pressed && matches!(option_as_alt, OptionAsAlt::Left | OptionAsAlt::Right) {
+                    detect_current_macos_option_side()
+                } else {
+                    OptionKeySide::Unknown
+                };
+            Self {
+                is_macos: true,
+                option_as_alt,
+                option_side,
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = alt_pressed;
+            Self {
+                is_macos: false,
+                option_as_alt,
+                option_side: OptionKeySide::Unknown,
+            }
+        }
+    }
+
+    /// Explicit macOS policy for deterministic cross-platform tests.
+    #[inline]
+    #[must_use]
+    pub const fn macos(option_as_alt: OptionAsAlt, option_side: OptionKeySide) -> Self {
+        Self {
+            is_macos: true,
+            option_as_alt,
+            option_side,
+        }
+    }
+
+    /// Non-macOS policy where `Alt` always encodes as Meta/Alt.
+    #[inline]
+    #[must_use]
+    pub const fn non_macos() -> Self {
+        Self {
+            is_macos: false,
+            option_as_alt: OptionAsAlt::None,
+            option_side: OptionKeySide::Unknown,
+        }
+    }
+
+    /// Returns `true` when the `alt` modifier on a character keystroke should be encoded as a
+    /// terminal Meta/Alt escape modifier rather than macOS Option character composition.
+    #[inline]
+    #[must_use]
+    pub const fn treats_alt_as_meta(self) -> bool {
+        if !self.is_macos {
+            return true;
+        }
+        match self.option_as_alt {
+            OptionAsAlt::None => false,
+            OptionAsAlt::Both => true,
+            OptionAsAlt::Left => {
+                matches!(self.option_side, OptionKeySide::Left | OptionKeySide::Both)
+            }
+            OptionAsAlt::Right => {
+                matches!(self.option_side, OptionKeySide::Right | OptionKeySide::Both)
+            }
+        }
+    }
+}
 
 /// Per-pane fractional trackpad scroll accumulator converting smooth `ScrollDelta::Pixels`
 /// events into crisp whole-line scrollback steps without dropping slow swipes or jumping.
@@ -78,8 +320,12 @@ impl ScrollAccumulator {
     }
 }
 
-/// Infers the unshifted US-QWERTY base key for common shifted ASCII punctuation when GPUI
-/// reports the shifted symbol directly in `keystroke.key`.
+/// Infers the unshifted US-QWERTY base key for shifted ASCII punctuation.
+///
+/// Used ONLY as a fallback for Kitty `REPORT_ALTERNATE_KEYS` `base_layout_key` reporting on
+/// non-printable modified chords or synthetic keystrokes where the platform did not provide a
+/// `key_char`. Printable/composed characters across US and non-US keyboard layouts always prefer
+/// the platform's `key_char` without assuming US-QWERTY key positions.
 #[inline]
 const fn unshifted_us_qwerty_base(shifted: char) -> Option<char> {
     match shifted {
@@ -108,34 +354,18 @@ const fn unshifted_us_qwerty_base(shifted: char) -> Option<char> {
     }
 }
 
-/// Converts a GPUI [`Keystroke`] and key lifecycle [`KeyEventKind`] into a rich
-/// [`TerminalKeyEvent`] suitable for Kitty Keyboard Protocol (`CSI u`) and xterm `modifyOtherKeys`.
-///
-/// Returns `None` for OS platform shortcuts (`Cmd`/`Win`/`Super`) and unrecognized keys.
-pub fn keystroke_to_terminal_key_event(
-    keystroke: &Keystroke,
-    kind: KeyEventKind,
-) -> Option<TerminalKeyEvent> {
-    let m = &keystroke.modifiers;
+#[inline]
+fn single_char(s: &str) -> Option<char> {
+    let mut chars = s.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) => Some(ch),
+        _ => None,
+    }
+}
 
-    // Never forward macOS Cmd / Windows Win / Linux Super shortcuts into the terminal PTY.
-    if m.platform {
-        return None;
-    }
-
-    let mut mods = Modifiers::empty();
-    if m.shift {
-        mods |= Modifiers::SHIFT;
-    }
-    if m.control {
-        mods |= Modifiers::CTRL;
-    }
-    if m.alt {
-        mods |= Modifiers::ALT;
-    }
-
-    let key = keystroke.key.as_str();
-    let special = match key {
+#[inline]
+fn special_key_code(key: &str) -> Option<KeyCode> {
+    match key {
         "enter" => Some(KeyCode::Enter),
         "backspace" => Some(KeyCode::Backspace),
         "tab" => Some(KeyCode::Tab),
@@ -163,16 +393,96 @@ pub fn keystroke_to_terminal_key_event(
         "f11" => Some(KeyCode::F(11)),
         "f12" => Some(KeyCode::F(12)),
         _ => None,
-    };
+    }
+}
 
-    if let Some(code) = special {
+#[inline]
+fn printable_key_char(keystroke: &Keystroke) -> Option<&str> {
+    keystroke
+        .key_char
+        .as_deref()
+        .filter(|t| !t.is_empty() && !t.chars().any(char::is_control))
+}
+
+/// Converts a GPUI [`Keystroke`] and key lifecycle [`KeyEventKind`] into a rich
+/// [`TerminalKeyEvent`] suitable for Kitty Keyboard Protocol (`CSI u`) and xterm `modifyOtherKeys`,
+/// honoring macOS `option_as_alt`, Windows AltGr (`prefer_character_input`), and non-US keyboard
+/// layouts.
+///
+/// Returns `None` for OS platform shortcuts (`Cmd`/`Win`/`Super`), unassigned non-Alt macOS
+/// Option combos, and unrecognized keys.
+pub fn keystroke_to_terminal_key_event_with_policy(
+    keystroke: &Keystroke,
+    kind: KeyEventKind,
+    prefer_character_input: bool,
+    policy: KeyInputPolicy,
+) -> Option<TerminalKeyEvent> {
+    let m = &keystroke.modifiers;
+
+    // Never forward macOS Cmd / Windows Win / Linux Super shortcuts into the terminal PTY.
+    if m.platform {
+        return None;
+    }
+
+    let mut mods = Modifiers::empty();
+    if m.shift {
+        mods |= Modifiers::SHIFT;
+    }
+    if m.control {
+        mods |= Modifiers::CTRL;
+    }
+    if m.alt {
+        mods |= Modifiers::ALT;
+    }
+
+    let key = keystroke.key.as_str();
+    // Functional / navigation keys always preserve `Modifiers::ALT` (e.g. macOS Option+Left/Right
+    // word jumps and Option+Backspace word delete continue working even with `option_as_alt = none`).
+    if let Some(code) = special_key_code(key) {
         return Some(TerminalKeyEvent::press(code, mods).with_kind(kind));
     }
 
-    let printable_text = keystroke
-        .key_char
-        .as_deref()
-        .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+    let printable_text = printable_key_char(keystroke);
+    let char_from_key_char = printable_text.and_then(single_char);
+
+    // 1. OS AltGr character composition (e.g. Windows Ctrl+Alt -> `@`, `€`, `{`, `}`).
+    if prefer_character_input {
+        let ch = char_from_key_char?;
+        let mut ev = TerminalKeyEvent::press(KeyCode::Char(ch), Modifiers::empty()).with_kind(kind);
+        if kind != KeyEventKind::Release
+            && let Some(text) = printable_text
+        {
+            ev = ev.with_text(text);
+        }
+        return Some(ev);
+    }
+
+    // 2. macOS Option key NOT configured as Alt: emit the OS-composed character verbatim without
+    //    `Modifiers::ALT` (so German/French/Swedish/JIS Option chords emit `@`, `€`, `{`, `}`,
+    //    `[`, `]`, `\`, `|`, `~` instead of `ESC + key`).
+    if m.alt && !m.control && !policy.treats_alt_as_meta() {
+        if let Some(ch) = char_from_key_char {
+            let mut ev =
+                TerminalKeyEvent::press(KeyCode::Char(ch), Modifiers::empty()).with_kind(kind);
+            if kind != KeyEventKind::Release
+                && let Some(text) = printable_text
+            {
+                ev = ev.with_text(text);
+            }
+            return Some(ev);
+        }
+        if key == "space" {
+            let mut ev =
+                TerminalKeyEvent::press(KeyCode::Char(' '), Modifiers::empty()).with_kind(kind);
+            if kind != KeyEventKind::Release {
+                ev = ev.with_text(" ");
+            }
+            return Some(ev);
+        }
+        // Option is not acting as Alt and produced no composed character: suppress instead of
+        // leaking an unexpected `ESC + key` sequence.
+        return None;
+    }
 
     if key == "space" {
         let mut ev = TerminalKeyEvent::press(KeyCode::Char(' '), mods).with_kind(kind);
@@ -182,49 +492,81 @@ pub fn keystroke_to_terminal_key_event(
         return Some(ev);
     }
 
-    let key_single_char = {
-        let mut chars = key.chars();
-        match (chars.next(), chars.next()) {
-            (Some(ch), None) => Some(ch),
-            _ => None,
-        }
-    };
-    let char_from_key_char = printable_text.and_then(|t| {
-        let mut chars = t.chars();
-        match (chars.next(), chars.next()) {
-            (Some(ch), None) => Some(ch),
-            _ => None,
-        }
-    });
+    let key_single_char = single_char(key);
 
-    let raw_ch = key_single_char.or(char_from_key_char)?;
-    let (base_char, shifted_key) = if m.shift {
-        if raw_ch.is_ascii_uppercase() {
-            (raw_ch.to_ascii_lowercase(), Some(raw_ch))
-        } else if raw_ch.is_ascii_lowercase() {
-            (raw_ch, Some(raw_ch.to_ascii_uppercase()))
-        } else if let Some(unshifted) = unshifted_us_qwerty_base(raw_ch) {
-            (unshifted, Some(raw_ch))
-        } else if let Some(kc) = char_from_key_char
-            && kc != raw_ch
-        {
-            (raw_ch, Some(kc))
+    // 3. Control or active Meta/Alt chords: encode the underlying key (`key_single_char`, NOT
+    //    macOS's Option-composed glyph like `∫` or `@`), using `unshifted_us_qwerty_base` ONLY as
+    //    a Kitty `base_layout_key` fallback when no platform `key_char` is present.
+    if m.control || m.alt {
+        let raw_ch = key_single_char.or(char_from_key_char)?;
+        let (base_char, shifted_key, base_layout_key) = if m.shift {
+            if raw_ch.is_ascii_uppercase() {
+                (raw_ch.to_ascii_lowercase(), Some(raw_ch), None)
+            } else if raw_ch.is_ascii_lowercase() {
+                (raw_ch, Some(raw_ch.to_ascii_uppercase()), None)
+            } else if let Some(kc) = char_from_key_char
+                && !m.alt
+                && kc != raw_ch
+            {
+                (raw_ch, Some(kc), None)
+            } else {
+                (raw_ch, None, unshifted_us_qwerty_base(raw_ch))
+            }
         } else {
-            (raw_ch, None)
-        }
-    } else {
-        (raw_ch, None)
-    };
+            (raw_ch, None, None)
+        };
 
-    let mut ev = TerminalKeyEvent::press(KeyCode::Char(base_char), mods).with_kind(kind);
+        let mut ev = TerminalKeyEvent::press(KeyCode::Char(base_char), mods).with_kind(kind);
+        if let Some(sc) = shifted_key {
+            ev = ev.with_shifted_key(sc);
+        }
+        if let Some(bc) = base_layout_key {
+            ev = ev.with_base_layout_key(bc);
+        }
+        return Some(ev);
+    }
+
+    // 4. Plain / Shift-only printable character keys: prefer the platform's `key_char` directly
+    //    across all keyboard layouts (US, German QWERTZ, French AZERTY, Swedish/Nordic, JIS)
+    //    without applying US-QWERTY unshifted-symbol assumptions.
+    let (base_char, shifted_key, base_layout_key, effective_mods) =
+        if let Some(kc) = char_from_key_char {
+            if m.shift && kc.is_ascii_uppercase() {
+                (kc.to_ascii_lowercase(), Some(kc), None, mods)
+            } else if m.shift && kc.is_ascii_lowercase() {
+                // CapsLock + Shift producing a lowercase ASCII letter: clear SHIFT so legacy
+                // encoders do not re-uppercase the platform's composed lowercase character.
+                (kc, None, None, mods.difference(Modifiers::SHIFT))
+            } else {
+                (kc, None, None, mods)
+            }
+        } else {
+            let raw_ch = key_single_char?;
+            if m.shift {
+                if raw_ch.is_ascii_uppercase() {
+                    (raw_ch.to_ascii_lowercase(), Some(raw_ch), None, mods)
+                } else if raw_ch.is_ascii_lowercase() {
+                    (raw_ch, Some(raw_ch.to_ascii_uppercase()), None, mods)
+                } else {
+                    (raw_ch, None, unshifted_us_qwerty_base(raw_ch), mods)
+                }
+            } else {
+                (raw_ch, None, None, mods)
+            }
+        };
+
+    let mut ev = TerminalKeyEvent::press(KeyCode::Char(base_char), effective_mods).with_kind(kind);
     if let Some(sc) = shifted_key {
         ev = ev.with_shifted_key(sc);
     }
-    if kind != KeyEventKind::Release && !m.control && !m.alt {
+    if let Some(bc) = base_layout_key {
+        ev = ev.with_base_layout_key(bc);
+    }
+    if kind != KeyEventKind::Release {
         if let Some(text) = printable_text {
             ev = ev.with_text(text);
         } else {
-            let emitted = if m.shift {
+            let emitted = if effective_mods.contains(Modifiers::SHIFT) {
                 shifted_key.unwrap_or(base_char)
             } else {
                 base_char
@@ -235,28 +577,82 @@ pub fn keystroke_to_terminal_key_event(
     Some(ev)
 }
 
-/// Translates a GPUI [`KeyDownEvent`] (including key-repeat `is_held`) into a protocol-aware
-/// [`TerminalInputEvent::KeyEvent`].
-pub fn key_down_to_terminal_input(event: &KeyDownEvent) -> Option<TerminalInputEvent> {
+/// Converts a GPUI [`Keystroke`] and key lifecycle [`KeyEventKind`] into a rich
+/// [`TerminalKeyEvent`] using [`KeyInputPolicy::non_macos`] (`Alt` always acts as Meta/Alt).
+pub fn keystroke_to_terminal_key_event(
+    keystroke: &Keystroke,
+    kind: KeyEventKind,
+) -> Option<TerminalKeyEvent> {
+    keystroke_to_terminal_key_event_with_policy(keystroke, kind, false, KeyInputPolicy::non_macos())
+}
+
+/// Translates a GPUI [`KeyDownEvent`] (including key-repeat `is_held` and `prefer_character_input`)
+/// into a protocol-aware [`TerminalInputEvent`] honoring `policy`.
+pub fn key_down_to_terminal_input_with_policy(
+    event: &KeyDownEvent,
+    policy: KeyInputPolicy,
+) -> Option<TerminalInputEvent> {
     let kind = if event.is_held {
         KeyEventKind::Repeat
     } else {
         KeyEventKind::Press
     };
-    keystroke_to_terminal_key_event(&event.keystroke, kind).map(TerminalInputEvent::KeyEvent)
+    if let Some(ev) = keystroke_to_terminal_key_event_with_policy(
+        &event.keystroke,
+        kind,
+        event.prefer_character_input,
+        policy,
+    ) {
+        return Some(TerminalInputEvent::KeyEvent(ev));
+    }
+
+    // Preserve multi-codepoint composed strings (e.g. dead-key / AltGr / macOS Option compositions
+    // producing >1 Unicode scalar value) when no single-character `TerminalKeyEvent` applies.
+    let m = &event.keystroke.modifiers;
+    if !m.platform
+        && special_key_code(event.keystroke.key.as_str()).is_none()
+        && let Some(text) = printable_key_char(&event.keystroke)
+        && single_char(text).is_none()
+        && (event.prefer_character_input
+            || (!m.control && (!m.alt || !policy.treats_alt_as_meta())))
+    {
+        return Some(TerminalInputEvent::Text(text.to_string()));
+    }
+    None
+}
+
+/// Translates a GPUI [`KeyDownEvent`] using [`KeyInputPolicy::non_macos`].
+pub fn key_down_to_terminal_input(event: &KeyDownEvent) -> Option<TerminalInputEvent> {
+    key_down_to_terminal_input_with_policy(event, KeyInputPolicy::non_macos())
 }
 
 /// Translates a GPUI [`KeyUpEvent`] into a [`TerminalInputEvent::KeyEvent`] with
-/// [`KeyEventKind::Release`] (emitted to PTY only when Kitty `REPORT_EVENT_TYPES` is active).
+/// [`KeyEventKind::Release`] honoring `policy` (emitted to PTY only when Kitty
+/// `REPORT_EVENT_TYPES` is active).
+pub fn key_up_to_terminal_input_with_policy(
+    event: &KeyUpEvent,
+    policy: KeyInputPolicy,
+) -> Option<TerminalInputEvent> {
+    keystroke_to_terminal_key_event_with_policy(
+        &event.keystroke,
+        KeyEventKind::Release,
+        false,
+        policy,
+    )
+    .map(TerminalInputEvent::KeyEvent)
+}
+
+/// Translates a GPUI [`KeyUpEvent`] using [`KeyInputPolicy::non_macos`].
 pub fn key_up_to_terminal_input(event: &KeyUpEvent) -> Option<TerminalInputEvent> {
-    keystroke_to_terminal_key_event(&event.keystroke, KeyEventKind::Release)
-        .map(TerminalInputEvent::KeyEvent)
+    key_up_to_terminal_input_with_policy(event, KeyInputPolicy::non_macos())
 }
 
 /// Translates a GPUI [`Keystroke`] into a [`TerminalInputEvent`] suitable for
-/// `SessionWorkerHandle::encode_input` (supporting Kitty Keyboard Protocol, xterm
-/// `modifyOtherKeys`, and legacy VT/xterm fallback while preserving unmodified key classification).
-pub fn keystroke_to_terminal_input(keystroke: &Keystroke) -> Option<TerminalInputEvent> {
+/// `SessionWorkerHandle::encode_input`, honoring `policy`.
+pub fn keystroke_to_terminal_input_with_policy(
+    keystroke: &Keystroke,
+    policy: KeyInputPolicy,
+) -> Option<TerminalInputEvent> {
     let m = &keystroke.modifiers;
 
     // Never forward macOS Cmd / Windows Win / Linux Super shortcuts into the terminal PTY.
@@ -264,56 +660,31 @@ pub fn keystroke_to_terminal_input(keystroke: &Keystroke) -> Option<TerminalInpu
         return None;
     }
 
-    // Printable character / IME text input with no Ctrl/Alt modifiers keeps `TerminalInputEvent::Text`
+    let alt_is_meta = m.alt && policy.treats_alt_as_meta();
+
+    // Printable character / IME / non-Alt macOS Option text input keeps `TerminalInputEvent::Text`
     // (which `encode_input_with_protocols` also upgrades to Kitty CSI u under `REPORT_ALL_KEYS_AS_ESC`).
-    if !m.control && !m.alt {
+    if !m.control && !alt_is_meta {
         let key = keystroke.key.as_str();
-        let is_special = matches!(
-            key,
-            "enter"
-                | "backspace"
-                | "tab"
-                | "escape"
-                | "up"
-                | "down"
-                | "left"
-                | "right"
-                | "home"
-                | "end"
-                | "pageup"
-                | "pagedown"
-                | "insert"
-                | "delete"
-                | "f1"
-                | "f2"
-                | "f3"
-                | "f4"
-                | "f5"
-                | "f6"
-                | "f7"
-                | "f8"
-                | "f9"
-                | "f10"
-                | "f11"
-                | "f12"
-        );
-        if !is_special {
-            if let Some(text) = &keystroke.key_char
-                && !text.is_empty()
-            {
-                return Some(TerminalInputEvent::Text(text.clone()));
+        if special_key_code(key).is_none() {
+            if let Some(text) = printable_key_char(keystroke) {
+                return Some(TerminalInputEvent::Text(text.to_string()));
             }
             if key == "space" {
                 return Some(TerminalInputEvent::Text(" ".to_string()));
             }
-            let mut chars = key.chars();
-            if let (Some(ch), None) = (chars.next(), chars.next()) {
+            if m.alt {
+                // macOS Option-as-Alt disabled and no composed character -> suppress cleanly.
+                return None;
+            }
+            if let Some(ch) = single_char(key) {
                 return Some(TerminalInputEvent::Text(ch.to_string()));
             }
         }
     }
 
-    let key_ev = keystroke_to_terminal_key_event(keystroke, KeyEventKind::Press)?;
+    let key_ev =
+        keystroke_to_terminal_key_event_with_policy(keystroke, KeyEventKind::Press, false, policy)?;
 
     // Keep unmodified functional keys as `TerminalInputEvent::Key` so `workbench/input.rs`
     // (`classify_terminal_input`) retains exact Submit/Delete/Navigation telemetry while
@@ -326,6 +697,11 @@ pub fn keystroke_to_terminal_input(keystroke: &Keystroke) -> Option<TerminalInpu
     }
 
     Some(TerminalInputEvent::KeyEvent(key_ev))
+}
+
+/// Translates a GPUI [`Keystroke`] into a [`TerminalInputEvent`] using [`KeyInputPolicy::non_macos`].
+pub fn keystroke_to_terminal_input(keystroke: &Keystroke) -> Option<TerminalInputEvent> {
+    keystroke_to_terminal_input_with_policy(keystroke, KeyInputPolicy::non_macos())
 }
 
 #[cfg(test)]
@@ -605,3 +981,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "input_tests.rs"]
+mod layout_tests;

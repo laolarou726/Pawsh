@@ -37,7 +37,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Task, Window, div, point, px,
 };
 use hyperlinks::HoveredLink;
-use input::{ScrollAccumulator, key_down_to_terminal_input, key_up_to_terminal_input};
+use input::{
+    KeyInputPolicy, ScrollAccumulator, key_down_to_terminal_input_with_policy,
+    key_up_to_terminal_input_with_policy,
+};
 use modal_input::resolve_vi_key_event;
 use modes::{is_hints_mode_toggle_shortcut, is_vi_mode_toggle_shortcut, vi_cursor_viewport_pos};
 use mouse::PendingClickCursorMove;
@@ -1093,7 +1096,11 @@ impl TerminalPaneView {
                 return true;
             }
         }
-        if let Some(input_ev) = key_down_to_terminal_input(event) {
+        let policy = KeyInputPolicy::for_keystroke_on_current_platform(
+            self.terminal_settings.option_as_alt,
+            ks.modifiers.alt,
+        );
+        if let Some(input_ev) = key_down_to_terminal_input_with_policy(event, policy) {
             self.send_input(&input_ev, cx);
             true
         } else {
@@ -1116,7 +1123,11 @@ impl TerminalPaneView {
         {
             return false;
         }
-        if let Some(input_ev) = key_up_to_terminal_input(event) {
+        let policy = KeyInputPolicy::for_keystroke_on_current_platform(
+            self.terminal_settings.option_as_alt,
+            event.keystroke.modifiers.alt,
+        );
+        if let Some(input_ev) = key_up_to_terminal_input_with_policy(event, policy) {
             self.send_input_raw(&input_ev, cx);
             true
         } else {

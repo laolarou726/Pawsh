@@ -4,7 +4,7 @@
 use super::{
     CopySelection, PasteClipboard, ScrollPageDown, ScrollPageUp, ScrollToBottom, SelectAll,
 };
-use crate::core_settings::{TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS};
+use crate::core_settings::{CoreTerminalAction, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS};
 #[cfg(feature = "plugin-recorder")]
 use crate::i18n::WorkbenchKey;
 use crate::terminal_pane::TerminalPaneView;
@@ -1247,6 +1247,47 @@ impl PawshWorkbench {
             }
             "core.ui_density_compact" => {
                 self.set_ui_density(pawsh_config::UiDensity::Compact, window, cx);
+                return;
+            }
+            "core.option_as_alt_cycle" => {
+                let next = self.state.config.terminal.option_as_alt.next();
+                self.handle_core_terminal_action(
+                    CoreTerminalAction::SetOptionAsAlt(next),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            "core.option_as_alt_none" => {
+                self.handle_core_terminal_action(
+                    CoreTerminalAction::SetOptionAsAlt(pawsh_config::OptionAsAlt::None),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            "core.option_as_alt_left" => {
+                self.handle_core_terminal_action(
+                    CoreTerminalAction::SetOptionAsAlt(pawsh_config::OptionAsAlt::Left),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            "core.option_as_alt_right" => {
+                self.handle_core_terminal_action(
+                    CoreTerminalAction::SetOptionAsAlt(pawsh_config::OptionAsAlt::Right),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            "core.option_as_alt_both" => {
+                self.handle_core_terminal_action(
+                    CoreTerminalAction::SetOptionAsAlt(pawsh_config::OptionAsAlt::Both),
+                    window,
+                    cx,
+                );
                 return;
             }
             // Wave 3b Recorder export bridge -> live `SessionWorkerHandle` / `TerminalEngine` scrollback

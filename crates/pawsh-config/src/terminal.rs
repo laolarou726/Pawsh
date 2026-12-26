@@ -212,6 +212,76 @@ impl ClickToMoveCursorMode {
     }
 }
 
+/// Controls how the macOS `Option` (`⌥`) key is interpreted in terminal sessions.
+///
+/// On macOS, `Option` normally composes layout-specific characters (`@`, `€`, `{`, `}`, `[`, `]`,
+/// `\`, `|`, `~`, dead-key accents) on non-US keyboard layouts. Setting `option_as_alt` to `left`,
+/// `right`, or `both` sends Meta/Alt escape sequences (`ESC + key` or Kitty CSI u Alt modifiers)
+/// for the selected key(s) while letting unselected Option key(s) compose characters normally.
+///
+/// Serialized and preserved in `config.toml` on all platforms, and gracefully ignored on Windows
+/// and Linux where `Alt` always acts as Alt (with AltGr handled via OS character composition).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionAsAlt {
+    /// Never treat Option as Alt; always emit OS-composed characters (default).
+    #[default]
+    None,
+    /// Treat only the left Option key as Alt; right Option composes layout characters.
+    Left,
+    /// Treat only the right Option key as Alt; left Option composes layout characters.
+    Right,
+    /// Treat both left and right Option keys as Alt/Meta.
+    Both,
+}
+
+impl OptionAsAlt {
+    pub const ALL: [Self; 4] = [Self::None, Self::Left, Self::Right, Self::Both];
+
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Left => 1,
+            Self::Right => 2,
+            Self::Both => 3,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Left,
+            2 => Self::Right,
+            3 => Self::Both,
+            _ => Self::None,
+        }
+    }
+
+    /// Cycles to the next mode (`None -> Left -> Right -> Both -> None`).
+    #[inline]
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::None => Self::Left,
+            Self::Left => Self::Right,
+            Self::Right => Self::Both,
+            Self::Both => Self::None,
+        }
+    }
+
+    /// Canonical TOML/serde string representation (`"none"`, `"left"`, `"right"`, `"both"`).
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Both => "both",
+        }
+    }
+}
+
 /// Strategy controlling the starting working folder when creating a new local terminal session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -310,6 +380,10 @@ pub struct TerminalSettings {
     pub middle_click_paste: bool,
     /// Move the terminal cursor to the clicked character along the active command line.
     pub click_to_move_cursor: ClickToMoveCursorMode,
+    /// On macOS, controls whether the left, right, or both `Option` keys send Meta/Alt escape
+    /// sequences instead of OS-composed layout characters (`none`, `left`, `right`, `both`).
+    #[serde(default)]
+    pub option_as_alt: OptionAsAlt,
     /// Allow terminal applications (e.g. `tmux`, `vim` over local PTY or SSH) to write the
     /// system clipboard via OSC 52 sequences.
     pub osc52_clipboard: bool,
@@ -356,6 +430,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             right_click_action: RightClickAction,
             middle_click_paste: bool,
             click_to_move_cursor: ClickToMoveCursorMode,
+            option_as_alt: OptionAsAlt,
             osc52_clipboard: bool,
             clipboard_read_policy: ClipboardReadPolicy,
             font_ligatures: bool,
@@ -390,6 +465,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     right_click_action: d.right_click_action,
                     middle_click_paste: d.middle_click_paste,
                     click_to_move_cursor: d.click_to_move_cursor,
+                    option_as_alt: d.option_as_alt,
                     osc52_clipboard: d.osc52_clipboard,
                     clipboard_read_policy: d.clipboard_read_policy,
                     font_ligatures: d.font_ligatures,
@@ -436,6 +512,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             right_click_action: raw.right_click_action,
             middle_click_paste: raw.middle_click_paste,
             click_to_move_cursor: raw.click_to_move_cursor,
+            option_as_alt: raw.option_as_alt,
             osc52_clipboard: raw.osc52_clipboard,
             clipboard_read_policy: raw.clipboard_read_policy,
             font_ligatures: raw.font_ligatures,
@@ -471,6 +548,7 @@ impl Default for TerminalSettings {
             right_click_action: RightClickAction::ContextMenu,
             middle_click_paste: true,
             click_to_move_cursor: ClickToMoveCursorMode::default(),
+            option_as_alt: OptionAsAlt::default(),
             osc52_clipboard: true,
             clipboard_read_policy: ClipboardReadPolicy::Disabled,
             font_ligatures: false,
@@ -750,6 +828,7 @@ impl TerminalSettings {
             right_click_action: self.right_click_action,
             middle_click_paste: self.middle_click_paste,
             click_to_move_cursor: self.click_to_move_cursor,
+            option_as_alt: self.option_as_alt,
             osc52_clipboard: self.osc52_clipboard,
             clipboard_read_policy: self.clipboard_read_policy,
             font_ligatures: self.font_ligatures,
@@ -1138,6 +1217,54 @@ cursor_blink_rate_ms = 9999
                 decoded.terminal.default_working_dir,
                 Some(PathBuf::from("/workspace/projects"))
             );
+        }
+    }
+
+    #[test]
+    fn option_as_alt_defaults_backward_compat_cycling_and_toml_roundtrip() {
+        // Legacy configs missing `option_as_alt` default cleanly to `none`.
+        let legacy: TerminalSettings = toml::from_str("font_size = 14.0\n").unwrap();
+        assert_eq!(legacy.option_as_alt, OptionAsAlt::None);
+        assert_eq!(TerminalSettings::default().option_as_alt, OptionAsAlt::None);
+
+        // Cycle order covers all 4 modes cleanly.
+        assert_eq!(OptionAsAlt::None.next(), OptionAsAlt::Left);
+        assert_eq!(OptionAsAlt::Left.next(), OptionAsAlt::Right);
+        assert_eq!(OptionAsAlt::Right.next(), OptionAsAlt::Both);
+        assert_eq!(OptionAsAlt::Both.next(), OptionAsAlt::None);
+
+        // Explicit TOML string values & full AppConfig pretty-TOML roundtrip (including table
+        // fields like `audio_bell = { custom = ... }` placed after scalar fields).
+        let expected_strings = [
+            (OptionAsAlt::None, "none"),
+            (OptionAsAlt::Left, "left"),
+            (OptionAsAlt::Right, "right"),
+            (OptionAsAlt::Both, "both"),
+        ];
+        for (mode, expected) in expected_strings {
+            assert_eq!(OptionAsAlt::from_index(mode.to_index()), mode);
+            assert_eq!(mode.as_str(), expected);
+
+            let parsed: TerminalSettings =
+                toml::from_str(&format!("option_as_alt = \"{expected}\"\n")).unwrap();
+            assert_eq!(parsed.option_as_alt, mode);
+
+            let cfg = crate::AppConfig {
+                terminal: TerminalSettings {
+                    option_as_alt: mode,
+                    audio_bell: AudioBellMode::Custom(PathBuf::from("/sounds/bell.wav")),
+                    ..TerminalSettings::default()
+                },
+                ..crate::AppConfig::default()
+            };
+            let encoded = toml::to_string_pretty(&cfg).unwrap();
+            assert!(
+                encoded.contains(&format!("option_as_alt = \"{expected}\"")),
+                "expected serialized TOML to contain option_as_alt = \"{expected}\", got:\n{encoded}"
+            );
+            let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
+            assert_eq!(decoded.terminal.option_as_alt, mode);
+            assert_eq!(decoded.terminal.clamped().option_as_alt, mode);
         }
     }
 }

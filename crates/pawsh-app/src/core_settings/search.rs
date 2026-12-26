@@ -947,6 +947,35 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         &["ansi", "bold", "bright"],
     );
 
+    #[cfg(target_os = "macos")]
+    push_term(
+        &mut out,
+        "keyboard",
+        AppSettingsKey::KeyboardSection,
+        AppSettingsKey::KeyboardOptionAsAltLabel,
+        Some(AppSettingsKey::KeyboardOptionAsAltDescNone),
+        &[
+            AppSettingsKey::KeyboardOptionAsAltOff.key(),
+            AppSettingsKey::KeyboardOptionAsAltLeft.key(),
+            AppSettingsKey::KeyboardOptionAsAltRight.key(),
+            AppSettingsKey::KeyboardOptionAsAltBoth.key(),
+            AppSettingsKey::KeyboardOptionAsAltDescLeft.key(),
+            AppSettingsKey::KeyboardOptionAsAltDescRight.key(),
+            AppSettingsKey::KeyboardOptionAsAltDescBoth.key(),
+            "option",
+            "option_as_alt",
+            "meta",
+            "alt",
+            "macos",
+            "keyboard",
+            "layout",
+            "german",
+            "azerty",
+            "jis",
+            "nordic",
+        ],
+    );
+
     push_term(
         &mut out,
         "clipboard",
@@ -2984,6 +3013,30 @@ mod tests {
                 .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("typography")),
             "expected Chinese query '连字' to hit typography in EN locale"
         );
+
+        #[cfg(target_os = "macos")]
+        {
+            search_ui.search_input.set_text("option as alt");
+            let r_opt = search_ui.evaluate(&ctx);
+            assert!(
+                r_opt
+                    .displayed
+                    .iter()
+                    .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("keyboard")),
+                "expected 'option as alt' to match Terminal -> keyboard on macOS, got {:?}",
+                r_opt.displayed
+            );
+
+            search_ui.search_input.set_text("键盘");
+            let r_opt_zh = search_ui.evaluate(&ctx);
+            assert!(
+                r_opt_zh
+                    .displayed
+                    .iter()
+                    .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("keyboard")),
+                "expected Chinese query '键盘' to match Terminal -> keyboard on macOS"
+            );
+        }
 
         // Bilingual ranking parity: English query "scrollback" must rank Terminal -> Scrollback
         // #1 over the "Clear Scrollback" keybinding in BOTH English and Chinese locales.

@@ -342,6 +342,48 @@ pawsh_core::define_catalog! {
             zh_cn: "在会话标题中显示当前运行命令",
         },
 
+        // Keyboard / macOS Option-as-Alt
+        KeyboardSection => "keyboard.section" {
+            en: "KEYBOARD",
+            zh_cn: "键盘",
+        },
+        KeyboardOptionAsAltLabel => "keyboard.option_as_alt.label" {
+            en: "Use Option as Meta/Alt",
+            zh_cn: "将 Option 键作为 Meta/Alt",
+        },
+        KeyboardOptionAsAltOff => "keyboard.option_as_alt.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        KeyboardOptionAsAltLeft => "keyboard.option_as_alt.left" {
+            en: "Left",
+            zh_cn: "左 Option",
+        },
+        KeyboardOptionAsAltRight => "keyboard.option_as_alt.right" {
+            en: "Right",
+            zh_cn: "右 Option",
+        },
+        KeyboardOptionAsAltBoth => "keyboard.option_as_alt.both" {
+            en: "Both",
+            zh_cn: "两侧",
+        },
+        KeyboardOptionAsAltDescNone => "keyboard.option_as_alt.desc.none" {
+            en: "Compose macOS layout characters (@, €, [, ], \\, |, ~) and dead-key accents",
+            zh_cn: "保留 macOS 键盘字符组合（@、€、[、]、\\、|、~）及死键重音输入",
+        },
+        KeyboardOptionAsAltDescLeft => "keyboard.option_as_alt.desc.left" {
+            en: "Left Option sends Meta/Alt escape sequences; Right Option composes layout characters (requires hardware Option flags)",
+            zh_cn: "左侧 Option 发送 Meta/Alt 转义序列；右侧 Option 保留字符组合（依赖硬件修饰键标志）",
+        },
+        KeyboardOptionAsAltDescRight => "keyboard.option_as_alt.desc.right" {
+            en: "Right Option sends Meta/Alt escape sequences; Left Option composes layout characters (requires hardware Option flags)",
+            zh_cn: "右侧 Option 发送 Meta/Alt 转义序列；左侧 Option 保留字符组合（依赖硬件修饰键标志）",
+        },
+        KeyboardOptionAsAltDescBoth => "keyboard.option_as_alt.desc.both" {
+            en: "Both Option keys send Meta/Alt escape sequences (ESC + key or Kitty CSI u Alt modifier)",
+            zh_cn: "两侧 Option 均发送 Meta/Alt 转义序列（ESC + 按键或 Kitty CSI u Alt 修饰符）",
+        },
+
         // Clipboard & mouse + OSC 52 read policy
         ClipboardSection => "clipboard.section" {
             en: "CLIPBOARD & MOUSE",
@@ -1516,6 +1558,18 @@ mod tests {
             AppSettingsKey::logging_dir_fallback_warning("/bad/logs", "not found")
                 .format_static(Locale::ZhCn)
                 .contains("/bad/logs")
+        );
+        assert_eq!(
+            AppSettingsKey::KeyboardSection.resolve(Locale::En),
+            "KEYBOARD"
+        );
+        assert_eq!(
+            AppSettingsKey::KeyboardSection.resolve(Locale::ZhCn),
+            "键盘"
+        );
+        assert_eq!(
+            AppSettingsKey::KeyboardOptionAsAltLeft.resolve(Locale::ZhCn),
+            "左 Option"
         );
     }
 }

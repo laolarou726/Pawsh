@@ -40,7 +40,7 @@ pub use store::{
 };
 pub use terminal::{
     AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CursorStyle,
-    NewSessionWorkingDirMode, PasteSafetySettings, RightClickAction, TerminalSettings,
+    NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings, RightClickAction, TerminalSettings,
     default_font_fallbacks, default_font_family,
 };
 pub use ui::{ActiveSessionsDisplay, UiDensity, UiSettings, WindowCloseBehavior};

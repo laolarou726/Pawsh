@@ -259,6 +259,13 @@ impl PawshWorkbench {
                 persist = true;
                 update_panes = true;
             }
+            CoreTerminalAction::SetOptionAsAlt(mode) => {
+                if self.state.config.terminal.option_as_alt != mode {
+                    self.state.config.terminal.option_as_alt = mode;
+                    persist = true;
+                    update_panes = true;
+                }
+            }
             CoreTerminalAction::SetOsc52Clipboard(enabled) => {
                 self.state.config.terminal.osc52_clipboard = enabled;
                 persist = true;

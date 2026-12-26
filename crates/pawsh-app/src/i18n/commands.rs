@@ -378,6 +378,46 @@ pawsh_core::define_catalog! {
             en: "Minimize this window to the system tray",
             zh_cn: "将窗口最小化到系统托盘",
         },
+        CoreOptionAsAltCycleTitle => "core.option_as_alt_cycle.title" {
+            en: "Cycle Option as Alt Mode",
+            zh_cn: "切换 Option 作为 Alt 模式",
+        },
+        CoreOptionAsAltCycleDesc => "core.option_as_alt_cycle.desc" {
+            en: "Cycle macOS Option-as-Alt mode (Off → Left → Right → Both)",
+            zh_cn: "循环切换 macOS Option 作为 Alt 模式（关闭 → 左 Option → 右 Option → 两侧）",
+        },
+        CoreOptionAsAltNoneTitle => "core.option_as_alt_none.title" {
+            en: "Option as Alt: Off (Compose Symbols)",
+            zh_cn: "Option 作为 Alt：关闭（组合符号）",
+        },
+        CoreOptionAsAltNoneDesc => "core.option_as_alt_none.desc" {
+            en: "Keep both macOS Option keys for composing layout characters (@, €, [, ], \\, |, ~)",
+            zh_cn: "保留两侧 Option 键用于非美式键盘符号组合（@、€、[、]、\\、|、~ 等）",
+        },
+        CoreOptionAsAltLeftTitle => "core.option_as_alt_left.title" {
+            en: "Option as Alt: Left Option",
+            zh_cn: "Option 作为 Alt：左 Option",
+        },
+        CoreOptionAsAltLeftDesc => "core.option_as_alt_left.desc" {
+            en: "Use Left Option as Meta/Alt and Right Option for composing layout characters",
+            zh_cn: "将左 Option 作为 Meta/Alt，右 Option 保留字符组合",
+        },
+        CoreOptionAsAltRightTitle => "core.option_as_alt_right.title" {
+            en: "Option as Alt: Right Option",
+            zh_cn: "Option 作为 Alt：右 Option",
+        },
+        CoreOptionAsAltRightDesc => "core.option_as_alt_right.desc" {
+            en: "Use Right Option as Meta/Alt and Left Option for composing layout characters",
+            zh_cn: "将右 Option 作为 Meta/Alt，左 Option 保留字符组合",
+        },
+        CoreOptionAsAltBothTitle => "core.option_as_alt_both.title" {
+            en: "Option as Alt: Both Option Keys",
+            zh_cn: "Option 作为 Alt：两侧 Option",
+        },
+        CoreOptionAsAltBothDesc => "core.option_as_alt_both.desc" {
+            en: "Treat both macOS Option keys as Meta/Alt escape modifiers",
+            zh_cn: "将两侧 Option 键均作为 Meta/Alt 转义修饰键",
+        },
 
         // Canonical Command Palette categories (queried as `cmd.category.<lower>` by palette search)
         CategoryTerminal => "category.terminal" {
@@ -429,5 +469,13 @@ mod tests {
         assert_eq!(AppCmdKey::CategoryTerminal.resolve(Locale::ZhCn), "终端");
         assert_eq!(AppCmdKey::CatTerminal.key(), "cmd.cat.terminal");
         assert_eq!(AppCmdKey::CatTerminal.resolve(Locale::ZhCn), "终端");
+        assert_eq!(
+            AppCmdKey::CoreOptionAsAltCycleTitle.key(),
+            "cmd.core.option_as_alt_cycle.title"
+        );
+        assert_eq!(
+            AppCmdKey::CoreOptionAsAltCycleTitle.resolve(Locale::ZhCn),
+            "切换 Option 作为 Alt 模式"
+        );
     }
 }

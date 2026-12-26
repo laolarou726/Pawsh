@@ -19,7 +19,8 @@ use pawsh_components::{
 };
 use pawsh_config::{
     AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, LogConfig, NewSessionWorkingDirMode,
-    PasteSafetySettings, RightClickAction, TerminalSettings, UiSettings, WindowCloseBehavior,
+    OptionAsAlt, PasteSafetySettings, RightClickAction, TerminalSettings, UiSettings,
+    WindowCloseBehavior,
 };
 use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
@@ -68,6 +69,7 @@ pub enum CoreTerminalAction {
     SetRightClickAction(RightClickAction),
     SetMiddleClickPaste(bool),
     SetClickToMoveCursor(ClickToMoveCursorMode),
+    SetOptionAsAlt(OptionAsAlt),
     SetOsc52Clipboard(bool),
     SetWindowCloseBehavior(WindowCloseBehavior),
     SetShowRunningCommandInTitle(bool),
@@ -484,7 +486,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
             ui, terminal, i18n, theme, motion,
         ));
 
-    div()
+    let mut root = div()
         .w_full()
         .flex()
         .flex_col()
@@ -526,35 +528,106 @@ pub(crate) fn render_terminal_tab_with_highlight(
                 ))
                 .child(cursor_group)
                 .into_any_element(),
+        ));
+
+    #[cfg(target_os = "macos")]
+    {
+        root = root.child(wrap(
+            "keyboard",
+            render_keyboard_section(terminal, i18n, theme, motion, on_action),
+        ));
+    }
+
+    root.child(wrap(
+        "clipboard",
+        render_clipboard_section(terminal, i18n, theme, motion, on_action),
+    ))
+    .child(wrap(
+        "paste_safety",
+        render_paste_safety_section(terminal, i18n, theme, motion),
+    ))
+    .child(wrap(
+        "audio_bell",
+        render_audio_bell_section(ui, terminal, i18n, theme, motion),
+    ))
+    .child(wrap(
+        "window_title",
+        render_window_and_title_section(terminal, ui_settings, i18n, theme, motion, on_action),
+    ))
+    .child(wrap(
+        "scrollback",
+        render_scrollback_section(terminal, i18n, theme, motion, on_action),
+    ))
+    .child(wrap(
+        "logging",
+        render_logging_section(ui, log_config, log_dir, i18n, theme, motion, on_action),
+    ))
+    .child(wrap(
+        "oobe",
+        render_setup_wizard_section(i18n, theme, motion, on_action),
+    ))
+    .into_any_element()
+}
+
+#[cfg(target_os = "macos")]
+fn render_keyboard_section(
+    terminal: &TerminalSettings,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreTerminalCallback,
+) -> AnyElement {
+    let comp = &theme.components;
+    let mode = terminal.option_as_alt;
+
+    let items = vec![
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltOff)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltLeft)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltRight)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltBoth)),
+    ];
+    let cb = on_action.clone();
+    let segmented =
+        SegmentedControl::new("term-option-as-alt-segmented", items, mode.to_index(), comp)
+            .size(ControlSize::Sm)
+            .motion(*motion)
+            .on_change(move |idx, window, cx| {
+                cb(
+                    CoreTerminalAction::SetOptionAsAlt(OptionAsAlt::from_index(idx)),
+                    window,
+                    cx,
+                );
+            });
+
+    let desc_key = match mode {
+        OptionAsAlt::None => AppSettingsKey::KeyboardOptionAsAltDescNone,
+        OptionAsAlt::Left => AppSettingsKey::KeyboardOptionAsAltDescLeft,
+        OptionAsAlt::Right => AppSettingsKey::KeyboardOptionAsAltDescRight,
+        OptionAsAlt::Both => AppSettingsKey::KeyboardOptionAsAltDescBoth,
+    };
+
+    let group = SettingsGroup::new(comp).motion(*motion).child(
+        SettingRow::new(
+            "term-option-as-alt-row",
+            i18n.msg_shared(AppSettingsKey::KeyboardOptionAsAltLabel),
+            comp,
+        )
+        .subtitle(i18n.msg_shared(desc_key))
+        .stacked(true)
+        .control(segmented)
+        .motion(*motion),
+    );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(SectionHeader::new(
+            i18n.msg_shared(AppSettingsKey::KeyboardSection),
+            comp,
         ))
-        .child(wrap(
-            "clipboard",
-            render_clipboard_section(terminal, i18n, theme, motion, on_action),
-        ))
-        .child(wrap(
-            "paste_safety",
-            render_paste_safety_section(terminal, i18n, theme, motion),
-        ))
-        .child(wrap(
-            "audio_bell",
-            render_audio_bell_section(ui, terminal, i18n, theme, motion),
-        ))
-        .child(wrap(
-            "window_title",
-            render_window_and_title_section(terminal, ui_settings, i18n, theme, motion, on_action),
-        ))
-        .child(wrap(
-            "scrollback",
-            render_scrollback_section(terminal, i18n, theme, motion, on_action),
-        ))
-        .child(wrap(
-            "logging",
-            render_logging_section(ui, log_config, log_dir, i18n, theme, motion, on_action),
-        ))
-        .child(wrap(
-            "oobe",
-            render_setup_wizard_section(i18n, theme, motion, on_action),
-        ))
+        .child(group)
         .into_any_element()
 }
 

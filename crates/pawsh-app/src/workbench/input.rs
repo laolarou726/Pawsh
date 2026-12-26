@@ -10,7 +10,7 @@ use crate::core_settings::{
     keybindings_tab::format_gpui_keystroke_as_chord,
 };
 use crate::terminal_pane::font_plan::parse_font_features_list;
-use crate::terminal_pane::input::key_down_to_terminal_input;
+use crate::terminal_pane::input::{KeyInputPolicy, key_down_to_terminal_input_with_policy};
 use crate::workbench::PawshWorkbench;
 use crate::workbench::a11y::{
     A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
@@ -131,14 +131,23 @@ pub(crate) fn classify_terminal_input(event: &TerminalInputEvent) -> TerminalInp
 /// to GPUI's platform layer and delivered exactly once to [`EntityInputHandler::replace_text_in_range`].
 ///
 /// Non-printable keys (Enter, Backspace, Tab, Escape, Arrows, Function keys) and modified
-/// shortcuts (`Ctrl+`, `Alt+`, `Cmd+`, `Fn+`) remain on the `on_key_down` path.
+/// shortcuts (`Ctrl+`, `Alt+`, `Cmd+`, `Fn+`) remain on the `on_key_down` path, unless
+/// `allow_alt_compose` is `true` (macOS Option key composing layout characters such as `@`, `€`,
+/// `{`, `}`, `[`, `]`, `\`, `|`, `~`, and dead-key accents when Option-as-Alt is disabled for
+/// that Option key).
 #[inline]
-pub(crate) fn should_delegate_key_down_to_input_handler(event: &KeyDownEvent) -> bool {
+pub(crate) fn should_delegate_key_down_to_input_handler_with_option_compose(
+    event: &KeyDownEvent,
+    allow_alt_compose: bool,
+) -> bool {
     if event.prefer_character_input {
         return true;
     }
     let m = &event.keystroke.modifiers;
-    if m.control || m.alt || m.platform || m.function {
+    if m.control || m.platform || m.function {
+        return false;
+    }
+    if m.alt && !allow_alt_compose {
         return false;
     }
     event
@@ -146,6 +155,13 @@ pub(crate) fn should_delegate_key_down_to_input_handler(event: &KeyDownEvent) ->
         .key_char
         .as_deref()
         .is_some_and(|ch| !ch.is_empty() && !ch.chars().any(char::is_control))
+}
+
+/// Variant of [`should_delegate_key_down_to_input_handler_with_option_compose`] with
+/// `allow_alt_compose = false` (treating `Alt` as a shortcut/Meta modifier).
+#[inline]
+pub(crate) fn should_delegate_key_down_to_input_handler(event: &KeyDownEvent) -> bool {
+    should_delegate_key_down_to_input_handler_with_option_compose(event, false)
 }
 
 /// Converts a UTF-16 code-unit `range` into a clamped UTF-16 range and corresponding UTF-8 slice
@@ -397,7 +413,10 @@ impl PawshWorkbench {
             let input_focused =
                 focused_node.is_none() || focused_node == Some(A11Y_NODE_COMMAND_GUARD_INPUT);
             if wants_typed && input_focused {
-                if should_delegate_key_down_to_input_handler(event) {
+                if should_delegate_key_down_to_input_handler_with_option_compose(
+                    event,
+                    cfg!(target_os = "macos"),
+                ) {
                     return;
                 }
                 let mut text_changed = false;
@@ -521,9 +540,29 @@ impl PawshWorkbench {
             }
         }
 
-        // Delegate printable character typing and IME/dead-key compositions to GPUI's
+        // Delegate printable character typing and IME/dead-key compositions (including macOS
+        // Option-composed characters like `@`, `€`, `{`, `}` when Option-as-Alt is disabled for
+        // that Option key, or whenever a UI modal/settings/plugin input owns focus) to GPUI's
         // EntityInputHandler WITHOUT stopping propagation so each character commits once.
-        if should_delegate_key_down_to_input_handler(event) {
+        let key_policy = KeyInputPolicy::for_keystroke_on_current_platform(
+            self.state.config.terminal.option_as_alt,
+            event.keystroke.modifiers.alt,
+        );
+        let active_is_desktop = self
+            .state
+            .active_pane_and_session()
+            .is_some_and(|(pid, _)| self.desktop_pane_views.contains_key(&pid));
+        let allow_alt_compose = if self.state.settings_open
+            || self.state.active_overlay.is_some()
+            || self.state.active_popover.is_some()
+        {
+            cfg!(target_os = "macos")
+        } else if active_is_desktop {
+            false
+        } else {
+            key_policy.is_macos && !key_policy.treats_alt_as_meta()
+        };
+        if should_delegate_key_down_to_input_handler_with_option_compose(event, allow_alt_compose) {
             return;
         }
 
@@ -842,7 +881,7 @@ impl PawshWorkbench {
                 return;
             }
             if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
-                let input_ev = key_down_to_terminal_input(event);
+                let input_ev = key_down_to_terminal_input_with_policy(event, key_policy);
                 let (pane_in_mode, in_alt_screen) = {
                     let p = pane.read(cx);
                     (
@@ -2034,6 +2073,32 @@ mod tests {
             false,
             false
         )));
+        // macOS Option-composed printable characters delegate when allow_alt_compose = true
+        // (e.g. German Option+L -> `@`, Option+E -> `€`), but never for Ctrl+Option or arrows.
+        assert!(
+            should_delegate_key_down_to_input_handler_with_option_compose(
+                &key_down("l", Some("@"), false, true, false, false),
+                true,
+            )
+        );
+        assert!(
+            !should_delegate_key_down_to_input_handler_with_option_compose(
+                &key_down("l", Some("@"), false, true, false, false),
+                false,
+            )
+        );
+        assert!(
+            !should_delegate_key_down_to_input_handler_with_option_compose(
+                &key_down("left", None, false, true, false, false),
+                true,
+            )
+        );
+        assert!(
+            !should_delegate_key_down_to_input_handler_with_option_compose(
+                &key_down("l", Some("@"), true, true, false, false),
+                true,
+            )
+        );
     }
 
     #[test]

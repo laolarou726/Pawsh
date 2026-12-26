@@ -364,11 +364,66 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
 
     if crate::updater::is_current_platform_auto_updater_supported() {
         registry.register(
-            CommandSpec::new("core.check_updates", owner, "Check for Updates…")
+            CommandSpec::new("core.check_updates", owner.clone(), "Check for Updates…")
                 .with_description("Check GitHub Releases for a newer version of Pawsh")
                 .with_category("Preferences")
                 .with_icon(IconName::RefreshCw.asset_path()),
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let macos_keyboard_specs = [
+            CommandSpec::new(
+                "core.option_as_alt_cycle",
+                owner.clone(),
+                "Cycle Option as Alt Mode",
+            )
+            .with_description("Cycle macOS Option-as-Alt mode (Off → Left → Right → Both)")
+            .with_category("Terminal")
+            .with_icon(IconName::Command.asset_path()),
+            CommandSpec::new(
+                "core.option_as_alt_none",
+                owner.clone(),
+                "Option as Alt: Off (Compose Symbols)",
+            )
+            .with_description(
+                "Keep both macOS Option keys for composing layout characters (@, €, [, ], \\, |, ~)",
+            )
+            .with_category("Terminal")
+            .with_icon(IconName::Command.asset_path()),
+            CommandSpec::new(
+                "core.option_as_alt_left",
+                owner.clone(),
+                "Option as Alt: Left Option",
+            )
+            .with_description(
+                "Use Left Option as Meta/Alt and Right Option for composing layout characters",
+            )
+            .with_category("Terminal")
+            .with_icon(IconName::Command.asset_path()),
+            CommandSpec::new(
+                "core.option_as_alt_right",
+                owner.clone(),
+                "Option as Alt: Right Option",
+            )
+            .with_description(
+                "Use Right Option as Meta/Alt and Left Option for composing layout characters",
+            )
+            .with_category("Terminal")
+            .with_icon(IconName::Command.asset_path()),
+            CommandSpec::new(
+                "core.option_as_alt_both",
+                owner,
+                "Option as Alt: Both Option Keys",
+            )
+            .with_description("Treat both macOS Option keys as Meta/Alt escape modifiers")
+            .with_category("Terminal")
+            .with_icon(IconName::Command.asset_path()),
+        ];
+        for spec in macos_keyboard_specs {
+            registry.register(spec);
+        }
     }
 }
 

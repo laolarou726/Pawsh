@@ -50,6 +50,23 @@ fn register_core_commands_gates_check_updates_on_platform() {
             assert!(!spec.show_in_palette);
         }
     }
+
+    for id in [
+        "core.option_as_alt_cycle",
+        "core.option_as_alt_none",
+        "core.option_as_alt_left",
+        "core.option_as_alt_right",
+        "core.option_as_alt_both",
+    ] {
+        let registered = registry.get(&CommandId::from(id)).is_some();
+        #[cfg(target_os = "macos")]
+        assert!(registered, "expected macOS command {id} to be registered");
+        #[cfg(not(target_os = "macos"))]
+        assert!(
+            !registered,
+            "macOS-only command {id} should not clutter non-macOS palette"
+        );
+    }
 }
 
 #[test]

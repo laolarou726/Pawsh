@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **macOS Option-as-Alt & Non-US Keyboard Layouts (`pawsh-config`, `pawsh-app`)**: Added configurable `terminal.option_as_alt` (`none` / `left` / `right` / `both`, default `none`) preserving native `@`, `€`, `{`, `}`, `[`, `]`, `\`, `|`, `~`, and dead-key accents on German (QWERTZ), French (AZERTY), Swedish/Nordic, and Japanese (JIS) keyboards while supporting hardware Left/Right Option Meta/Alt escape sequences. Removed US-QWERTY assumptions for shifted printable keys without regressing Kitty Keyboard Protocol encodings, and added **Preferences → Terminal → Keyboard** controls plus Command Palette switching actions.
 - **AI Assistant Secret Redaction (`pawsh-core`, `pawsh.ai`, `pawsh.recorder`)**: Extracted shared `SecretRedactor` into `pawsh-core` (reused by Session Recorder) to automatically scrub AWS keys, JWTs, passwords/tokens (CLI/JSON/YAML), PEM private keys, GitHub/GitLab/Slack/API tokens, HTTP `Authorization` headers, and database credentials before any outbound AI request, with a live redaction counter badge, collapsible **"Preview what will be sent"** payload disclosure, and persisted allowlist/denylist regex rules in AI Preferences.
 
 ### Fixed

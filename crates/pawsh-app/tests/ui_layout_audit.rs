@@ -642,7 +642,8 @@ mod tests {
             tab_ids.len()
         );
 
-        for (theme_name, theme) in make_all_themes() {
+        for (theme_idx, (theme_name, theme)) in make_all_themes().into_iter().enumerate() {
+            let opt_mode = pawsh_config::OptionAsAlt::from_index(theme_idx);
             for locale in [Locale::En, Locale::ZhCn] {
                 for (vp_w, vp_h) in [(640.0_f32, 480.0_f32), (1100.0_f32, 760.0_f32)] {
                     cx.update_window(init_win.into(), |_, window, _cx| {
@@ -656,6 +657,7 @@ mod tests {
                                 view.active_tab = tab_id.clone();
                                 view.locale = locale;
                                 view.theme = Arc::clone(&theme);
+                                view.term_cfg.option_as_alt = opt_mode;
                                 view.vp_w = vp_w;
                                 view.vp_h = vp_h;
                                 view.pages = PageTransitionController::new(tab_id.clone());
