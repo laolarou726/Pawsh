@@ -2,19 +2,27 @@
 //! `app_id: Some("pawsh")`), cross-platform titlebar dragging, 8-edge CSD resize handles,
 //! and backdrop surface helpers.
 
+#[cfg(not(target_os = "macos"))]
 use crate::icons::{ICON_SM, IconName, render_icon};
-use crate::motion::{MotionPolicy, lerp_hsla, with_hover_motion};
+use crate::motion::MotionPolicy;
+#[cfg(not(target_os = "macos"))]
+use crate::motion::{lerp_hsla, with_hover_motion};
 use crate::theme_runtime::ResolvedTheme;
+#[cfg(any(not(target_os = "macos"), test))]
+use gpui_kit::ParentElement;
 use gpui_kit::{
     AnyElement, App, Bounds, CursorStyle, Decorations, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, RenderOnce, ResizeEdge, SharedString,
-    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowId,
-    WindowOptions, div, point, px, rgba, size,
+    MouseButton, MouseDownEvent, Pixels, RenderOnce, ResizeEdge, SharedString, Styled,
+    TitlebarOptions, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowDecorations, WindowId, WindowOptions, div, point, px, size,
 };
-use pawsh_components::{
-    BackdropQualityTier, ClickHandler, ComponentTheme, TooltipView, WhenExt, ui_rem,
-};
+#[cfg(not(target_os = "macos"))]
+use gpui_kit::{StatefulInteractiveElement, WindowControlArea, rgba};
+#[cfg(any(not(target_os = "macos"), test))]
+use pawsh_components::ui_rem;
+use pawsh_components::{BackdropQualityTier, ClickHandler, ComponentTheme};
+#[cfg(not(target_os = "macos"))]
+use pawsh_components::{TooltipView, WhenExt};
 use pawsh_core::{BackdropMode, SurfaceStyle, ThemeTone};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -44,7 +52,7 @@ pub const COMPACT_PANE_HEADER_HEIGHT: f32 = 20.0;
 /// Compact UI default sidebar width (logical pixels).
 pub const COMPACT_SIDEBAR_DEFAULT_WIDTH: f32 = 224.0;
 
-/// Precomputed chrome-bar geometry tokens (`100%`-scale design units for [`ui_rem`]) resolved from
+/// Precomputed chrome-bar geometry tokens (`100%`-scale design units for [`pawsh_components::ui_rem`]) resolved from
 /// [`ChromeLayoutState::compact_bars`] (`ui_density.is_compact() || quake.compact_bars`).
 ///
 /// Kept distinct from [`pawsh_components::DensityMetrics`] so Quake visor compact bars compact
@@ -939,6 +947,13 @@ pub fn render_client_resize_handles(window: &Window) -> Vec<AnyElement> {
 /// - **Linux CSD**: rounded `ui_rem(28.0)` (`ui_rem(24.0)` when `compact`) buttons with danger-tinted
 ///   close hover.
 #[derive(IntoElement)]
+#[cfg_attr(
+    target_os = "macos",
+    allow(
+        dead_code,
+        reason = "WindowControls renders an empty placeholder on macOS where native AppKit traffic lights are used"
+    )
+)]
 pub struct WindowControls {
     id_prefix: SharedString,
     components: ComponentTheme,

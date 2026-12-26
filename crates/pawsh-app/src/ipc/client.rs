@@ -90,6 +90,13 @@ impl IpcClient {
 
     /// Grants OS foreground-activation permission to the discovered Pawsh server process on
     /// Windows so waking or focusing an existing window from CLI/launcher never gets blocked.
+    #[cfg_attr(
+        not(windows),
+        allow(
+            clippy::unused_self,
+            reason = "Windows reads self.server_pid for AllowSetForegroundWindow; no-op on other platforms"
+        )
+    )]
     pub fn allow_server_foreground(&self) {
         #[cfg(windows)]
         if let Some(pid) = self.server_pid

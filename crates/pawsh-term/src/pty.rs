@@ -750,6 +750,7 @@ fn default_home_dir() -> Option<PathBuf> {
 /// Strips Windows extended-length verbatim path prefixes (`\\?\` / `\\?\UNC\`) that break
 /// `cmd.exe` (falls back to `C:\Windows`), PowerShell PSDrive resolution, `wsl.exe`, and MSYS2,
 /// and normalizes bare Windows drive specifiers (`E:`) to drive roots (`E:\`).
+#[cfg(any(target_os = "windows", test))]
 fn strip_windows_verbatim_prefix(raw: &str) -> String {
     let stripped = if let Some(unc) = raw
         .strip_prefix(r"\\?\UNC\")
@@ -830,10 +831,7 @@ fn strip_wsl_default_home_cd_args(args: Vec<String>) -> Vec<String> {
     out
 }
 
-#[cfg_attr(
-    not(any(target_os = "windows", test)),
-    allow(dead_code, reason = "Windows Git Bash / MSYS2 shell helper")
-)]
+#[cfg(target_os = "windows")]
 fn is_windows_msys_posix_shell(program: &str) -> bool {
     matches!(
         shell_exe_basename_lower(program).as_str(),
@@ -858,10 +856,7 @@ fn is_windows_msys_posix_shell(program: &str) -> bool {
     )
 }
 
-#[cfg_attr(
-    not(any(target_os = "windows", test)),
-    allow(dead_code, reason = "Windows Visual Studio DevCmd helper")
-)]
+#[cfg(target_os = "windows")]
 fn is_vs_dev_cmd(program: &str, args: &[String]) -> bool {
     if !matches!(
         shell_exe_basename_lower(program).as_str(),
@@ -2192,7 +2187,6 @@ mod tests {
             ]
         );
 
-        let existing_dir = std::env::temp_dir();
         let wsl_transport = LocalPtyTransport::new(
             SessionId::new(),
             LocalShellConfig {
@@ -2203,7 +2197,7 @@ mod tests {
                     "--cd".to_string(),
                     "~".to_string(),
                 ],
-                working_dir: Some(existing_dir.clone()),
+                working_dir: Some(std::env::temp_dir()),
                 env: std::collections::BTreeMap::new(),
             },
         );
@@ -2217,6 +2211,7 @@ mod tests {
 
         #[cfg(target_os = "windows")]
         {
+            let existing_dir = std::env::temp_dir();
             let bash_transport = LocalPtyTransport::new(
                 SessionId::new(),
                 LocalShellConfig {

@@ -13,7 +13,7 @@
 
 use gpui_kit::{App, Bounds, Pixels, PlatformDisplay, Window, point, px, size};
 use pawsh_config::{AudioBellMode, QuakeEdge, QuakeMonitor, QuakeSettings, WindowBoundsState};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 use pawsh_plugin_api::TerminalProgressState;
 use pawsh_plugin_api::TerminalProgressUpdate;
 use std::path::Path;
@@ -1407,7 +1407,8 @@ mod macos_native {
     }
 
     unsafe fn resolve_target_screen(ns_window: ObjcId, monitor: &QuakeMonitor) -> ObjcId {
-        // SAFETY: Queries `[NSScreen screens]` / `[NSEvent mouseLocation]` on AppKit main thread.
+        // SAFETY: Queries `[NSScreen screens]` / `[NSEvent mouseLocation]` / `ns_window.screen`
+        // on the AppKit main thread with a validated live `NSWindow`.
         unsafe {
             let screen_cls = objc_getClass(c"NSScreen".as_ptr());
             if screen_cls.is_null() {
@@ -1426,13 +1427,11 @@ mod macos_native {
                 msg_send_id(screen_cls, sel_registerName(c"mainScreen".as_ptr()))
             };
             let fallback = || {
-                // SAFETY: `ns_window` is a validated live `NSWindow` on the AppKit main thread.
-                let win_screen =
-                    unsafe { msg_send_id(ns_window, sel_registerName(c"screen".as_ptr())) };
-                if !win_screen.is_null() {
-                    win_screen
-                } else {
+                let win_screen = msg_send_id(ns_window, sel_registerName(c"screen".as_ptr()));
+                if win_screen.is_null() {
                     primary
+                } else {
+                    win_screen
                 }
             };
 
