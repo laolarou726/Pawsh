@@ -1404,6 +1404,7 @@ mod tests {
             releases_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases"),
             status,
             banner_dismissed_version: None,
+            rollback_notice: None,
         };
 
         let linux = RuntimePlatform {
@@ -1411,12 +1412,26 @@ mod tests {
             arch: "x86_64",
             target: "x86_64-unknown-linux-gnu",
         };
+        // Linux AppImage & standalone Tarball show the About nav badge!
+        for enabled_kind in [InstallKind::LinuxAppImage, InstallKind::LinuxTarball] {
+            let avail = make_snap(
+                linux,
+                enabled_kind,
+                UpdateStatus::Available(Box::new(make_release("0.3.0"))),
+            );
+            assert_eq!(
+                resolve_about_nav_badge(&avail, &settings).as_deref(),
+                Some("v0.3.0")
+            );
+        }
+
+        // Package-managed Linux installs hide the About nav badge.
         for kind in [
-            InstallKind::LinuxSystemPackage { prefer_rpm: false },
-            InstallKind::LinuxSystemPackage { prefer_rpm: true },
-            InstallKind::LinuxAppImage,
-            InstallKind::LinuxTarball,
-            InstallKind::Development,
+            InstallKind::LinuxFlatpak,
+            InstallKind::LinuxDeb,
+            InstallKind::LinuxRpm,
+            InstallKind::LinuxAur,
+            InstallKind::LinuxNix,
         ] {
             let avail = make_snap(
                 linux,

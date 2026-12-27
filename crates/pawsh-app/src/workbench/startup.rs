@@ -1133,41 +1133,43 @@ impl PawshWorkbench {
             }
         });
 
-        let update_watch_task = updater.is_enabled().then(|| {
-            let mut update_rev_rx = updater.subscribe();
-            let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-            sessions.runtime().handle().spawn(async move {
-                while update_rev_rx.changed().await.is_ok() {
-                    if upd_tx.send(()).is_err() {
-                        break;
+        let update_watch_task =
+            (updater.is_enabled() || updater.snapshot().rollback_notice.is_some()).then(|| {
+                let mut update_rev_rx = updater.subscribe();
+                let (upd_tx, mut upd_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+                sessions.runtime().handle().spawn(async move {
+                    while update_rev_rx.changed().await.is_ok() {
+                        if upd_tx.send(()).is_err() {
+                            break;
+                        }
                     }
-                }
+                });
+                let update_window_handle = window.window_handle();
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let next = std::future::poll_fn(|wcx| upd_rx.poll_recv(wcx)).await;
+                        if next.is_none() {
+                            break;
+                        }
+                        while upd_rx.try_recv().is_ok() {}
+                        let still_alive = update_window_handle
+                            .update(cx, |_, _window, cx| {
+                                let _ = this.update(cx, |wb, cx| {
+                                    if let Some(ts) = wb.updater.take_pending_last_checked() {
+                                        wb.state.config.update.last_checked_epoch_secs = Some(ts);
+                                        wb.schedule_debounced_save(cx);
+                                    }
+                                    wb.sync_update_rollback_a11y();
+                                    cx.notify();
+                                });
+                            })
+                            .is_ok();
+                        if !still_alive {
+                            break;
+                        }
+                    }
+                })
             });
-            let update_window_handle = window.window_handle();
-            cx.spawn(async move |this, cx| {
-                loop {
-                    let next = std::future::poll_fn(|wcx| upd_rx.poll_recv(wcx)).await;
-                    if next.is_none() {
-                        break;
-                    }
-                    while upd_rx.try_recv().is_ok() {}
-                    let still_alive = update_window_handle
-                        .update(cx, |_, _window, cx| {
-                            let _ = this.update(cx, |wb, cx| {
-                                if let Some(ts) = wb.updater.take_pending_last_checked() {
-                                    wb.state.config.update.last_checked_epoch_secs = Some(ts);
-                                    wb.schedule_debounced_save(cx);
-                                }
-                                cx.notify();
-                            });
-                        })
-                        .is_ok();
-                    if !still_alive {
-                        break;
-                    }
-                }
-            })
-        });
 
         // Adaptive foreground-process fallback poller for local shells without OSC 133:
         // sleeps with zero wakeups on `fg_cmd_poll_notify` when unfocused/minimized, when no
@@ -1920,6 +1922,8 @@ impl PawshWorkbench {
         );
         wb.sync_window_title(window);
         wb.sync_root_a11y_focus_scope();
+        wb.updater.notify_workbench_ready();
+        wb.sync_update_rollback_a11y();
         if wb.config_recovery.is_some() {
             wb.announce_config_recovery_alert();
         }

@@ -822,7 +822,57 @@ fn main() {
         &config.update,
         cli_opts.no_update_check,
     );
+    match updater.evaluate_startup_health_on_boot() {
+        pawsh_app::updater::StartupHealthOutcome::RolledBack {
+            notice,
+            relaunch_path: Some(restored_path),
+        } => {
+            tracing::warn!(
+                failed = %notice.failed_version,
+                restored = %notice.restored_version,
+                path = %restored_path.display(),
+                "automatic rollback restored previous version; relaunching restored binary"
+            );
+            #[cfg(target_os = "macos")]
+            let relaunch_ok = if restored_path.extension().is_some_and(|e| e == "app") {
+                std::process::Command::new("open")
+                    .args(["-n"])
+                    .arg(&restored_path)
+                    .spawn()
+                    .is_ok()
+            } else {
+                std::process::Command::new(&restored_path).spawn().is_ok()
+            };
+            #[cfg(not(target_os = "macos"))]
+            let relaunch_ok = std::process::Command::new(&restored_path).spawn().is_ok();
+            if relaunch_ok {
+                log_runtime.log_shutdown_summary();
+                return;
+            }
+        }
+        pawsh_app::updater::StartupHealthOutcome::RolledBack { notice, .. } => {
+            tracing::warn!(
+                failed = %notice.failed_version,
+                restored = %notice.restored_version,
+                "previous version restored after failed update"
+            );
+        }
+        pawsh_app::updater::StartupHealthOutcome::PendingConfirmation { sentinel, window } => {
+            tracing::info!(
+                target = %sentinel.target_version,
+                previous = %sentinel.previous_version,
+                attempt = sentinel.attempt_count,
+                window_secs = window.as_secs(),
+                "armed post-update health confirmation window"
+            );
+        }
+        pawsh_app::updater::StartupHealthOutcome::RecoveredCorruptSentinel { reason } => {
+            tracing::warn!(%reason, "recovered from corrupt post-update sentinel");
+        }
+        pawsh_app::updater::StartupHealthOutcome::NoPendingUpdate => {}
+    }
     updater.start_background_scheduler();
+    let updater_for_quit = Arc::clone(&updater);
 
     let assets = PawshAssets::new();
     assets.register_plugin_assets(plugin_host.svg_assets());
@@ -889,6 +939,7 @@ fn main() {
 
         let log_runtime_for_quit = Arc::clone(&log_runtime);
         cx.on_app_quit(move |_cx| {
+            updater_for_quit.mark_clean_shutdown_healthy();
             log_runtime_for_quit.log_shutdown_summary();
             async {}
         })

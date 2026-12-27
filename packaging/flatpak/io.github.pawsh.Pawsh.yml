@@ -11,8 +11,14 @@ finish-args:
   - --socket=wayland
   - --socket=ssh-auth
   - --device=dri
-  - --filesystem=home
-  - --talk-name=org.freedesktop.Flatpak
+  # Least-privilege storage (replaces broad --filesystem=home); file pickers use XDG Portals.
+  - --filesystem=xdg-config/pawsh:create
+  - --filesystem=xdg-data/pawsh:create
+  - --filesystem=xdg-cache/pawsh:create
+  - --filesystem=~/.ssh:ro
+  # Host-escape --talk-name=org.freedesktop.Flatpak is intentionally omitted by default.
+  # Users who want `flatpak-spawn --host` can opt in via:
+  #   flatpak override --user --talk-name=org.freedesktop.Flatpak io.github.pawsh.Pawsh
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.freedesktop.Notifications
   - --talk-name=org.freedesktop.portal.Desktop

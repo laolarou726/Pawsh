@@ -106,6 +106,7 @@ fn make_update_snapshot() -> UpdateSnapshot {
         releases_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases"),
         status: UpdateStatus::Idle,
         banner_dismissed_version: None,
+        rollback_notice: None,
     }
 }
 
@@ -13518,6 +13519,252 @@ mod tests {
             // Re-activate for second iteration
             coord.inner.write().active = true;
             coord.inner.write().active_team_security_vault_id = Some("sre-prod".to_string());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn audit_p62_update_rollback_banner_and_linux_pkg_notice_matrix(cx: &mut TestAppContext) {
+        use pawsh_app::core_settings::about_tab::{CoreUpdateCallback, render_about_tab};
+        use pawsh_app::updater::{RollbackNotice, RollbackReason};
+        use pawsh_app::workbench::update_rollback_banner::{
+            UpdateRollbackBannerCallback, UpdateRollbackBannerProps, render_update_rollback_banner,
+        };
+        use pawsh_core::ThemeColors;
+
+        struct P62UpdaterUiHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            notice: RollbackNotice,
+            snapshot: UpdateSnapshot,
+            banner_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            about_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P62UpdaterUiHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::from_settings(
+                    &MotionSettings {
+                        preset: MotionPreset::Off,
+                        ..MotionSettings::default()
+                    },
+                    false,
+                );
+                let rb_cb: UpdateRollbackBannerCallback = Rc::new(|_, _, _| {});
+                let rb_el = render_update_rollback_banner(
+                    &UpdateRollbackBannerProps {
+                        notice: &self.notice,
+                        focused_a11y_node: None,
+                        i18n: &i18n,
+                        theme: &self.theme,
+                        motion,
+                    },
+                    &rb_cb,
+                );
+                let about_cb: CoreUpdateCallback = Rc::new(|_, _, _| {});
+                let about_el = render_about_tab(
+                    &self.snapshot,
+                    &UpdateSettings::default(),
+                    0,
+                    0,
+                    &i18n,
+                    &self.theme,
+                    &motion,
+                    &about_cb,
+                );
+                let bb = Rc::clone(&self.banner_bounds);
+                let ab = Rc::clone(&self.about_bounds);
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div().w_full().relative().child(rb_el).child(
+                            canvas(
+                                move |bounds, _, _| *bb.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .overflow_hidden()
+                            .relative()
+                            .child(about_el)
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *ab.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+            }
+        }
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0xFFF5CC,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0x14100A,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let notice = RollbackNotice::new(
+            "2.0.0",
+            "1.12.0",
+            RollbackReason::StartupCrash,
+            1_700_000_000,
+        );
+        let linux_platform = RuntimePlatform {
+            os: "linux",
+            arch: "x86_64",
+            target: "x86_64-unknown-linux-gnu",
+        };
+        let pkg_snapshot = UpdateSnapshot {
+            current_version: "1.12.0".to_string(),
+            platform: linux_platform,
+            install_kind: InstallKind::LinuxFlatpak,
+            repo: DEFAULT_GITHUB_REPO.to_string(),
+            releases_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases"),
+            status: UpdateStatus::Idle,
+            banner_dismissed_version: None,
+            rollback_notice: Some(notice.clone()),
+        };
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let (vp_w, vp_h) = (960.0_f32, 720.0_f32);
+                        let banner_bounds = Rc::new(RefCell::new(None));
+                        let about_bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let theme = Arc::clone(&theme);
+                            let bb = Rc::clone(&banner_bounds);
+                            let ab = Rc::clone(&about_bounds);
+                            let notice = notice.clone();
+                            let snapshot = pkg_snapshot.clone();
+                            move |_, _| P62UpdaterUiHarness {
+                                locale,
+                                theme,
+                                ui_scale,
+                                vp_w,
+                                vp_h,
+                                notice,
+                                snapshot,
+                                banner_bounds: bb,
+                                about_bounds: ab,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                        })
+                        .expect("draw p6.2 rollback banner + linux pkg notice");
+
+                        let b = banner_bounds
+                            .borrow()
+                            .expect("rollback banner must prepaint");
+                        let bw = f32::from(b.size.width);
+                        let bh = f32::from(b.size.height);
+                        assert!(
+                            bw >= 300.0 && bw <= vp_w + 1.0 && bh >= 28.0 && bh <= vp_h * 0.4,
+                            "[p6.2-rollback-banner {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {bw:.1}x{bh:.1}"
+                        );
+                        let a = about_bounds
+                            .borrow()
+                            .expect("about tab with pkg notice must prepaint");
+                        let aw = f32::from(a.size.width);
+                        let ah = f32::from(a.size.height);
+                        assert!(
+                            aw >= 300.0 && aw <= vp_w + 1.0 && ah >= 160.0 && ah <= vp_h + 1.0,
+                            "[p6.2-pkg-about {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {aw:.1}x{ah:.1}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

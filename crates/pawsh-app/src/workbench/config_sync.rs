@@ -239,6 +239,26 @@ impl PawshWorkbench {
         );
     }
 
+    pub(crate) fn sync_update_rollback_a11y(&mut self) {
+        let Some(notice) = self.updater.snapshot().rollback_notice else {
+            a11y::sync_update_rollback_a11y(&mut self.a11y, None);
+            return;
+        };
+        let i18n = self.i18n_snapshot();
+        let detail = super::update_rollback_banner::format_rollback_detail(&notice, &i18n);
+        let banner_label = i18n.fmt(WorkbenchKey::update_rollback_banner_a11y(detail.as_str()));
+        let releases_label = i18n.msg(WorkbenchKey::UpdateRollbackViewReleases);
+        let dismiss_label = i18n.msg(WorkbenchKey::UpdateRollbackDismiss);
+        a11y::sync_update_rollback_a11y(
+            &mut self.a11y,
+            Some(a11y::UpdateRollbackA11yLabels {
+                banner: banner_label.as_str(),
+                view_releases: releases_label.as_str(),
+                dismiss: dismiss_label.as_str(),
+            }),
+        );
+    }
+
     pub(crate) fn announce_config_recovery_alert(&mut self) {
         if let Some(recovery) = self.config_recovery.clone() {
             let i18n = self.i18n_snapshot();

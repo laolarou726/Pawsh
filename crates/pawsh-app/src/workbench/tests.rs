@@ -101,6 +101,7 @@ impl Render for AppChromeHarnessView {
             releases_url: String::new(),
             status: UpdateStatus::Idle,
             banner_dismissed_version: None,
+            rollback_notice: None,
         };
         let term_ui = crate::core_settings::CoreTerminalUiState::default();
         let catalog = pawsh_term::LocalProfileCatalog::default();

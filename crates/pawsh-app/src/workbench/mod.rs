@@ -28,6 +28,7 @@ pub mod scrollback_persistence;
 pub mod state;
 pub mod titlebar;
 pub mod transfer_modal;
+pub mod update_rollback_banner;
 pub mod window_drag;
 pub mod window_modes;
 pub mod workspace_persistence;
@@ -939,6 +940,7 @@ impl PawshWorkbench {
         self.sync_launch_config_commands();
         self.a11y.set_locale(resolved);
         self.sync_root_a11y_focus_scope();
+        self.sync_update_rollback_a11y();
         self.ui_extensions.refresh_settings_tabs();
         if broadcast_to_window {
             self.broadcast_host_event(&HostEvent::LocaleChanged(resolved), queue, window, cx);

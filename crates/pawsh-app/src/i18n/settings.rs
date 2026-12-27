@@ -977,6 +977,10 @@ pawsh_core::define_catalog! {
             en: "Linux Tarball",
             zh_cn: "Linux 便携包",
         },
+        UpdatesInstallKindLinuxFlatpak => "updates.install_kind.linux_flatpak" {
+            en: "Linux Flatpak",
+            zh_cn: "Linux Flatpak",
+        },
         UpdatesInstallKindLinuxRpm => "updates.install_kind.linux_rpm" {
             en: "Linux RPM Package",
             zh_cn: "Linux RPM 包",
@@ -984,6 +988,18 @@ pawsh_core::define_catalog! {
         UpdatesInstallKindLinuxDeb => "updates.install_kind.linux_deb" {
             en: "Linux Debian Package",
             zh_cn: "Linux Debian 包",
+        },
+        UpdatesInstallKindLinuxAur => "updates.install_kind.linux_aur" {
+            en: "Linux AUR Package",
+            zh_cn: "Linux AUR 包",
+        },
+        UpdatesInstallKindLinuxNix => "updates.install_kind.linux_nix" {
+            en: "Linux Nix Flake",
+            zh_cn: "Linux Nix 套件",
+        },
+        UpdatesPkgManagedBadge => "updates.pkg_managed.badge" {
+            en: "Package Manager",
+            zh_cn: "系统包管理器",
         },
         UpdatesInstallKindDevelopment => "updates.install_kind.development" {
             en: "Development Build",

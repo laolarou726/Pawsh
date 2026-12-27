@@ -565,6 +565,13 @@ class PackageManifestGenerationTests(unittest.TestCase):
             self.assertEqual(fp_yml["command"], "pawsh")
             self.assertIn("--socket=wayland", fp_yml["finish-args"])
             self.assertIn("--socket=fallback-x11", fp_yml["finish-args"])
+            self.assertNotIn("--filesystem=home", fp_yml["finish-args"])
+            self.assertNotIn("--talk-name=org.freedesktop.Flatpak", fp_yml["finish-args"])
+            self.assertIn("--talk-name=org.freedesktop.portal.Desktop", fp_yml["finish-args"])
+            self.assertIn("--filesystem=xdg-config/pawsh:create", fp_yml["finish-args"])
+            self.assertIn("--filesystem=xdg-data/pawsh:create", fp_yml["finish-args"])
+            self.assertIn("--filesystem=xdg-cache/pawsh:create", fp_yml["finish-args"])
+            self.assertIn("--filesystem=~/.ssh:ro", fp_yml["finish-args"])
             self.assertIn("--device=dri", fp_yml["finish-args"])
             mod0 = fp_yml["modules"][0]
             self.assertEqual(mod0["name"], "pawsh")
@@ -780,6 +787,13 @@ class PackageManifestGenerationTests(unittest.TestCase):
             "packaging/flatpak/io.github.pawsh.Pawsh.yml",
         )
         self.assertEqual(fp_yml["id"], "io.github.pawsh.Pawsh")
+        self.assertNotIn("--filesystem=home", fp_yml["finish-args"])
+        self.assertNotIn("--talk-name=org.freedesktop.Flatpak", fp_yml["finish-args"])
+        self.assertIn("--talk-name=org.freedesktop.portal.Desktop", fp_yml["finish-args"])
+        self.assertIn("--filesystem=xdg-config/pawsh:create", fp_yml["finish-args"])
+        self.assertIn("--filesystem=xdg-data/pawsh:create", fp_yml["finish-args"])
+        self.assertIn("--filesystem=xdg-cache/pawsh:create", fp_yml["finish-args"])
+        self.assertIn("--filesystem=~/.ssh:ro", fp_yml["finish-args"])
         fp_xml = ET.fromstring(
             (
                 REPO_ROOT / "packaging/flatpak/io.github.pawsh.Pawsh.metainfo.xml"

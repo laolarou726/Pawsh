@@ -5,11 +5,22 @@
 //! pure Core (`--no-default-features` / `--no-plugins`) mode.
 
 pub mod github;
+pub mod health;
+pub mod linux;
 pub mod platform;
 
 pub use github::{
     CURRENT_APP_VERSION, DEFAULT_GITHUB_REPO, ReleaseAsset, ReleaseInfo, UpdateEndpoint,
     UpdateError, is_newer_version, parse_semver,
+};
+pub use health::{
+    DEFAULT_HEALTH_WINDOW_SECS, DEFAULT_MAX_ATTEMPTS, PendingUpdateSentinel, RollbackNotice,
+    RollbackReason, StartupHealthOutcome, clear_rollback_notice, evaluate_startup_health,
+    load_rollback_notice, mark_startup_healthy,
+};
+pub use linux::{
+    LinuxInstallKind, LinuxInstallProbe, PackageManagerUpdateNotice,
+    detect_linux_install_kind_from_env, package_manager_update_notice,
 };
 pub use platform::{
     ApplyOutcome, InstallKind, RuntimePlatform, format_bytes, format_epoch_utc,
@@ -77,7 +88,7 @@ pub enum UpdateStatus {
     },
 }
 
-/// Immutable read-only snapshot rendered by Preferences -> Updates, Titlebar, and Toast UI.
+/// Immutable read-only snapshot rendered by Preferences -> About, Titlebar, Banner, and Toast UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateSnapshot {
     pub current_version: String,
@@ -87,6 +98,7 @@ pub struct UpdateSnapshot {
     pub releases_url: String,
     pub status: UpdateStatus,
     pub banner_dismissed_version: Option<String>,
+    pub rollback_notice: Option<RollbackNotice>,
 }
 
 impl UpdateSnapshot {
@@ -127,6 +139,9 @@ struct UpdateInner {
     settings: UpdateSettings,
     status: UpdateStatus,
     banner_dismissed_version: Option<String>,
+    rollback_notice: Option<RollbackNotice>,
+    pending_health_window: Option<Duration>,
+    health_confirmed: bool,
     pending_last_checked: Option<u64>,
     in_flight_check: bool,
     in_flight_download: bool,
@@ -147,6 +162,7 @@ pub struct UpdateManager {
     rev_tx: watch::Sender<u64>,
     schedule_notify: Arc<Notify>,
     cancel_download: Arc<AtomicBool>,
+    workbench_ready: AtomicBool,
 }
 
 impl std::fmt::Debug for UpdateManager {
@@ -210,6 +226,9 @@ impl UpdateManager {
                 settings: settings.clamped(),
                 status: UpdateStatus::Idle,
                 banner_dismissed_version: None,
+                rollback_notice: None,
+                pending_health_window: None,
+                health_confirmed: false,
                 pending_last_checked: None,
                 in_flight_check: false,
                 in_flight_download: false,
@@ -219,7 +238,92 @@ impl UpdateManager {
             rev_tx,
             schedule_notify: Arc::new(Notify::new()),
             cancel_download: Arc::new(AtomicBool::new(false)),
+            workbench_ready: AtomicBool::new(false),
         })
+    }
+
+    /// Evaluates any `pending-update.json` sentinel on startup and loads any unread
+    /// `rollback-notice.json` marker so the workbench can display a bilingual rollback banner.
+    ///
+    /// Runs synchronously during early process bootstrap (before opening windows) so a failed
+    /// update can restore the previous binary before user data or UI state is touched.
+    pub fn evaluate_startup_health_on_boot(&self) -> StartupHealthOutcome {
+        let outcome =
+            evaluate_startup_health(&self.updates_dir, &self.current_version, now_epoch_secs());
+        let notice = match &outcome {
+            StartupHealthOutcome::RolledBack { notice, .. } => Some(notice.clone()),
+            _ => load_rollback_notice(&self.updates_dir),
+        };
+        let window = match &outcome {
+            StartupHealthOutcome::PendingConfirmation { window, .. } => Some(*window),
+            _ => None,
+        };
+        let mut inner = self.inner.write();
+        inner.rollback_notice = notice;
+        inner.pending_health_window = window;
+        if inner.rollback_notice.is_some() {
+            self.bump_revision_locked(&mut inner);
+        }
+        outcome
+    }
+
+    /// Signals that the primary workbench window initialized cleanly, arming the non-blocking
+    /// post-update stability timer to clear `pending-update.json` and the rollback backup.
+    pub fn notify_workbench_ready(self: &Arc<Self>) {
+        if self.workbench_ready.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let window = self.inner.read().pending_health_window;
+        let Some(wait_dur) = window else {
+            return;
+        };
+        let mgr = Arc::clone(self);
+        self.runtime.spawn(async move {
+            tokio::time::sleep(wait_dur).await;
+            let updates_dir = mgr.updates_dir.clone();
+            let res = tokio::task::spawn_blocking(move || mark_startup_healthy(&updates_dir)).await;
+            if let Ok(Ok(true)) = res {
+                let mut inner = mgr.inner.write();
+                inner.pending_health_window = None;
+                inner.health_confirmed = true;
+            }
+        });
+    }
+
+    /// Confirms health during an orderly user-initiated shutdown if the workbench already mounted
+    /// cleanly (preventing quick intentional exits from falsely triggering a rollback).
+    pub fn mark_clean_shutdown_healthy(&self) {
+        if !self.workbench_ready.load(Ordering::Acquire) {
+            return;
+        }
+        let has_pending = {
+            let inner = self.inner.read();
+            inner.pending_health_window.is_some() && !inner.health_confirmed
+        };
+        if has_pending && let Ok(true) = mark_startup_healthy(&self.updates_dir) {
+            let mut inner = self.inner.write();
+            inner.pending_health_window = None;
+            inner.health_confirmed = true;
+        }
+    }
+
+    /// Dismisses the active post-rollback notice banner and deletes `rollback-notice.json`
+    /// off the UI thread.
+    pub fn dismiss_rollback_notice(&self) {
+        let had_notice = {
+            let mut inner = self.inner.write();
+            let existed = inner.rollback_notice.take().is_some();
+            if existed {
+                self.bump_revision_locked(&mut inner);
+            }
+            existed
+        };
+        if had_notice {
+            let updates_dir = self.updates_dir.clone();
+            self.runtime.spawn_blocking(move || {
+                clear_rollback_notice(&updates_dir);
+            });
+        }
     }
 
     /// Returns `true` when the built-in auto-updater is enabled for this platform/installation.
@@ -298,6 +402,7 @@ impl UpdateManager {
             releases_url: self.endpoint.releases_page_url(),
             status: inner.status.clone(),
             banner_dismissed_version: inner.banner_dismissed_version.clone(),
+            rollback_notice: inner.rollback_notice.clone(),
         }
     }
 
@@ -622,7 +727,7 @@ impl UpdateManager {
             "installing verified Pawsh update"
         );
         self.runtime.spawn_blocking(move || {
-            let outcome = apply_prepared_update(&prepared);
+            let outcome = apply_prepared_update(&prepared, &mgr.updates_dir, &mgr.current_version);
             let mut inner = mgr.inner.write();
             inner.in_flight_install = false;
             match outcome {
@@ -858,7 +963,7 @@ mod tests {
     }
 
     #[test]
-    fn update_manager_is_disabled_and_noop_on_linux_apt_and_other_linux_installs() {
+    fn update_manager_enabled_for_linux_appimage_tarball_and_disabled_for_pkg_managers() {
         use std::sync::atomic::AtomicUsize;
 
         let rt = Arc::new(
@@ -899,12 +1004,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pawsh-upd-linux-off-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
+        // AppImage and standalone Tarball have auto-updater ENABLED on Linux!
+        for enabled_kind in [InstallKind::LinuxAppImage, InstallKind::LinuxTarball] {
+            let mgr = UpdateManager::with_endpoint(
+                Arc::clone(&rt),
+                &dir,
+                &UpdateSettings::default(),
+                UpdateEndpoint::for_local_server(&base),
+                linux_platform,
+                enabled_kind,
+                "0.1.0".to_string(),
+                true,
+            );
+            assert!(mgr.is_enabled());
+            assert!(mgr.snapshot().is_auto_updater_enabled());
+        }
+
+        // Package-managed installs (Flatpak, Deb, Rpm, Aur, Nix) disable auto-updater and never
+        // make network requests or self-overwrite.
         for kind in [
-            InstallKind::LinuxSystemPackage { prefer_rpm: false },
-            InstallKind::LinuxSystemPackage { prefer_rpm: true },
-            InstallKind::LinuxAppImage,
-            InstallKind::LinuxTarball,
-            InstallKind::Development,
+            InstallKind::LinuxFlatpak,
+            InstallKind::LinuxDeb,
+            InstallKind::LinuxRpm,
+            InstallKind::LinuxAur,
+            InstallKind::LinuxNix,
         ] {
             let mgr = UpdateManager::with_endpoint(
                 Arc::clone(&rt),
@@ -943,7 +1066,7 @@ mod tests {
         let synthetic_apt_snapshot = UpdateSnapshot {
             current_version: "0.1.0".to_string(),
             platform: linux_platform,
-            install_kind: InstallKind::LinuxSystemPackage { prefer_rpm: false },
+            install_kind: InstallKind::LinuxDeb,
             repo: DEFAULT_GITHUB_REPO.to_string(),
             releases_url: "https://github.com/laolarou726/Pawsh/releases".to_string(),
             status: UpdateStatus::Available(Box::new(ReleaseInfo {
@@ -951,13 +1074,14 @@ mod tests {
                 tag: "v0.2.0".to_string(),
                 prerelease: false,
                 published_at: "2026-12-20T10:00:00Z".to_string(),
-                release_url: "https://github.com/laolarou726/Pawsh/releases/tag/v0.2.0".to_string(),
+                release_url: "https://github.com/laolarou726/Pawsh/releases/tag/v0.2.0".into(),
                 checksums_url: None,
                 notes: None,
                 notes_zh_cn: None,
                 assets: Vec::new(),
             })),
             banner_dismissed_version: None,
+            rollback_notice: None,
         };
         let settings = UpdateSettings::default();
         assert!(

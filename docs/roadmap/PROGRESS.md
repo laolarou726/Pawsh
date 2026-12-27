@@ -82,11 +82,11 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P6.1 | Real external-plugin runtime | `pending` | — | |
-| P6.2 | Signed and trusted releases | `pending` | — | **User decision (#77):** skip all code-signing & release-signing items (macOS Developer ID/`notarytool`/`codesign`/`spctl`/removing `xattr -cr`, Windows Authenticode, minisign/ed25519 signing); implement non-signing parts only (post-update health-check rollback, Linux auto-update, Flatpak permission tightening, Nix flake) |
-| P6.3 | Supply chain, fuzzing, coverage and benchmarks | `pending` | — | |
-| P6.4 | Config robustness | `pending` | — | |
+| P6.1 | Real external-plugin runtime | `in_progress` | — | Approved (`#271`, queued per `#308`) |
+| P6.2 | Signed and trusted releases | `done` | *(recorded next)* | **Non-signing parts complete (per user decision #77 — code/release signing skipped):** pre-swap backup + atomic `pending-update.json` post-update health-check rollback + bilingual HC/A11y rollback banner, Linux AppImage & standalone `tar.gz` SHA-256/ELF auto-update + package-manager upgrade notices, least-privilege Flatpak sandbox tightening (manifest + generator parity), cross-platform pure-Rust `flake.nix`, and `docs/packaging.md` (`p4-zmodem`) |
+| P6.3 | Supply chain, fuzzing, coverage and benchmarks | `in_progress` | — | Approved (`#269`, queued after P6.1 per `#308`) |
+| P6.4 | Config robustness | `in_progress` | — | Approved (`#310`, queued next per `#308`) |
 | P6.5 | i18n migration to Fluent | `pending` | — | |
-| P6.6 | Accessibility | `pending` | — | |
-| P6.7 | Architecture refactors | `pending` | — | |
+| P6.6 | Accessibility | `in_progress` | — | Approved (`#275`, queued per `#308`) |
+| P6.7 | Architecture refactors | `in_progress` | — | Part 1 & 2 assigned (`p6-split-plugins` `#313`, `p6-split-core` `#314`) |
 | P6.8 | Docs and community | `pending` | — | |

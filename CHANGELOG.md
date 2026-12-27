@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Post-Update Health Check & Automatic Rollback (`pawsh-app`)**: Added pre-swap backup preservation and atomic `pending-update.json` startup health verification across Windows, macOS, and Linux in-place updates — confirming stability after workbench initialization (15s window + clean-shutdown awareness), automatically restoring the previous version without infinite rollback loops if an update crashes or exits abnormally on startup, and surfacing a persistent bilingual (`en` / `zh-CN`), High-Contrast-safe, screen-reader-wired rollback notice banner on next launch.
+- **Linux AppImage & Standalone `tar.gz` Auto-Update + Package-Manager Guidance (`pawsh-app`)**: Added runtime Linux install-method detection (`AppImage`, `tar.gz`, `Flatpak`, `deb`, `rpm`, `AUR`, `Nix`), enabling SHA-256- and ELF-verified atomic in-place auto-updates with early-exit rollback monitoring for AppImage and user-writable `tar.gz` installs while showing clear bilingual package-manager upgrade notices with one-click copy in **Preferences → About** for Flatpak, APT, DNF, AUR, and Nix installs.
+- **Least-Privilege Flatpak Sandbox, Nix Flake & Packaging Guide (`packaging`, `flake.nix`, `docs/packaging.md`)**: Tightened the Flatpak manifest and manifest generator by replacing broad `--filesystem=home` and `--talk-name=org.freedesktop.Flatpak` with XDG Desktop Portals (`org.freedesktop.portal.Desktop`), scoped `xdg-{config,data,cache}/pawsh:create`, and read-only `~/.ssh:ro`; added a pure-Rust cross-platform `flake.nix` (`x86_64`/`aarch64` Linux & macOS) and comprehensive `docs/packaging.md` covering update channels, rollback behavior, Flatpak overrides, Nix usage, Snap evaluation, and deferred code signing.
+
 ## [1.12.0] - 2026-12-28
 
 ### Highlights

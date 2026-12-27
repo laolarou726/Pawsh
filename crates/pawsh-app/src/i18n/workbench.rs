@@ -1108,6 +1108,28 @@ pawsh_core::define_catalog! {
             en: "Switch this plugin panel between the left and right edges of the workspace",
             zh_cn: "在工作区左侧与右侧之间切换该插件面板的停靠位置",
         },
+
+        // Post-update automatic rollback notice banner (P6.2)
+        UpdateRollbackTitle => "update_rollback.title" {
+            en: "Update Rolled Back Automatically",
+            zh_cn: "更新已自动回滚",
+        },
+        UpdateRollbackBody => "update_rollback.body" (fn update_rollback_body(failed, restored)) {
+            en: "Update to v{failed} did not start cleanly. Pawsh automatically restored v{restored}.",
+            zh_cn: "更新至 v{failed} 后未能正常启动，Pawsh 已自动恢复至 v{restored}。",
+        },
+        UpdateRollbackBannerA11y => "update_rollback.banner_a11y" (fn update_rollback_banner_a11y(detail)) {
+            en: "Automatic update rollback notice: {detail}",
+            zh_cn: "自动更新回滚通知：{detail}",
+        },
+        UpdateRollbackViewReleases => "update_rollback.view_releases" {
+            en: "View Releases",
+            zh_cn: "查看发布页",
+        },
+        UpdateRollbackDismiss => "update_rollback.dismiss" {
+            en: "Dismiss",
+            zh_cn: "知道了",
+        },
     }
 }
 

@@ -3099,6 +3099,7 @@ mod tests {
             releases_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases"),
             status: UpdateStatus::Idle,
             banner_dismissed_version: None,
+            rollback_notice: None,
         }
     }
 

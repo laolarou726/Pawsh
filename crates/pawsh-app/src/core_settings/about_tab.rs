@@ -7,7 +7,8 @@ use crate::release_notes::{
     parse_release_notes_blocks,
 };
 use crate::updater::{
-    UpdateSnapshot, UpdateStatus, format_bytes, format_epoch_utc, select_best_asset,
+    UpdateSnapshot, UpdateStatus, format_bytes, format_epoch_utc, package_manager_update_notice,
+    select_best_asset,
 };
 use gpui_kit::{
     AnyElement, App, Bounds, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
@@ -274,8 +275,8 @@ fn render_hero_card(
         );
 
     if !snapshot.is_auto_updater_enabled() {
-        return Card::new(comp)
-            .padding(14.0)
+        let mut card = Card::new(comp)
+            .padding(comp.metrics.card_pad)
             .gap(12.0)
             .radius(comp.radius_lg)
             .motion(*motion)
@@ -289,8 +290,110 @@ fn render_hero_card(
                     .justify_between()
                     .gap(ui_rem(10.0))
                     .child(version_info),
-            )
-            .into_any_element();
+            );
+
+        if let Some(pkg_notice) =
+            package_manager_update_notice(snapshot.install_kind, i18n.locale())
+        {
+            let m = comp.metrics;
+            let cmd_copy = pkg_notice.upgrade_command.clone();
+            let cb_copy = on_action.clone();
+            let mono_family = if cfg!(target_os = "macos") {
+                "Menlo"
+            } else if cfg!(target_os = "windows") {
+                "Consolas"
+            } else {
+                "monospace"
+            };
+            card = card.child(Divider::horizontal(comp)).child(
+                div()
+                    .id("about-pkg-manager-notice")
+                    .w_full()
+                    .p(ui_rem(m.scale_custom_pad(10.0, 7.0)))
+                    .rounded(ui_rem(comp.radius_sm))
+                    .bg(theme.control_bg)
+                    .border_1()
+                    .border_color(theme.subtle_border)
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(m.scale_custom_gap(8.0, 5.0)))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(ui_rem(6.0))
+                            .child(
+                                Badge::new(
+                                    i18n.msg_shared(AppSettingsKey::UpdatesPkgManagedBadge),
+                                    comp,
+                                )
+                                .tone(Tone::Accent)
+                                .size(ControlSize::Xs),
+                            )
+                            .child(
+                                Badge::new(pkg_notice.manager_label, comp)
+                                    .tone(Tone::Neutral)
+                                    .size(ControlSize::Xs),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w(ui_rem(0.0))
+                            .text_size(ui_rem(11.5))
+                            .text_color(theme.text)
+                            .child(pkg_notice.message),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(ui_rem(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(ui_rem(140.0))
+                                    .overflow_hidden()
+                                    .px(ui_rem(8.0))
+                                    .py(ui_rem(5.0))
+                                    .rounded(ui_rem(comp.radius_sm))
+                                    .bg(comp.bg)
+                                    .border_1()
+                                    .border_color(theme.subtle_border)
+                                    .font_family(mono_family)
+                                    .text_size(ui_rem(10.5))
+                                    .text_color(theme.text)
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(pkg_notice.upgrade_command),
+                            )
+                            .child(
+                                Button::new(
+                                    "about-pkg-copy-cmd-btn",
+                                    i18n.msg_shared(AppSettingsKey::UpdatesCopyCommand),
+                                    comp,
+                                )
+                                .variant(ButtonVariant::Secondary)
+                                .size(ControlSize::Xs)
+                                .icon(IconName::Copy)
+                                .motion(*motion)
+                                .on_click(move |window, cx| {
+                                    cb_copy(
+                                        CoreUpdateAction::CopyCommand(cmd_copy.clone()),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+            );
+        }
+
+        return card.into_any_element();
     }
 
     let version_action: Option<AnyElement> = match &snapshot.status {

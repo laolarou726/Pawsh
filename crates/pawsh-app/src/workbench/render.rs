@@ -21,6 +21,10 @@ use super::mcp_approval::{McpApprovalRenderProps, render_mcp_approval_modal};
 use super::services::resolve_titlebar_update_badge;
 use super::side_panel_frame::frame_docked_side_panel;
 use super::transfer_modal::{TransferModalRenderProps, render_transfer_progress_modal};
+use super::update_rollback_banner::{
+    UpdateRollbackBannerAction, UpdateRollbackBannerCallback, UpdateRollbackBannerProps,
+    render_update_rollback_banner,
+};
 use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
     SettingsModalMotion, TAB_ABOUT, render_core_settings_modal, resolve_active_settings_tab,
@@ -738,6 +742,30 @@ impl Render for PawshWorkbench {
             };
             render_config_recovery_banner(&props, &cb)
         });
+        let update_rollback_banner = update_snap.rollback_notice.as_ref().map(|notice| {
+            let weak_wb = cx.weak_entity();
+            let releases_url = update_snap.releases_url.clone();
+            let cb: UpdateRollbackBannerCallback = Rc::new(move |action, _window, cx| {
+                let _ = weak_wb.update(cx, |wb, cx| match action {
+                    UpdateRollbackBannerAction::OpenReleases => {
+                        wb.updater.open_release_url(&releases_url);
+                    }
+                    UpdateRollbackBannerAction::Dismiss => {
+                        wb.updater.dismiss_rollback_notice();
+                        wb.sync_update_rollback_a11y();
+                        cx.notify();
+                    }
+                });
+            });
+            let props = UpdateRollbackBannerProps {
+                notice,
+                focused_a11y_node,
+                i18n,
+                theme: &self.theme,
+                motion: self.motion,
+            };
+            render_update_rollback_banner(&props, &cb)
+        });
         // Match CSS `:focus-visible` for button/checkbox confirmation dialogs so opening the modal
         // via mouse click does not immediately draw a keyboard focus ring on the first control.
         let close_confirm_focused_node = window
@@ -1248,6 +1276,9 @@ impl Render for PawshWorkbench {
             if let Some(banner) = config_recovery_banner {
                 root = root.child(banner);
             }
+            if let Some(banner) = update_rollback_banner {
+                root = root.child(banner);
+            }
             root = root.child(workspace_row);
             if let Some(tb) = titlebar {
                 root = root.child(tb);
@@ -1257,6 +1288,9 @@ impl Render for PawshWorkbench {
                 root = root.child(tb);
             }
             if let Some(banner) = config_recovery_banner {
+                root = root.child(banner);
+            }
+            if let Some(banner) = update_rollback_banner {
                 root = root.child(banner);
             }
             root = root.child(workspace_row);

@@ -93,13 +93,12 @@ impl RuntimePlatform {
     }
 
     /// Returns `true` when this runtime platform supports the built-in GitHub Releases
-    /// auto-updater.
-    ///
-    /// Disabled on Linux where system package managers (especially APT / `.deb` and
-    /// DNF / `.rpm`) and distribution channels own software updates.
+    /// auto-updater (Windows, macOS, and Linux AppImage/tarball installs; package-managed Linux
+    /// installs are gated via [`InstallKind::supports_auto_updater`]).
     #[inline]
-    pub fn supports_auto_updater(self) -> bool {
-        !self.os.eq_ignore_ascii_case("linux")
+    pub const fn supports_auto_updater(self) -> bool {
+        let _ = self;
+        true
     }
 }
 
@@ -111,18 +110,32 @@ pub enum InstallKind {
     MacOsAppBundle,
     LinuxAppImage,
     LinuxTarball,
-    LinuxSystemPackage { prefer_rpm: bool },
+    LinuxFlatpak,
+    LinuxDeb,
+    LinuxRpm,
+    LinuxAur,
+    LinuxNix,
     Development,
     ManualOnly,
 }
 
 impl InstallKind {
     /// Returns `true` when the built-in auto-updater is enabled for this installation format.
+    ///
+    /// Enabled for Windows, macOS, and standalone Linux (`AppImage` and `tar.gz`) installs;
+    /// disabled for package-managed Linux installs (`Flatpak`, `Deb`, `Rpm`, `Aur`, `Nix`) which
+    /// defer to their owning package manager with a bilingual in-app upgrade notice.
     #[inline]
     pub const fn supports_auto_updater(self) -> bool {
-        !matches!(
+        !self.is_package_managed()
+    }
+
+    /// Returns `true` when updates are owned by an external Linux package manager.
+    #[inline]
+    pub const fn is_package_managed(self) -> bool {
+        matches!(
             self,
-            Self::LinuxAppImage | Self::LinuxTarball | Self::LinuxSystemPackage { .. }
+            Self::LinuxFlatpak | Self::LinuxDeb | Self::LinuxRpm | Self::LinuxAur | Self::LinuxNix
         )
     }
 
@@ -131,11 +144,15 @@ impl InstallKind {
     pub const fn supports_in_place_restart(self) -> bool {
         matches!(
             self,
-            Self::WindowsInstaller | Self::WindowsPortable | Self::MacOsAppBundle
+            Self::WindowsInstaller
+                | Self::WindowsPortable
+                | Self::MacOsAppBundle
+                | Self::LinuxAppImage
+                | Self::LinuxTarball
         )
     }
 
-    /// i18n key naming this installation format in the Preferences `Updates` tab.
+    /// i18n key naming this installation format in the Preferences `About` tab.
     #[inline]
     pub const fn label_i18n_key(self) -> &'static str {
         match self {
@@ -144,8 +161,11 @@ impl InstallKind {
             Self::MacOsAppBundle => "core.updates.install_kind.macos_app",
             Self::LinuxAppImage => "core.updates.install_kind.linux_appimage",
             Self::LinuxTarball => "core.updates.install_kind.linux_tarball",
-            Self::LinuxSystemPackage { prefer_rpm: true } => "core.updates.install_kind.linux_rpm",
-            Self::LinuxSystemPackage { prefer_rpm: false } => "core.updates.install_kind.linux_deb",
+            Self::LinuxFlatpak => "core.updates.install_kind.linux_flatpak",
+            Self::LinuxDeb => "core.updates.install_kind.linux_deb",
+            Self::LinuxRpm => "core.updates.install_kind.linux_rpm",
+            Self::LinuxAur => "core.updates.install_kind.linux_aur",
+            Self::LinuxNix => "core.updates.install_kind.linux_nix",
             Self::Development => "core.updates.install_kind.development",
             Self::ManualOnly => "core.updates.install_kind.manual",
         }
@@ -153,18 +173,15 @@ impl InstallKind {
 }
 
 /// Returns `true` when the built-in auto-updater is enabled for `platform` and `install_kind`.
-///
-/// Disabled across all Linux builds and installations (APT / `.deb`, `.rpm`, AppImage,
-/// tarball, and Linux development builds).
 #[inline]
-pub fn is_auto_updater_enabled(platform: RuntimePlatform, install_kind: InstallKind) -> bool {
+pub const fn is_auto_updater_enabled(platform: RuntimePlatform, install_kind: InstallKind) -> bool {
     platform.supports_auto_updater() && install_kind.supports_auto_updater()
 }
 
-/// Returns `true` when the built-in auto-updater is enabled on the current compiled target OS.
+/// Returns `true` when the built-in auto-updater is compiled in and supported on this OS.
 #[inline]
 pub const fn is_current_platform_auto_updater_supported() -> bool {
-    !cfg!(target_os = "linux")
+    true
 }
 
 /// Outcome returned after attempting to apply a downloaded, verified update.
@@ -209,21 +226,19 @@ pub fn detect_install_kind_from_parts(
                 InstallKind::ManualOnly
             }
         }
-        "linux" => {
-            if appimage_env.is_some_and(|v| !v.trim().is_empty()) {
-                InstallKind::LinuxAppImage
-            } else if is_linux_system_bin_path(&normalized) || !dir_writable {
-                InstallKind::LinuxSystemPackage { prefer_rpm }
-            } else {
-                InstallKind::LinuxTarball
-            }
-        }
+        "linux" => crate::updater::linux::detect_linux_install_kind_from_env(
+            &crate::updater::linux::LinuxInstallProbe {
+                exe_path: exe_path.to_path_buf(),
+                appimage_env: appimage_env.map(str::to_string),
+                exe_dir_writable: dir_writable,
+                has_rpm_tool: prefer_rpm,
+                has_dpkg_tool: !prefer_rpm,
+                ..crate::updater::linux::LinuxInstallProbe::default()
+            },
+        )
+        .to_install_kind(),
         _ => InstallKind::ManualOnly,
     }
-}
-
-fn is_linux_system_bin_path(normalized_path: &str) -> bool {
-    normalized_path.starts_with("/usr/bin/") || normalized_path.starts_with("/bin/")
 }
 
 fn is_cargo_target_binary_path(normalized_path: &str) -> bool {
@@ -243,18 +258,24 @@ pub fn detect_current_install_kind() -> InstallKind {
     let Ok(exe_path) = std::env::current_exe() else {
         return InstallKind::ManualOnly;
     };
+    let normalized = exe_path.to_string_lossy().replace('\\', "/");
+    if is_cargo_target_binary_path(&normalized) {
+        return InstallKind::Development;
+    }
+    if std::env::consts::OS == "linux" {
+        return crate::updater::linux::detect_current_linux_install_kind(&exe_path)
+            .to_install_kind();
+    }
     let parent = exe_path.parent().unwrap_or_else(|| Path::new("."));
     let has_uninstaller = has_inno_uninstaller(parent);
     let dir_writable = is_directory_writable(parent);
-    let appimage_env = std::env::var("APPIMAGE").ok();
-    let prefer_rpm = detect_linux_prefers_rpm();
     detect_install_kind_from_parts(
         std::env::consts::OS,
         &exe_path,
         has_uninstaller,
         dir_writable,
-        appimage_env.as_deref(),
-        prefer_rpm,
+        None,
+        false,
     )
 }
 
@@ -277,22 +298,6 @@ fn has_inno_uninstaller(dir: &Path) -> bool {
         }
     }
     false
-}
-
-fn detect_linux_prefers_rpm() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if Path::new("/usr/bin/dpkg").exists() || Path::new("/bin/dpkg").exists() {
-            return false;
-        }
-        Path::new("/usr/bin/rpm").exists()
-            || Path::new("/bin/rpm").exists()
-            || Path::new("/usr/bin/dnf").exists()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
 }
 
 /// Probes whether `dir` allows creating and deleting a temporary file.
@@ -332,8 +337,11 @@ pub fn select_best_asset(
         InstallKind::MacOsAppBundle => &["dmg"],
         InstallKind::LinuxAppImage => &["appimage", "tar.gz"],
         InstallKind::LinuxTarball => &["tar.gz", "appimage"],
-        InstallKind::LinuxSystemPackage { prefer_rpm: false } => &["deb", "appimage", "tar.gz"],
-        InstallKind::LinuxSystemPackage { prefer_rpm: true } => &["rpm", "appimage", "tar.gz"],
+        InstallKind::LinuxDeb => &["deb", "appimage", "tar.gz"],
+        InstallKind::LinuxRpm => &["rpm", "appimage", "tar.gz"],
+        InstallKind::LinuxFlatpak | InstallKind::LinuxAur | InstallKind::LinuxNix => {
+            &["tar.gz", "appimage"]
+        }
         InstallKind::Development | InstallKind::ManualOnly => &[],
     };
 
@@ -628,8 +636,13 @@ pub fn extract_binary_from_tar_gz(tar_gz_path: &Path, dest_path: &Path) -> Resul
     ))
 }
 
-/// Applies a verified [`PreparedUpdate`] using the appropriate OS-specific strategy.
-pub fn apply_prepared_update(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateError> {
+/// Applies a verified [`PreparedUpdate`] using the appropriate OS-specific strategy,
+/// preserving a rollback backup and writing `pending-update.json` before swapping binaries.
+pub fn apply_prepared_update(
+    prepared: &PreparedUpdate,
+    updates_dir: &Path,
+    previous_version: &str,
+) -> Result<ApplyOutcome, UpdateError> {
     if !is_auto_updater_enabled(RuntimePlatform::current(), prepared.install_kind) {
         return Err(UpdateError::Disabled);
     }
@@ -645,10 +658,10 @@ pub fn apply_prepared_update(prepared: &PreparedUpdate) -> Result<ApplyOutcome, 
         let format = prepared.asset.format.to_ascii_lowercase();
         match (prepared.install_kind, format.as_str()) {
             (InstallKind::WindowsInstaller | InstallKind::WindowsPortable, "exe") => {
-                return apply_windows_installer(prepared);
+                return apply_windows_installer(prepared, updates_dir, previous_version);
             }
             (InstallKind::WindowsPortable, "zip") => {
-                return apply_windows_portable(prepared);
+                return apply_windows_portable(prepared, updates_dir, previous_version);
             }
             _ => {}
         }
@@ -657,9 +670,18 @@ pub fn apply_prepared_update(prepared: &PreparedUpdate) -> Result<ApplyOutcome, 
     if prepared.install_kind == InstallKind::MacOsAppBundle
         && prepared.asset.format.eq_ignore_ascii_case("dmg")
     {
-        return apply_macos_dmg(prepared);
+        return apply_macos_dmg(prepared, updates_dir, previous_version);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(res) =
+            crate::updater::linux::apply_linux_update(prepared, updates_dir, previous_version)
+        {
+            return res;
+        }
     }
 
+    let _ = (updates_dir, previous_version);
     reveal_file_in_manager(&prepared.downloaded_path);
     Ok(ApplyOutcome::ManualActionRequired {
         message: format!(
@@ -672,7 +694,11 @@ pub fn apply_prepared_update(prepared: &PreparedUpdate) -> Result<ApplyOutcome, 
 }
 
 #[cfg(target_os = "windows")]
-fn apply_windows_installer(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateError> {
+fn apply_windows_installer(
+    prepared: &PreparedUpdate,
+    updates_dir: &Path,
+    previous_version: &str,
+) -> Result<ApplyOutcome, UpdateError> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -681,6 +707,26 @@ fn apply_windows_installer(prepared: &PreparedUpdate) -> Result<ApplyOutcome, Up
         .downloaded_path
         .parent()
         .ok_or_else(|| UpdateError::Install("invalid staging directory".into()))?;
+
+    let (backup_path, is_dir) =
+        crate::updater::health::backup_install_artifact(&exe_path, updates_dir, previous_version)?;
+    let sentinel = crate::updater::health::PendingUpdateSentinel::new(
+        previous_version,
+        &prepared.release.version,
+        backup_path.clone(),
+        exe_path.clone(),
+        is_dir,
+        pawsh_core::unix_epoch_secs(),
+    );
+    let pending_file =
+        match crate::updater::health::write_pending_update_sentinel(updates_dir, &sentinel) {
+            Ok(path) => path,
+            Err(err) => {
+                crate::updater::health::cleanup_backup_artifact(&backup_path, updates_dir);
+                return Err(err);
+            }
+        };
+
     let script_path = staging_dir.join("apply-installer.ps1");
 
     // Static PowerShell script receiving all paths strictly as typed parameters (zero injection risk).
@@ -688,7 +734,9 @@ fn apply_windows_installer(prepared: &PreparedUpdate) -> Result<ApplyOutcome, Up
     [Parameter(Mandatory=$true)][int]$ParentPid,
     [Parameter(Mandatory=$true)][string]$InstallerPath,
     [Parameter(Mandatory=$true)][string]$ExePath,
-    [Parameter(Mandatory=$true)][string]$StagingDir
+    [Parameter(Mandatory=$true)][string]$StagingDir,
+    [Parameter(Mandatory=$true)][string]$PendingFile,
+    [Parameter(Mandatory=$true)][string]$BackupPath
 )
 $ErrorActionPreference = 'SilentlyContinue'
 $deadline = (Get-Date).AddSeconds(30)
@@ -698,16 +746,27 @@ while ((Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) -and (Get-Date
 $proc = Start-Process -FilePath $InstallerPath -ArgumentList '/SP-','/SILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
 if ($proc -and $proc.ExitCode -eq 0 -and (Test-Path -LiteralPath $ExePath)) {
     Start-Process -FilePath $ExePath
+} else {
+    if (Test-Path -LiteralPath $PendingFile) {
+        Remove-Item -LiteralPath $PendingFile -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $BackupPath) {
+        Remove-Item -LiteralPath $BackupPath -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 Start-Sleep -Seconds 1
 if (Test-Path -LiteralPath $StagingDir) {
     Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
 }
 ";
-    std::fs::write(&script_path, script).map_err(|err| UpdateError::Io(err.to_string()))?;
+    if let Err(err) = std::fs::write(&script_path, script) {
+        let _ = std::fs::remove_file(&pending_file);
+        crate::updater::health::cleanup_backup_artifact(&backup_path, updates_dir);
+        return Err(UpdateError::Io(err.to_string()));
+    }
 
     let pid = std::process::id().to_string();
-    std::process::Command::new("powershell.exe")
+    if let Err(err) = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -722,15 +781,27 @@ if (Test-Path -LiteralPath $StagingDir) {
         .arg(&prepared.downloaded_path)
         .arg(&exe_path)
         .arg(staging_dir)
+        .arg(&pending_file)
+        .arg(&backup_path)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .map_err(|err| UpdateError::Install(format!("failed to launch installer helper: {err}")))?;
+    {
+        let _ = std::fs::remove_file(&pending_file);
+        crate::updater::health::cleanup_backup_artifact(&backup_path, updates_dir);
+        return Err(UpdateError::Install(format!(
+            "failed to launch installer helper: {err}"
+        )));
+    }
 
     Ok(ApplyOutcome::RestartRequired)
 }
 
 #[cfg(target_os = "windows")]
-fn apply_windows_portable(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateError> {
+fn apply_windows_portable(
+    prepared: &PreparedUpdate,
+    updates_dir: &Path,
+    previous_version: &str,
+) -> Result<ApplyOutcome, UpdateError> {
     let exe_path = std::env::current_exe().map_err(|err| UpdateError::Install(err.to_string()))?;
     let exe_dir = exe_path
         .parent()
@@ -755,24 +826,56 @@ fn apply_windows_portable(prepared: &PreparedUpdate) -> Result<ApplyOutcome, Upd
     let staged_exe = staging_dir.join("pawsh.exe");
     extract_binary_from_zip(&prepared.downloaded_path, "pawsh.exe", &staged_exe)?;
 
+    let (backup_path, is_dir) =
+        crate::updater::health::backup_install_artifact(&exe_path, updates_dir, previous_version)?;
+    let sentinel = crate::updater::health::PendingUpdateSentinel::new(
+        previous_version,
+        &prepared.release.version,
+        backup_path.clone(),
+        exe_path.clone(),
+        is_dir,
+        pawsh_core::unix_epoch_secs(),
+    );
+    let pending_file =
+        match crate::updater::health::write_pending_update_sentinel(updates_dir, &sentinel) {
+            Ok(path) => path,
+            Err(err) => {
+                crate::updater::health::cleanup_backup_artifact(&backup_path, updates_dir);
+                return Err(err);
+            }
+        };
+
     let old_exe = exe_path.with_extension("exe.old");
     if old_exe.exists() {
         let _ = std::fs::remove_file(&old_exe);
     }
 
-    std::fs::rename(&exe_path, &old_exe)
-        .map_err(|err| UpdateError::Install(format!("failed to move current binary: {err}")))?;
+    if let Err(err) = std::fs::rename(&exe_path, &old_exe) {
+        let _ = std::fs::remove_file(&pending_file);
+        crate::updater::health::cleanup_backup_artifact(&backup_path, updates_dir);
+        return Err(UpdateError::Install(format!(
+            "failed to move current binary: {err}"
+        )));
+    }
 
     if let Err(err) = std::fs::copy(&staged_exe, &exe_path) {
         let _ = std::fs::rename(&old_exe, &exe_path);
+        let _ = std::fs::remove_file(&pending_file);
+        crate::updater::health::cleanup_backup_artifact(&backup_path, updates_dir);
         return Err(UpdateError::Install(format!(
             "failed to install new binary: {err}"
         )));
     }
 
-    std::process::Command::new(&exe_path)
-        .spawn()
-        .map_err(|err| UpdateError::Install(format!("failed to restart Pawsh: {err}")))?;
+    if let Err(err) = std::process::Command::new(&exe_path).spawn() {
+        let _ = std::fs::remove_file(&exe_path);
+        let _ = std::fs::rename(&old_exe, &exe_path);
+        let _ = std::fs::remove_file(&pending_file);
+        crate::updater::health::cleanup_backup_artifact(&backup_path, updates_dir);
+        return Err(UpdateError::Install(format!(
+            "failed to restart Pawsh: {err}"
+        )));
+    }
 
     Ok(ApplyOutcome::RestartRequired)
 }
@@ -792,7 +895,11 @@ impl Drop for MacOsDmgDetachGuard {
 }
 
 #[cfg(target_os = "macos")]
-fn apply_macos_dmg(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateError> {
+fn apply_macos_dmg(
+    prepared: &PreparedUpdate,
+    updates_dir: &Path,
+    previous_version: &str,
+) -> Result<ApplyOutcome, UpdateError> {
     let exe_path = std::env::current_exe().map_err(|err| UpdateError::Install(err.to_string()))?;
     let Some(app_bundle) = exe_path
         .ancestors()
@@ -875,17 +982,35 @@ fn apply_macos_dmg(prepared: &PreparedUpdate) -> Result<ApplyOutcome, UpdateErro
     }
     drop(detach);
 
-    // Best-effort clear quarantine flag on the staged bundle
+    // Best-effort clear quarantine flag on the staged bundle (code-signing deferred per user decision).
     let _ = std::process::Command::new("xattr")
         .args(["-cr"])
         .arg(&staged_app)
         .status();
 
+    // Preserve previous Pawsh.app bundle in rollback-backup slot and record health-check sentinel.
+    let (backup_path, is_dir) = crate::updater::health::backup_install_artifact(
+        &app_bundle,
+        updates_dir,
+        previous_version,
+    )?;
+    let sentinel = crate::updater::health::PendingUpdateSentinel::new(
+        previous_version,
+        &prepared.release.version,
+        backup_path,
+        app_bundle.clone(),
+        is_dir,
+        pawsh_core::unix_epoch_secs(),
+    );
+    crate::updater::health::write_pending_update_sentinel(updates_dir, &sentinel)?;
+
+    let pending_file = crate::updater::health::pending_update_path(updates_dir);
     let script = r#"
 pid="$1"
 target="$2"
 staged="$3"
 staging_dir="$4"
+pending_file="$5"
 backup="${target}.bak"
 i=0
 while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 150 ]; do
@@ -899,29 +1024,50 @@ if mv "$target" "$backup"; then
     open -n "$target"
   else
     mv "$backup" "$target"
+    rm -f "$pending_file"
   fi
+else
+  rm -f "$pending_file"
 fi
 rm -rf "$staging_dir"
 "#;
-    std::process::Command::new("/bin/sh")
+    if let Err(err) = std::process::Command::new("/bin/sh")
         .args(["-c", script, "pawsh-updater"])
         .arg(std::process::id().to_string())
         .arg(&app_bundle)
         .arg(&staged_app)
         .arg(staging_dir)
+        .arg(&pending_file)
         .spawn()
-        .map_err(|err| UpdateError::Install(format!("failed to launch update helper: {err}")))?;
+    {
+        let _ = std::fs::remove_file(&pending_file);
+        crate::updater::health::cleanup_backup_artifact(&sentinel.backup_path, updates_dir);
+        return Err(UpdateError::Install(format!(
+            "failed to launch update helper: {err}"
+        )));
+    }
 
     Ok(ApplyOutcome::RestartRequired)
 }
 
-/// Cleans up leftover `.exe.old` backups and stale update staging directories on startup.
+/// Cleans up leftover `.exe.old` backups, stale update staging directories, and orphaned
+/// rollback backups (preserving any backup referenced by an active `pending-update.json`).
 pub fn cleanup_stale_update_artifacts(updates_dir: &Path) {
     #[cfg(target_os = "windows")]
     if let Ok(exe_path) = std::env::current_exe() {
         let old_exe = exe_path.with_extension("exe.old");
         if old_exe.exists() {
             let _ = std::fs::remove_file(&old_exe);
+        }
+        if let (Some(parent), Some(base)) = (exe_path.parent(), exe_path.file_name()) {
+            let prefix = format!("{}.rollback-failed.", base.to_string_lossy());
+            if let Ok(entries) = std::fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
         }
     }
 
@@ -938,6 +1084,8 @@ pub fn cleanup_stale_update_artifacts(updates_dir: &Path) {
             }
         }
     }
+
+    crate::updater::health::cleanup_orphaned_rollback_backups(updates_dir);
 }
 
 /// Opens a validated `https://` URL in the OS default browser without blocking.
@@ -1103,7 +1251,7 @@ mod tests {
                 None,
                 true
             ),
-            InstallKind::LinuxSystemPackage { prefer_rpm: true }
+            InstallKind::LinuxRpm
         );
     }
 
@@ -1198,23 +1346,15 @@ mod tests {
             "tar.gz"
         );
         assert_eq!(
-            select_best_asset(
-                &assets,
-                lin_x64,
-                InstallKind::LinuxSystemPackage { prefer_rpm: false }
-            )
-            .unwrap()
-            .format,
+            select_best_asset(&assets, lin_x64, InstallKind::LinuxDeb)
+                .unwrap()
+                .format,
             "deb"
         );
         assert_eq!(
-            select_best_asset(
-                &assets,
-                lin_x64,
-                InstallKind::LinuxSystemPackage { prefer_rpm: true }
-            )
-            .unwrap()
-            .format,
+            select_best_asset(&assets, lin_x64, InstallKind::LinuxRpm)
+                .unwrap()
+                .format,
             "rpm"
         );
     }
@@ -1412,7 +1552,7 @@ mod tests {
                 None,
                 false
             ),
-            InstallKind::LinuxSystemPackage { prefer_rpm: false }
+            InstallKind::LinuxDeb
         );
         assert_eq!(
             detect_install_kind_from_parts(
@@ -1423,7 +1563,7 @@ mod tests {
                 None,
                 false
             ),
-            InstallKind::LinuxSystemPackage { prefer_rpm: false }
+            InstallKind::LinuxDeb
         );
         assert_eq!(
             detect_install_kind_from_parts(
@@ -1439,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_updater_disabled_for_all_linux_targets_and_install_kinds() {
+    fn auto_updater_enabled_for_linux_appimage_and_tarball_but_disabled_for_pkg_managers() {
         let linux_platforms = [
             RuntimePlatform {
                 os: "linux",
@@ -1452,59 +1592,31 @@ mod tests {
                 target: "aarch64-unknown-linux-gnu",
             },
         ];
-        let linux_kinds = [
-            InstallKind::LinuxSystemPackage { prefer_rpm: false },
-            InstallKind::LinuxSystemPackage { prefer_rpm: true },
-            InstallKind::LinuxAppImage,
-            InstallKind::LinuxTarball,
-            InstallKind::Development,
-            InstallKind::ManualOnly,
+        let pkg_managed_kinds = [
+            InstallKind::LinuxFlatpak,
+            InstallKind::LinuxDeb,
+            InstallKind::LinuxRpm,
+            InstallKind::LinuxAur,
+            InstallKind::LinuxNix,
         ];
         for plat in linux_platforms {
-            assert!(!plat.supports_auto_updater());
-            for kind in linux_kinds {
+            assert!(plat.supports_auto_updater());
+            assert!(is_auto_updater_enabled(plat, InstallKind::LinuxAppImage));
+            assert!(is_auto_updater_enabled(plat, InstallKind::LinuxTarball));
+            for kind in pkg_managed_kinds {
                 assert!(!is_auto_updater_enabled(plat, kind));
+                assert!(kind.is_package_managed());
+                assert!(!kind.supports_in_place_restart());
             }
         }
 
-        let win_x64 = RuntimePlatform {
-            os: "windows",
-            arch: "x86_64",
-            target: "x86_64-pc-windows-msvc",
-        };
-        assert!(is_auto_updater_enabled(
-            win_x64,
-            InstallKind::WindowsInstaller
-        ));
-        assert!(is_auto_updater_enabled(
-            win_x64,
-            InstallKind::WindowsPortable
-        ));
-        assert!(is_auto_updater_enabled(win_x64, InstallKind::Development));
-
-        let mac_arm = RuntimePlatform {
-            os: "macos",
-            arch: "arm64",
-            target: "aarch64-apple-darwin",
-        };
-        assert!(is_auto_updater_enabled(
-            mac_arm,
-            InstallKind::MacOsAppBundle
-        ));
-        assert!(is_auto_updater_enabled(mac_arm, InstallKind::Development));
-
-        assert!(!InstallKind::LinuxAppImage.supports_in_place_restart());
-        assert!(!InstallKind::LinuxTarball.supports_in_place_restart());
-        assert!(!InstallKind::LinuxSystemPackage { prefer_rpm: false }.supports_in_place_restart());
+        assert!(InstallKind::LinuxAppImage.supports_in_place_restart());
+        assert!(InstallKind::LinuxTarball.supports_in_place_restart());
         assert!(InstallKind::WindowsInstaller.supports_in_place_restart());
         assert!(InstallKind::MacOsAppBundle.supports_in_place_restart());
 
-        for kind in [
-            InstallKind::LinuxSystemPackage { prefer_rpm: false },
-            InstallKind::LinuxSystemPackage { prefer_rpm: true },
-            InstallKind::LinuxAppImage,
-            InstallKind::LinuxTarball,
-        ] {
+        let tmp_updates = std::env::temp_dir().join("pawsh-pkg-managed-disabled-test");
+        for kind in pkg_managed_kinds {
             let prepared = PreparedUpdate {
                 release: crate::updater::ReleaseInfo {
                     version: "0.2.0".into(),
@@ -1523,7 +1635,10 @@ mod tests {
                 sha256_verified: true,
                 manual_notice: None,
             };
-            assert_eq!(apply_prepared_update(&prepared), Err(UpdateError::Disabled));
+            assert_eq!(
+                apply_prepared_update(&prepared, &tmp_updates, "0.1.0"),
+                Err(UpdateError::Disabled)
+            );
         }
     }
 }

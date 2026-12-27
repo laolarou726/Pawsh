@@ -34,6 +34,12 @@ pub const A11Y_NODE_CONFIG_RECOVERY_OPEN: A11yNodeId = A11yNodeId(21);
 pub const A11Y_NODE_CONFIG_RECOVERY_RELOAD: A11yNodeId = A11yNodeId(22);
 pub const A11Y_NODE_CONFIG_RECOVERY_RESET: A11yNodeId = A11yNodeId(23);
 
+// --- Deterministic post-update rollback notice banner node IDs ---
+
+pub const A11Y_NODE_UPDATE_ROLLBACK_BANNER: A11yNodeId = A11yNodeId(30);
+pub const A11Y_NODE_UPDATE_ROLLBACK_RELEASES: A11yNodeId = A11yNodeId(31);
+pub const A11Y_NODE_UPDATE_ROLLBACK_DISMISS: A11yNodeId = A11yNodeId(32);
+
 // --- Deterministic modal focus-scope & dialog/control node IDs ---
 
 pub const FOCUS_SCOPE_SETTINGS: FocusScopeId = FocusScopeId::new(100);
@@ -258,6 +264,56 @@ pub fn sync_config_recovery_a11y(
     if ctrl.is_active() {
         ctrl.bridge()
             .notify_name_changed(A11Y_NODE_CONFIG_RECOVERY_BANNER, labels.banner_label);
+    }
+}
+
+/// Localized labels for the post-update rollback alert banner accessibility nodes.
+pub struct UpdateRollbackA11yLabels<'a> {
+    pub banner: &'a str,
+    pub view_releases: &'a str,
+    pub dismiss: &'a str,
+}
+
+/// Syncs or removes the post-update rollback alert banner in `ctrl`'s [`A11yTree`].
+pub fn sync_update_rollback_a11y(
+    ctrl: &mut A11yController,
+    labels: Option<UpdateRollbackA11yLabels<'_>>,
+) {
+    let Some(labels) = labels else {
+        if ctrl.tree().node(A11Y_NODE_UPDATE_ROLLBACK_BANNER).is_some() {
+            let _ = ctrl
+                .tree_mut()
+                .remove_subtree(A11Y_NODE_UPDATE_ROLLBACK_BANNER);
+        }
+        return;
+    };
+
+    let banner = A11yNode::new(
+        A11Y_NODE_UPDATE_ROLLBACK_BANNER,
+        A11yRole::Alert,
+        labels.banner,
+    );
+    let _ = ctrl.tree_mut().upsert_node(A11yNodeId::ROOT, banner);
+
+    let releases_btn = A11yNode::new(
+        A11Y_NODE_UPDATE_ROLLBACK_RELEASES,
+        A11yRole::Button,
+        labels.view_releases,
+    );
+    let dismiss_btn = A11yNode::new(
+        A11Y_NODE_UPDATE_ROLLBACK_DISMISS,
+        A11yRole::Button,
+        labels.dismiss,
+    );
+    for child in [releases_btn, dismiss_btn] {
+        let _ = ctrl
+            .tree_mut()
+            .upsert_node(A11Y_NODE_UPDATE_ROLLBACK_BANNER, child);
+    }
+
+    if ctrl.is_active() {
+        ctrl.bridge()
+            .notify_name_changed(A11Y_NODE_UPDATE_ROLLBACK_BANNER, labels.banner);
     }
 }
 

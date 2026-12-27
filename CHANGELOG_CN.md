@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **更新后启动健康检查与自动回滚（`pawsh-app`）**：为 Windows、macOS 与 Linux 原地更新新增替换前完整备份与原子化的 `pending-update.json` 启动健康状态机——工作台正常初始化并稳定运行（15 秒观察窗口及正常退出确认）后自动清理备份；若新版本启动崩溃或异常退出，自动恢复上一版本并防无限回滚循环，同时在下次启动顶部展示支持中英双语、高对比度主题与无障碍播报的回滚通知横幅。
+- **Linux AppImage 与独立 `tar.gz` 自动更新及包管理器升级指引（`pawsh-app`）**：新增 Linux 运行时安装方式检测（`AppImage`、`tar.gz`、`Flatpak`、`deb`、`rpm`、`AUR`、`Nix`），为 AppImage 与用户可写目录的独立 `tar.gz` 安装启用经 SHA-256 与 ELF 校验的原子替换自动更新及早期退出回滚守护；对 Flatpak、APT、DNF、AUR 与 Nix 等外部包管理器安装保持禁止自覆盖，并在**偏好设置 → 关于**中展示带一键复制命令的双语升级提示。
+- **Flatpak 最小权限沙箱收紧、Nix Flake 与打包文档（`packaging`、`flake.nix`、`docs/packaging.md`）**：同步收紧 Flatpak 清单与清单生成脚本，移除宽泛的 `--filesystem=home` 与 `--talk-name=org.freedesktop.Flatpak`，改用 XDG Desktop Portals（`org.freedesktop.portal.Desktop`）、限定目录 `xdg-{config,data,cache}/pawsh:create` 与只读 `~/.ssh:ro`；新增纯 Rust 跨平台 `flake.nix`（支持 `x86_64`/`aarch64` Linux 与 macOS）以及完整的 `docs/packaging.md`（涵盖更新矩阵、自动回滚、Flatpak 权限覆写、Nix 用法、Snap 评估与暂缓代码签名说明）。
+
 ## [1.12.0] - 2026-12-28
 
 ### 亮点

@@ -2567,4 +2567,105 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a11y_wiring_supports_p62_update_rollback_banner_and_linux_pkg_notices_bilingual() {
+        use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER, AppSettingsKey, WorkbenchKey};
+        use pawsh_app::updater::{
+            InstallKind, RollbackNotice, RollbackReason, package_manager_update_notice,
+        };
+        use pawsh_app::workbench::a11y::{
+            A11Y_NODE_UPDATE_ROLLBACK_BANNER, A11Y_NODE_UPDATE_ROLLBACK_DISMISS,
+            A11Y_NODE_UPDATE_ROLLBACK_RELEASES, UpdateRollbackA11yLabels,
+            sync_update_rollback_a11y,
+        };
+        use pawsh_app::workbench::update_rollback_banner::format_rollback_detail;
+
+        let notice = RollbackNotice::new(
+            "2.0.0",
+            "1.12.0",
+            RollbackReason::StartupCrash,
+            1_700_000_000,
+        );
+
+        let reg = I18nRegistry::new();
+        reg.batch(|tx| {
+            tx.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+        });
+        reg.set_locale(Locale::En);
+        let i18n_en = reg.snapshot();
+        let detail_en = format_rollback_detail(&notice, &i18n_en);
+        assert!(detail_en.contains("2.0.0") && detail_en.contains("1.12.0"));
+        assert_eq!(
+            i18n_en.msg(AppSettingsKey::UpdatesInstallKindLinuxFlatpak),
+            "Linux Flatpak"
+        );
+        assert_eq!(
+            i18n_en.msg(AppSettingsKey::UpdatesInstallKindLinuxNix),
+            "Linux Nix Flake"
+        );
+        let fp_en = package_manager_update_notice(InstallKind::LinuxFlatpak, Locale::En).unwrap();
+        assert!(
+            fp_en
+                .message
+                .contains("flatpak update io.github.pawsh.Pawsh")
+        );
+
+        reg.set_locale(Locale::ZhCn);
+        let i18n_zh = reg.snapshot();
+        let detail_zh = format_rollback_detail(&notice, &i18n_zh);
+        assert!(detail_zh.contains("2.0.0") && detail_zh.contains("1.12.0"));
+        assert_ne!(detail_en, detail_zh);
+        assert_eq!(
+            i18n_zh.msg(AppSettingsKey::UpdatesInstallKindLinuxNix),
+            "Linux Nix 套件"
+        );
+        let fp_zh = package_manager_update_notice(InstallKind::LinuxFlatpak, Locale::ZhCn).unwrap();
+        assert!(
+            fp_zh
+                .message
+                .contains("flatpak update io.github.pawsh.Pawsh")
+        );
+        assert_ne!(fp_en.message, fp_zh.message);
+
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh Rollback Banner Test",
+            Locale::En,
+            Box::new(TestA11yBridge::new()),
+        );
+        let banner_lbl = i18n_en.fmt(WorkbenchKey::update_rollback_banner_a11y(
+            detail_en.as_str(),
+        ));
+        let rel_lbl = i18n_en.msg(WorkbenchKey::UpdateRollbackViewReleases);
+        let dis_lbl = i18n_en.msg(WorkbenchKey::UpdateRollbackDismiss);
+        sync_update_rollback_a11y(
+            &mut ctrl,
+            Some(UpdateRollbackA11yLabels {
+                banner: banner_lbl.as_str(),
+                view_releases: rel_lbl.as_str(),
+                dismiss: dis_lbl.as_str(),
+            }),
+        );
+        assert!(ctrl.tree().node(A11Y_NODE_UPDATE_ROLLBACK_BANNER).is_some());
+        assert!(
+            ctrl.tree()
+                .node(A11Y_NODE_UPDATE_ROLLBACK_RELEASES)
+                .is_some()
+        );
+        assert!(
+            ctrl.tree()
+                .node(A11Y_NODE_UPDATE_ROLLBACK_DISMISS)
+                .is_some()
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with update rollback banner");
+
+        // Clearing notice removes the entire alert subtree cleanly.
+        sync_update_rollback_a11y(&mut ctrl, None);
+        assert!(ctrl.tree().node(A11Y_NODE_UPDATE_ROLLBACK_BANNER).is_none());
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid after dismissing update rollback banner");
+    }
 }
