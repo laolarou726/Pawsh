@@ -13,10 +13,12 @@ use crate::hex::{HexParseError, parse_hex_send};
 use crate::i18n::SerialKey;
 use crate::plugin::{SerialSharedState, serial_capabilities};
 use crate::transport::{SerialPluginEvent, SerialTransportControl};
+use crate::xymodem::XyModemProtocol;
 use crate::{
-    CMD_CONFIGURE_PORT_PREFIX, CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, CMD_OPEN_PANEL,
-    CMD_REFRESH_PORTS, CMD_TOGGLE_DTR, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_RTS, ICON_SERIAL_PATH,
-    OVERLAY_SERIAL_PANEL, PLUGIN_ID, TAB_SERIAL,
+    CMD_CANCEL_TRANSFER, CMD_CONFIGURE_PORT_PREFIX, CMD_DELETE_PROFILE_PREFIX,
+    CMD_EDIT_PROFILE_PREFIX, CMD_OPEN_PANEL, CMD_REFRESH_PORTS, CMD_TOGGLE_DTR,
+    CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_RTS, ICON_SERIAL_PATH, OVERLAY_SERIAL_PANEL, PLUGIN_ID,
+    TAB_SERIAL,
 };
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
@@ -227,6 +229,7 @@ pub enum SerialUiMsg {
         session_id: SessionId,
     },
     ClearHexSend,
+    SetTransferProtocol(XyModemProtocol),
     // Settings tab actions
     SetDefaultBaud(u32),
     SetDefaultDataBits(DataBits),
@@ -246,6 +249,7 @@ pub struct SerialUiPlugin {
     hex_send_error: Option<HexParseError>,
     hex_last_sent: Option<usize>,
     focused_input: Option<SerialInputFocus>,
+    transfer_protocol: XyModemProtocol,
 }
 
 impl SerialUiPlugin {
@@ -258,6 +262,7 @@ impl SerialUiPlugin {
             hex_send_error: None,
             hex_last_sent: None,
             focused_input: None,
+            transfer_protocol: XyModemProtocol::XmodemCrc,
         }
     }
 
@@ -512,6 +517,10 @@ impl SerialUiPlugin {
                 self.hex_send_input.clear();
                 self.hex_send_error = None;
                 self.hex_last_sent = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SerialUiMsg::SetTransferProtocol(proto) => {
+                self.transfer_protocol = proto;
                 vec![HostAction::NotifyPluginUi]
             }
             SerialUiMsg::SetDefaultBaud(baud) => {
@@ -1268,6 +1277,9 @@ impl UiPlugin for SerialUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
+        if !self.shared.read().active {
+            return Vec::new();
+        }
         if let Ok(serial_msg) = msg.downcast::<SerialUiMsg>() {
             return self.handle_ui_msg(*serial_msg);
         }
@@ -1281,13 +1293,24 @@ impl UiPlugin for SerialUiPlugin {
         _cx: &mut App,
     ) -> Vec<HostAction> {
         if let HostEvent::SessionTransportEvent(ev) = event
-            && let Some(SerialPluginEvent::StatusUpdated(status)) =
-                SerialPluginEvent::from_plugin_event(ev)
+            && let Some(serial_ev) = SerialPluginEvent::from_plugin_event(ev)
         {
-            self.shared
-                .write()
-                .live_sessions
-                .insert(ev.session_id, status);
+            let mut st = self.shared.write();
+            if !st.active {
+                return Vec::new();
+            }
+            match serial_ev {
+                SerialPluginEvent::StatusUpdated(status) => {
+                    st.live_sessions.insert(ev.session_id, status);
+                }
+                SerialPluginEvent::TransferProgress(prog) => {
+                    st.active_transfers.insert(ev.session_id, prog);
+                }
+                SerialPluginEvent::TransferFinished(outcome) => {
+                    st.active_transfers.remove(&ev.session_id);
+                    st.last_transfer_outcomes.insert(ev.session_id, outcome);
+                }
+            }
             return vec![HostAction::NotifyPluginUi];
         }
         Vec::new()
@@ -1329,6 +1352,16 @@ impl UiPlugin for SerialUiPlugin {
                     self.handle_ui_msg(SerialUiMsg::SendControl {
                         session_id,
                         control: SerialTransportControl::ToggleRts,
+                    })
+                } else {
+                    Vec::new()
+                }
+            }
+            CMD_CANCEL_TRANSFER => {
+                if let Some(session_id) = Self::active_serial_session_id(view) {
+                    self.handle_ui_msg(SerialUiMsg::SendControl {
+                        session_id,
+                        control: SerialTransportControl::CancelTransfer,
                     })
                 } else {
                     Vec::new()
@@ -1485,7 +1518,14 @@ impl UiPlugin for SerialUiPlugin {
             return Vec::new();
         };
 
-        let status = self.shared.read().live_sessions.get(&session_id).cloned();
+        let (status, active_xfer, last_outcome) = {
+            let st = self.shared.read();
+            (
+                st.live_sessions.get(&session_id).cloned(),
+                st.active_transfers.get(&session_id).cloned(),
+                st.last_transfer_outcomes.get(&session_id).cloned(),
+            )
+        };
         let ct = &view.theme.components;
         let motion = view.effective_motion();
 
@@ -1730,6 +1770,15 @@ impl UiPlugin for SerialUiPlugin {
                     .child(view.fmt(SerialKey::bar_hex_sent(count))),
             );
         }
+
+        bar = bar.child(crate::transfer_ui::render_serial_transfer_row(
+            session_id,
+            self.transfer_protocol,
+            active_xfer.as_ref(),
+            last_outcome.as_ref(),
+            view,
+            sink,
+        ));
 
         vec![bar.into_any_element()]
     }

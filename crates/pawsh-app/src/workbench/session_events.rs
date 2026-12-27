@@ -578,12 +578,22 @@ impl PawshWorkbench {
                             }
                         }
                         None => {
-                            self.broadcast_host_event(
-                                &HostEvent::SessionTransportEvent(plugin_ev),
-                                &mut follow,
-                                window,
-                                cx,
-                            );
+                            if let Some(xfer_ev) =
+                                pawsh_term::transfer::TerminalTransferEvent::from_plugin_event(
+                                    &plugin_ev,
+                                )
+                            {
+                                self.handle_terminal_transfer_event(
+                                    session_id, xfer_ev, window, cx,
+                                );
+                            } else {
+                                self.broadcast_host_event(
+                                    &HostEvent::SessionTransportEvent(plugin_ev),
+                                    &mut follow,
+                                    window,
+                                    cx,
+                                );
+                            }
                             needs_notify = true;
                         }
                     }

@@ -309,6 +309,51 @@ pawsh_core::define_catalog! {
             en: "Connect to COM / tty UART device",
             zh_cn: "连接本地 COM / tty 串口设备",
         },
+        // Serial XMODEM / XMODEM-1K / YMODEM file transfer controls & status
+        XferBtnSend => "xfer.btn_send" {
+            en: "Send File",
+            zh_cn: "发送文件",
+        },
+        XferBtnReceive => "xfer.btn_receive" {
+            en: "Receive",
+            zh_cn: "接收文件",
+        },
+        XferCancel => "xfer.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        XferDirSend => "xfer.dir_send" {
+            en: "Send",
+            zh_cn: "发送",
+        },
+        XferDirReceive => "xfer.dir_receive" {
+            en: "Receive",
+            zh_cn: "接收",
+        },
+        XferEtaLabel => "xfer.eta_label" {
+            en: "ETA",
+            zh_cn: "预计剩余",
+        },
+        XferPickerSendPrompt => "xfer.picker_send_prompt" {
+            en: "Select file(s) to send over serial",
+            zh_cn: "选择要通过串口发送的文件",
+        },
+        XferPickerRecvDirPrompt => "xfer.picker_recv_dir_prompt" {
+            en: "Choose destination folder for YMODEM receive",
+            zh_cn: "选择 YMODEM 接收保存目录",
+        },
+        XferStatusCompleted => "xfer.status_completed" (fn xfer_status_completed(proto, files, size)) {
+            en: "{proto}: {files, plural, one {# file} other {# files}}, {size}",
+            zh_cn: "{proto}：已完成 {files} 个文件（{size}）",
+        },
+        XferStatusCancelled => "xfer.status_cancelled" (fn xfer_status_cancelled(proto)) {
+            en: "{proto}: Cancelled",
+            zh_cn: "{proto}：已取消",
+        },
+        XferStatusFailed => "xfer.status_failed" (fn xfer_status_failed(proto, error)) {
+            en: "{proto} failed: {error}",
+            zh_cn: "{proto} 传输失败：{error}",
+        },
     }
 }
 
@@ -358,6 +403,14 @@ pawsh_core::define_catalog! {
         RefreshPortsDesc => "pawsh.serial.refresh_ports.desc" {
             en: "Rescan OS COM / tty serial ports",
             zh_cn: "重新扫描系统 COM / tty 串口设备",
+        },
+        CancelTransferTitle => "pawsh.serial.cancel_transfer.title" {
+            en: "Serial: Cancel Active File Transfer",
+            zh_cn: "串口：取消当前文件传输",
+        },
+        CancelTransferDesc => "pawsh.serial.cancel_transfer.desc" {
+            en: "Abort active XMODEM, XMODEM-1K, or YMODEM transfer on the active serial session",
+            zh_cn: "中止当前串口会话中正在进行的 XMODEM / XMODEM-1K / YMODEM 传输",
         },
     }
 }

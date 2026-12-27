@@ -98,6 +98,7 @@ impl PawshWorkbench {
         if self.close_confirm_open
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
         {
             return;
         }
@@ -114,6 +115,7 @@ impl PawshWorkbench {
         if self.close_confirm_open
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
         {
             return;
         }
@@ -129,6 +131,7 @@ impl PawshWorkbench {
         if self.close_confirm_open
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
         {
             return;
         }
@@ -144,6 +147,7 @@ impl PawshWorkbench {
         if self.close_confirm_open
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
         {
             return;
         }
@@ -611,6 +615,7 @@ impl PawshWorkbench {
         if self.close_confirm_open
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
         {
             return;
         }

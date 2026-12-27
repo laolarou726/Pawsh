@@ -38,6 +38,7 @@ impl PawshWorkbench {
         self.close_confirm_open
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
             || self.history_overlay.is_some()
             || self.clear_history_confirm_open
             || self.state.active_overlay.is_some()
@@ -288,6 +289,7 @@ impl PawshWorkbench {
         if self.close_confirm_open
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
         {
             return;
         }

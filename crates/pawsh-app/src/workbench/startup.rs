@@ -625,6 +625,7 @@ impl PawshWorkbench {
         let close_confirm_motion = PresenceController::for_overlay(false, &motion);
         let command_guard_motion = PresenceController::for_overlay(false, &motion);
         let mcp_approval_motion = PresenceController::for_overlay(false, &motion);
+        let transfer_modal_motion = PresenceController::for_overlay(false, &motion);
         let history_overlay_motion = PresenceController::for_overlay(false, &motion);
         let clear_history_confirm_motion = PresenceController::for_overlay(false, &motion);
         state.terminal_ui.history_settings_snapshot = state.config.history.clamped();
@@ -715,6 +716,7 @@ impl PawshWorkbench {
                     && !this.close_confirm_open
                     && this.command_guard_pending.is_none()
                     && this.mcp_approval_pending.is_none()
+                    && this.active_transfer.is_none()
                     && !this.quake_controller.is_within_show_grace(Instant::now())
                     && window_modes::is_native_window_blurred_to_external_app(window);
                 if should_hide_quake {
@@ -1422,6 +1424,9 @@ impl PawshWorkbench {
             mcp_approval_motion,
             mcp_approval_timer_task: None,
             mcp_approval_seq: 0,
+            active_transfer: None,
+            transfer_modal_motion,
+            pending_drop_upload: HashMap::new(),
             profile_editor: None,
             command_line_tracker: SessionCommandLineTracker::new(),
             history_service,

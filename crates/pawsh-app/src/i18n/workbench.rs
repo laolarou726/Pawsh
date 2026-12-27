@@ -734,6 +734,104 @@ pawsh_core::define_catalog! {
             en: "Approve",
             zh_cn: "批准",
         },
+
+        // In-band terminal file transfer progress modal (P4.1: ZMODEM & trzsz)
+        TransferTitleUpload => "transfer.title_upload" {
+            en: "Uploading Files",
+            zh_cn: "正在上传文件",
+        },
+        TransferTitleDownload => "transfer.title_download" {
+            en: "Downloading Files",
+            zh_cn: "正在下载文件",
+        },
+        TransferSubtitleUpload => "transfer.subtitle_upload" {
+            en: "Terminal stream paused while sending files",
+            zh_cn: "文件上传期间终端输出流已暂停",
+        },
+        TransferSubtitleDownload => "transfer.subtitle_download" {
+            en: "Terminal stream paused while receiving files",
+            zh_cn: "文件下载期间终端输出流已暂停",
+        },
+        TransferBadgeUpload => "transfer.badge_upload" {
+            en: "Upload",
+            zh_cn: "上传",
+        },
+        TransferBadgeDownload => "transfer.badge_download" {
+            en: "Download",
+            zh_cn: "下载",
+        },
+        TransferBadgeResumed => "transfer.badge_resumed" {
+            en: "Resumed",
+            zh_cn: "断点续传",
+        },
+        TransferStageSelecting => "transfer.stage_selecting" {
+            en: "Waiting for file selection…",
+            zh_cn: "正在等待选择文件…",
+        },
+        TransferStageNegotiating => "transfer.stage_negotiating" {
+            en: "Negotiating transfer…",
+            zh_cn: "正在协商传输协议…",
+        },
+        TransferStageTransferring => "transfer.stage_transferring" {
+            en: "Transferring…",
+            zh_cn: "正在传输…",
+        },
+        TransferDropHint => "transfer.drop_hint" {
+            en: "Drop files or folders here to upload, or choose from disk",
+            zh_cn: "将文件或文件夹拖放到此处上传，或点击下方按钮选择",
+        },
+        TransferChooseFiles => "transfer.choose_files" {
+            en: "Choose Files…",
+            zh_cn: "选择文件…",
+        },
+        TransferPickerUploadPrompt => "transfer.picker_upload_prompt" {
+            en: "Select file(s) to upload",
+            zh_cn: "选择要上传的文件",
+        },
+        TransferPickerUploadDirPrompt => "transfer.picker_upload_dir_prompt" {
+            en: "Select files or folders to upload (trzsz)",
+            zh_cn: "选择要上传的文件或文件夹（trzsz）",
+        },
+        TransferPickerDownloadDirPrompt => "transfer.picker_download_dir_prompt" {
+            en: "Select destination folder for download",
+            zh_cn: "选择下载文件的保存目录",
+        },
+        TransferMetricTransferred => "transfer.metric_transferred" {
+            en: "Transferred",
+            zh_cn: "已传输",
+        },
+        TransferMetricSpeed => "transfer.metric_speed" {
+            en: "Speed",
+            zh_cn: "速度",
+        },
+        TransferMetricEta => "transfer.metric_eta" {
+            en: "ETA",
+            zh_cn: "预计剩余",
+        },
+        TransferEtaUnknown => "transfer.eta_unknown" {
+            en: "Calculating…",
+            zh_cn: "计算中…",
+        },
+        TransferFileCount => "transfer.file_count" (fn transfer_file_count(current, total)) {
+            en: "File {current} of {total}",
+            zh_cn: "第 {current} / {total} 个文件",
+        },
+        TransferCancel => "transfer.cancel" {
+            en: "Cancel Transfer",
+            zh_cn: "取消传输",
+        },
+        TransferToastCompleted => "transfer.toast_completed" (fn transfer_toast_completed(proto, files, size)) {
+            en: "{proto} transfer completed: {files, plural, one {# file} other {# files}}, {size}",
+            zh_cn: "{proto} 传输完成：共 {files} 个文件（{size}）",
+        },
+        TransferToastCancelled => "transfer.toast_cancelled" (fn transfer_toast_cancelled(proto)) {
+            en: "{proto} transfer cancelled",
+            zh_cn: "已取消 {proto} 传输",
+        },
+        TransferToastFailed => "transfer.toast_failed" (fn transfer_toast_failed(proto, error)) {
+            en: "{proto} transfer failed: {error}",
+            zh_cn: "{proto} 传输失败：{error}",
+        },
     }
 }
 

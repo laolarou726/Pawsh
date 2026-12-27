@@ -24,6 +24,7 @@ pub mod quake_hotkey;
 pub mod scrollback_persistence;
 pub mod state;
 pub mod titlebar;
+pub mod transfer_modal;
 pub mod window_drag;
 pub mod window_modes;
 pub mod workspace_persistence;
@@ -226,6 +227,9 @@ pub struct PawshWorkbench {
     mcp_approval_motion: PresenceController,
     mcp_approval_timer_task: Option<Task<()>>,
     mcp_approval_seq: u64,
+    pub(super) active_transfer: Option<transfer_modal::ActiveTerminalTransferUi>,
+    transfer_modal_motion: PresenceController,
+    pub(super) pending_drop_upload: HashMap<SessionId, (Vec<PathBuf>, Instant)>,
     pub(crate) profile_editor: Option<crate::core_settings::CoreProfileEditorState>,
     pub(super) command_line_tracker: SessionCommandLineTracker,
     pub history_service: Arc<pawsh_core::HistoryService>,
@@ -333,6 +337,12 @@ impl Drop for PawshWorkbench {
         self.mcp_approval_timer_task = None;
         self.mcp_approval_pending = None;
         self.mcp_approval_queue.clear();
+        if let Some(active) = self.active_transfer.take()
+            && let Some(worker) = self.sessions.get(active.session_id)
+        {
+            let _ = worker.cancel_active_transfer();
+        }
+        self.pending_drop_upload.clear();
         self.flush_remembered_window_size_sync(None);
         self.flush_recent_workspaces_sync();
         self.observer_bridge.detach_all();

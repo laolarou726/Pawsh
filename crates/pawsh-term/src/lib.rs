@@ -11,6 +11,7 @@ pub mod profiles;
 pub mod pty;
 pub mod shell_integration;
 pub mod terminfo;
+pub mod transfer;
 pub mod worker;
 
 pub use asciinema::{

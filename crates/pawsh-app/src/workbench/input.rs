@@ -18,10 +18,11 @@ use crate::workbench::a11y::{
     A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_EXECUTE, A11Y_NODE_COMMAND_GUARD_INPUT,
     A11Y_NODE_MCP_APPROVAL_APPROVE, A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK,
     A11Y_NODE_MCP_APPROVAL_DENY, A11Y_NODE_PASTE_CONFIRM_CANCEL, A11Y_NODE_PASTE_CONFIRM_PASTE,
-    A11Y_NODE_PASTE_CONFIRM_SINGLE,
+    A11Y_NODE_PASTE_CONFIRM_SINGLE, A11Y_NODE_TRANSFER_CANCEL, A11Y_NODE_TRANSFER_CHOOSE,
 };
 use crate::workbench::command_guard::{CommandGuardAction, SessionCommandLineTracker};
 use crate::workbench::mcp_approval::McpApprovalAction;
+use crate::workbench::transfer_modal::TransferModalAction;
 use gpui_kit::{
     AnyElement, Bounds, ClipboardItem, Context, EntityInputHandler, IntoElement, KeyDownEvent,
     KeyUpEvent, Keystroke, ParentElement, Pixels, Point, Size, Styled, UTF16Selection, Window, div,
@@ -374,6 +375,44 @@ impl PawshWorkbench {
                             .is_some_and(super::mcp_approval::PendingMcpApproval::can_approve) =>
                     {
                         self.handle_mcp_approval_action(McpApprovalAction::Approve, window, cx);
+                    }
+                    _ => {}
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        // -1.05 Blocking in-band ZMODEM / trzsz file transfer modal intercepts all keystrokes
+        //       so interactive typing never leaks into the hijacked binary protocol stream.
+        if self.active_transfer.is_some() {
+            let ks = &event.keystroke;
+            let no_cmd_mods = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
+            if ks.key == "escape" && no_cmd_mods {
+                self.handle_transfer_modal_action(TransferModalAction::Cancel, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if ks.key == "tab" && no_cmd_mods {
+                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                    shift: ks.modifiers.shift,
+                });
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            let focused_node = self.a11y.focus_manager().focused();
+            if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift)) && no_cmd_mods {
+                match focused_node {
+                    Some(A11Y_NODE_TRANSFER_CHOOSE) => {
+                        self.handle_transfer_modal_action(
+                            TransferModalAction::ChooseFiles,
+                            window,
+                            cx,
+                        );
+                    }
+                    Some(A11Y_NODE_TRANSFER_CANCEL) => {
+                        self.handle_transfer_modal_action(TransferModalAction::Cancel, window, cx);
                     }
                     _ => {}
                 }
@@ -1166,6 +1205,7 @@ impl PawshWorkbench {
     pub fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
             || self.history_overlay.is_some()
             || self.clear_history_confirm_open
             || self.close_confirm_open

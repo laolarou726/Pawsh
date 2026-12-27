@@ -14,6 +14,7 @@ use super::history_overlay::{
 };
 use super::mcp_approval::{McpApprovalRenderProps, render_mcp_approval_modal};
 use super::services::resolve_titlebar_update_badge;
+use super::transfer_modal::{TransferModalRenderProps, render_transfer_progress_modal};
 use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
     SettingsModalMotion, TAB_ABOUT, render_core_settings_modal, resolve_active_settings_tab,
@@ -86,6 +87,10 @@ impl Render for PawshWorkbench {
             self.mcp_approval_motion
                 .tick_with_cx(window, cx, &self.motion, true);
         let mcp_approval_phase = self.mcp_approval_motion.phase();
+        let transfer_modal_progress =
+            self.transfer_modal_motion
+                .tick_with_cx(window, cx, &self.motion, true);
+        let transfer_modal_phase = self.transfer_modal_motion.phase();
         let history_overlay_progress =
             self.history_overlay_motion
                 .tick_with_cx(window, cx, &self.motion, true);
@@ -568,6 +573,7 @@ impl Render for PawshWorkbench {
             || close_confirm_phase.is_mounted()
             || (command_guard_phase.is_mounted() && self.command_guard_pending.is_some())
             || (mcp_approval_phase.is_mounted() && self.mcp_approval_pending.is_some())
+            || (transfer_modal_phase.is_mounted() && self.active_transfer.is_some())
             || (history_overlay_phase.is_mounted() && self.history_overlay.is_some())
             || clear_history_phase.is_mounted()
             || self.notice_slot.rendered().is_some()
@@ -605,6 +611,9 @@ impl Render for PawshWorkbench {
             || (mcp_approval_phase.is_mounted()
                 && !mcp_approval_phase.is_exiting()
                 && self.mcp_approval_pending.is_some())
+            || (transfer_modal_phase.is_mounted()
+                && !transfer_modal_phase.is_exiting()
+                && self.active_transfer.is_some())
             || (history_overlay_phase.is_mounted()
                 && !history_overlay_phase.is_exiting()
                 && self.history_overlay.is_some())
@@ -778,6 +787,23 @@ impl Render for PawshWorkbench {
                     motion: self.motion,
                 };
                 render_mcp_approval_modal(&props, &cb)
+            });
+
+        let transfer_progress_modal = self
+            .active_transfer
+            .as_ref()
+            .filter(|_| transfer_modal_phase.is_mounted())
+            .map(|transfer| {
+                let cb = Self::make_transfer_modal_callback(cx);
+                let props = TransferModalRenderProps {
+                    transfer,
+                    focused_a11y_node: close_confirm_focused_node,
+                    presence: (transfer_modal_phase, transfer_modal_progress),
+                    i18n,
+                    theme: &self.theme,
+                    motion: self.motion,
+                };
+                render_transfer_progress_modal(&props, &cb)
             });
 
         let history_search_modal = self
@@ -1331,6 +1357,10 @@ impl Render for PawshWorkbench {
             root = root.child(modal);
         }
 
+        if let Some(modal) = transfer_progress_modal {
+            root = root.child(modal);
+        }
+
         if let Some(modal) = history_search_modal {
             root = root.child(modal);
         }
@@ -1346,7 +1376,8 @@ impl Render for PawshWorkbench {
                 && !self.clear_history_confirm_open
                 && !self.close_confirm_open
                 && self.command_guard_pending.is_none()
-                && self.mcp_approval_pending.is_none())
+                && self.mcp_approval_pending.is_none()
+                && self.active_transfer.is_none())
             .then(|| {
                 self.state
                     .active_pane_and_session()

@@ -494,16 +494,18 @@ impl PawshWorkbench {
                 session_id,
                 paths,
             } => {
-                self.broadcast_host_event(
-                    &HostEvent::ExternalFilesDropped {
-                        pane_id,
-                        session_id,
-                        paths,
-                    },
-                    queue,
-                    window,
-                    cx,
-                );
+                if !self.try_handle_transfer_file_drop(session_id, &paths, cx) {
+                    self.broadcast_host_event(
+                        &HostEvent::ExternalFilesDropped {
+                            pane_id,
+                            session_id,
+                            paths,
+                        },
+                        queue,
+                        window,
+                        cx,
+                    );
+                }
                 cx.notify();
             }
             HostAction::OpenNewWindow => {

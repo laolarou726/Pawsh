@@ -18,7 +18,7 @@ use pawsh_core::{
     TerminalProgress, TerminalProtocolEvent, TerminalSize, TerminalSnapshot, ThemePalette,
     TransportControl, TransportError, VisibleImagePlacement, empty_visible_images,
 };
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::engine::{
     DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_MINIMAP_BUCKETS, PromptJumpOutcome,
@@ -28,6 +28,10 @@ use crate::engine::{
 use crate::export::{ExportOptions, ExportScope};
 use crate::observers::{
     ObservedLine, ObservedRawOutput, ObserverHub, ObserverId, ObserverSubscription,
+};
+use crate::transfer::{
+    ChannelTransferIo, DetectedTransfer, TransferDecision, TransferDetector,
+    TransferSessionContext, run_detected_transfer,
 };
 
 /// Bit value matching `pawsh_plugin_api::HookFlags::ON_OUTPUT_BURST.bits()`.
@@ -187,6 +191,12 @@ struct WorkerShared {
     /// Lazily materialized per-session chunked search cache (`None` when search is closed).
     search_index: Mutex<Option<SearchIndex>>,
 
+    // In-band file transfer (ZMODEM / trzsz) stream hijack state
+    transfer_active: AtomicBool,
+    next_transfer_id: AtomicU64,
+    transfer_decision_tx: Mutex<Option<(u64, oneshot::Sender<TransferDecision>)>>,
+    transfer_cancel_tx: Mutex<Option<(u64, watch::Sender<bool>)>>,
+
     // Lock-free telemetry counters (for stress tests & diagnostics)
     total_bytes_parsed: AtomicU64,
     peak_channel_len: AtomicUsize,
@@ -335,7 +345,18 @@ impl WorkerShared {
     /// `try_send` fast path onto the bounded command channel; huge pastes and backpressured writes
     /// stream asynchronously in `MAX_WRITE_CHUNK_BYTES` slices via the dedicated drainer task
     /// without ever blocking the GPUI UI thread or VTE engine worker.
+    ///
+    /// Suppressed while an in-band ZMODEM/trzsz transfer owns the byte stream so stray keystrokes
+    /// cannot corrupt active binary frames.
     fn enqueue_write(&self, data: Vec<u8>) {
+        if self.transfer_active.load(Ordering::Acquire) {
+            return;
+        }
+        self.enqueue_write_raw(data);
+    }
+
+    /// Raw FIFO write enqueue used by both interactive input and active in-band file transfers.
+    fn enqueue_write_raw(&self, data: Vec<u8>) {
         if data.is_empty() || self.closed.load(Ordering::Acquire) {
             return;
         }
@@ -533,6 +554,10 @@ impl SessionWorkerHandle {
             pending_space_notify: Notify::new(),
             control_tx: control_tx.clone(),
             search_index: Mutex::new(None),
+            transfer_active: AtomicBool::new(false),
+            next_transfer_id: AtomicU64::new(1),
+            transfer_decision_tx: Mutex::new(None),
+            transfer_cancel_tx: Mutex::new(None),
             total_bytes_parsed: AtomicU64::new(0),
             peak_channel_len: AtomicUsize::new(0),
             peak_queued_bytes: AtomicUsize::new(0),
@@ -1626,11 +1651,47 @@ impl SessionWorkerHandle {
         if self.shared.closed.swap(true, Ordering::AcqRel) {
             return;
         }
+        let _ = self.cancel_active_transfer();
         // Level-triggered watch signal guarantees `run_engine_worker_loop` wakes immediately,
         // drops `streams.output_rx` (unblocking any bounded PTY reader), aborts `io_task`,
         // and runs `transport.close().await` in strict deadlock-free order.
         self.shared.clear_pending_commands();
         let _ = self.shared.close_tx.send(true);
+    }
+
+    /// Returns `true` while an in-band ZMODEM or trzsz file transfer owns this session's I/O stream.
+    #[inline]
+    pub fn is_transfer_active(&self) -> bool {
+        self.shared.transfer_active.load(Ordering::Acquire)
+    }
+
+    /// Delivers the user's file-picker or drag-and-drop [`TransferDecision`] to the active
+    /// ZMODEM/trzsz transfer matching `transfer_id`. Returns `true` if delivered.
+    pub fn respond_transfer_decision(&self, transfer_id: u64, decision: TransferDecision) -> bool {
+        let tx = {
+            let mut slot = self.shared.transfer_decision_tx.lock();
+            if slot.as_ref().is_some_and(|(id, _)| *id == transfer_id) {
+                slot.take().map(|(_, tx)| tx)
+            } else {
+                None
+            }
+        };
+        tx.is_some_and(|sender| sender.send(decision).is_ok())
+    }
+
+    /// Requests cancellation of any active in-band ZMODEM/trzsz transfer on this session
+    /// (transmitting `ZCAN` or trzsz `#FAIL:` and releasing the hijacked stream cleanly).
+    pub fn cancel_active_transfer(&self) -> bool {
+        let decision_tx = self.shared.transfer_decision_tx.lock().take();
+        if let Some((_, tx)) = decision_tx {
+            let _ = tx.send(TransferDecision::Cancel);
+        }
+        let cancel_slot = self.shared.transfer_cancel_tx.lock().clone();
+        if let Some((_, tx)) = cancel_slot {
+            let _ = tx.send(true);
+            return true;
+        }
+        false
     }
 
     /// Returns `true` if the worker has been closed or the session terminated.
@@ -1954,6 +2015,80 @@ async fn run_transport_io_pump(
     }
 }
 
+struct ActiveWorkerTransfer {
+    wire_tx: mpsc::Sender<Bytes>,
+    done_rx: oneshot::Receiver<Vec<u8>>,
+    trailing_unsent: Vec<Bytes>,
+}
+
+fn start_worker_transfer(
+    shared: &Arc<WorkerShared>,
+    control_tx: &mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    mut detected: DetectedTransfer,
+    extra_chunks: &[Bytes],
+) -> ActiveWorkerTransfer {
+    let transfer_id = shared.next_transfer_id.fetch_add(1, Ordering::Relaxed);
+    let session_id = shared.session_id;
+    let (wire_tx, wire_rx) = mpsc::channel::<Bytes>(128);
+    let (decision_tx, decision_rx) = oneshot::channel::<TransferDecision>();
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (done_tx, done_rx) = oneshot::channel::<Vec<u8>>();
+
+    for chunk in extra_chunks {
+        detected.initial_wire_bytes.extend_from_slice(chunk);
+    }
+
+    *shared.transfer_decision_tx.lock() = Some((transfer_id, decision_tx));
+    *shared.transfer_cancel_tx.lock() = Some((transfer_id, cancel_tx));
+    shared.transfer_active.store(true, Ordering::Release);
+
+    let write_shared = Arc::clone(shared);
+    let io = ChannelTransferIo::new(
+        wire_rx,
+        Arc::new(move |bytes| {
+            write_shared.enqueue_write_raw(bytes);
+        }),
+    );
+
+    let ev_tx = control_tx.clone();
+    let ctx = TransferSessionContext {
+        transfer_id,
+        decision_rx,
+        cancel_rx,
+        on_event: Arc::new(move |ev| {
+            let _ = ev_tx.send((
+                session_id,
+                SessionControlEvent::PluginEvent(ev.into_plugin_event(session_id)),
+            ));
+        }),
+    };
+
+    tokio::spawn(async move {
+        let leftover = run_detected_transfer(detected, io, ctx).await;
+        let _ = done_tx.send(leftover);
+    });
+
+    ActiveWorkerTransfer {
+        wire_tx,
+        done_rx,
+        trailing_unsent: Vec::new(),
+    }
+}
+
+fn abort_worker_transfer(shared: &WorkerShared, active: &mut Option<ActiveWorkerTransfer>) {
+    if active.take().is_some() {
+        let decision_tx = shared.transfer_decision_tx.lock().take();
+        if let Some((_, tx)) = decision_tx {
+            let _ = tx.send(TransferDecision::Cancel);
+        }
+        let cancel_tx = shared.transfer_cancel_tx.lock().take();
+        if let Some((_, tx)) = cancel_tx {
+            let _ = tx.send(true);
+        }
+        shared.transfer_active.store(false, Ordering::Release);
+    }
+}
+
 async fn run_engine_worker_loop(
     shared: Arc<WorkerShared>,
     mut streams: pawsh_core::TransportStreams,
@@ -1972,9 +2107,12 @@ async fn run_engine_worker_loop(
     let mut output_closed = false;
     let mut control_closed = false;
     let mut pending_sync_deadline: Option<Instant> = None;
+    let mut transfer_detector = TransferDetector::new();
+    let mut active_transfer: Option<ActiveWorkerTransfer> = None;
 
     loop {
         if shared.closed.load(Ordering::Acquire) || *close_rx.borrow() {
+            abort_worker_transfer(&shared, &mut active_transfer);
             return WorkerLoopOutcome::Closed;
         }
         if output_closed && control_closed {
@@ -1990,25 +2128,101 @@ async fn run_engine_worker_loop(
             }
         };
 
+        let detect_deadline = if active_transfer.is_none() {
+            transfer_detector.pending_deadline()
+        } else {
+            None
+        };
+        let detect_sleep = async {
+            match detect_deadline {
+                Some(deadline) => {
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        let has_active_transfer = active_transfer.is_some();
+        let transfer_done_fut = async {
+            if let Some(active) = active_transfer.as_mut() {
+                (&mut active.done_rx).await.ok()
+            } else {
+                std::future::pending::<Option<Vec<u8>>>().await
+            }
+        };
+
         tokio::select! {
             biased;
 
             _ = close_rx.changed() => {
                 if *close_rx.borrow() {
+                    abort_worker_transfer(&shared, &mut active_transfer);
                     return WorkerLoopOutcome::Closed;
                 }
             }
 
             maybe_next = replace_rx.recv() => {
+                abort_worker_transfer(&shared, &mut active_transfer);
                 return match maybe_next {
                     Some(next) => WorkerLoopOutcome::Replace(next),
                     None => WorkerLoopOutcome::Closed,
                 };
             }
 
+            maybe_leftover = transfer_done_fut, if has_active_transfer => {
+                let unsent = active_transfer
+                    .take()
+                    .map_or_default(|a| a.trailing_unsent);
+                let _ = shared.transfer_decision_tx.lock().take();
+                let _ = shared.transfer_cancel_tx.lock().take();
+                shared.transfer_active.store(false, Ordering::Release);
+                transfer_detector.reset();
+
+                let mut replay_chunks: Vec<Bytes> = Vec::new();
+                if let Some(leftover) = maybe_leftover
+                    && !leftover.is_empty()
+                {
+                    replay_chunks.push(Bytes::from(leftover));
+                }
+                replay_chunks.extend(unsent);
+                if !replay_chunks.is_empty() {
+                    let replay_bytes: usize = replay_chunks.iter().map(Bytes::len).sum();
+                    pending_sync_deadline = parse_burst_and_flush(
+                        &shared,
+                        &replay_chunks,
+                        yield_slice,
+                        &control_tx,
+                        session_id,
+                    )
+                    .await;
+                    shared
+                        .total_bytes_parsed
+                        .fetch_add(replay_bytes as u64, Ordering::Relaxed);
+                }
+            }
+
             () = sync_sleep, if pending_sync_deadline.is_some() => {
                 pending_sync_deadline = None;
                 flush_and_publish_engine_state(&shared, &control_tx, session_id, true);
+            }
+
+            () = detect_sleep, if detect_deadline.is_some() => {
+                let flushed = transfer_detector.flush_expired(Instant::now());
+                if !flushed.is_empty() {
+                    let flushed_len = flushed.len();
+                    let slice = [Bytes::from(flushed)];
+                    pending_sync_deadline = parse_burst_and_flush(
+                        &shared,
+                        &slice,
+                        yield_slice,
+                        &control_tx,
+                        session_id,
+                    )
+                    .await;
+                    shared
+                        .total_bytes_parsed
+                        .fetch_add(flushed_len as u64, Ordering::Relaxed);
+                }
             }
 
             maybe_ctrl = streams.control_rx.recv(), if !control_closed => {
@@ -2048,6 +2262,12 @@ async fn run_engine_worker_loop(
             maybe_chunk = streams.output_rx.recv(), if !output_closed => {
                 let Some(first) = maybe_chunk else {
                     output_closed = true;
+                    abort_worker_transfer(&shared, &mut active_transfer);
+                    let remaining_cand = transfer_detector.flush_expired(Instant::now() + Duration::from_secs(60));
+                    if !remaining_cand.is_empty() {
+                        let slice = [Bytes::from(remaining_cand)];
+                        let _ = parse_burst_and_flush(&shared, &slice, yield_slice, &control_tx, session_id).await;
+                    }
                     // Flush any deferred Exited / Disconnected events now that output EOF arrived.
                     for ev in std::mem::take(&mut deferred_exit) {
                         let _ = control_tx.send((session_id, ev));
@@ -2057,6 +2277,33 @@ async fn run_engine_worker_loop(
                     }
                     continue;
                 };
+
+                // When an active ZMODEM/trzsz transfer owns the byte stream, route incoming wire
+                // bytes straight to the background transfer worker and pause normal grid updates!
+                if let Some(active) = active_transfer.as_mut() {
+                    let mut pending = Some(first);
+                    while let Some(chunk) = pending.take() {
+                        tokio::select! {
+                            biased;
+                            _ = close_rx.changed() => {
+                                if *close_rx.borrow() {
+                                    abort_worker_transfer(&shared, &mut active_transfer);
+                                    return WorkerLoopOutcome::Closed;
+                                }
+                            }
+                            res = active.wire_tx.send(chunk) => {
+                                if let Err(mpsc::error::SendError(unsent)) = res {
+                                    active.trailing_unsent.push(unsent);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Ok(more) = streams.output_rx.try_recv() {
+                            pending = Some(more);
+                        }
+                    }
+                    continue;
+                }
 
                 // Record channel backlog telemetry right before draining the burst.
                 let queued_chunks = streams.output_rx.len() + 1;
@@ -2128,24 +2375,69 @@ async fn run_engine_worker_loop(
                     .peak_queued_bytes
                     .fetch_max(queued_bytes_est, Ordering::Relaxed);
 
-                // Parse the coalesced burst in `<= yield_slice` (32 KiB) locked slices,
-                // cooperatively yielding whenever a UI thread sets `ui_waiting > 0`, and merge
-                // engine flush + snapshot publication into the final slice's lock acquisition.
-                pending_sync_deadline = parse_burst_and_flush(
-                    &shared,
-                    &burst,
-                    yield_slice,
-                    &control_tx,
-                    session_id,
-                )
-                .await;
-                shared
-                    .total_bytes_parsed
-                    .fetch_add(burst_bytes as u64, Ordering::Relaxed);
+                // SIMD fast-path: skip transfer detector copies completely when no `*` or `:` appears.
+                let fast_bypass = transfer_detector.is_idle()
+                    && burst.iter().all(|c| transfer_detector.can_bypass_fast(c));
+                if fast_bypass {
+                    pending_sync_deadline = parse_burst_and_flush(
+                        &shared,
+                        &burst,
+                        yield_slice,
+                        &control_tx,
+                        session_id,
+                    )
+                    .await;
+                    shared
+                        .total_bytes_parsed
+                        .fetch_add(burst_bytes as u64, Ordering::Relaxed);
+                } else {
+                    let now = Instant::now();
+                    let mut passthrough_burst: Vec<Bytes> = Vec::with_capacity(burst.len());
+                    let mut parsed_bytes = 0usize;
+                    let mut detected_trigger: Option<(DetectedTransfer, usize)> = None;
+                    for (idx, chunk) in burst.iter().enumerate() {
+                        let res = transfer_detector.feed(chunk, now);
+                        if !res.passthrough.is_empty() {
+                            parsed_bytes += res.passthrough.len();
+                            passthrough_burst.push(Bytes::from(res.passthrough));
+                        }
+                        if let Some(detected) = res.detected {
+                            detected_trigger = Some((detected, idx + 1));
+                            break;
+                        }
+                    }
+                    if !passthrough_burst.is_empty() {
+                        pending_sync_deadline = parse_burst_and_flush(
+                            &shared,
+                            &passthrough_burst,
+                            yield_slice,
+                            &control_tx,
+                            session_id,
+                        )
+                        .await;
+                        shared
+                            .total_bytes_parsed
+                            .fetch_add(parsed_bytes as u64, Ordering::Relaxed);
+                    }
+                    if let Some((detected, next_chunk_idx)) = detected_trigger {
+                        let extra = if next_chunk_idx < burst.len() {
+                            &burst[next_chunk_idx..]
+                        } else {
+                            &[]
+                        };
+                        active_transfer = Some(start_worker_transfer(
+                            &shared,
+                            &control_tx,
+                            detected,
+                            extra,
+                        ));
+                    }
+                }
 
                 // Edge-triggered background output hint: fires at most ONCE per hidden period
                 // and incurs zero work when visible or when `ON_OUTPUT_BURST` has no subscribers.
-                if !shared.is_visible.load(Ordering::Acquire)
+                if active_transfer.is_none()
+                    && !shared.is_visible.load(Ordering::Acquire)
                     && (shared.active_hooks.load(Ordering::Relaxed) & HOOK_ON_OUTPUT_BURST_BIT) != 0
                     && !shared
                         .background_activity_latched
@@ -2155,6 +2447,7 @@ async fn run_engine_worker_loop(
                 }
 
                 if output_closed {
+                    abort_worker_transfer(&shared, &mut active_transfer);
                     if pending_sync_deadline.take().is_some() {
                         flush_and_publish_engine_state(&shared, &control_tx, session_id, true);
                     }
@@ -2169,6 +2462,7 @@ async fn run_engine_worker_loop(
         }
     }
 
+    abort_worker_transfer(&shared, &mut active_transfer);
     // Flush any pending DEC 2026 sync buffer and deferred exit signals on natural stream EOF.
     if pending_sync_deadline.is_some() {
         flush_and_publish_engine_state(&shared, &control_tx, session_id, true);

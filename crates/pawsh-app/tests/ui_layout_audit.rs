@@ -7847,4 +7847,468 @@ mod tests {
             }
         }
     }
+
+    #[gpui_kit::test]
+    fn audit_p41_transfer_progress_modal_dark_light_hc_scale_density_bilingual(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::workbench::transfer_modal::{
+            ActiveTerminalTransferUi, TransferModalCallback, TransferModalRenderProps,
+            render_transfer_progress_modal,
+        };
+        use pawsh_core::ThemeColors;
+        use pawsh_term::transfer::{TransferDirection, TransferProtocol, TransferStage};
+
+        struct P41TransferModalHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            transfer: ActiveTerminalTransferUi,
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P41TransferModalHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::from_settings(
+                    &MotionSettings {
+                        preset: MotionPreset::Off,
+                        ..MotionSettings::default()
+                    },
+                    false,
+                );
+                let cb: TransferModalCallback = Rc::new(|_, _, _| {});
+                let props = TransferModalRenderProps {
+                    transfer: &self.transfer,
+                    focused_a11y_node: None,
+                    presence: (PresencePhase::Entered, 1.0),
+                    i18n: &i18n,
+                    theme: &self.theme,
+                    motion,
+                };
+                let el = render_transfer_progress_modal(&props, &cb);
+                let b = Rc::clone(&self.bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .child(el)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0xFFF5CC,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0x14100A,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let variants = [
+            (
+                "zmodem-download-resumed",
+                ActiveTerminalTransferUi {
+                    session_id: SessionId::new(),
+                    transfer_id: 1,
+                    protocol: TransferProtocol::Zmodem,
+                    direction: TransferDirection::Download,
+                    stage: TransferStage::Transferring,
+                    allow_directories: false,
+                    file_name: "prod-release-v1.11.0-linux-x86_64.tar.gz".to_string(),
+                    file_index: 2,
+                    total_files: 4,
+                    bytes_transferred: 18 * 1024 * 1024,
+                    total_bytes: Some(32 * 1024 * 1024),
+                    speed_bytes_per_sec: 4_500_000,
+                    eta_ms: Some(3_200),
+                    resumed_from_bytes: 6 * 1024 * 1024,
+                    error: None,
+                },
+            ),
+            (
+                "trzsz-upload-drop-select",
+                ActiveTerminalTransferUi {
+                    session_id: SessionId::new(),
+                    transfer_id: 2,
+                    protocol: TransferProtocol::Trzsz,
+                    direction: TransferDirection::Upload,
+                    stage: TransferStage::AwaitingSelection,
+                    allow_directories: true,
+                    file_name: String::new(),
+                    file_index: 0,
+                    total_files: 0,
+                    bytes_transferred: 0,
+                    total_bytes: None,
+                    speed_bytes_per_sec: 0,
+                    eta_ms: None,
+                    resumed_from_bytes: 0,
+                    error: None,
+                },
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for (variant_name, xfer) in &variants {
+                            let (vp_w, vp_h) = (960.0_f32, 680.0_f32);
+                            let bounds = Rc::new(RefCell::new(None));
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let b = Rc::clone(&bounds);
+                                let transfer = xfer.clone();
+                                move |_, _| P41TransferModalHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    transfer,
+                                    bounds: b,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p4.1 transfer progress modal");
+
+                            let card = bounds
+                                .borrow()
+                                .expect("transfer progress modal must prepaint");
+                            let w = f32::from(card.size.width);
+                            let h = f32::from(card.size.height);
+                            assert!(
+                                w >= 320.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                "[p4.1-transfer-modal {variant_name} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "plugin-serial")]
+    #[gpui_kit::test]
+    fn audit_p41_serial_xymodem_transfer_toolbar_dark_light_hc_scale_density_bilingual(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_serial::{
+            PLUGIN_ID as SERIAL_PLUGIN_ID, SerialTransferDirection, SerialTransferOutcome,
+            SerialTransferProgress, XyModemProtocol, i18n::BUNDLES as SERIAL_BUNDLES,
+            transfer_ui::render_serial_transfer_row,
+        };
+
+        struct P41SerialTransferHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            active_progress: Option<SerialTransferProgress>,
+            last_outcome: Option<SerialTransferOutcome>,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P41SerialTransferHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::from_settings(
+                    &MotionSettings {
+                        preset: MotionPreset::Off,
+                        ..MotionSettings::default()
+                    },
+                    false,
+                );
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &TerminalSettings::default(),
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: Some(PaneId::new()),
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: Some(100),
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: true,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+                let sink = host_action_sink(|_, _, _| {});
+                let strip = render_serial_transfer_row(
+                    SessionId::new(),
+                    XyModemProtocol::Ymodem,
+                    self.active_progress.as_ref(),
+                    self.last_outcome.as_ref(),
+                    &view,
+                    &sink,
+                );
+                let b = Rc::clone(&self.bounds);
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div().w_full().relative().child(strip).child(
+                            canvas(
+                                move |bounds, _, _| *b.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(&PluginId::new(SERIAL_PLUGIN_ID), SERIAL_BUNDLES);
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0xFFF5CC,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0x14100A,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for is_active in [false, true] {
+                            let (vp_w, vp_h) = (900.0_f32, 240.0_f32);
+                            let bounds = Rc::new(RefCell::new(None));
+                            let active_progress = is_active.then(|| SerialTransferProgress {
+                                protocol: XyModemProtocol::Ymodem,
+                                direction: SerialTransferDirection::Send,
+                                file_name: "esp32-bootloader-v2.4.bin".to_string(),
+                                file_index: 1,
+                                total_files: 2,
+                                bytes_transferred: 65_536,
+                                total_bytes: Some(131_072),
+                                speed_bytes_per_sec: 11_520,
+                                eta_ms: Some(5_700),
+                                retries: 1,
+                            });
+                            let last_outcome =
+                                (!is_active).then_some(SerialTransferOutcome::Completed {
+                                    protocol: XyModemProtocol::Xmodem1k,
+                                    direction: SerialTransferDirection::Receive,
+                                    files: 1,
+                                    bytes: 49_152,
+                                });
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let b = Rc::clone(&bounds);
+                                move |_, _| P41SerialTransferHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    active_progress,
+                                    last_outcome,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    bounds: b,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p4.1 serial xymodem transfer strip");
+
+                            let b = bounds
+                                .borrow()
+                                .expect("serial transfer strip must prepaint");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 200.0 && w <= vp_w + 1.0 && h >= 20.0 && h <= vp_h + 1.0,
+                                "[p4.1-serial-xfer active={is_active} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -4,9 +4,10 @@ use crate::config::{DiscoveredSerialPort, SerialPluginConfig, SerialProfile};
 use crate::quick_connect::SerialQuickConnectProvider;
 use crate::sys::discover_serial_ports;
 use crate::transport::{SerialPluginEvent, SerialSessionStatus, SerialTransportProvider};
+use crate::xymodem::{SerialTransferOutcome, SerialTransferProgress};
 use crate::{
-    CMD_OPEN_PANEL, CMD_REFRESH_PORTS, CMD_TOGGLE_DTR, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_RTS,
-    ICON_SERIAL_PATH, ICON_SERIAL_SVG, PLUGIN_ID,
+    CMD_CANCEL_TRANSFER, CMD_OPEN_PANEL, CMD_REFRESH_PORTS, CMD_TOGGLE_DTR, CMD_TOGGLE_HEX_MODE,
+    CMD_TOGGLE_RTS, ICON_SERIAL_PATH, ICON_SERIAL_SVG, PLUGIN_ID,
 };
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionId};
@@ -40,6 +41,8 @@ pub struct SerialSharedState {
     pub discovered_ports: Vec<DiscoveredSerialPort>,
     pub ports_discovered: bool,
     pub live_sessions: HashMap<SessionId, SerialSessionStatus>,
+    pub active_transfers: HashMap<SessionId, SerialTransferProgress>,
+    pub last_transfer_outcomes: HashMap<SessionId, SerialTransferOutcome>,
 }
 
 impl SerialSharedState {
@@ -71,6 +74,8 @@ impl SerialSharedState {
         self.discovered_ports.shrink_to_fit();
         self.ports_discovered = false;
         self.live_sessions.clear();
+        self.active_transfers.clear();
+        self.last_transfer_outcomes.clear();
     }
 }
 
@@ -162,6 +167,18 @@ impl PawshPlugin for SerialPlugin {
                 .with_category("Serial")
                 .with_icon("icons/refresh-cw.svg"),
         )?;
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_CANCEL_TRANSFER,
+                PLUGIN_ID,
+                "Serial: Cancel Active File Transfer",
+            )
+            .with_description(
+                "Abort active XMODEM, XMODEM-1K, or YMODEM transfer on the active serial session",
+            )
+            .with_category("Serial")
+            .with_icon(ICON_SERIAL_PATH),
+        )?;
 
         ctx.subscribe_hooks(
             HookFlags::ON_TRANSPORT_INTERACTION
@@ -187,24 +204,32 @@ impl PawshPlugin for SerialPlugin {
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
         match event {
             HostEvent::SessionTransportEvent(ev) => {
-                if let Some(SerialPluginEvent::StatusUpdated(status)) =
-                    SerialPluginEvent::from_plugin_event(ev)
-                {
-                    self.shared
-                        .write()
-                        .live_sessions
-                        .insert(ev.session_id, status);
+                if let Some(serial_ev) = SerialPluginEvent::from_plugin_event(ev) {
+                    let mut st = self.shared.write();
+                    if !st.active {
+                        return Vec::new();
+                    }
+                    match serial_ev {
+                        SerialPluginEvent::StatusUpdated(status) => {
+                            st.live_sessions.insert(ev.session_id, status);
+                        }
+                        SerialPluginEvent::TransferProgress(prog) => {
+                            st.active_transfers.insert(ev.session_id, prog);
+                        }
+                        SerialPluginEvent::TransferFinished(outcome) => {
+                            st.active_transfers.remove(&ev.session_id);
+                            st.last_transfer_outcomes.insert(ev.session_id, outcome);
+                        }
+                    }
                     return vec![HostAction::NotifyPluginUi];
                 }
             }
             HostEvent::SessionClosed { session_id } => {
-                if self
-                    .shared
-                    .write()
-                    .live_sessions
-                    .remove(session_id)
-                    .is_some()
-                {
+                let mut st = self.shared.write();
+                let removed = st.live_sessions.remove(session_id).is_some()
+                    | st.active_transfers.remove(session_id).is_some()
+                    | st.last_transfer_outcomes.remove(session_id).is_some();
+                if removed {
                     return vec![HostAction::NotifyPluginUi];
                 }
             }
@@ -256,6 +281,11 @@ mod tests {
         assert!(
             host.commands()
                 .get(&CommandId::from(CMD_TOGGLE_RTS))
+                .is_some()
+        );
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_CANCEL_TRANSFER))
                 .is_some()
         );
         assert_eq!(

@@ -94,6 +94,11 @@ pub const A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK: A11yNodeId = A11yNodeId(901);
 pub const A11Y_NODE_MCP_APPROVAL_DENY: A11yNodeId = A11yNodeId(902);
 pub const A11Y_NODE_MCP_APPROVAL_APPROVE: A11yNodeId = A11yNodeId(903);
 
+pub const FOCUS_SCOPE_TRANSFER_MODAL: FocusScopeId = FocusScopeId::new(1000);
+pub const A11Y_NODE_TRANSFER_DIALOG: A11yNodeId = A11yNodeId(1000);
+pub const A11Y_NODE_TRANSFER_CHOOSE: A11yNodeId = A11yNodeId(1001);
+pub const A11Y_NODE_TRANSFER_CANCEL: A11yNodeId = A11yNodeId(1002);
+
 /// High-bit namespace separating dynamically allocated [`PaneId`] accessibility nodes from static
 /// chrome/modal IDs (`0x1000_0000_0000_0000 | pane_id`).
 const PANE_NODE_NAMESPACE: u64 = 1 << 60;
@@ -778,6 +783,102 @@ pub fn update_mcp_approval_modal_entries(
             .tree_mut()
             .upsert_node(A11Y_NODE_MCP_APPROVAL_DIALOG, btn);
     }
+}
+
+/// Accessible label bundle for the in-band ZMODEM / trzsz file transfer progress modal.
+#[derive(Clone, Copy, Debug)]
+pub struct TransferModalA11yLabels<'a> {
+    pub title: &'a str,
+    pub choose_files_label: &'a str,
+    pub cancel_label: &'a str,
+}
+
+/// Builds focus-ring entries for the in-band terminal file transfer modal.
+#[must_use]
+pub fn transfer_modal_focus_entries(show_choose_files: bool) -> Vec<FocusEntry> {
+    let mut entries = Vec::with_capacity(2);
+    let mut order = 0;
+    if show_choose_files {
+        entries.push(FocusEntry::new(
+            A11Y_NODE_TRANSFER_CHOOSE,
+            order,
+            A11yRole::Button,
+        ));
+        order += 1;
+    }
+    entries.push(FocusEntry::new(
+        A11Y_NODE_TRANSFER_CANCEL,
+        order,
+        A11yRole::Button,
+    ));
+    entries
+}
+
+/// Pushes a blocking ZMODEM / trzsz file transfer modal focus trap onto `ctrl`.
+pub fn push_transfer_modal_scope(
+    ctrl: &mut A11yController,
+    labels: &TransferModalA11yLabels<'_>,
+    show_choose_files: bool,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(A11Y_NODE_TRANSFER_DIALOG, A11yRole::Dialog, labels.title)
+        .with_state(A11yState::new().with_modal(true));
+    let mut children = Vec::with_capacity(2);
+    if show_choose_files {
+        children.push(A11yNode::new(
+            A11Y_NODE_TRANSFER_CHOOSE,
+            A11yRole::Button,
+            labels.choose_files_label,
+        ));
+    }
+    children.push(A11yNode::new(
+        A11Y_NODE_TRANSFER_CANCEL,
+        A11yRole::Button,
+        labels.cancel_label,
+    ));
+    let entries = transfer_modal_focus_entries(show_choose_files);
+    push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_TRANSFER_MODAL, dialog, children, entries)
+}
+
+/// Updates the transfer modal's focus-trap entries when transitioning from file selection into
+/// active transfer streaming.
+pub fn update_transfer_modal_entries(
+    ctrl: &mut A11yController,
+    labels: &TransferModalA11yLabels<'_>,
+    show_choose_files: bool,
+) {
+    if ctrl.focus_manager().active_scope() != FOCUS_SCOPE_TRANSFER_MODAL {
+        return;
+    }
+    if show_choose_files {
+        let _ = ctrl.tree_mut().upsert_node(
+            A11Y_NODE_TRANSFER_DIALOG,
+            A11yNode::new(
+                A11Y_NODE_TRANSFER_CHOOSE,
+                A11yRole::Button,
+                labels.choose_files_label,
+            ),
+        );
+    } else if ctrl.tree().node(A11Y_NODE_TRANSFER_CHOOSE).is_some() {
+        let _ = ctrl.tree_mut().remove_subtree(A11Y_NODE_TRANSFER_CHOOSE);
+    }
+    let _ = ctrl.tree_mut().upsert_node(
+        A11Y_NODE_TRANSFER_DIALOG,
+        A11yNode::new(
+            A11Y_NODE_TRANSFER_CANCEL,
+            A11yRole::Button,
+            labels.cancel_label,
+        ),
+    );
+    let entries = transfer_modal_focus_entries(show_choose_files);
+    ctrl.focus_manager_mut()
+        .set_scope_entries(FOCUS_SCOPE_TRANSFER_MODAL, entries);
+    if !show_choose_files && ctrl.focus_manager().focused() != Some(A11Y_NODE_TRANSFER_CANCEL) {
+        let _ = ctrl
+            .focus_manager_mut()
+            .set_focus(A11Y_NODE_TRANSFER_CANCEL);
+    }
+    let synced_focus = ctrl.focus_manager().focused();
+    mirror_focus_to_tree_and_bridge(ctrl, synced_focus);
 }
 
 /// Pops `scope_id` from `ctrl`'s [`FocusTrapManager`], removes `dialog_node_id` from [`A11yTree`],

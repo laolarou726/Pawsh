@@ -9,8 +9,10 @@ pub mod i18n;
 pub mod plugin;
 pub mod quick_connect;
 pub mod sys;
+pub mod transfer_ui;
 pub mod transport;
 pub mod ui_plugin;
+pub mod xymodem;
 
 pub use config::{
     DataBits, DiscoveredSerialPort, FlowControl, LineEnding, MAX_BAUD_RATE, MIN_BAUD_RATE, Parity,
@@ -28,6 +30,11 @@ pub use transport::{
     SerialTransport, SerialTransportControl, SerialTransportProvider,
 };
 pub use ui_plugin::{SerialDraftState, SerialInputFocus, SerialUiMsg, SerialUiPlugin};
+pub use xymodem::{
+    SerialReceiveTarget, SerialTransferDirection, SerialTransferOutcome, SerialTransferProgress,
+    XyModemBlock, XyModemConfig, XyModemError, XyModemIo, XyModemProtocol,
+    fuzz_decode_xymodem_block, xymodem_receive, xymodem_send,
+};
 
 use parking_lot::RwLock;
 use pawsh_plugin_api::PawshPlugin;
@@ -66,6 +73,9 @@ pub const CMD_TOGGLE_RTS: &str = "pawsh.serial.toggle_rts";
 
 /// Command ID refreshing locally discovered COM / tty serial ports.
 pub const CMD_REFRESH_PORTS: &str = "pawsh.serial.refresh_ports";
+
+/// Command ID cancelling an active serial XMODEM / XMODEM-1K / YMODEM file transfer.
+pub const CMD_CANCEL_TRANSFER: &str = "pawsh.serial.cancel_transfer";
 
 /// Embedded SVG icon asset path registered in [`pawsh_ui::PawshAssets`] during `init()`.
 pub const ICON_SERIAL_PATH: &str = "icons/serial-port.svg";

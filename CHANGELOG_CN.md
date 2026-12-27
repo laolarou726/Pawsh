@@ -10,6 +10,8 @@
 
 ### 新增
 
+- **终端带内 ZMODEM 与 trzsz 文件传输（`pawsh-term`、`pawsh-app`）**：新增纯 Rust、零额外外部依赖的 ZMODEM（`rz`/`sz`）与 `trzsz`（`trz`/`tsz`）传输引擎，在本地 PTY 与 SSH 会话中自动检测协议魔数并无损接管/恢复终端输出流。支持 CRC-16/CRC-32 校验、`ZRPOS` 断点续传、带 zlib 压缩与 MD5 校验的递归目录上传/下载、面向空闲非备用屏提示符的后台异步拖放上传、路径穿越/压缩炸弹/异常帧上限防护、非阻塞系统原生文件/保存对话框、面向模糊测试的独立解码入口，以及带实时速度、预计剩余时间与一键中止（`ZCAN` / `#FAIL:`）的双语 Z5 传输进度弹窗。
+- **串口 XMODEM / XMODEM-1K / YMODEM 文件传输（`pawsh.serial`）**：在 `pawsh.serial` 中新增纯 Rust 实现的 XMODEM（校验和与 CRC-16，支持自动回退 `NAK` 校验和）、XMODEM-1K（1024 字节 `STX`）与 YMODEM（多文件批量 Block 0）收发协议，支持后台非阻塞串口流接管、`[CAN, CAN]` 中止、文件名安全校验及串口底部工具栏的双语实时进度与取消控制。
 - **OpenSSH 配置指令完整支持与 `Match` 条件块求值（`pawsh-ssh`）**：补齐 `StrictHostKeyChecking`（`yes`/`accept-new`/`no`/`ask`，始终无条件拒绝 `@revoked` 吊销密钥）、`UserKnownHostsFile`/`GlobalKnownHostsFile`（多文件、`none` 与 `~`/`%` 展开）、`HostKeyAlias`、交互提示感知的 `ConnectTimeout`（含 `ProxyJump` `direct-tcpip`）、`ConnectionAttempts`、`RemoteCommand` + `RequestTTY`、带超时的 `AddKeysToAgent`、`ServerAliveInterval`/`ServerAliveCountMax`、`ForwardX11Timeout`、`Tag` 以及支持 `+`/`-`/`^` 语法的算法列表（`Ciphers`、`KexAlgorithms`、`HostKeyAlgorithms`、`MACs`、`PubkeyAcceptedAlgorithms`/`PubkeyAcceptedKeyTypes`）的首匹配优先解析与运行时接入；新增 `Match exec`（默认关闭防不可信配置风险，支持显式启用、3 秒超时、`kill_on_drop` 与 CVE-2023-51385 令牌校验）、`Match localnetwork`（纯 Rust 本机网卡枚举 + IPv4/IPv6 CIDR 与 `!` 取反）及 `Match tagged` 求值。
 - **按主机开启的旧设备弱加密兼容模式（`pawsh-ssh`、`pawsh.ssh`）**：默认配置严格禁用弱 SHA-1 与 AES-CBC 算法；在 SSH 主机编辑器中新增按主机生效的**旧设备兼容模式**开关（`legacy_compatibility`，默认关闭），用于连接老旧路由器、交换机及嵌入式设备，并在侧边栏、标签页、状态栏与活跃会话顶部展示高对比度适配的双语「弱加密兼容」安全警示徽章与横幅。
 - **SFTP 2.0 并发传输、剩余时间估算与断线自动续传（`pawsh-ssh`、`pawsh.sftp`）**：传输调度升级为可配置并发队列（**偏好设置 → SFTP** 中支持 `1–8` 并发，默认 `3`），提供实时滑动速率、单文件与总队列进度/ETA，并在临时断线或部分失败后自动校验偏移量续传（服务端不支持偏移寻址时安全回退为全量传输）。

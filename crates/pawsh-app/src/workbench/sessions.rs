@@ -751,6 +751,7 @@ impl PawshWorkbench {
             self.observer_bridge.cleanup_session(sid);
             self.session_workers_map.write().remove(&sid);
             self.search_overlay_store.remove(sid);
+            self.cancel_session_transfer_if_active(sid, cx);
             self.sessions.close_session(sid);
             self.state.sessions.remove(&sid);
             let _ = self.state.recompute_tab_progress(tab_id);
@@ -807,6 +808,7 @@ impl PawshWorkbench {
             self.session_workers_map.write().remove(&sid);
             self.search_overlay_store.remove(sid);
             self.command_line_tracker.remove_session(sid);
+            self.cancel_session_transfer_if_active(sid, cx);
             self.sessions.close_session(sid);
             self.state.sessions.remove(&sid);
             if self.state.zoomed_pane == Some(pid) {
@@ -1017,6 +1019,7 @@ impl PawshWorkbench {
         if self.desktop_pane_views.contains_key(&pane_id)
             || self.sessions.is_desktop_session(session_id)
         {
+            self.cancel_session_transfer_if_active(session_id, cx);
             self.sessions.close_session(session_id);
             self.start_desktop_session(pane_id, session_id, &target, window, cx);
         } else if self
@@ -1025,6 +1028,7 @@ impl PawshWorkbench {
             .is_err()
         {
             self.observer_bridge.detach_session(session_id);
+            self.cancel_session_transfer_if_active(session_id, cx);
             self.sessions.close_session(session_id);
             self.start_session_worker(pane_id, session_id, &target, size, window, cx);
         }
@@ -1068,6 +1072,7 @@ impl PawshWorkbench {
             || self.close_confirm_open
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
+            || self.active_transfer.is_some()
             || self.history_overlay.is_some()
             || self.clear_history_confirm_open;
         for pane in self.pane_views.values() {

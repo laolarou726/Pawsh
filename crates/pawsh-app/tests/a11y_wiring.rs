@@ -1295,4 +1295,171 @@ mod tests {
             .validate()
             .expect("A11yTree valid after closing SFTP 2.0 Compare modal");
     }
+
+    #[test]
+    fn a11y_wiring_supports_p41_transfer_progress_modal_focus_trap_and_bilingual_labels() {
+        use pawsh_app::i18n::{WorkbenchKey, init_app_i18n};
+        use pawsh_app::workbench::a11y::{
+            A11Y_NODE_TRANSFER_CANCEL, A11Y_NODE_TRANSFER_CHOOSE, A11Y_NODE_TRANSFER_DIALOG,
+            FOCUS_SCOPE_TRANSFER_MODAL, TransferModalA11yLabels, push_transfer_modal_scope,
+            update_transfer_modal_entries,
+        };
+
+        init_app_i18n(Some(Locale::En));
+        let i18n_en = global_i18n().snapshot();
+        assert_eq!(
+            i18n_en.msg(WorkbenchKey::TransferTitleUpload),
+            "Uploading Files"
+        );
+        assert_eq!(
+            i18n_en.msg(WorkbenchKey::TransferTitleDownload),
+            "Downloading Files"
+        );
+        assert_eq!(i18n_en.msg(WorkbenchKey::TransferCancel), "Cancel Transfer");
+        assert_eq!(i18n_en.msg(WorkbenchKey::TransferBadgeResumed), "Resumed");
+
+        init_app_i18n(Some(Locale::ZhCn));
+        let i18n_zh = global_i18n().snapshot();
+        assert_eq!(
+            i18n_zh.msg(WorkbenchKey::TransferTitleUpload),
+            "正在上传文件"
+        );
+        assert_eq!(
+            i18n_zh.msg(WorkbenchKey::TransferTitleDownload),
+            "正在下载文件"
+        );
+        assert_eq!(i18n_zh.msg(WorkbenchKey::TransferCancel), "取消传输");
+        assert_eq!(i18n_zh.msg(WorkbenchKey::TransferBadgeResumed), "断点续传");
+
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::En,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let term_node_id = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("ssh — rz"), Locale::En);
+
+        let labels = TransferModalA11yLabels {
+            title: "Uploading Files",
+            choose_files_label: "Choose Files…",
+            cancel_label: "Cancel Transfer",
+        };
+        assert_eq!(
+            push_transfer_modal_scope(&mut ctrl, &labels, true),
+            Some(A11Y_NODE_TRANSFER_CHOOSE)
+        );
+        assert_eq!(
+            ctrl.focus_manager().active_scope(),
+            FOCUS_SCOPE_TRANSFER_MODAL
+        );
+        assert!(ctrl.focus_manager().is_trapped());
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_TRANSFER_CANCEL)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_TRANSFER_CHOOSE)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with transfer modal in selection stage");
+
+        // Transitioning into active streaming removes Choose Files and moves focus onto Cancel.
+        update_transfer_modal_entries(&mut ctrl, &labels, false);
+        assert_eq!(ctrl.tree().focus(), Some(A11Y_NODE_TRANSFER_CANCEL));
+        assert!(ctrl.tree().node(A11Y_NODE_TRANSFER_CHOOSE).is_none());
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with transfer modal in streaming stage");
+
+        // Closing modal restores exact prior terminal pane focus.
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_TRANSFER_MODAL,
+                A11Y_NODE_TRANSFER_DIALOG,
+            ),
+            Some(term_node_id)
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid after closing transfer modal");
+    }
+
+    #[cfg(feature = "plugin-serial")]
+    #[test]
+    fn a11y_wiring_supports_p41_serial_xymodem_bilingual_labels_and_hot_disable() {
+        use pawsh_core::SessionId;
+        use pawsh_plugin_api::{CommandId, PluginHost, PluginsConfig};
+        use pawsh_plugin_serial::i18n::{SerialCmdKey, SerialKey};
+        use pawsh_plugin_serial::{
+            CMD_CANCEL_TRANSFER, PLUGIN_ID, SerialTransferDirection, SerialTransferProgress,
+            XyModemProtocol, create_plugin_pair,
+        };
+        use std::path::PathBuf;
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(PLUGIN_ID),
+            pawsh_plugin_serial::i18n::BUNDLES,
+        );
+        assert_eq!(reg.msg(SerialKey::XferBtnSend), "Send File");
+        assert_eq!(reg.msg(SerialKey::XferBtnReceive), "Receive");
+        assert_eq!(reg.msg(SerialKey::XferCancel), "Cancel");
+        assert_eq!(
+            reg.msg(SerialCmdKey::CancelTransferTitle),
+            "Serial: Cancel Active File Transfer"
+        );
+
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(SerialKey::XferBtnSend), "发送文件");
+        assert_eq!(reg.msg(SerialKey::XferBtnReceive), "接收文件");
+        assert_eq!(reg.msg(SerialKey::XferCancel), "取消");
+        assert_eq!(
+            reg.msg(SerialCmdKey::CancelTransferTitle),
+            "串口：取消当前文件传输"
+        );
+
+        let mut host = PluginHost::new();
+        let (domain, _ui) = create_plugin_pair();
+        let shared = Arc::clone(domain.shared_state());
+        let id = host.register(Box::new(domain)).unwrap();
+        let cfg = PluginsConfig::default();
+        host.activate_plugin(&id, &cfg, &PathBuf::from("/tmp"))
+            .unwrap();
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_CANCEL_TRANSFER))
+                .is_some()
+        );
+
+        // Seed active transfer progress and verify hot-disable purges it cleanly.
+        shared.write().active_transfers.insert(
+            SessionId::new(),
+            SerialTransferProgress {
+                protocol: XyModemProtocol::Ymodem,
+                direction: SerialTransferDirection::Send,
+                file_name: "app.bin".to_string(),
+                file_index: 1,
+                total_files: 1,
+                bytes_transferred: 1024,
+                total_bytes: Some(2048),
+                speed_bytes_per_sec: 11520,
+                eta_ms: Some(100),
+                retries: 0,
+            },
+        );
+        host.deactivate_plugin(&id).unwrap();
+        assert!(shared.read().active_transfers.is_empty());
+        assert!(
+            host.commands()
+                .get(&CommandId::from(CMD_CANCEL_TRANSFER))
+                .is_none()
+        );
+    }
 }
