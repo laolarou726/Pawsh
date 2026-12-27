@@ -14,8 +14,9 @@
 
 use crate::config::{AiConfig, AiProviderKind};
 use crate::providers::{
-    AiError, ChatRequestSpec, build_chat_request_with_options, build_streaming_http_client,
-    extract_error_detail, is_loopback_host,
+    AiError, ChatRequestSpec, MultiTurnChatRequestSpec, ProviderChatMessage,
+    build_chat_request_with_options, build_multi_turn_chat_request_with_options,
+    build_streaming_http_client, extract_error_detail, is_loopback_host,
 };
 use crate::retry::{
     RetryPolicy, RetryStatus, is_retryable_status, is_retryable_transport_error, next_jitter_seed,
@@ -356,49 +357,160 @@ pub async fn execute_chat_stream_with_options<F>(
     user_prompt: &str,
     cancel: &StreamCancelToken,
     options: StreamExecOptions,
-    mut on_event: F,
+    on_event: F,
 ) -> Result<StreamCompletion, AiError>
 where
     F: FnMut(StreamEvent),
 {
-    let limits = options.limits;
-    let timeouts = options.timeouts;
-    let retry_policy = options.retry;
     if cancel.is_cancelled() {
         return Ok(StreamCompletion {
             cancelled: true,
             ..StreamCompletion::default()
         });
     }
-
     let profile = config.active_profile();
     let safe_user_prompt = config.build_redactor().redact(user_prompt);
+    execute_prepared_stream_with_options(
+        config.provider,
+        cancel,
+        options,
+        |include_stream_options| {
+            build_chat_request_with_options(
+                &ChatRequestSpec {
+                    provider: config.provider,
+                    base_url: &profile.base_url,
+                    model: &profile.model,
+                    max_tokens: profile.max_tokens,
+                    temperature: profile.temperature,
+                    api_key,
+                    allow_insecure_http: config.allow_insecure_http,
+                    system_prompt,
+                    user_prompt: &safe_user_prompt,
+                },
+                true,
+                include_stream_options,
+            )
+        },
+        on_event,
+    )
+    .await
+}
+
+/// Executes a streaming multi-turn chat completion request across any of the 5 BYOK providers.
+///
+/// Applies a final defense-in-depth P1.5 [`pawsh_core::SecretRedactor`] pass on EVERY turn in
+/// `messages` before transmitting any bytes over the network, and inherits P3.3 per-provider
+/// `max_tokens`/`temperature` limits and pre-stream 429/5xx `Retry-After` backoff.
+pub async fn execute_multi_turn_chat_stream<F>(
+    config: &AiConfig,
+    api_key: Option<&Zeroizing<String>>,
+    system_prompt: &str,
+    messages: &[ProviderChatMessage],
+    cancel: &StreamCancelToken,
+    on_event: F,
+) -> Result<StreamCompletion, AiError>
+where
+    F: FnMut(StreamEvent),
+{
+    execute_multi_turn_chat_stream_with_options(
+        config,
+        api_key,
+        system_prompt,
+        messages,
+        cancel,
+        StreamExecOptions::from_config(config),
+        on_event,
+    )
+    .await
+}
+
+/// Full-control variant of [`execute_multi_turn_chat_stream`] accepting custom [`StreamExecOptions`].
+pub async fn execute_multi_turn_chat_stream_with_options<F>(
+    config: &AiConfig,
+    api_key: Option<&Zeroizing<String>>,
+    system_prompt: &str,
+    messages: &[ProviderChatMessage],
+    cancel: &StreamCancelToken,
+    options: StreamExecOptions,
+    on_event: F,
+) -> Result<StreamCompletion, AiError>
+where
+    F: FnMut(StreamEvent),
+{
+    if cancel.is_cancelled() {
+        return Ok(StreamCompletion {
+            cancelled: true,
+            ..StreamCompletion::default()
+        });
+    }
+    if messages.is_empty() {
+        return Err(AiError::InvalidConfig(
+            "conversation must contain at least one message".to_string(),
+        ));
+    }
+
+    let profile = config.active_profile();
+    let redactor = config.build_redactor();
+    let safe_messages: Vec<ProviderChatMessage> = messages
+        .iter()
+        .map(|m| ProviderChatMessage {
+            role: m.role,
+            content: redactor.redact(&m.content),
+        })
+        .collect();
+
+    execute_prepared_stream_with_options(
+        config.provider,
+        cancel,
+        options,
+        |include_stream_options| {
+            build_multi_turn_chat_request_with_options(
+                &MultiTurnChatRequestSpec {
+                    provider: config.provider,
+                    base_url: &profile.base_url,
+                    model: &profile.model,
+                    max_tokens: profile.max_tokens,
+                    temperature: profile.temperature,
+                    api_key,
+                    allow_insecure_http: config.allow_insecure_http,
+                    system_prompt,
+                    messages: &safe_messages,
+                },
+                true,
+                include_stream_options,
+            )
+        },
+        on_event,
+    )
+    .await
+}
+
+async fn execute_prepared_stream_with_options<B, F>(
+    provider: AiProviderKind,
+    cancel: &StreamCancelToken,
+    options: StreamExecOptions,
+    mut build_request: B,
+    mut on_event: F,
+) -> Result<StreamCompletion, AiError>
+where
+    B: FnMut(bool) -> Result<crate::providers::PreparedHttpRequest, AiError>,
+    F: FnMut(StreamEvent),
+{
+    let limits = options.limits;
+    let timeouts = options.timeouts;
+    let retry_policy = options.retry;
     let started = Instant::now();
     let deadline = started + timeouts.overall;
     let jitter_seed = next_jitter_seed();
 
     let mut include_stream_options = matches!(
-        config.provider,
+        provider,
         AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible
     );
     let mut retry_attempt: u32 = 0;
 
     let resp = loop {
-        let prepared = build_chat_request_with_options(
-            &ChatRequestSpec {
-                provider: config.provider,
-                base_url: &profile.base_url,
-                model: &profile.model,
-                max_tokens: profile.max_tokens,
-                temperature: profile.temperature,
-                api_key,
-                allow_insecure_http: config.allow_insecure_http,
-                system_prompt,
-                user_prompt: &safe_user_prompt,
-            },
-            true,
-            include_stream_options,
-        )?;
+        let prepared = build_request(include_stream_options)?;
 
         let is_loopback = Url::parse(&prepared.url)
             .ok()
@@ -527,7 +639,7 @@ where
             || lower_err.contains("additional properties")
             || lower_err.contains("unknown field")
             || lower_err.contains("extra_forbidden");
-        if config.provider == AiProviderKind::OpenAiCompatible
+        if provider == AiProviderKind::OpenAiCompatible
             && include_stream_options
             && matches!(status, 400 | 422)
             && rejected_stream_options
@@ -552,7 +664,7 @@ where
 
     // Non-SSE JSON fallback (for OpenAI-compatible gateways/servers ignoring `"stream": true`).
     // Ollama uses NDJSON where single JSON objects are already valid NDJSON lines.
-    if config.provider != AiProviderKind::Ollama
+    if provider != AiProviderKind::Ollama
         && content_type.contains("json")
         && !content_type.contains("event-stream")
     {
@@ -562,7 +674,7 @@ where
             completion.cancelled = true;
             return Ok(completion);
         };
-        let raw_events = parse_non_sse_json_fallback(config.provider, &raw_body)?;
+        let raw_events = parse_non_sse_json_fallback(provider, &raw_body)?;
         dispatch_raw_events(
             raw_events,
             &mut think_parser,
@@ -573,7 +685,7 @@ where
         return Ok(completion);
     }
 
-    let mut decoder = ProviderStreamDecoder::new(config.provider, limits);
+    let mut decoder = ProviderStreamDecoder::new(provider, limits);
     let mut total_bytes = 0usize;
     let mut resp = resp;
 

@@ -13,6 +13,8 @@
 //!   onboarding tips, and one-click example prompts.
 
 use crate::PLUGIN_ID;
+use crate::chat::build_context_snapshot;
+use crate::chat_ui::{AiChatSnapshot, ChatConversationSummary, render_chat_section};
 use crate::config::{AiConfig, AiProviderKind};
 use crate::i18n::AiKey;
 use crate::overlay_stream::{
@@ -88,6 +90,7 @@ pub struct AiOverlaySnapshot {
     pub run_confirmation_armed: bool,
     pub session_usage: SessionUsageTracker,
     pub feedback: Option<AiFeedback>,
+    pub chat: AiChatSnapshot,
 }
 
 impl AiOverlaySnapshot {
@@ -103,6 +106,49 @@ impl AiOverlaySnapshot {
         let outbound_preview = ui
             .preview_outbound_payload(config)
             .or_else(|| ui.last_sent_payload.clone());
+        let resolved_scope = ui.chat.resolved_scope(ui.active_context.session_id);
+        let conversations_in_scope = ui
+            .chat
+            .conversations_in_scope(resolved_scope)
+            .into_iter()
+            .map(|c| ChatConversationSummary {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                message_count: c.messages.len(),
+            })
+            .collect();
+        let chat_snap = AiChatSnapshot {
+            active_scope: ui.chat.active_scope,
+            resolved_scope,
+            has_active_session: ui.active_context.session_id.is_some(),
+            conversations_in_scope,
+            active_conversation: ui
+                .chat
+                .active_conversation(ui.active_context.session_id)
+                .cloned(),
+            expanded_reasoning_ids: ui.chat.expanded_reasoning_ids.clone(),
+            renaming_conversation_id: ui.chat.renaming_conversation_id.clone(),
+            pending_delete_id: ui.chat.pending_delete_id.clone(),
+            storage_mode: ui.chat.storage_mode,
+            persistence_error: ui.chat.persistence_error.clone(),
+            chat_input_text: ui.inputs.chat_input.text().to_string(),
+            chat_input_cursor: ui.inputs.chat_input.cursor(),
+            chat_input_anchor: ui.inputs.chat_input.selection_anchor(),
+            chat_input_focused: ui.inputs.focused == Some(AiInputFocus::ChatInput),
+            rename_text: ui.inputs.chat_rename.text().to_string(),
+            rename_cursor: ui.inputs.chat_rename.cursor(),
+            rename_anchor: ui.inputs.chat_rename.selection_anchor(),
+            rename_focused: ui.inputs.focused == Some(AiInputFocus::ChatRename),
+            context_chips: ui.context_chips.clone(),
+            context_snapshot: build_context_snapshot(ui),
+            env_tier: ui.active_context.env_tier,
+            elevated_confirmed: ui.elevated_confirmed,
+            busy: ui.busy,
+            streaming_conversation_id: ui.chat.streaming_conversation_id.clone(),
+            stream: ui.stream.clone(),
+            outbound_preview: outbound_preview.clone(),
+            preview_payload_open: ui.preview_payload_open,
+        };
         Self {
             provider: config.provider,
             model: config.active_profile().model,
@@ -131,6 +177,7 @@ impl AiOverlaySnapshot {
             run_confirmation_armed: ui.run_confirmation_armed,
             session_usage: ui.session_usage.clone(),
             feedback: ui.feedback.clone(),
+            chat: chat_snap,
         }
     }
 }
@@ -315,6 +362,7 @@ fn render_ai_panel_body(
         AiOverlayMode::GenerateCommand => 0,
         AiOverlayMode::ExplainFailed => 1,
         AiOverlayMode::SummarizeOutput => 2,
+        AiOverlayMode::Chat => 3,
     };
     let sink_mode = Rc::clone(sink);
 
@@ -324,17 +372,20 @@ fn render_ai_panel_body(
             SegmentedItem::new(view.msg(AiKey::ModeGenerate)),
             SegmentedItem::new(view.msg(AiKey::ModeExplain)),
             SegmentedItem::new(view.msg(AiKey::ModeSummarize)),
+            SegmentedItem::new(view.msg(AiKey::ModeChat)),
         ],
         mode_idx,
         ct,
     )
     .size(ControlSize::Xs)
+    .compact()
     .full_width(true)
     .motion(motion)
     .on_change(move |idx, window, cx| {
         let mode = match idx {
             1 => AiOverlayMode::ExplainFailed,
             2 => AiOverlayMode::SummarizeOutput,
+            3 => AiOverlayMode::Chat,
             _ => AiOverlayMode::GenerateCommand,
         };
         sink_mode(ACTIONS.message(AiMessage::SetMode(mode)), window, cx);
@@ -598,6 +649,21 @@ fn render_ai_panel_body(
             } else {
                 body = body.child(render_summarize_onboarding(view, ct, motion));
             }
+        }
+        AiOverlayMode::Chat => {
+            let preview_el = snap.outbound_preview.as_ref().map(|preview| {
+                render_outbound_preview_disclosure(
+                    preview,
+                    snap.preview_payload_open,
+                    view,
+                    ct,
+                    motion,
+                    sink,
+                )
+            });
+            body = body.child(render_chat_section(
+                &snap.chat, preview_el, view, ct, motion, sink,
+            ));
         }
     }
 

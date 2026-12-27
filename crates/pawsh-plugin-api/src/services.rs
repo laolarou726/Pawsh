@@ -456,6 +456,28 @@ pub trait TerminalSessionInspector: Send + Sync {
 
     /// Releases cached search state for `session_id`.
     fn clear_search_cache(&self, session_id: SessionId);
+
+    /// Returns the currently selected terminal text for `session_id`, if any.
+    fn selected_text(&self, _session_id: SessionId) -> Option<String> {
+        None
+    }
+}
+
+/// Decoupled read-only encryption key derivation service published by `pawsh.cloud_sync`
+/// in [`ServiceRegistry`] when active, allowing optional plugins (e.g. `pawsh.ai` local
+/// chat history) to check whether the Cloud Sync vault is unlocked and derive domain-separated
+/// 256-bit keys for local at-rest AEAD encryption with zero cross-plugin compile-time coupling.
+pub trait LocalVaultKeyProvider: Send + Sync {
+    /// Returns `true` when the user's vault is currently active and unlocked in memory.
+    fn is_vault_unlocked(&self) -> bool;
+
+    /// Monotonic counter incremented whenever the vault locks or unlocks, allowing callers to
+    /// invalidate cached derived subkeys immediately upon lock or passphrase rotation.
+    fn vault_unlock_epoch(&self) -> u64;
+
+    /// Derives a deterministic, domain-separated 256-bit key for `domain` and `salt` while the
+    /// vault is unlocked, or `None` when locked.
+    fn derive_local_key(&self, domain: &str, salt: &[u8]) -> Option<zeroize::Zeroizing<[u8; 32]>>;
 }
 
 /// Core-registered read-only configuration snapshot bridge enabling plugins such as

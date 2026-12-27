@@ -62,9 +62,10 @@ pub use vault::{
 use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, OverlayId, PawshPlugin,
-    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, LocalVaultKeyProvider, OverlayId,
+    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, TextEditOutcome, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -111,6 +112,35 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
         }),
         Box::new(CloudSyncUiPlugin::new(coordinator)),
     )
+}
+
+/// Decoupled [`LocalVaultKeyProvider`] registered in [`pawsh_plugin_api::ServiceRegistry`]
+/// while `pawsh.cloud_sync` is active so peer plugins can encrypt local files using the unlocked
+/// vault without any compile-time dependency on `pawsh-plugin-cloud-sync`.
+struct CloudSyncVaultKeyProvider {
+    coordinator: Arc<CloudSyncCoordinator>,
+}
+
+impl LocalVaultKeyProvider for CloudSyncVaultKeyProvider {
+    fn is_vault_unlocked(&self) -> bool {
+        let st = self.coordinator.inner.read();
+        st.active && st.is_unlocked()
+    }
+
+    fn vault_unlock_epoch(&self) -> u64 {
+        self.coordinator.inner.read().vault_epoch
+    }
+
+    fn derive_local_key(&self, domain: &str, salt: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
+        let pass = {
+            let st = self.coordinator.inner.read();
+            if !st.active {
+                return None;
+            }
+            st.passphrase.clone()?
+        };
+        crypto::derive_local_domain_key(&pass, salt, domain).ok()
+    }
 }
 
 /// Zero-UI lifecycle plugin registering commands, hooks, translations, and SVG icon.
@@ -160,6 +190,12 @@ impl PawshPlugin for CloudSyncPlugin {
             }
         }
         self.coordinator.sync_services(ctx.services());
+
+        let vault_key_provider: Arc<dyn LocalVaultKeyProvider> =
+            Arc::new(CloudSyncVaultKeyProvider {
+                coordinator: Arc::clone(&self.coordinator),
+            });
+        ctx.register_service::<Arc<dyn LocalVaultKeyProvider>>(Arc::new(vault_key_provider))?;
 
         ctx.subscribe_hooks(HookFlags::ON_CONFIG_SAVED | HookFlags::ON_LOCALE_CHANGED)?;
 
@@ -1662,5 +1698,40 @@ mod tests {
 
         drop(st);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cloud_sync_registers_decoupled_local_vault_key_provider_and_purges_on_deactivate() {
+        use pawsh_plugin_api::{PluginHost, PluginsConfig};
+
+        let mut host = PluginHost::new();
+        let (domain, _ui) = create_plugin();
+        let id = host.register(domain).expect("register cloud_sync");
+        let mut cfg = PluginsConfig::default();
+        cfg.set_enabled(PLUGIN_ID, true);
+        let tmp =
+            std::env::temp_dir().join(format!("pawsh-cloud-sync-vault-svc-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        host.activate_configured(&cfg, &tmp);
+
+        let provider = host
+            .services()
+            .get::<Arc<dyn LocalVaultKeyProvider>>()
+            .expect("LocalVaultKeyProvider registered on activate");
+        assert!(!provider.is_vault_unlocked());
+        assert!(
+            provider
+                .derive_local_key("pawsh.ai.chat.v1", &[7u8; 16])
+                .is_none()
+        );
+
+        host.deactivate_plugin(&id).expect("deactivate cloud_sync");
+        assert!(
+            host.services()
+                .get::<Arc<dyn LocalVaultKeyProvider>>()
+                .is_none(),
+            "LocalVaultKeyProvider must purge on deactivate"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

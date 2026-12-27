@@ -65,6 +65,11 @@ impl TerminalSessionInspector for WorkbenchSessionInspector {
             handle.clear_search_cache();
         }
     }
+
+    fn selected_text(&self, session_id: SessionId) -> Option<String> {
+        let handle = self.workers.read().get(&session_id)?.clone();
+        handle.with_engine(|eng| eng.selected_text())
+    }
 }
 
 /// Lazily serialized config snapshot backing [`WorkbenchSettingsSnapshotProvider`] so startup

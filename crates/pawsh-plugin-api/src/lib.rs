@@ -46,7 +46,7 @@ pub use pawsh_config::{
 pub use services::{
     AdoptedTabGroupInfo, AdoptedTabOrgMetadata, AsyncRuntimeService, BroadcastTargetInfo,
     CORE_SERVICE_OWNER, CommandExecutionInterceptor, EnvironmentStylePolicy,
-    KeybindingsSnapshotProvider, ObserverInterest, ProfileAppearanceLookup,
+    KeybindingsSnapshotProvider, LocalVaultKeyProvider, ObserverInterest, ProfileAppearanceLookup,
     ProfileAppearanceProvider, RemoteCommandRunner, SearchOverlayStore, ServiceRegistry,
     SessionExporter, SettingsSnapshotProvider, ShaderEffectPreset, ShaderVisualSpec,
     SnippetExecutionMode, SnippetLaunchContext, SnippetProvider, SnippetSummary, SyncContributor,

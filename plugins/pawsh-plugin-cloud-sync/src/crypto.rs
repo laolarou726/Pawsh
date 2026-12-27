@@ -265,6 +265,22 @@ fn derive_subkey(
     Ok(subkey)
 }
 
+/// Derives a deterministic, domain-separated 256-bit local at-rest encryption key from the
+/// active Cloud Sync vault passphrase using Argon2id (`KdfParams::PRODUCTION`) + HKDF-SHA256.
+pub fn derive_local_domain_key(
+    passphrase: &str,
+    salt: &[u8],
+    domain: &str,
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    if salt.len() < 8 || domain.trim().is_empty() {
+        return Err(CryptoError::InvalidEncoding);
+    }
+    let mut info = Vec::with_capacity(34 + domain.len());
+    info.extend_from_slice(b"pawsh.cloud_sync.local_domain.v1\0");
+    info.extend_from_slice(domain.as_bytes());
+    derive_subkey(passphrase, salt, KdfParams::PRODUCTION, &info)
+}
+
 fn random_bytes<const N: usize>() -> Result<[u8; N], CryptoError> {
     let rng = SystemRandom::new();
     let mut out = [0u8; N];

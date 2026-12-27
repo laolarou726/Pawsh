@@ -545,6 +545,10 @@ pawsh_core::define_catalog! {
             en: "Show last 10 git commits in one line",
             zh_cn: "查看最近 10 条简洁 Git 提交记录",
         },
+        ModeChat => "mode.chat" {
+            en: "Chat",
+            zh_cn: "对话",
+        },
         ModeGenerate => "mode.generate" {
             en: "Generate",
             zh_cn: "生成命令",
@@ -741,12 +745,290 @@ pawsh_core::define_catalog! {
             en: "Async runtime unavailable.",
             zh_cn: "异步运行时暂不可用。",
         },
+        // Multi-turn chat mode
+        ChatScopeSession => "chat.scope.session" {
+            en: "Session",
+            zh_cn: "会话",
+        },
+        ChatScopeWorkspace => "chat.scope.workspace" {
+            en: "Workspace",
+            zh_cn: "工作区",
+        },
+        ChatNewConversation => "chat.action.new" {
+            en: "New",
+            zh_cn: "新建",
+        },
+        ChatTooltipNew => "chat.tooltip.new" {
+            en: "Start a new conversation",
+            zh_cn: "新建对话",
+        },
+        ChatTooltipRename => "chat.tooltip.rename" {
+            en: "Rename conversation",
+            zh_cn: "重命名对话",
+        },
+        ChatTooltipDelete => "chat.tooltip.delete" {
+            en: "Delete conversation",
+            zh_cn: "删除对话",
+        },
+        ChatRenamePlaceholder => "chat.rename.placeholder" {
+            en: "Conversation title…",
+            zh_cn: "输入对话标题…",
+        },
+        ChatRenameSave => "chat.rename.save" {
+            en: "Save",
+            zh_cn: "保存",
+        },
+        ChatDeleteConfirmPrompt => "chat.delete.confirm_prompt" (fn chat_delete_confirm(title)) {
+            en: "Delete \"{title}\"?",
+            zh_cn: "确定删除「{title}」？",
+        },
+        ChatDeleteConfirmBtn => "chat.delete.confirm_btn" {
+            en: "Delete",
+            zh_cn: "确认删除",
+        },
+        ChatDefaultTitle => "chat.default_title" {
+            en: "New Chat",
+            zh_cn: "新对话",
+        },
+        ChatTurnCount => "chat.turn_count" (fn chat_turn_count(count)) {
+            en: "{count} msgs",
+            zh_cn: "{count} 条",
+        },
+        ChatEmptyTitle => "chat.empty.title" {
+            en: "Multi-Turn Terminal Chat",
+            zh_cn: "多轮终端对话",
+        },
+        ChatEmptyDesc => "chat.empty.desc" {
+            en: "Ask questions, attach terminal context chips below, and safely insert or copy Markdown code blocks (never auto-run).",
+            zh_cn: "围绕当前终端提问、挂载下方上下文标签，并安全填入或复制 Markdown 代码块（绝不自动执行）。",
+        },
+        ChatInputPlaceholder => "chat.input.placeholder" {
+            en: "Ask a question or follow-up… (Enter to send)",
+            zh_cn: "输入问题或追问…（按 Enter 发送）",
+        },
+        ActionSend => "action.send" {
+            en: "Send",
+            zh_cn: "发送",
+        },
+        ChatRoleUser => "chat.role.user" {
+            en: "You",
+            zh_cn: "你",
+        },
+        ChatRoleAssistant => "chat.role.assistant" {
+            en: "Assistant",
+            zh_cn: "助手",
+        },
+        ChatFeedbackCreated => "chat.feedback.created" {
+            en: "Started a new conversation.",
+            zh_cn: "已新建对话。",
+        },
+        ChatFeedbackRenamed => "chat.feedback.renamed" {
+            en: "Conversation renamed.",
+            zh_cn: "对话已重命名。",
+        },
+        ChatFeedbackDeleted => "chat.feedback.deleted" {
+            en: "Conversation deleted.",
+            zh_cn: "对话已删除。",
+        },
+        ChatFeedbackReloaded => "chat.feedback.reloaded" {
+            en: "Chat history reloaded.",
+            zh_cn: "已重新加载对话历史。",
+        },
+        ChatErrorEmptyMessage => "chat.error.empty_message" {
+            en: "Enter a message before sending.",
+            zh_cn: "请先输入消息内容。",
+        },
+        ChatErrorEmptyTitle => "chat.error.empty_title" {
+            en: "Conversation title cannot be empty.",
+            zh_cn: "对话标题不能为空。",
+        },
+        ChatStorageEncrypted => "chat.storage.encrypted" {
+            en: "Vault Encrypted",
+            zh_cn: "保险库加密",
+        },
+        ChatStorageLocal => "chat.storage.local" {
+            en: "Local",
+            zh_cn: "本地存储",
+        },
+        ChatStorageVaultLocked => "chat.storage.vault_locked" {
+            en: "Vault Locked",
+            zh_cn: "保险库已锁定",
+        },
+        ChatPersistenceErrorTitle => "chat.persistence.error_title" {
+            en: "Chat History Error",
+            zh_cn: "对话历史存储异常",
+        },
+        ChatVaultLockedTitle => "chat.persistence.vault_locked_title" {
+            en: "Encrypted Chat History Locked",
+            zh_cn: "加密对话历史已锁定",
+        },
+        ChatVaultLockedBody => "chat.persistence.vault_locked_body" {
+            en: "Unlock Cloud Sync Vault to decrypt and save your persisted conversations.",
+            zh_cn: "请先解锁云同步保险库，以解密加载并保存你的对话记录。",
+        },
+        ChatActionReloadHistory => "chat.action.reload_history" {
+            en: "Reload",
+            zh_cn: "重新加载",
+        },
+        ChatErrorDecryptFailed => "chat.persistence.decrypt_failed" (fn chat_error_decrypt_failed(detail)) {
+            en: "Failed to decrypt chat history (wrong vault key or tampered file): {detail}",
+            zh_cn: "解密对话历史失败（保险库密钥不匹配或文件被篡改）：{detail}",
+        },
+        ChatErrorCorruptFile => "chat.persistence.corrupt_file" (fn chat_error_corrupt_file(detail)) {
+            en: "Corrupt or unsupported chat history file (not overwritten): {detail}",
+            zh_cn: "对话历史文件损坏或格式不受支持（已保护原文件未覆盖）：{detail}",
+        },
+        ChatErrorIo => "chat.persistence.io_error" (fn chat_error_io(detail)) {
+            en: "Chat history storage I/O error: {detail}",
+            zh_cn: "对话历史存储读写错误：{detail}",
+        },
+        // Attachable context chips
+        ChipsHeading => "chips.heading" {
+            en: "Context",
+            zh_cn: "上下文",
+        },
+        ChipSelection => "chips.selection" {
+            en: "Selection",
+            zh_cn: "选中文本",
+        },
+        ChipLastCommand => "chips.last_command" {
+            en: "Last Cmd",
+            zh_cn: "上条命令",
+        },
+        ChipCwd => "chips.cwd" {
+            en: "CWD",
+            zh_cn: "工作目录",
+        },
+        ChipGitStatus => "chips.git_status" {
+            en: "Git",
+            zh_cn: "Git 状态",
+        },
+        ChipRecentErrors => "chips.recent_errors" {
+            en: "Errors",
+            zh_cn: "近期错误",
+        },
+        ChipTooltipRefresh => "chips.tooltip.refresh" {
+            en: "Refresh terminal selection and Git status",
+            zh_cn: "刷新终端选中内容与 Git 状态",
+        },
+        ChipUnavailableSelection => "chips.unavailable.selection" {
+            en: "No text selected in the active terminal",
+            zh_cn: "当前终端未选中文本",
+        },
+        ChipUnavailableLastCmd => "chips.unavailable.last_cmd" {
+            en: "No finished OSC 133 command block yet",
+            zh_cn: "当前会话尚无已完成的命令块",
+        },
+        ChipUnavailableCwd => "chips.unavailable.cwd" {
+            en: "Active working directory unavailable",
+            zh_cn: "无法获取当前工作目录",
+        },
+        ChipUnavailableGit => "chips.unavailable.git" {
+            en: "Not a local Git repository or status timed out",
+            zh_cn: "非本地 Git 仓库或状态获取超时",
+        },
+        ChipUnavailableErrors => "chips.unavailable.errors" {
+            en: "No recent errors captured in this session",
+            zh_cn: "当前会话暂无近期错误记录",
+        },
+        ChipGitLoading => "chips.git.loading" {
+            en: "Git…",
+            zh_cn: "Git…",
+        },
+        ChipGitClean => "chips.git.clean" {
+            en: "clean",
+            zh_cn: "干净",
+        },
+        ChipErrorsCount => "chips.errors.count" (fn chip_errors_count(count)) {
+            en: "{count} err",
+            zh_cn: "{count} 错",
+        },
+        ChipExitCode => "chips.exit_code" (fn chip_exit_code(code)) {
+            en: "exit {code}",
+            zh_cn: "退出 {code}",
+        },
+        ChipAttachedBadge => "chips.attached_badge" (fn chip_attached_badge(count)) {
+            en: "{count} attached",
+            zh_cn: "已挂载 {count} 项",
+        },
+        // Markdown code block actions
+        MarkdownCodeGeneric => "markdown.code.generic" {
+            en: "code",
+            zh_cn: "代码",
+        },
+        MarkdownStreamingBlock => "markdown.code.streaming" {
+            en: "Streaming…",
+            zh_cn: "输出中…",
+        },
+        MarkdownCodeCopied => "markdown.code.copied" {
+            en: "Code block copied to clipboard.",
+            zh_cn: "代码块已复制到剪贴板。",
+        },
+        MarkdownCodeInserted => "markdown.code.inserted" {
+            en: "Code inserted into terminal prompt — review or press Enter to run.",
+            zh_cn: "代码已填入当前终端命令行，可检查后按 Enter 执行（绝不自动执行）。",
+        },
+        MarkdownCodeElevatedRequired => "markdown.code.elevated_required" (fn markdown_code_elevated_required(tier)) {
+            en: "Confirm elevated {tier} review above before inserting commands.",
+            zh_cn: "请先在上方勾选 {tier} 环境确认后再填入命令。",
+        },
+    }
+}
+
+pawsh_core::define_catalog! {
+    /// Typed command metadata translation keys for `pawsh.ai` (`cmd.*`).
+    pub catalog AiCmdKey (namespace = "cmd") {
+        ChatTitle => "pawsh.ai.chat.title" {
+            en: "AI: Open Multi-Turn Chat",
+            zh_cn: "AI：打开多轮对话",
+        },
+        ChatDesc => "pawsh.ai.chat.desc" {
+            en: "Chat interactively with terminal context chips, Markdown code blocks, and encrypted history",
+            zh_cn: "携带终端上下文标签进行多轮 AI 对话，支持 Markdown 代码块安全填入与加密历史",
+        },
+        GenerateTitle => "pawsh.ai.generate_command.title" {
+            en: "AI: Generate Shell Command",
+            zh_cn: "AI：生成终端命令",
+        },
+        GenerateDesc => "pawsh.ai.generate_command.desc" {
+            en: "Synthesize a shell command from natural language with active shell/OS/CWD context (never auto-executes)",
+            zh_cn: "根据自然语言及当前 Shell/系统/目录上下文生成命令（仅预览，绝不自动执行）",
+        },
+        ExplainTitle => "pawsh.ai.explain_failed_command.title" {
+            en: "AI: Explain & Fix Last Failed Command",
+            zh_cn: "AI：诊断并修复上条失败命令",
+        },
+        ExplainDesc => "pawsh.ai.explain_failed_command.desc" {
+            en: "Diagnose the last failed OSC 133 command block and suggest a preview-only fix command",
+            zh_cn: "分析最近一条失败的 OSC 133 命令块并给出可预览填入的修复建议",
+        },
+        SummarizeTitle => "pawsh.ai.summarize_output.title" {
+            en: "AI: Summarize Terminal Output / Logs",
+            zh_cn: "AI：总结终端输出 / 日志",
+        },
+        SummarizeDesc => "pawsh.ai.summarize_output.desc" {
+            en: "Summarize selected terminal text or recent output into root causes, metrics, and next steps",
+            zh_cn: "将选中文本或最近终端输出提炼为错误根因、关键指标与后续步骤",
+        },
+        OpenSettingsTitle => "pawsh.ai.open_settings.title" {
+            en: "AI: Open AI Assistant Settings",
+            zh_cn: "AI：打开 AI 助手设置",
+        },
+        OpenSettingsDesc => "pawsh.ai.open_settings.desc" {
+            en: "Configure BYOK provider profiles, OS Keychain API keys, and safety controls",
+            zh_cn: "配置 BYOK 服务商、系统凭据库密钥及敏感信息脱敏与安全选项",
+        },
     }
 }
 
 pub const BUNDLE_EN: TranslationBundle = AiKey::BUNDLE_EN;
 pub const BUNDLE_ZH_CN: TranslationBundle = AiKey::BUNDLE_ZH_CN;
-pub const BUNDLES: &[TranslationBundle] = AiKey::BUNDLES;
+pub const BUNDLES: &[TranslationBundle] = &[
+    AiKey::BUNDLE_EN,
+    AiKey::BUNDLE_ZH_CN,
+    AiCmdKey::BUNDLE_EN,
+    AiCmdKey::BUNDLE_ZH_CN,
+];
 
 #[cfg(test)]
 mod tests {
@@ -755,5 +1037,6 @@ mod tests {
     #[test]
     fn en_and_zh_cn_translations_have_strict_key_parity_and_no_empty_values() {
         pawsh_core::assert_catalog_valid!(AiKey);
+        pawsh_core::assert_catalog_valid!(AiCmdKey);
     }
 }

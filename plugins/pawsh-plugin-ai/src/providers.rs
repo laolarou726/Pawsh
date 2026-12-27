@@ -519,6 +519,224 @@ pub(crate) fn build_chat_request_with_options(
     }
 }
 
+/// Speaker role for a turn in a multi-turn AI chat conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRole {
+    User,
+    Assistant,
+}
+
+impl ChatRole {
+    #[inline]
+    pub const fn as_openai_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+
+    #[inline]
+    pub const fn as_gemini_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "model",
+        }
+    }
+}
+
+/// Single turn in a multi-turn conversation payload sent to an AI provider.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderChatMessage {
+    pub role: ChatRole,
+    pub content: String,
+}
+
+impl ProviderChatMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::User,
+            content: content.into(),
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: content.into(),
+        }
+    }
+}
+
+/// Specification for building a multi-turn provider HTTP request across all 5 BYOK providers.
+pub(crate) struct MultiTurnChatRequestSpec<'a> {
+    pub provider: AiProviderKind,
+    pub base_url: &'a str,
+    pub model: &'a str,
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub api_key: Option<&'a Zeroizing<String>>,
+    pub allow_insecure_http: bool,
+    pub system_prompt: &'a str,
+    pub messages: &'a [ProviderChatMessage],
+}
+
+/// Builds a non-streaming multi-turn provider HTTP request for any of the 5 BYOK providers.
+pub fn build_multi_turn_chat_request(
+    provider: AiProviderKind,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&Zeroizing<String>>,
+    allow_insecure_http: bool,
+    system_prompt: &str,
+    messages: &[ProviderChatMessage],
+) -> Result<PreparedHttpRequest, AiError> {
+    build_multi_turn_chat_request_with_options(
+        &MultiTurnChatRequestSpec {
+            provider,
+            base_url,
+            model,
+            max_tokens: DEFAULT_MAX_TOKENS,
+            temperature: DEFAULT_TEMPERATURE,
+            api_key,
+            allow_insecure_http,
+            system_prompt,
+            messages,
+        },
+        false,
+        false,
+    )
+}
+
+/// Builds a streaming multi-turn provider HTTP request for any of the 5 BYOK providers.
+pub fn build_streaming_multi_turn_chat_request(
+    provider: AiProviderKind,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&Zeroizing<String>>,
+    allow_insecure_http: bool,
+    system_prompt: &str,
+    messages: &[ProviderChatMessage],
+) -> Result<PreparedHttpRequest, AiError> {
+    let profile = ProviderProfileConfig {
+        base_url: base_url.to_string(),
+        model: model.to_string(),
+        max_tokens: DEFAULT_MAX_TOKENS,
+        temperature: DEFAULT_TEMPERATURE,
+    };
+    build_streaming_multi_turn_chat_request_for_profile(
+        provider,
+        &profile,
+        api_key,
+        allow_insecure_http,
+        system_prompt,
+        messages,
+    )
+}
+
+/// Builds a streaming multi-turn HTTP request honoring per-provider `max_tokens` and `temperature`.
+pub fn build_streaming_multi_turn_chat_request_for_profile(
+    provider: AiProviderKind,
+    profile: &ProviderProfileConfig,
+    api_key: Option<&Zeroizing<String>>,
+    allow_insecure_http: bool,
+    system_prompt: &str,
+    messages: &[ProviderChatMessage],
+) -> Result<PreparedHttpRequest, AiError> {
+    let include_stream_options = matches!(
+        provider,
+        AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible
+    );
+    build_multi_turn_chat_request_with_options(
+        &MultiTurnChatRequestSpec {
+            provider,
+            base_url: &profile.base_url,
+            model: &profile.model,
+            max_tokens: profile.max_tokens,
+            temperature: profile.temperature,
+            api_key,
+            allow_insecure_http,
+            system_prompt,
+            messages,
+        },
+        true,
+        include_stream_options,
+    )
+}
+
+pub(crate) fn build_multi_turn_chat_request_with_options(
+    spec: &MultiTurnChatRequestSpec<'_>,
+    stream: bool,
+    include_stream_options: bool,
+) -> Result<PreparedHttpRequest, AiError> {
+    if spec.messages.is_empty() {
+        return Err(AiError::InvalidConfig(
+            "conversation must contain at least one message".to_string(),
+        ));
+    }
+
+    let first_user = spec.messages.first().map_or("", |m| m.content.as_str());
+    let mut prepared = build_chat_request_with_options(
+        &ChatRequestSpec {
+            provider: spec.provider,
+            base_url: spec.base_url,
+            model: spec.model,
+            max_tokens: spec.max_tokens,
+            temperature: spec.temperature,
+            api_key: spec.api_key,
+            allow_insecure_http: spec.allow_insecure_http,
+            system_prompt: spec.system_prompt,
+            user_prompt: first_user,
+        },
+        stream,
+        include_stream_options,
+    )?;
+
+    if let Some(obj) = prepared.body.as_object_mut() {
+        match spec.provider {
+            AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible | AiProviderKind::Ollama => {
+                let mut msgs = Vec::with_capacity(spec.messages.len() + 1);
+                msgs.push(json!({ "role": "system", "content": spec.system_prompt }));
+                for m in spec.messages {
+                    msgs.push(json!({
+                        "role": m.role.as_openai_str(),
+                        "content": m.content
+                    }));
+                }
+                obj.insert("messages".to_string(), Value::Array(msgs));
+            }
+            AiProviderKind::Anthropic => {
+                let msgs: Vec<Value> = spec
+                    .messages
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "role": m.role.as_openai_str(),
+                            "content": m.content
+                        })
+                    })
+                    .collect();
+                obj.insert("messages".to_string(), Value::Array(msgs));
+            }
+            AiProviderKind::Gemini => {
+                let contents: Vec<Value> = spec
+                    .messages
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "role": m.role.as_gemini_str(),
+                            "parts": [{ "text": m.content }]
+                        })
+                    })
+                    .collect();
+                obj.insert("contents".to_string(), Value::Array(contents));
+            }
+        }
+    }
+
+    Ok(prepared)
+}
+
 /// Parses a provider's raw HTTP status & JSON response body into the assistant's text reply.
 pub fn parse_chat_response(
     provider: AiProviderKind,

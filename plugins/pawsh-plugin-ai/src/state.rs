@@ -1,8 +1,12 @@
 //! Synchronized domain/UI state, per-session failed OSC 133 command tracking, bounded output
 //! tail capture, and zero-polling async Tokio wakeup coordinator for `pawsh.ai`.
 
+use crate::chat::{CachedChatVaultKey, ChatScopeKind, ChatStore, preview_chat_outbound_payload};
 use crate::config::{
     AiConfig, AiProviderKind, EnvironmentTier, MAX_MAX_TOKENS, MIN_MAX_TOKENS, ShellKind, TargetOs,
+};
+use crate::context_chips::{
+    CommandBlockRecord, ContextChipKind, ContextChipSelection, GitStatusState,
 };
 use crate::i18n::AiKey;
 use crate::models::ModelInfo;
@@ -25,15 +29,18 @@ use crate::streaming::{
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{PaneId, RedactionResult, SessionId, validate_redaction_pattern};
 use pawsh_plugin_api::{
-    AsyncRuntimeService, HostAction, ObserverInterest, ServiceRegistry, TerminalLineEvent,
-    TerminalOutputObserver, TerminalOutputObserverRegistry,
+    AsyncRuntimeService, HostAction, LocalVaultKeyProvider, ObserverInterest, ServiceRegistry,
+    SettingsSnapshotProvider, TerminalLineEvent, TerminalOutputObserver,
+    TerminalOutputObserverRegistry, TerminalSessionInspector,
 };
 use pawsh_ui::TextEditState;
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
+use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
 
 /// Minimum interval between coalesced GPUI redraw notifications during fast token streams (~30 FPS).
@@ -45,6 +52,9 @@ pub const DEFAULT_AI_DRAWER_WIDTH_PX: f32 = 380.0;
 /// Maximum completed output lines retained per session for "Explain & Fix" & "Summarize Output".
 const MAX_OUTPUT_TAIL_LINES: usize = 80;
 
+/// Maximum recent failed OSC 133 command blocks retained per session for the "Recent errors" chip.
+pub const MAX_RECENT_FAILED_COMMANDS: usize = 5;
+
 /// Active workflow tab inside the AI Assistant overlay.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AiOverlayMode {
@@ -52,6 +62,7 @@ pub enum AiOverlayMode {
     GenerateCommand,
     ExplainFailed,
     SummarizeOutput,
+    Chat,
 }
 
 /// Focused text/secret input inside the AI Assistant overlay or Preferences tab.
@@ -59,6 +70,8 @@ pub enum AiOverlayMode {
 pub enum AiInputFocus {
     Prompt,
     OutputText,
+    ChatInput,
+    ChatRename,
     SettingsModel,
     SettingsBaseUrl,
     SettingsMaxTokens,
@@ -121,6 +134,7 @@ pub struct ActiveSessionContext {
     pub os: TargetOs,
     pub cwd: Option<String>,
     pub env_tier: EnvironmentTier,
+    pub is_local: bool,
 }
 
 impl Default for ActiveSessionContext {
@@ -132,6 +146,7 @@ impl Default for ActiveSessionContext {
             os: TargetOs::current(),
             cwd: None,
             env_tier: EnvironmentTier::Local,
+            is_local: true,
         }
     }
 }
@@ -191,6 +206,23 @@ pub enum AiMessage {
     CancelRunConfirmation,
     ExecuteIntent(UserCommandIntent),
     DismissFeedback,
+    // Multi-turn chat, conversation CRUD, context chips, and Markdown code blocks
+    SetChatScope(ChatScopeKind),
+    SelectConversation(String),
+    NewConversation,
+    StartRenameConversation,
+    ConfirmRenameConversation,
+    CancelRenameConversation,
+    ArmDeleteConversation(String),
+    CancelDeleteConversation,
+    ConfirmDeleteConversation(String),
+    ReloadChatHistory,
+    ToggleContextChip(ContextChipKind),
+    RefreshContextChips,
+    SubmitChat,
+    ToggleChatMessageReasoning(String),
+    InsertChatCodeBlock(String),
+    CopyChatCodeBlock(String),
 }
 
 /// Editable text inputs for AI Assistant modal and Preferences tab.
@@ -199,6 +231,8 @@ pub struct AiInputs {
     pub focused: Option<AiInputFocus>,
     pub prompt: TextEditState,
     pub output_text: TextEditState,
+    pub chat_input: TextEditState,
+    pub chat_rename: TextEditState,
     pub settings_model: TextEditState,
     pub settings_base_url: TextEditState,
     pub settings_max_tokens: TextEditState,
@@ -256,6 +290,8 @@ impl AiInputs {
         match focus {
             AiInputFocus::Prompt => &self.prompt,
             AiInputFocus::OutputText => &self.output_text,
+            AiInputFocus::ChatInput => &self.chat_input,
+            AiInputFocus::ChatRename => &self.chat_rename,
             AiInputFocus::SettingsModel => &self.settings_model,
             AiInputFocus::SettingsBaseUrl => &self.settings_base_url,
             AiInputFocus::SettingsMaxTokens => &self.settings_max_tokens,
@@ -272,6 +308,8 @@ impl AiInputs {
         match focus {
             AiInputFocus::Prompt => &mut self.prompt,
             AiInputFocus::OutputText => &mut self.output_text,
+            AiInputFocus::ChatInput => &mut self.chat_input,
+            AiInputFocus::ChatRename => &mut self.chat_rename,
             AiInputFocus::SettingsModel => &mut self.settings_model,
             AiInputFocus::SettingsBaseUrl => &mut self.settings_base_url,
             AiInputFocus::SettingsMaxTokens => &mut self.settings_max_tokens,
@@ -329,6 +367,12 @@ pub struct AiUiState {
     pub session_cwds: HashMap<SessionId, String>,
     pub session_output_tails: HashMap<SessionId, VecDeque<Zeroizing<String>>>,
     pub failed_commands: HashMap<SessionId, FailedCommandRecord>,
+    pub last_command_blocks: HashMap<SessionId, CommandBlockRecord>,
+    pub recent_failed_commands: HashMap<SessionId, VecDeque<FailedCommandRecord>>,
+    pub active_selection: Option<String>,
+    pub git_status: GitStatusState,
+    pub context_chips: ContextChipSelection,
+    pub chat: ChatStore,
     pub active_context: ActiveSessionContext,
     pub proposal: Option<AiCommandProposal>,
     pub diagnosis: Option<FailedCommandDiagnosis>,
@@ -361,6 +405,12 @@ impl Default for AiUiState {
             session_cwds: HashMap::new(),
             session_output_tails: HashMap::new(),
             failed_commands: HashMap::new(),
+            last_command_blocks: HashMap::new(),
+            recent_failed_commands: HashMap::new(),
+            active_selection: None,
+            git_status: GitStatusState::Idle,
+            context_chips: ContextChipSelection::default(),
+            chat: ChatStore::default(),
             active_context: ActiveSessionContext::default(),
             proposal: None,
             diagnosis: None,
@@ -454,6 +504,7 @@ impl AiUiState {
                 let hint = format!("Environment: {}", self.active_context.env_tier.label());
                 prepare_summarize_payload(cfg, &source, Some(&hint)).ok()
             }
+            AiOverlayMode::Chat => preview_chat_outbound_payload(cfg, self),
         }
     }
 
@@ -500,8 +551,19 @@ impl AiUiState {
                 .diagnosis
                 .as_ref()
                 .and_then(|d| d.suggested_fix.as_ref()),
-            AiOverlayMode::SummarizeOutput => None,
+            AiOverlayMode::SummarizeOutput | AiOverlayMode::Chat => None,
         }
+    }
+
+    pub fn record_recent_failed_command(&mut self, record: FailedCommandRecord) {
+        let queue = self
+            .recent_failed_commands
+            .entry(record.session_id)
+            .or_default();
+        while queue.len() >= MAX_RECENT_FAILED_COMMANDS {
+            queue.pop_front();
+        }
+        queue.push_back(record);
     }
 }
 
@@ -523,16 +585,22 @@ impl PendingAiAction {
 pub struct AiCoordinator {
     pub active: Arc<RwLock<bool>>,
     pub config: Arc<RwLock<AiConfig>>,
+    pub config_root: RwLock<PathBuf>,
     pub ui: RwLock<AiUiState>,
     pub service: Arc<AiAssistantService>,
     pub runtime: RwLock<Option<tokio::runtime::Handle>>,
     pub output_observers: RwLock<Option<Arc<TerminalOutputObserverRegistry>>>,
+    pub vault_key_provider: RwLock<Option<Arc<dyn LocalVaultKeyProvider>>>,
+    pub session_inspector: RwLock<Option<Arc<dyn TerminalSessionInspector>>>,
     pub result_notify: Arc<Notify>,
     pub pending_actions: Mutex<Vec<PendingAiAction>>,
-    active_stream: Mutex<Option<StreamingHandle>>,
+    pub(crate) active_stream: Mutex<Option<StreamingHandle>>,
     active_model_fetch: Mutex<Option<StreamingHandle>>,
+    pub(crate) git_status_abort: Mutex<Option<AbortHandle>>,
+    pub(crate) git_status_seq: AtomicU64,
+    pub(crate) chat_vault_key_cache: Mutex<Option<CachedChatVaultKey>>,
     next_request_id: AtomicU64,
-    pending_stream_flush: AtomicBool,
+    pub(crate) pending_stream_flush: AtomicBool,
 }
 
 impl AiCoordinator {
@@ -549,16 +617,28 @@ impl AiCoordinator {
         Self {
             active,
             config,
+            config_root: RwLock::new(PathBuf::new()),
             ui: RwLock::new(ui),
             service,
             runtime: RwLock::new(None),
             output_observers: RwLock::new(None),
+            vault_key_provider: RwLock::new(None),
+            session_inspector: RwLock::new(None),
             result_notify: Arc::new(Notify::new()),
             pending_actions: Mutex::new(Vec::new()),
             active_stream: Mutex::new(None),
             active_model_fetch: Mutex::new(None),
+            git_status_abort: Mutex::new(None),
+            git_status_seq: AtomicU64::new(0),
+            chat_vault_key_cache: Mutex::new(None),
             next_request_id: AtomicU64::new(1),
             pending_stream_flush: AtomicBool::new(false),
+        }
+    }
+
+    pub fn set_config_root(&self, root: PathBuf) {
+        if !root.as_os_str().is_empty() {
+            *self.config_root.write() = root;
         }
     }
 
@@ -568,6 +648,19 @@ impl AiCoordinator {
         }
         if let Some(obs) = services.get::<TerminalOutputObserverRegistry>() {
             *self.output_observers.write() = Some(obs);
+        }
+        if let Some(snap) = services.get::<Arc<dyn SettingsSnapshotProvider>>()
+            && self.config_root.read().as_os_str().is_empty()
+        {
+            *self.config_root.write() = snap.config_root();
+        }
+        if let Some(vault) = services.get::<Arc<dyn LocalVaultKeyProvider>>() {
+            *self.vault_key_provider.write() = Some(Arc::clone(vault.as_ref()));
+        } else {
+            *self.vault_key_provider.write() = None;
+        }
+        if let Some(insp) = services.get::<Arc<dyn TerminalSessionInspector>>() {
+            *self.session_inspector.write() = Some(Arc::clone(insp.as_ref()));
         }
     }
 
@@ -655,6 +748,8 @@ impl AiCoordinator {
             }
         } else {
             ui.stream = AiStreamViewState::default();
+            ui.chat.streaming_conversation_id = None;
+            ui.chat.streaming_dispatched = None;
         }
         was_active || was_streaming
     }
@@ -671,13 +766,13 @@ impl AiCoordinator {
         ui.fetching_models = false;
     }
 
-    fn allocate_request_id(&self) -> u64 {
+    pub(crate) fn allocate_request_id(&self) -> u64 {
         self.next_request_id
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1)
     }
 
-    fn clear_stream_handle_if_matching(&self, request_id: u64) {
+    pub(crate) fn clear_stream_handle_if_matching(&self, request_id: u64) {
         let mut guard = self.active_stream.lock();
         if guard.as_ref().is_some_and(|h| h.request_id() == request_id) {
             let _ = guard.take();

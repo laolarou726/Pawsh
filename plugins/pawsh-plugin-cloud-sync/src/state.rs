@@ -733,6 +733,8 @@ pub struct CloudSyncSharedState {
     pub team_synced_items: BTreeMap<String, Vec<TeamSyncedItemRecord>>,
     pub team_editor: Option<TeamVaultEditorState>,
     pub active_team_unlock_id: Option<String>,
+    /// Monotonic counter incremented on every personal vault lock or unlock transition.
+    pub vault_epoch: u64,
 }
 
 impl Default for CloudSyncSharedState {
@@ -768,6 +770,7 @@ impl Default for CloudSyncSharedState {
             team_synced_items: BTreeMap::new(),
             team_editor: None,
             active_team_unlock_id: None,
+            vault_epoch: 0,
         }
     }
 }
@@ -970,6 +973,7 @@ impl CloudSyncSharedState {
     /// (`sealed_session_secrets`) are preserved so unlocking restores provider credentials cleanly.
     pub fn lock(&mut self) {
         self.passphrase = None;
+        self.vault_epoch = self.vault_epoch.wrapping_add(1);
         self.secrets = ProviderSecrets::default();
         self.team_passphrases.clear();
         if let Some(ref mut conflict) = self.active_conflict {
@@ -1172,6 +1176,7 @@ impl CloudSyncCoordinator {
                     });
                 }
                 st.passphrase = Some(pass);
+                st.vault_epoch = st.vault_epoch.wrapping_add(1);
                 st.inputs.passphrase.zeroize_and_clear();
                 if st.inputs.focused == Some(CloudSyncInputFocus::Passphrase) {
                     st.inputs.focused = None;
@@ -1271,6 +1276,7 @@ impl CloudSyncCoordinator {
                 st.persisted_secrets_gen = st.secrets_gen;
             }
             st.passphrase = Some(pass);
+            st.vault_epoch = st.vault_epoch.wrapping_add(1);
             st.inputs.passphrase.zeroize_and_clear();
             if st.inputs.focused == Some(CloudSyncInputFocus::Passphrase) {
                 st.inputs.focused = None;

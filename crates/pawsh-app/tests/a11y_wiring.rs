@@ -898,4 +898,74 @@ mod tests {
             .validate()
             .expect("A11yTree valid after closing AI overlay");
     }
+
+    #[cfg(feature = "plugin-ai")]
+    #[test]
+    fn a11y_wiring_supports_ai_chat_context_chips_and_markdown_code_block_labels() {
+        use pawsh_plugin_ai::i18n::{AiCmdKey, AiKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_ai::PLUGIN_ID),
+            pawsh_plugin_ai::i18n::BUNDLES,
+        );
+        assert_eq!(reg.msg(AiKey::ModeChat), "Chat");
+        assert_eq!(reg.msg(AiCmdKey::ChatTitle), "AI: Open Multi-Turn Chat");
+        assert_eq!(reg.msg(AiKey::ChipSelection), "Selection");
+        assert_eq!(reg.msg(AiKey::ChipLastCommand), "Last Cmd");
+        assert_eq!(reg.msg(AiKey::ChipCwd), "CWD");
+        assert_eq!(reg.msg(AiKey::ChipGitStatus), "Git");
+        assert_eq!(reg.msg(AiKey::ChipRecentErrors), "Errors");
+        assert_eq!(reg.msg(AiKey::ChatStorageEncrypted), "Vault Encrypted");
+        assert_eq!(reg.msg(AiKey::ChatStorageVaultLocked), "Vault Locked");
+        assert_eq!(reg.msg(AiKey::ActionSend), "Send");
+
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(AiKey::ModeChat), "对话");
+        assert_eq!(reg.msg(AiCmdKey::ChatTitle), "AI：打开多轮对话");
+        assert_eq!(reg.msg(AiKey::ChipSelection), "选中文本");
+        assert_eq!(reg.msg(AiKey::ChipLastCommand), "上条命令");
+        assert_eq!(reg.msg(AiKey::ChipCwd), "工作目录");
+        assert_eq!(reg.msg(AiKey::ChipGitStatus), "Git 状态");
+        assert_eq!(reg.msg(AiKey::ChipRecentErrors), "近期错误");
+        assert_eq!(reg.msg(AiKey::ChatStorageEncrypted), "保险库加密");
+        assert_eq!(reg.msg(AiKey::ChatStorageVaultLocked), "保险库已锁定");
+        assert_eq!(reg.msg(AiKey::ActionSend), "发送");
+
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::ZhCn,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let term_node_id = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local — zsh"), Locale::ZhCn);
+
+        assert_eq!(
+            push_plugin_overlay_modal_scope(
+                &mut ctrl,
+                reg.msg(AiCmdKey::ChatTitle).as_ref(),
+                Locale::ZhCn
+            ),
+            Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with AI Chat overlay mounted");
+
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_PLUGIN_OVERLAY,
+                A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+            ),
+            Some(term_node_id)
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid after closing AI Chat overlay");
+    }
 }

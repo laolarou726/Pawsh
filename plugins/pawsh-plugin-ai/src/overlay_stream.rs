@@ -56,6 +56,15 @@ pub fn render_stop_button(
         .into_any_element()
 }
 
+/// Parameters for rendering an individual collapsible `<think>` / reasoning disclosure card.
+pub struct ReasoningDisclosureProps<'a> {
+    pub id_prefix: &'a str,
+    pub reasoning_text: &'a str,
+    pub is_thinking_live: bool,
+    pub expanded: bool,
+    pub toggle_msg: AiMessage,
+}
+
 /// Collapsible `<think>` / structured reasoning disclosure section (collapsed by default).
 ///
 /// Displays "Thinking…" while reasoning tokens are actively streaming and switches to
@@ -67,15 +76,39 @@ pub fn render_reasoning_disclosure(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let m = view.density();
     let is_thinking_live = stream.phase == AiStreamPhase::Streaming && stream.is_thinking_active;
-    let title = if is_thinking_live {
+    render_reasoning_disclosure_for(
+        ReasoningDisclosureProps {
+            id_prefix: "ai-reasoning",
+            reasoning_text: &stream.reasoning_text,
+            is_thinking_live,
+            expanded: stream.reasoning_expanded,
+            toggle_msg: AiMessage::ToggleReasoningExpanded,
+        },
+        view,
+        ct,
+        motion,
+        sink,
+    )
+}
+
+/// Reusable collapsible reasoning disclosure keyed by `props.id_prefix`, enabling per-message
+/// `<think>` blocks inside multi-turn Chat alongside single-turn modes.
+pub fn render_reasoning_disclosure_for(
+    props: ReasoningDisclosureProps<'_>,
+    view: &WorkspaceRenderView<'_>,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let m = view.density();
+    let title = if props.is_thinking_live {
         view.msg(AiKey::ReasoningThinkingTitle)
     } else {
         view.msg(AiKey::ReasoningTitle)
     };
 
-    let char_count = stream.reasoning_char_count();
+    let char_count = props.reasoning_text.chars().count();
     let trailing = if char_count > 0 {
         view.fmt(AiKey::reasoning_chars(char_count))
     } else {
@@ -93,13 +126,16 @@ pub fn render_reasoning_disclosure(
         ct.text_muted
     };
 
-    let display_text = if stream.reasoning_text.trim().is_empty() {
+    let display_text = if props.reasoning_text.trim().is_empty() {
         view.msg(AiKey::StatusWaitingTokens).to_string()
-    } else if is_thinking_live {
-        format!("{}▍", stream.reasoning_text.trim_start())
+    } else if props.is_thinking_live {
+        format!("{}▍", props.reasoning_text.trim_start())
     } else {
-        stream.reasoning_text.trim().to_string()
+        props.reasoning_text.trim().to_string()
     };
+
+    let scroll_id = SharedString::from(format!("{}-scroll", props.id_prefix));
+    let disclosure_id = SharedString::from(format!("{}-disclosure", props.id_prefix));
 
     let content = div()
         .w_full()
@@ -107,7 +143,7 @@ pub fn render_reasoning_disclosure(
         .pt(ui_rem(m.form_field_gap))
         .child(
             div()
-                .id("ai-reasoning-scroll")
+                .id(scroll_id)
                 .w_full()
                 .min_w(ui_rem(0.0))
                 .max_h(ui_rem(180.0))
@@ -129,15 +165,15 @@ pub fn render_reasoning_disclosure(
         .motion(motion)
         .child(
             CollapsibleSection::new(
-                "ai-reasoning-disclosure",
+                disclosure_id,
                 title,
-                stream.reasoning_expanded,
+                props.expanded,
                 IconName::ChevronRight,
                 ct,
             )
             .trailing(trailing)
             .motion(motion)
-            .on_toggle(dispatch(sink, AiMessage::ToggleReasoningExpanded))
+            .on_toggle(dispatch(sink, props.toggle_msg))
             .child(content),
         )
         .into_any_element()
@@ -296,7 +332,7 @@ pub fn format_retry_status(retry: &RetryStatus, view: &WorkspaceRenderView<'_>) 
     }
 }
 
-fn render_retry_status_row(
+pub(crate) fn render_retry_status_row(
     retry: &RetryStatus,
     view: &WorkspaceRenderView<'_>,
     ct: &ComponentTheme,

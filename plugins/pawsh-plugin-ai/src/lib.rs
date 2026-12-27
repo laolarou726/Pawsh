@@ -14,9 +14,16 @@
 //!   prominent red/amber Elevated Warning banners and mandatory confirmation on `PROD`/`STAGING`.
 
 use pawsh_ui::ui_rem;
+pub mod chat;
+pub mod chat_ops;
+#[cfg(test)]
+mod chat_tests;
+pub mod chat_ui;
 pub mod config;
+pub mod context_chips;
 pub mod credentials;
 pub mod i18n;
+pub mod markdown;
 pub mod models;
 pub mod overlay;
 pub mod overlay_stream;
@@ -33,12 +40,26 @@ pub mod streaming_parsers;
 mod tests;
 pub mod thinking;
 
+pub use chat::{
+    CHAT_HISTORY_RELATIVE_PATH, CHAT_VAULT_KEY_DOMAIN, ChatConversation, ChatPersistenceError,
+    ChatScope, ChatScopeKind, ChatStorageMode, ChatStore, ChatTurn, LoadedChatHistory,
+    STREAMING_REASONING_ID, chat_history_path, load_chat_history_file, save_chat_history_file,
+};
 pub use config::{
     ANTHROPIC_MAX_TEMPERATURE, AiConfig, AiProviderKind, DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOKENS,
     DEFAULT_TEMPERATURE, EnvironmentTier, MAX_MAX_TOKENS, MAX_RETRIES_CAP, MAX_TEMPERATURE,
     MIN_MAX_TOKENS, MIN_TEMPERATURE, ProviderProfileConfig, ShellKind, TargetOs,
 };
+pub use context_chips::{
+    AssembledContext, CommandBlockRecord, ContextChipKind, ContextChipSelection, ContextSnapshot,
+    GIT_STATUS_TIMEOUT, GitStatusInfo, GitStatusState, RedactedContextChip,
+    assemble_redacted_context, fetch_git_status_async, parse_git_status_porcelain,
+};
 pub use credentials::{AiCredentialVault, provider_credential_key};
+pub use markdown::{
+    MarkdownRenderOptions, MdBlock, MdInline, parse_inlines, parse_markdown,
+    prepare_code_block_copy, prepare_code_block_insert,
+};
 pub use models::{
     MAX_MODELS_RESPONSE_BYTES, MODEL_FETCH_TIMEOUT, ModelInfo, PreparedModelsRequest,
     build_models_request, fetch_models, fetch_models_with_options, parse_models_response,
@@ -50,12 +71,14 @@ pub use pricing::{
     parse_price_input, resolve_model_pricing,
 };
 pub use providers::{
-    AiError, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest, build_chat_request,
-    build_chat_request_for_profile, build_http_client, build_streaming_chat_request,
-    build_streaming_chat_request_for_profile, ensure_rustls_ring_provider, execute_chat_request,
-    execute_chat_request_with_usage, model_omits_temperature, parse_chat_response,
-    parse_chat_response_with_usage, parse_command_synthesis_reply, parse_explain_fix_reply,
-    parse_output_summary_reply, strip_reasoning_blocks, validate_base_url,
+    AiError, ChatRole, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest,
+    ProviderChatMessage, build_chat_request, build_chat_request_for_profile, build_http_client,
+    build_multi_turn_chat_request, build_streaming_chat_request,
+    build_streaming_chat_request_for_profile, build_streaming_multi_turn_chat_request,
+    build_streaming_multi_turn_chat_request_for_profile, ensure_rustls_ring_provider,
+    execute_chat_request, execute_chat_request_with_usage, model_omits_temperature,
+    parse_chat_response, parse_chat_response_with_usage, parse_command_synthesis_reply,
+    parse_explain_fix_reply, parse_output_summary_reply, strip_reasoning_blocks, validate_base_url,
 };
 pub use retry::{
     MAX_RETRY_AFTER_WAIT, RetryDelay, RetryPolicy, RetryStatus, is_retryable_status,
@@ -67,9 +90,11 @@ pub use safety::{
     sanitize_proposed_command,
 };
 pub use service::{
-    AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest, RedactedAiPayload,
+    AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest, MAX_CHAT_HISTORY_BYTES,
+    MAX_CHAT_HISTORY_TURNS, MultiTurnChatRequest, PreparedMultiTurnChat, RedactedAiPayload,
     build_redacted_http_request, build_redacted_streaming_http_request,
-    prepare_explain_failed_payload, prepare_summarize_payload, prepare_synthesis_payload,
+    prepare_explain_failed_payload, prepare_multi_turn_chat_payload, prepare_summarize_payload,
+    prepare_synthesis_payload,
 };
 pub use state::{
     ActiveSessionContext, AiCoordinator, AiFeedback, AiInputFocus, AiMessage, AiOutputObserver,
@@ -78,7 +103,8 @@ pub use state::{
 pub use streaming::{
     AiStreamPhase, AiStreamViewState, StreamCancelToken, StreamCompletion, StreamDelta,
     StreamEvent, StreamExecOptions, StreamLimits, StreamTimeouts, StreamUsage, StreamingHandle,
-    execute_chat_stream, execute_chat_stream_with_options,
+    execute_chat_stream, execute_chat_stream_with_options, execute_multi_turn_chat_stream,
+    execute_multi_turn_chat_stream_with_options,
 };
 pub use thinking::{ThinkStreamParser, ThinkingSplit, split_reasoning_blocks};
 
@@ -110,6 +136,7 @@ pub const PLUGIN_ID: &str = "pawsh.ai";
 pub const TAB_AI: &str = "ai";
 pub const OVERLAY_AI: &str = "pawsh.ai.overlay";
 
+pub const CMD_CHAT: &str = "pawsh.ai.chat";
 pub const CMD_GENERATE_COMMAND: &str = "pawsh.ai.generate_command";
 pub const CMD_EXPLAIN_FAILED_COMMAND: &str = "pawsh.ai.explain_failed_command";
 pub const CMD_SUMMARIZE_OUTPUT: &str = "pawsh.ai.summarize_output";
@@ -177,6 +204,38 @@ pub struct AiPlugin {
     service: Arc<AiAssistantService>,
 }
 
+impl AiPlugin {
+    fn apply_session_cwd_update(
+        &self,
+        session_id: pawsh_core::SessionId,
+        cwd: &str,
+        actions: &mut Vec<HostAction>,
+    ) {
+        let (is_active_session, refresh_git) = {
+            let mut ui = self.coordinator.ui.write();
+            ui.session_cwds.insert(session_id, cwd.to_string());
+            let is_active = ui.active_context.session_id == Some(session_id);
+            if is_active {
+                let cwd_changed = ui.active_context.cwd.as_deref() != Some(cwd);
+                ui.active_context.cwd = Some(cwd.to_string());
+                if cwd_changed {
+                    ui.git_status = GitStatusState::Idle;
+                }
+            }
+            (
+                is_active,
+                is_active && ui.drawer_open && ui.mode == AiOverlayMode::Chat,
+            )
+        };
+        if is_active_session {
+            actions.push(HostAction::NotifyPluginUi);
+        }
+        if refresh_git {
+            self.coordinator.refresh_git_status_async(false);
+        }
+    }
+}
+
 impl PawshPlugin for AiPlugin {
     fn manifest(&self) -> PluginManifest {
         PluginManifest {
@@ -205,6 +264,8 @@ impl PawshPlugin for AiPlugin {
         let cfg = AiConfig::from_toml(ctx.raw_config());
         *self.coordinator.active.write() = true;
         *self.coordinator.config.write() = cfg.clone();
+        self.coordinator
+            .set_config_root(ctx.config_root().to_path_buf());
         {
             let mut ui = self.coordinator.ui.write();
             ui.inputs.sync_from_config(&cfg);
@@ -218,6 +279,15 @@ impl PawshPlugin for AiPlugin {
             &self.coordinator,
         ))))?;
         ctx.subscribe_hooks(SUBSCRIBED_HOOKS)?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_CHAT, PLUGIN_ID, "AI: Open Multi-Turn Chat")
+                .with_description(
+                    "Chat interactively with terminal context chips, Markdown code blocks, and encrypted history",
+                )
+                .with_category("Tools")
+                .with_icon(IconName::Sparkles.asset_path()),
+        )?;
 
         ctx.register_command(
             CommandSpec::new(
@@ -279,6 +349,8 @@ impl PawshPlugin for AiPlugin {
         *self.coordinator.active.write() = false;
         let _ = self.coordinator.cancel_active_stream(false);
         self.coordinator.cancel_model_fetch();
+        self.coordinator.cancel_git_status_task();
+        self.coordinator.clear_vault_key_cache();
         self.coordinator.refresh_observer_interest();
         let mut ui = self.coordinator.ui.write();
         ui.drawer_open = false;
@@ -286,6 +358,8 @@ impl PawshPlugin for AiPlugin {
         ui.inputs.clear_secret_input();
         ui.inputs.clear_redaction_inputs();
         ui.inputs.clear_price_inputs();
+        ui.inputs.chat_input = pawsh_ui::TextEditState::default();
+        ui.inputs.chat_rename = pawsh_ui::TextEditState::default();
         ui.busy = false;
         ui.testing_connection = false;
         ui.fetching_models = false;
@@ -299,7 +373,13 @@ impl PawshPlugin for AiPlugin {
         ui.clear_proposal_confirmations();
         ui.session_output_tails.clear();
         ui.failed_commands.clear();
+        ui.last_command_blocks.clear();
+        ui.recent_failed_commands.clear();
         ui.session_cwds.clear();
+        ui.active_selection = None;
+        ui.git_status = GitStatusState::Idle;
+        ui.context_chips = ContextChipSelection::default();
+        ui.chat = ChatStore::default();
         Ok(())
     }
 
@@ -320,57 +400,81 @@ impl PawshPlugin for AiPlugin {
                 session_id,
                 block_id,
                 command,
-                exit_code: Some(code),
+                exit_code,
+                duration_ms,
                 cwd,
                 ..
             } => {
-                let mut ui = self.coordinator.ui.write();
-                if *code != 0 {
+                let mut should_refresh_git = false;
+                {
+                    let mut ui = self.coordinator.ui.write();
                     let tail = ui.recent_output_for(*session_id);
                     let resolved_cwd = cwd
                         .clone()
                         .or_else(|| ui.session_cwds.get(session_id).cloned());
-                    ui.failed_commands.insert(
+                    ui.last_command_blocks.insert(
                         *session_id,
-                        FailedCommandRecord {
+                        CommandBlockRecord {
                             session_id: *session_id,
                             block_id: *block_id,
                             command: command.clone(),
-                            exit_code: *code,
-                            cwd: resolved_cwd,
-                            output_tail: tail,
+                            exit_code: *exit_code,
+                            duration_ms: *duration_ms,
+                            cwd: resolved_cwd.clone(),
+                            output_tail: tail.clone(),
                         },
                     );
-                    actions.push(HostAction::NotifyPluginUi);
-                } else if ui.failed_commands.remove(session_id).is_some() {
-                    actions.push(HostAction::NotifyPluginUi);
+                    if let Some(code) = exit_code {
+                        if *code != 0 {
+                            let failed_rec = FailedCommandRecord {
+                                session_id: *session_id,
+                                block_id: *block_id,
+                                command: command.clone(),
+                                exit_code: *code,
+                                cwd: resolved_cwd,
+                                output_tail: tail,
+                            };
+                            ui.failed_commands.insert(*session_id, failed_rec.clone());
+                            ui.record_recent_failed_command(failed_rec);
+                            actions.push(HostAction::NotifyPluginUi);
+                        } else if ui.failed_commands.remove(session_id).is_some() {
+                            actions.push(HostAction::NotifyPluginUi);
+                        }
+                    }
+                    if ui.drawer_open && ui.mode == AiOverlayMode::Chat {
+                        should_refresh_git = true;
+                        actions.push(HostAction::NotifyPluginUi);
+                    }
+                }
+                if should_refresh_git {
+                    self.coordinator.refresh_git_status_async(true);
                 }
             }
             HostEvent::CwdChanged { session_id, cwd } => {
-                self.coordinator
-                    .ui
-                    .write()
-                    .session_cwds
-                    .insert(*session_id, cwd.clone());
+                self.apply_session_cwd_update(*session_id, cwd, &mut actions);
             }
             HostEvent::SessionCwdUpdated(upd) => {
-                self.coordinator
-                    .ui
-                    .write()
-                    .session_cwds
-                    .insert(upd.session_id, upd.cwd.clone());
+                self.apply_session_cwd_update(upd.session_id, &upd.cwd, &mut actions);
             }
             HostEvent::SessionClosed { session_id } => {
                 let mut ui = self.coordinator.ui.write();
                 ui.session_cwds.remove(session_id);
                 ui.session_output_tails.remove(session_id);
                 ui.failed_commands.remove(session_id);
+                ui.last_command_blocks.remove(session_id);
+                ui.recent_failed_commands.remove(session_id);
+                ui.chat.forget_closed_session(*session_id);
             }
             HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_) => {
                 let mut ui = self.coordinator.ui.write();
                 if matches!(
                     ui.inputs.focused,
-                    Some(AiInputFocus::Prompt | AiInputFocus::OutputText)
+                    Some(
+                        AiInputFocus::Prompt
+                            | AiInputFocus::OutputText
+                            | AiInputFocus::ChatInput
+                            | AiInputFocus::ChatRename
+                    )
                 ) {
                     ui.inputs.focused = None;
                     actions.push(HostAction::NotifyPluginUi);
@@ -481,6 +585,7 @@ impl AiUiPlugin {
         let shell = ShellKind::infer_from_target(target);
         let os = TargetOs::infer_from_target(target);
         let env_tier = EnvironmentTier::resolve(view.active_env_style, target);
+        let is_local = target.is_none_or(pawsh_core::SessionTarget::is_local);
         let cwd_from_cursor = view
             .active_cursor
             .and_then(|c| c.cwd.as_ref())
@@ -497,23 +602,47 @@ impl AiUiPlugin {
                 && ui.active_context.shell == shell
                 && ui.active_context.os == os
                 && ui.active_context.env_tier == env_tier
+                && ui.active_context.is_local == is_local
                 && ui.active_context.cwd.as_deref() == resolved_cwd
             {
                 return;
             }
         }
 
-        let mut ui = self.coordinator.ui.write();
-        let cwd = cwd_from_cursor
-            .or_else(|| session_id.and_then(|sid| ui.session_cwds.get(&sid).cloned()));
-        ui.active_context = ActiveSessionContext {
-            pane_id,
-            session_id,
-            shell,
-            os,
-            cwd,
-            env_tier,
+        let (session_changed, cwd_or_local_changed, chat_open) = {
+            let mut ui = self.coordinator.ui.write();
+            let cwd = cwd_from_cursor
+                .or_else(|| session_id.and_then(|sid| ui.session_cwds.get(&sid).cloned()));
+            let session_changed = ui.active_context.session_id != session_id;
+            let cwd_or_local_changed =
+                ui.active_context.cwd != cwd || ui.active_context.is_local != is_local;
+            ui.active_context = ActiveSessionContext {
+                pane_id,
+                session_id,
+                shell,
+                os,
+                cwd,
+                env_tier,
+                is_local,
+            };
+            if session_changed {
+                ui.active_selection = None;
+            }
+            if cwd_or_local_changed {
+                ui.git_status = GitStatusState::Idle;
+            }
+            (
+                session_changed,
+                cwd_or_local_changed,
+                ui.drawer_open && ui.mode == AiOverlayMode::Chat,
+            )
         };
+        if chat_open && session_changed {
+            self.coordinator.refresh_selection_snapshot();
+        }
+        if chat_open && cwd_or_local_changed {
+            self.coordinator.refresh_git_status_async(false);
+        }
     }
 
     fn is_overlay_open(view: &WorkspaceRenderView<'_>) -> bool {
@@ -535,7 +664,12 @@ impl AiUiPlugin {
         ui.drawer_open
             && matches!(
                 ui.inputs.focused,
-                Some(AiInputFocus::Prompt | AiInputFocus::OutputText)
+                Some(
+                    AiInputFocus::Prompt
+                        | AiInputFocus::OutputText
+                        | AiInputFocus::ChatInput
+                        | AiInputFocus::ChatRename
+                )
             )
     }
 
@@ -560,6 +694,9 @@ impl AiUiPlugin {
         }
         if (overlay_open || drawer_active || drawer_streaming) && self.coordinator.ui.read().busy {
             return Some(self.process_message(AiMessage::StopStreaming));
+        }
+        if self.coordinator.ui.read().inputs.focused == Some(AiInputFocus::ChatRename) {
+            return Some(self.process_message(AiMessage::CancelRenameConversation));
         }
         if overlay_open {
             return Some(self.process_message(AiMessage::CloseOverlay));
@@ -599,6 +736,11 @@ impl AiUiPlugin {
     fn process_message(&self, msg: AiMessage) -> Vec<HostAction> {
         match msg {
             AiMessage::FocusInput(focus) => {
+                if focus == Some(AiInputFocus::ChatInput) {
+                    self.coordinator.refresh_selection_snapshot();
+                    self.coordinator.maybe_reload_chat_on_vault_change();
+                    self.coordinator.refresh_git_status_async(false);
+                }
                 self.coordinator.ui.write().inputs.focused = focus;
                 vec![HostAction::NotifyPluginUi]
             }
@@ -755,8 +897,9 @@ impl AiUiPlugin {
                 let will_close = self.coordinator.ui.read().drawer_open;
                 if will_close {
                     let _ = self.coordinator.cancel_active_stream(true);
+                    self.coordinator.commit_stopped_chat_stream_if_any();
                 }
-                let open_now = {
+                let (open_now, mode_now) = {
                     let mut ui = self.coordinator.ui.write();
                     ui.drawer_open = !ui.drawer_open;
                     ui.clear_proposal_confirmations();
@@ -765,16 +908,22 @@ impl AiUiPlugin {
                         ui.inputs.focused = match ui.mode {
                             AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
                             AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
+                            AiOverlayMode::Chat => Some(AiInputFocus::ChatInput),
                             AiOverlayMode::ExplainFailed => None,
                         };
                     } else {
                         ui.inputs.focused = None;
                     }
-                    ui.drawer_open
+                    (ui.drawer_open, ui.mode)
                 };
                 if open_now {
                     let provider = self.coordinator.config.read().provider;
                     self.coordinator.refresh_keychain_status_async(provider);
+                    if mode_now == AiOverlayMode::Chat {
+                        self.coordinator.refresh_selection_snapshot();
+                        self.coordinator.maybe_reload_chat_on_vault_change();
+                        self.coordinator.refresh_git_status_async(false);
+                    }
                     vec![
                         HostAction::CloseSettings,
                         HostAction::CloseOverlay,
@@ -788,6 +937,7 @@ impl AiUiPlugin {
             AiMessage::OpenDrawer(mode) | AiMessage::OpenOverlay(mode) => {
                 if self.coordinator.ui.read().mode != mode {
                     let _ = self.coordinator.cancel_active_stream(true);
+                    self.coordinator.commit_stopped_chat_stream_if_any();
                 }
                 {
                     let mut ui = self.coordinator.ui.write();
@@ -798,11 +948,17 @@ impl AiUiPlugin {
                     ui.inputs.focused = match mode {
                         AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
                         AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
+                        AiOverlayMode::Chat => Some(AiInputFocus::ChatInput),
                         AiOverlayMode::ExplainFailed => None,
                     };
                 }
                 let provider = self.coordinator.config.read().provider;
                 self.coordinator.refresh_keychain_status_async(provider);
+                if mode == AiOverlayMode::Chat {
+                    self.coordinator.refresh_selection_snapshot();
+                    self.coordinator.maybe_reload_chat_on_vault_change();
+                    self.coordinator.refresh_git_status_async(false);
+                }
                 vec![
                     HostAction::CloseSettings,
                     HostAction::CloseOverlay,
@@ -812,6 +968,7 @@ impl AiUiPlugin {
             }
             AiMessage::CloseDrawer => {
                 let _ = self.coordinator.cancel_active_stream(true);
+                self.coordinator.commit_stopped_chat_stream_if_any();
                 let mut ui = self.coordinator.ui.write();
                 ui.drawer_open = false;
                 ui.inputs.focused = None;
@@ -820,6 +977,7 @@ impl AiUiPlugin {
             }
             AiMessage::CloseOverlay => {
                 let _ = self.coordinator.cancel_active_stream(true);
+                self.coordinator.commit_stopped_chat_stream_if_any();
                 let mut ui = self.coordinator.ui.write();
                 ui.drawer_open = false;
                 ui.inputs.focused = None;
@@ -841,16 +999,25 @@ impl AiUiPlugin {
             AiMessage::SetMode(mode) => {
                 if self.coordinator.ui.read().mode != mode {
                     let _ = self.coordinator.cancel_active_stream(true);
+                    self.coordinator.commit_stopped_chat_stream_if_any();
                 }
-                let mut ui = self.coordinator.ui.write();
-                ui.mode = mode;
-                ui.last_sent_payload = None;
-                ui.clear_proposal_confirmations();
-                ui.inputs.focused = match mode {
-                    AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
-                    AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
-                    AiOverlayMode::ExplainFailed => None,
-                };
+                {
+                    let mut ui = self.coordinator.ui.write();
+                    ui.mode = mode;
+                    ui.last_sent_payload = None;
+                    ui.clear_proposal_confirmations();
+                    ui.inputs.focused = match mode {
+                        AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
+                        AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
+                        AiOverlayMode::Chat => Some(AiInputFocus::ChatInput),
+                        AiOverlayMode::ExplainFailed => None,
+                    };
+                }
+                if mode == AiOverlayMode::Chat {
+                    self.coordinator.refresh_selection_snapshot();
+                    self.coordinator.maybe_reload_chat_on_vault_change();
+                    self.coordinator.refresh_git_status_async(false);
+                }
                 vec![HostAction::NotifyPluginUi]
             }
             AiMessage::TogglePayloadPreview => {
@@ -879,6 +1046,7 @@ impl AiUiPlugin {
             AiMessage::SubmitSummarize => self.coordinator.submit_summarize_async(),
             AiMessage::StopStreaming => {
                 let _ = self.coordinator.cancel_active_stream(true);
+                self.coordinator.commit_stopped_chat_stream_if_any();
                 vec![HostAction::NotifyPluginUi]
             }
             AiMessage::ToggleReasoningExpanded => {
@@ -904,6 +1072,10 @@ impl AiUiPlugin {
                 self.coordinator.ui.write().feedback = None;
                 vec![HostAction::NotifyPluginUi]
             }
+            chat_msg => self
+                .coordinator
+                .handle_chat_message(chat_msg)
+                .unwrap_or_default(),
         }
     }
 }
@@ -924,10 +1096,11 @@ impl UiPlugin for AiUiPlugin {
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
-        _config_root: &Path,
+        config_root: &Path,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<HostAction> {
+        self.coordinator.set_config_root(config_root.to_path_buf());
         let provider = {
             let mut active = self.coordinator.active.write();
             if !*active {
@@ -942,6 +1115,7 @@ impl UiPlugin for AiUiPlugin {
         self.ensure_wakeup_task(window, cx);
         if !cx.is_test() {
             self.coordinator.refresh_keychain_status_async(provider);
+            self.coordinator.load_chat_history_async(false);
         }
         self.coordinator.drain_pending_actions()
     }
@@ -954,6 +1128,8 @@ impl UiPlugin for AiUiPlugin {
         *self.coordinator.active.write() = false;
         let _ = self.coordinator.cancel_active_stream(false);
         self.coordinator.cancel_model_fetch();
+        self.coordinator.cancel_git_status_task();
+        self.coordinator.clear_vault_key_cache();
         self.coordinator.refresh_observer_interest();
         {
             let mut ui = self.coordinator.ui.write();
@@ -962,10 +1138,16 @@ impl UiPlugin for AiUiPlugin {
             ui.inputs.clear_secret_input();
             ui.inputs.clear_redaction_inputs();
             ui.inputs.clear_price_inputs();
+            ui.inputs.chat_input = pawsh_ui::TextEditState::default();
+            ui.inputs.chat_rename = pawsh_ui::TextEditState::default();
             ui.model_fetch_error = None;
             ui.session_usage.reset();
             ui.preview_payload_open = false;
             ui.last_sent_payload = None;
+            ui.active_selection = None;
+            ui.git_status = GitStatusState::Idle;
+            ui.context_chips = ContextChipSelection::default();
+            ui.chat = ChatStore::default();
         }
         self.coordinator.result_notify.notify_waiters();
         Vec::new()
@@ -1011,6 +1193,17 @@ impl UiPlugin for AiUiPlugin {
         self.ensure_wakeup_task(window, cx);
         let mut actions = self.coordinator.drain_pending_actions();
         let emitted = match command_id.as_str() {
+            CMD_CHAT => {
+                let already_chat = {
+                    let ui = self.coordinator.ui.read();
+                    ui.drawer_open && ui.mode == AiOverlayMode::Chat && !view.settings_open
+                };
+                if already_chat {
+                    self.process_message(AiMessage::CloseDrawer)
+                } else {
+                    self.process_message(AiMessage::OpenDrawer(AiOverlayMode::Chat))
+                }
+            }
             CMD_GENERATE_COMMAND => {
                 let already_generate = {
                     let ui = self.coordinator.ui.read();
@@ -1082,6 +1275,10 @@ impl UiPlugin for AiUiPlugin {
                 return Some(match focus {
                     AiInputFocus::Prompt => self.coordinator.submit_generate_async(),
                     AiInputFocus::OutputText => self.coordinator.submit_summarize_async(),
+                    AiInputFocus::ChatInput => self.coordinator.submit_chat_async(),
+                    AiInputFocus::ChatRename => {
+                        self.process_message(AiMessage::ConfirmRenameConversation)
+                    }
                     AiInputFocus::SettingsApiKey => self.coordinator.save_api_key_async(),
                     AiInputFocus::SettingsRedactionDenylist => {
                         self.coordinator.add_denylist_pattern()

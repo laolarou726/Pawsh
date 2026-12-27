@@ -5345,4 +5345,421 @@ mod tests {
             }
         }
     }
+
+    #[cfg(feature = "plugin-ai")]
+    #[gpui_kit::test]
+    fn p3_2_ai_multi_turn_chat_context_chips_and_markdown_audit_across_matrix(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_ai::{
+            AiConfig, AiOverlayMode, AiProviderKind, AiStreamPhase, AiStreamViewState, AiUiState,
+            ChatConversation, ChatPersistenceError, ChatScope, ChatScopeKind, ChatStorageMode,
+            ChatTurn, CommandBlockRecord, ContextChipKind, EnvironmentTier, FailedCommandRecord,
+            GitStatusInfo, GitStatusState, PLUGIN_ID, RetryStatus, STREAMING_REASONING_ID,
+            overlay::{AiOverlaySnapshot, render_ai_drawer, render_ai_overlay},
+        };
+        use std::time::Duration;
+
+        struct AiChatAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            render_modal: bool,
+            snap: AiOverlaySnapshot,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for AiChatAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let db = Rc::clone(&self.drawer_bounds);
+                let target = if self.render_modal {
+                    render_ai_overlay(&self.snap, &view, &sink)
+                } else {
+                    render_ai_drawer(&self.snap, 1.0, &view, &sink)
+                };
+
+                if self.render_modal {
+                    div()
+                        .w(px(self.vp_w))
+                        .h(px(self.vp_h))
+                        .relative()
+                        .child(target)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| *db.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                } else {
+                    div()
+                        .w(px(self.vp_w))
+                        .h(px(self.vp_h))
+                        .relative()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            div().relative().h(px(self.vp_h)).child(target).child(
+                                canvas(
+                                    move |bounds, _, _| *db.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                        )
+                }
+            }
+        }
+
+        global_i18n().register_bundles(&PluginId::from(PLUGIN_ID), pawsh_plugin_ai::i18n::BUNDLES);
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let mut cfg = AiConfig {
+            provider: AiProviderKind::OpenAi,
+            ..AiConfig::default()
+        };
+        cfg.sanitize();
+        let sid = SessionId::new();
+
+        let make_chat_snapshot = |scenario: &str| -> AiOverlaySnapshot {
+            let mut ui = AiUiState {
+                drawer_open: true,
+                mode: AiOverlayMode::Chat,
+                preview_payload_open: scenario == "chat-populated-markdown-and-chips",
+                ..AiUiState::default()
+            };
+            ui.keychain_has_key.insert(AiProviderKind::OpenAi, true);
+            ui.active_context.session_id = Some(sid);
+            ui.active_context.cwd = Some("/Users/dev/pawsh".to_string());
+            ui.active_context.env_tier = if scenario == "chat-rename-and-vault-locked" {
+                EnvironmentTier::Prod
+            } else {
+                EnvironmentTier::Local
+            };
+            ui.active_selection = Some("error[E0425]: cannot find value `ctx`".to_string());
+            ui.last_command_blocks.insert(
+                sid,
+                CommandBlockRecord {
+                    session_id: sid,
+                    block_id: 7,
+                    command: "cargo test -p pawsh-plugin-ai".to_string(),
+                    exit_code: Some(101),
+                    duration_ms: 420,
+                    cwd: Some("/Users/dev/pawsh".to_string()),
+                    output_tail: "error[E0425]: cannot find value `ctx`".to_string(),
+                },
+            );
+            ui.record_recent_failed_command(FailedCommandRecord {
+                session_id: sid,
+                block_id: 7,
+                command: "cargo test -p pawsh-plugin-ai".to_string(),
+                exit_code: 101,
+                cwd: Some("/Users/dev/pawsh".to_string()),
+                output_tail: "error[E0425]".to_string(),
+            });
+            ui.git_status = GitStatusState::Ready(GitStatusInfo {
+                cwd: "/Users/dev/pawsh".to_string(),
+                branch: "main".to_string(),
+                ahead: 1,
+                behind: 0,
+                staged: 2,
+                modified: 1,
+                untracked: 1,
+                changed_files: vec!["M  plugins/pawsh-plugin-ai/src/chat.rs".to_string()],
+            });
+            ui.context_chips.toggle(ContextChipKind::Selection);
+            ui.context_chips.toggle(ContextChipKind::GitStatus);
+            ui.context_chips.toggle(ContextChipKind::RecentErrors);
+
+            let mut conv = ChatConversation::new("Port & Build Triage", ChatScope::Workspace);
+            conv.push_turn(ChatTurn::user(
+                "Inspect the failure and suggest a safe command.".to_string(),
+                Some("[Attached Git Status]\nBranch: main".to_string()),
+                vec!["Selection".to_string(), "Git".to_string()],
+            ));
+            let assistant_turn = ChatTurn::assistant(
+                "## Diagnosis\n\nCheck **missing binding** in `chat.rs`.\n\n- Verify `ctx` scope\n- Re-run tests\n\n1. Inspect diff\n2. Run check\n\n> Never auto-executes commands.\n\n```bash\ncargo check -p pawsh-plugin-ai\n```"
+                    .to_string(),
+                Some("Reviewing compiler output and workspace crate structure.".to_string()),
+                false,
+                None,
+            );
+            let assistant_id = assistant_turn.id.clone();
+            conv.push_turn(assistant_turn);
+            let conv_id = conv.id.clone();
+            ui.chat.active_scope = ChatScopeKind::Workspace;
+            ui.chat.conversations.push(conv);
+            ui.chat.active_workspace_id = Some(conv_id.clone());
+            ui.chat.expanded_reasoning_ids.insert(assistant_id);
+            ui.chat.storage_mode = ChatStorageMode::VaultEncrypted;
+            ui.inputs.chat_input =
+                TextEditState::new("how do I run only markdown tests?".to_string());
+
+            match scenario {
+                "chat-streaming-unclosed-fence" => {
+                    ui.busy = true;
+                    ui.chat.streaming_conversation_id = Some(conv_id);
+                    ui.chat
+                        .expanded_reasoning_ids
+                        .insert(STREAMING_REASONING_ID.to_string());
+                    ui.stream = AiStreamViewState {
+                        phase: AiStreamPhase::Streaming,
+                        mode: Some(AiOverlayMode::Chat),
+                        visible_text:
+                            "Try filtering with:\n```zsh\ncargo test -p pawsh-plugin-ai markdown"
+                                .to_string(),
+                        reasoning_text: "Selecting targeted cargo test filter...".to_string(),
+                        is_thinking_active: true,
+                        reasoning_expanded: true,
+                        retry_status: Some(RetryStatus {
+                            attempt: 1,
+                            max_retries: 3,
+                            wait: Duration::from_secs(2),
+                            status_code: Some(429),
+                            from_retry_after: true,
+                        }),
+                        usage: None,
+                        finish_reason: None,
+                    };
+                }
+                "chat-rename-and-vault-locked" => {
+                    ui.chat.renaming_conversation_id = Some(conv_id);
+                    ui.inputs.chat_rename = TextEditState::new("Prod Triage Chat".to_string());
+                    ui.chat.storage_mode = ChatStorageMode::VaultLocked;
+                    ui.chat.persistence_error = Some(ChatPersistenceError::VaultLocked);
+                }
+                "chat-delete-confirm-and-corrupt-error" => {
+                    ui.chat.pending_delete_id = Some(conv_id);
+                    ui.chat.persistence_error = Some(ChatPersistenceError::CorruptFile(
+                        "invalid JSON".to_string(),
+                    ));
+                }
+                _ => {}
+            }
+
+            AiOverlaySnapshot::capture(&cfg, &ui)
+        };
+
+        let scenarios = [
+            ("chat-populated-markdown-and-chips", false),
+            ("chat-streaming-unclosed-fence", false),
+            ("chat-rename-and-vault-locked", false),
+            ("chat-delete-confirm-and-corrupt-error", false),
+            ("chat-populated-markdown-and-chips", true),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for &(scenario_name, render_modal) in &scenarios {
+                            let (vp_w, vp_h) = (1100.0_f32, 760.0_f32);
+                            let drawer_bounds = Rc::new(RefCell::new(None));
+                            let snap = make_chat_snapshot(scenario_name);
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let db = Rc::clone(&drawer_bounds);
+                                move |_, _| AiChatAuditHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    render_modal,
+                                    snap,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    drawer_bounds: db,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw ai chat audit");
+
+                            let b = drawer_bounds
+                                .borrow()
+                                .expect("ai chat surface should prepaint");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 280.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                "[ai-chat {scenario_name} modal={render_modal} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                            if render_modal {
+                                let mut vcx =
+                                    gpui_kit::VisualTestContext::from_window(win.into(), cx);
+                                let card = vcx
+                                    .debug_bounds("pawsh-modal-card")
+                                    .expect("ai chat modal card debug bounds");
+                                let card_w = f32::from(card.size.width);
+                                let card_h = f32::from(card.size.height);
+                                assert!(
+                                    card_w >= 320.0
+                                        && card_w <= vp_w + 1.0
+                                        && card_h >= 200.0
+                                        && card_h <= vp_h + 1.0,
+                                    "[ai-chat-modal {theme_name} scale={ui_scale} compact={compact} {locale:?}] card bounds out of range: {card_w:.1}x{card_h:.1}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

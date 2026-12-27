@@ -13,12 +13,16 @@ use crate::config::{AiConfig, AiProviderKind, EnvironmentTier, ShellKind, Target
 use crate::credentials::AiCredentialVault;
 use crate::models::{ModelInfo, fetch_models};
 use crate::providers::{
-    AiError, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest,
-    build_chat_request_for_profile, build_streaming_chat_request_for_profile, execute_chat_request,
-    parse_command_synthesis_reply, parse_explain_fix_reply, parse_output_summary_reply,
+    AiError, ChatRole, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest,
+    ProviderChatMessage, build_chat_request_for_profile, build_streaming_chat_request_for_profile,
+    execute_chat_request, parse_command_synthesis_reply, parse_explain_fix_reply,
+    parse_output_summary_reply,
 };
 use crate::safety::AiCommandProposal;
-use crate::streaming::{StreamCancelToken, StreamCompletion, StreamEvent, execute_chat_stream};
+use crate::streaming::{
+    StreamCancelToken, StreamCompletion, StreamEvent, execute_chat_stream,
+    execute_multi_turn_chat_stream,
+};
 use parking_lot::RwLock;
 use pawsh_core::{RedactionCategory, RedactionResult};
 use pawsh_ssh::credentials::VaultStatus;
@@ -238,6 +242,172 @@ Respond ONLY with valid JSON matching: {\"summary\": string, \"root_causes\": [s
         user_prompt,
         redacted_count: stats.redacted_count,
         categories: stats.categories,
+    })
+}
+
+/// Maximum number of prior turns retained when building a multi-turn provider payload.
+pub const MAX_CHAT_HISTORY_TURNS: usize = 24;
+/// Maximum UTF-8 byte budget for prior conversation turns sent alongside a new chat message.
+pub const MAX_CHAT_HISTORY_BYTES: usize = 32 * 1024;
+
+/// Input context for multi-turn AI Chat (`AiOverlayMode::Chat`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MultiTurnChatRequest {
+    /// Prior conversation turns (oldest first).
+    pub history: Vec<ProviderChatMessage>,
+    /// Current user message to append as the newest `user` turn.
+    pub user_message: String,
+    /// Optional pre-assembled context chip text (redacted again inside [`prepare_multi_turn_chat_payload`]).
+    pub attached_context: Option<String>,
+    pub shell: ShellKind,
+    pub os: TargetOs,
+    pub cwd: Option<String>,
+    pub env_tier: EnvironmentTier,
+}
+
+/// Sanitized, history-bounded multi-turn chat payload ready for streaming AND live preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedMultiTurnChat {
+    pub system_prompt: String,
+    /// Bounded, strictly alternating `user`/`assistant` turns ending with the new `user` turn.
+    pub messages: Vec<ProviderChatMessage>,
+    /// Redacted current user message text (safe for persisting into conversation history).
+    pub redacted_user_message: String,
+    /// Redacted attached context summary (safe for persisting into conversation history).
+    pub redacted_context: Option<String>,
+    /// Summary preview driving the redaction counter badge & "Preview what will be sent" card.
+    pub preview_payload: RedactedAiPayload,
+}
+
+/// Prepares, bounds, and P1.5-redacts a multi-turn chat request (including all prior history turns,
+/// the current user message, optional attached context chips, and CWD).
+pub fn prepare_multi_turn_chat_payload(
+    cfg: &AiConfig,
+    req: &MultiTurnChatRequest,
+) -> Result<PreparedMultiTurnChat, AiError> {
+    let raw_msg = Zeroizing::new(req.user_message.trim().to_string());
+    if raw_msg.is_empty() {
+        return Err(AiError::InvalidConfig(
+            "enter a message to send".to_string(),
+        ));
+    }
+
+    let redactor = cfg.build_redactor();
+    let mut stats = RedactionResult::default();
+
+    let redacted_msg = redactor.redact_detailed(&raw_msg);
+    stats.merge_stats_from(&redacted_msg);
+
+    let redacted_context = req
+        .attached_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw_ctx| {
+            let ctx_buf = Zeroizing::new(raw_ctx.to_string());
+            let redacted = redactor.redact_detailed(&ctx_buf);
+            stats.merge_stats_from(&redacted);
+            redacted.text
+        });
+
+    let cwd_for_system = if cfg.include_cwd_context {
+        req.cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw_cwd| {
+                let res = redactor.redact_detailed(raw_cwd);
+                stats.merge_stats_from(&res);
+                res.text
+            })
+    } else {
+        None
+    };
+
+    let system_prompt =
+        build_chat_system_prompt(&req.shell, req.os, req.env_tier, cwd_for_system.as_deref());
+
+    // Redact every prior turn and enforce alternating user/assistant structure before budgeting.
+    let mut normalized_history: Vec<ProviderChatMessage> = Vec::with_capacity(req.history.len());
+    for turn in &req.history {
+        let trimmed = Zeroizing::new(turn.content.trim().to_string());
+        if trimmed.is_empty() {
+            continue;
+        }
+        let redacted = redactor.redact_detailed(&trimmed);
+        stats.merge_stats_from(&redacted);
+        let content = redacted.text;
+        if let Some(last) = normalized_history.last_mut()
+            && last.role == turn.role
+        {
+            last.content.push_str("\n\n");
+            last.content.push_str(&content);
+        } else {
+            normalized_history.push(ProviderChatMessage {
+                role: turn.role,
+                content,
+            });
+        }
+    }
+
+    // Bound prior history from newest backward within MAX_CHAT_HISTORY_TURNS & MAX_CHAT_HISTORY_BYTES.
+    let mut kept_rev: Vec<ProviderChatMessage> = Vec::new();
+    let mut used_bytes = 0usize;
+    for msg in normalized_history.into_iter().rev() {
+        if kept_rev.len() >= MAX_CHAT_HISTORY_TURNS {
+            break;
+        }
+        let msg_bytes = msg.content.len();
+        if !kept_rev.is_empty() && used_bytes.saturating_add(msg_bytes) > MAX_CHAT_HISTORY_BYTES {
+            break;
+        }
+        used_bytes = used_bytes.saturating_add(msg_bytes);
+        kept_rev.push(msg);
+    }
+    kept_rev.reverse();
+    // Anthropic & Gemini require multi-turn history to start with a `user` turn.
+    while kept_rev
+        .first()
+        .is_some_and(|m| m.role == ChatRole::Assistant)
+    {
+        kept_rev.remove(0);
+    }
+
+    let final_user_content = match redacted_context.as_deref() {
+        Some(ctx) => format!("{ctx}\n\nUser Question:\n{}", redacted_msg.text),
+        None => redacted_msg.text.clone(),
+    };
+
+    let prior_turns_count = kept_rev.len();
+    let mut messages = kept_rev;
+    if let Some(last) = messages.last_mut()
+        && last.role == ChatRole::User
+    {
+        last.content.push_str("\n\n");
+        last.content.push_str(&final_user_content);
+    } else {
+        messages.push(ProviderChatMessage::user(final_user_content.clone()));
+    }
+
+    let preview_text = if prior_turns_count > 0 {
+        format!(
+            "[+{prior_turns_count} prior conversation turn(s) included]\n\n{final_user_content}"
+        )
+    } else {
+        final_user_content
+    };
+
+    Ok(PreparedMultiTurnChat {
+        system_prompt: system_prompt.clone(),
+        messages,
+        redacted_user_message: redacted_msg.text,
+        redacted_context,
+        preview_payload: RedactedAiPayload {
+            system_prompt,
+            user_prompt: preview_text,
+            redacted_count: stats.redacted_count,
+            categories: stats.categories,
+        },
     })
 }
 
@@ -653,6 +823,58 @@ impl AiAssistantService {
         Ok(models)
     }
 
+    /// Capability 4: Multi-Turn Conversational Chat with attached terminal context chips and
+    /// real-time streaming + `<think>` separation.
+    pub async fn chat_streaming<F>(
+        &self,
+        req: MultiTurnChatRequest,
+        cancel: &StreamCancelToken,
+        on_event: F,
+    ) -> Result<(StreamCompletion, PreparedMultiTurnChat), AiError>
+    where
+        F: FnMut(StreamEvent),
+    {
+        self.ensure_active()?;
+        let cfg = self.config_snapshot();
+        let prepared = prepare_multi_turn_chat_payload(&cfg, &req)?;
+        let api_key = self.load_active_key(&cfg).await?;
+
+        let provider = cfg.provider.slug();
+        let model = cfg.active_profile().model;
+        let started = std::time::Instant::now();
+        tracing::info!(
+            operation = "chat",
+            provider,
+            model = %model,
+            streaming = true,
+            turns = prepared.messages.len(),
+            redacted_count = prepared.preview_payload.redacted_count,
+            "AI chat request started"
+        );
+        let completion = execute_multi_turn_chat_stream(
+            &cfg,
+            api_key.as_ref(),
+            &prepared.system_prompt,
+            &prepared.messages,
+            cancel,
+            on_event,
+        )
+        .await
+        .inspect_err(|err| {
+            tracing::error!(operation = "chat", provider, %err, "AI chat request failed");
+        })?;
+        tracing::info!(
+            operation = "chat",
+            provider,
+            cancelled = completion.cancelled,
+            turns = prepared.messages.len(),
+            redacted_count = prepared.preview_payload.redacted_count,
+            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "AI chat request completed"
+        );
+        Ok((completion, prepared))
+    }
+
     /// Runs an explicit connectivity & credential check against the active provider.
     pub async fn test_connection(&self) -> Result<String, AiError> {
         self.ensure_active()?;
@@ -732,6 +954,27 @@ Explain why the command failed and suggest a safe corrective command when approp
 Respond ONLY with valid JSON matching: {{\"diagnosis\": string, \"fix_command\": string | null, \"explanation\": string, \"warnings\": [string]}}.",
         shell.as_prompt_str(),
         os.as_prompt_str(),
+        env_tier.label()
+    )
+}
+
+fn build_chat_system_prompt(
+    shell: &ShellKind,
+    os: TargetOs,
+    env_tier: EnvironmentTier,
+    cwd: Option<&str>,
+) -> String {
+    let cwd_note = cwd.map_or_else(String::new, |dir| format!(" Active CWD: '{dir}'."));
+    format!(
+        "You are Pawsh's terminal AI assistant helping the user interactively in shell '{}' on OS '{}' (environment: {}).{} \
+Answer clearly and concisely using Markdown. Put executable shell commands inside fenced code blocks with the shell language tag (e.g. ```{}). \
+Remember that Pawsh never auto-executes commands — the user reviews and clicks Insert or Copy. \
+Call out destructive or irreversible actions clearly, especially in {} environments.",
+        shell.as_prompt_str(),
+        os.as_prompt_str(),
+        env_tier.label(),
+        cwd_note,
+        shell.as_prompt_str(),
         env_tier.label()
     )
 }

@@ -51,6 +51,7 @@ fn ai_plugin_is_disabled_by_default_with_zero_overhead_and_cleanly_activates_on_
     assert!(host.hook_mask().is_active(HookFlags::ON_COMMAND_FINISHED));
 
     for cmd in [
+        CMD_CHAT,
         CMD_GENERATE_COMMAND,
         CMD_EXPLAIN_FAILED_COMMAND,
         CMD_SUMMARIZE_OUTPUT,
@@ -62,10 +63,15 @@ fn ai_plugin_is_disabled_by_default_with_zero_overhead_and_cleanly_activates_on_
         );
     }
 
-    // Bilingual i18n check
+    // Bilingual i18n check (including Command Palette command metadata)
     assert_eq!(host.i18n().t("ai.tab.label"), "AI Assistant");
+    assert_eq!(
+        host.i18n().t("cmd.pawsh.ai.chat.title"),
+        "AI: Open Multi-Turn Chat"
+    );
     host.i18n().set_locale(Locale::ZhCn);
     assert_eq!(host.i18n().t("ai.tab.label"), "AI 助手");
+    assert_eq!(host.i18n().t("cmd.pawsh.ai.chat.title"), "AI：打开多轮对话");
 
     // OSC 133 failed command event dispatch works seamlessly
     let sid = SessionId::new();

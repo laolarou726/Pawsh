@@ -6629,6 +6629,7 @@ name = "pawsh-plugin-ai"
 version = "1.9.0"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "gpui-kit",
  "jiff 1.1.1",
  "parking_lot 0.13.0",
@@ -6638,6 +6639,7 @@ dependencies = [
  "pawsh-ui",
  "regex",
  "reqwest 0.13.5",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -6645,6 +6647,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "uuid",
  "zeroize",
 ]
 
@@ -6664,6 +6667,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]
