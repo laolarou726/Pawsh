@@ -6,6 +6,7 @@ use super::actions::{
 };
 use super::close_confirm::CloseConfirmIntent;
 use super::command_guard::SessionCommandLineTracker;
+use super::launch_configs::WorkbenchLaunchConfigService;
 use super::observer_bridge::SessionObserverBridge;
 use super::services::{
     LazySettingsSnapshot, WorkbenchKeybindingsSnapshotProvider, WorkbenchSessionInspector,
@@ -45,9 +46,9 @@ use pawsh_motion::system::{detect_os_reduce_motion_cached, refresh_os_reduce_mot
 use pawsh_motion::{PageTransitionController, PresenceController, PresenceSlot};
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandId, HostAction, HostEvent, KeybindingsSnapshotProvider,
-    ObserverInterest, PluginHost, SearchOverlayStore, SettingsSnapshotProvider,
-    TabOrganizationProvider, TerminalProgressState, TerminalProgressUpdate,
-    TerminalSessionInspector, WorkspaceHub,
+    LaunchConfigService, ObserverInterest, PluginHost, SearchOverlayStore,
+    SettingsSnapshotProvider, TabOrganizationProvider, TerminalProgressState,
+    TerminalProgressUpdate, TerminalSessionInspector, WorkspaceHub,
 };
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::a11y::A11yController;
@@ -273,6 +274,11 @@ impl PawshWorkbench {
         let keybindings_snapshot_mirror: Arc<RwLock<(KeybindingsConfig, Vec<KeybindingConflict>)>> =
             Arc::new(RwLock::new((config.keybindings.clone(), Vec::new())));
         let root_dir_for_sync = config_store.root_dir().to_path_buf();
+        let launch_configs_service = Arc::new(WorkbenchLaunchConfigService::new(
+            config_store.load_launch_configs_or_default(),
+            config_store.load_workspace_trust_or_default(),
+        ));
+        let launch_configs_state = Arc::clone(&launch_configs_service.state);
         {
             let services = plugin_host.services();
             if !services.contains::<AsyncRuntimeService>() {
@@ -282,6 +288,10 @@ impl PawshWorkbench {
             }
             if !services.contains::<Arc<dyn WorkspaceHub>>() {
                 let trait_arc: Arc<dyn WorkspaceHub> = workspace_hub.clone();
+                services.register_core(Arc::new(trait_arc));
+            }
+            if !services.contains::<Arc<dyn LaunchConfigService>>() {
+                let trait_arc: Arc<dyn LaunchConfigService> = launch_configs_service;
                 services.register_core(Arc::new(trait_arc));
             }
             services.register_core(Arc::clone(&search_overlay_store));
@@ -628,6 +638,9 @@ impl PawshWorkbench {
         let transfer_modal_motion = PresenceController::for_overlay(false, &motion);
         let history_overlay_motion = PresenceController::for_overlay(false, &motion);
         let clear_history_confirm_motion = PresenceController::for_overlay(false, &motion);
+        let save_launch_config_motion = PresenceController::for_overlay(false, &motion);
+        let workspace_trust_motion = PresenceController::for_overlay(false, &motion);
+        let manage_launch_configs_motion = PresenceController::for_overlay(false, &motion);
         state.terminal_ui.history_settings_snapshot = state.config.history.clamped();
         state.terminal_ui.history_entry_count = history_service.cached_len();
         let should_own_quake_visor = state.config.window.quake.enabled
@@ -717,6 +730,7 @@ impl PawshWorkbench {
                     && this.command_guard_pending.is_none()
                     && this.mcp_approval_pending.is_none()
                     && this.active_transfer.is_none()
+                    && !this.has_blocking_launch_modal()
                     && !this.quake_controller.is_within_show_grace(Instant::now())
                     && window_modes::is_native_window_blurred_to_external_app(window);
                 if should_hide_quake {
@@ -1434,6 +1448,15 @@ impl PawshWorkbench {
             history_overlay_motion,
             clear_history_confirm_open: false,
             clear_history_confirm_motion,
+            launch_configs_state,
+            save_launch_config_modal: None,
+            save_launch_config_motion,
+            workspace_trust_modal: None,
+            workspace_trust_motion,
+            manage_launch_configs_open: false,
+            manage_launch_configs_motion,
+            launch_configs_save_task: None,
+            workspace_trust_save_task: None,
             quake_controller,
             window_alive,
             system_tray,
@@ -1548,6 +1571,7 @@ impl PawshWorkbench {
         if let Some(ref cli_dir) = resolved_cli_cwd {
             wb.record_recent_workspace_folder(cli_dir, cx);
         }
+        wb.sync_launch_config_commands();
 
         // Mount startup panes according to launch mode (Fresh, Restored Workspace, or Adopted Live Tab).
         let primary_cmd_session: Option<SessionId> = match prepared_startup {
@@ -1869,6 +1893,9 @@ impl PawshWorkbench {
         }
         if wb.state.config.workspace.restore_workspace {
             wb.schedule_workspace_state_save(window, cx);
+        }
+        if let Some(ref cli_dir) = resolved_cli_cwd {
+            Self::probe_repo_workspace_async(cli_dir.clone(), window, cx);
         }
 
         wb

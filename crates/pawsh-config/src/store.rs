@@ -1,4 +1,8 @@
 use crate::app_config::{AppConfig, migrate_legacy_v0_table};
+use crate::launch_configs::{
+    LAUNCH_CONFIGS_FILENAME, LaunchConfigStore, LaunchConfigsFile, WORKSPACE_TRUST_FILENAME,
+    WorkspaceTrustFile, WorkspaceTrustStore,
+};
 use crate::recent_workspaces::{RecentWorkspacesState, RecentWorkspacesStore};
 use crate::recovery::{
     ConfigRecoveryState, RecoveryTracker, extract_toml_error_details, extract_utf8_error_details,
@@ -256,6 +260,44 @@ impl ConfigStore {
     /// Atomically persists [`RecentWorkspacesState`] to `<root_dir>/recent_workspaces.json`.
     pub fn save_recent_workspaces(&self, state: &RecentWorkspacesState) -> Result<(), ConfigError> {
         self.recent_workspaces_store().save(state)
+    }
+
+    pub fn launch_configs_path(&self) -> PathBuf {
+        self.root_dir.join(LAUNCH_CONFIGS_FILENAME)
+    }
+
+    /// Returns a [`LaunchConfigStore`] backed by `<root_dir>/launch_configs.toml`.
+    pub fn launch_config_store(&self) -> LaunchConfigStore {
+        LaunchConfigStore::in_config_dir(&self.root_dir)
+    }
+
+    /// Loads persisted [`LaunchConfigsFile`], falling back to empty on missing/invalid file.
+    pub fn load_launch_configs_or_default(&self) -> LaunchConfigsFile {
+        self.launch_config_store().load_or_default()
+    }
+
+    /// Atomically persists [`LaunchConfigsFile`] to `<root_dir>/launch_configs.toml`.
+    pub fn save_launch_configs(&self, file: &LaunchConfigsFile) -> Result<(), ConfigError> {
+        self.launch_config_store().save(file)
+    }
+
+    pub fn workspace_trust_path(&self) -> PathBuf {
+        self.root_dir.join(WORKSPACE_TRUST_FILENAME)
+    }
+
+    /// Returns a [`WorkspaceTrustStore`] backed by `<root_dir>/workspace_trust.json`.
+    pub fn workspace_trust_store(&self) -> WorkspaceTrustStore {
+        WorkspaceTrustStore::in_config_dir(&self.root_dir)
+    }
+
+    /// Loads persisted [`WorkspaceTrustFile`], failing closed to empty on missing/invalid file.
+    pub fn load_workspace_trust_or_default(&self) -> WorkspaceTrustFile {
+        self.workspace_trust_store().load_or_default()
+    }
+
+    /// Atomically persists [`WorkspaceTrustFile`] with `0o600` permissions on Unix.
+    pub fn save_workspace_trust(&self, file: &WorkspaceTrustFile) -> Result<(), ConfigError> {
+        self.workspace_trust_store().save(file)
     }
 
     /// Returns a plugin-scoped data subdirectory under `<root_dir>/plugins/<sanitized_id>`.

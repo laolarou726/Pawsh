@@ -832,6 +832,248 @@ pawsh_core::define_catalog! {
             en: "{proto} transfer failed: {error}",
             zh_cn: "{proto} 传输失败：{error}",
         },
+
+        // Launch Configs & Project Workspaces (P5.1)
+        LaunchSectionHeader => "launch.section.header" {
+            en: "Launch Configs",
+            zh_cn: "启动配置",
+        },
+        LaunchSaveCurrentBtn => "launch.save_current_btn" {
+            en: "Save Layout…",
+            zh_cn: "保存布局…",
+        },
+        LaunchManageBtn => "launch.manage_btn" {
+            en: "Manage…",
+            zh_cn: "管理…",
+        },
+        LaunchSourceUser => "launch.source.user" {
+            en: "Saved",
+            zh_cn: "已保存",
+        },
+        LaunchSourceRepo => "launch.source.repo" {
+            en: "Project",
+            zh_cn: "项目",
+        },
+        LaunchBadgeTrusted => "launch.badge.trusted" {
+            en: "Trusted",
+            zh_cn: "已信任",
+        },
+        LaunchBadgeUntrusted => "launch.badge.untrusted" {
+            en: "Untrusted",
+            zh_cn: "未信任",
+        },
+        LaunchBadgeDigestChanged => "launch.badge.digest_changed" {
+            en: "Modified",
+            zh_cn: "已变更",
+        },
+        LaunchTabsPanesSummary => "launch.tabs_panes_summary" (fn launch_tabs_panes_summary(tabs, panes)) {
+            en: "{tabs, plural, one {# tab} other {# tabs}} · {panes, plural, one {# pane} other {# panes}}",
+            zh_cn: "{tabs} 个标签 · {panes} 个窗格",
+        },
+        LaunchSaveTitle => "launch.save.title" {
+            en: "Save Current Layout as Launch Config",
+            zh_cn: "将当前布局保存为启动配置",
+        },
+        LaunchSaveSubtitle => "launch.save.subtitle" {
+            en: "Capture all open tabs, split-pane ratios, working folders, and SSH host targets for one-click or `pawsh cli launch` reuse.",
+            zh_cn: "保存当前全部标签页、分屏比例、工作目录与 SSH 目标，支持一键启动或通过 `pawsh cli launch` 快速恢复。",
+        },
+        LaunchSaveNameLabel => "launch.save.name_label" {
+            en: "Configuration Name",
+            zh_cn: "配置名称",
+        },
+        LaunchSaveNamePlaceholder => "launch.save.name_placeholder" {
+            en: "e.g. dev, ops-cluster, backend",
+            zh_cn: "例如 dev、ops-cluster、backend",
+        },
+        LaunchSaveDescLabel => "launch.save.desc_label" {
+            en: "Description (Optional)",
+            zh_cn: "描述（可选）",
+        },
+        LaunchSaveDescPlaceholder => "launch.save.desc_placeholder" {
+            en: "Short summary of this workspace layout…",
+            zh_cn: "简要说明此工作区布局的用途…",
+        },
+        LaunchSavePreviewLabel => "launch.save.preview_label" {
+            en: "Captured Layout Snapshot",
+            zh_cn: "当前捕获的布局快照",
+        },
+        LaunchSaveOverwriteWarn => "launch.save.overwrite_warn" (fn launch_save_overwrite_warn(name)) {
+            en: "A launch config named '{name}' already exists and will be updated.",
+            zh_cn: "已存在名为“{name}”的启动配置，保存后将覆盖更新。",
+        },
+        LaunchSaveEmptyError => "launch.save.empty_error" {
+            en: "Please enter a non-empty configuration name.",
+            zh_cn: "请输入非空的启动配置名称。",
+        },
+        LaunchSaveCancel => "launch.save.cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        LaunchSaveSubmit => "launch.save.submit" {
+            en: "Save Launch Config",
+            zh_cn: "保存启动配置",
+        },
+        LaunchSaveSuccessToast => "launch.save.success_toast" (fn launch_save_success_toast(name)) {
+            en: "Saved launch config '{name}'",
+            zh_cn: "已保存启动配置“{name}”",
+        },
+        LaunchManageTitle => "launch.manage.title" {
+            en: "Launch Configs & Project Workspaces",
+            zh_cn: "启动配置与项目工作区",
+        },
+        LaunchManageSubtitle => "launch.manage.subtitle" {
+            en: "Open named multi-tab layouts, save your current layout, or revoke trust for `.pawsh/workspace.toml` repositories.",
+            zh_cn: "快速打开命名多标签布局、保存当前布局，或撤销 `.pawsh/workspace.toml` 项目仓库的信任授权。",
+        },
+        LaunchManageEmpty => "launch.manage.empty" {
+            en: "No launch configs saved yet. Click Save Layout to capture your current tabs and splits.",
+            zh_cn: "暂未保存任何启动配置。点击“保存布局”即可捕获当前标签页与分屏。",
+        },
+        LaunchManageTrustedTitle => "launch.manage.trusted_title" {
+            en: "Trusted Project Workspaces",
+            zh_cn: "已信任的项目工作区",
+        },
+        LaunchManageNoTrusted => "launch.manage.no_trusted" {
+            en: "No repositories have been trusted yet.",
+            zh_cn: "暂未信任任何项目仓库。",
+        },
+        LaunchManageOpenBtn => "launch.manage.open_btn" {
+            en: "Launch",
+            zh_cn: "启动",
+        },
+        LaunchManageDeleteBtn => "launch.manage.delete_btn" {
+            en: "Delete",
+            zh_cn: "删除",
+        },
+        LaunchManageRevokeBtn => "launch.manage.revoke_btn" {
+            en: "Revoke Trust",
+            zh_cn: "撤销信任",
+        },
+        LaunchManageCloseBtn => "launch.manage.close_btn" {
+            en: "Close",
+            zh_cn: "关闭",
+        },
+        WorkspaceTrustTitle => "workspace_trust.title" {
+            en: "Trust Project Workspace?",
+            zh_cn: "是否信任此项目工作区？",
+        },
+        WorkspaceTrustSubtitle => "workspace_trust.subtitle" {
+            en: "This folder contains `.pawsh/workspace.toml`. Review the layout, environment overrides, and startup commands before trusting.",
+            zh_cn: "该目录包含 `.pawsh/workspace.toml`。在授予信任前，请仔细核对其布局、环境变量覆盖和启动命令。",
+        },
+        WorkspaceTrustDigestChanged => "workspace_trust.digest_changed" {
+            en: "Security Alert: `.pawsh/workspace.toml` was modified since you last trusted this repository. Re-approval is required before running startup commands or environment overrides.",
+            zh_cn: "安全警示：`.pawsh/workspace.toml` 自上次信任以来已发生变更。执行启动命令或应用环境变量前必须重新确认信任。",
+        },
+        WorkspaceTrustRepoLabel => "workspace_trust.repo_label" {
+            en: "Repository Path",
+            zh_cn: "项目仓库路径",
+        },
+        WorkspaceTrustShaLabel => "workspace_trust.sha_label" (fn workspace_trust_sha_label(sha)) {
+            en: "SHA-256: {sha}",
+            zh_cn: "SHA-256 摘要：{sha}",
+        },
+        WorkspaceTrustTabsSection => "workspace_trust.tabs_section" {
+            en: "Tabs & Targets",
+            zh_cn: "标签页与目标",
+        },
+        WorkspaceTrustSshTargetsLabel => "workspace_trust.ssh_targets" (fn workspace_trust_ssh_targets(targets)) {
+            en: "SSH targets: {targets}",
+            zh_cn: "SSH 目标：{targets}",
+        },
+        WorkspaceTrustEnvSection => "workspace_trust.env_section" {
+            en: "Environment Overrides",
+            zh_cn: "环境变量覆盖",
+        },
+        WorkspaceTrustEnvRedactedNote => "workspace_trust.env_redacted" {
+            en: "Sensitive values redacted",
+            zh_cn: "敏感值已脱敏隐藏",
+        },
+        WorkspaceTrustCommandsSection => "workspace_trust.commands_section" {
+            en: "Startup Commands to Execute",
+            zh_cn: "将要执行的启动命令",
+        },
+        WorkspaceTrustNoCommands => "workspace_trust.no_commands" {
+            en: "No startup commands or environment overrides declared.",
+            zh_cn: "未声明任何启动命令或环境变量覆盖。",
+        },
+        WorkspaceTrustCancelBtn => "workspace_trust.cancel_btn" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        WorkspaceTrustRestrictedBtn => "workspace_trust.restricted_btn" {
+            en: "Open Without Commands/Env",
+            zh_cn: "受限打开（跳过命令与环境变量）",
+        },
+        WorkspaceTrustApproveBtn => "workspace_trust.approve_btn" {
+            en: "Trust & Open",
+            zh_cn: "信任并打开",
+        },
+        LaunchOpenedToast => "launch.opened_toast" (fn launch_opened_toast(name, tabs, panes)) {
+            en: "Launched '{name}' ({tabs} tabs, {panes} panes)",
+            zh_cn: "已打开启动配置“{name}”（{tabs} 个标签，{panes} 个窗格）",
+        },
+        LaunchRestrictedToast => "launch.restricted_toast" (fn launch_restricted_toast(name)) {
+            en: "Opened '{name}' in Restricted Mode (skipped startup commands and env overrides)",
+            zh_cn: "已以受限模式打开“{name}”（已跳过启动命令和环境变量覆盖）",
+        },
+        LaunchNotFoundToast => "launch.not_found_toast" (fn launch_not_found_toast(name)) {
+            en: "Launch config '{name}' was not found",
+            zh_cn: "未找到启动配置“{name}”",
+        },
+        LaunchDeletedToast => "launch.deleted_toast" (fn launch_deleted_toast(name)) {
+            en: "Deleted launch config '{name}'",
+            zh_cn: "已删除启动配置“{name}”",
+        },
+        LaunchSshDisabledToast => "launch.ssh_disabled_toast" (fn launch_ssh_disabled_toast(target)) {
+            en: "Skipped SSH pane '{target}': SSH plugin is disabled",
+            zh_cn: "已跳过 SSH 窗格“{target}”：SSH 插件未启用",
+        },
+        LaunchSshNotFoundToast => "launch.ssh_not_found_toast" (fn launch_ssh_not_found_toast(target)) {
+            en: "Could not resolve SSH target '{target}'",
+            zh_cn: "无法解析 SSH 目标“{target}”",
+        },
+        LaunchTrustRevokedToast => "launch.trust_revoked_toast" (fn launch_trust_revoked_toast(repo)) {
+            en: "Revoked workspace trust for {repo}",
+            zh_cn: "已撤销工作区信任：{repo}",
+        },
+        LaunchWorkspaceErrorToast => "launch.workspace_error_toast" (fn launch_workspace_error_toast(err)) {
+            en: "Skipped `.pawsh/workspace.toml`: {err}",
+            zh_cn: "已跳过 `.pawsh/workspace.toml`：{err}",
+        },
+        LaunchPersistErrorToast => "launch.persist_error_toast" (fn launch_persist_error_toast(err)) {
+            en: "Failed to save launch configs: {err}",
+            zh_cn: "保存启动配置失败：{err}",
+        },
+        LaunchTrustPersistErrorToast => "launch.trust_persist_error_toast" (fn launch_trust_persist_error_toast(err)) {
+            en: "Failed to save workspace trust registry: {err}",
+            zh_cn: "保存项目工作区信任记录失败：{err}",
+        },
+        LaunchStartupGuardBusyToast => "launch.startup_guard_busy_toast" (fn launch_startup_guard_busy_toast(cmd)) {
+            en: "Paused guarded startup command while another confirmation dialog is open: {cmd}",
+            zh_cn: "已有危险命令确认弹窗打开，已暂停执行启动命令：{cmd}",
+        },
+        LaunchPaletteTitle => "launch.palette.title" (fn launch_palette_title(name)) {
+            en: "Launch: {name}",
+            zh_cn: "启动配置：{name}",
+        },
+        LaunchPaletteRepoTitle => "launch.palette.repo_title" (fn launch_palette_repo_title(name, folder)) {
+            en: "Launch: {name} ({folder})",
+            zh_cn: "启动配置：{name}（{folder}）",
+        },
+        LaunchPaletteDescWithSummary => "launch.palette.desc_with_summary" (fn launch_palette_desc_with_summary(desc, summary)) {
+            en: "{desc} ({summary})",
+            zh_cn: "{desc}（{summary}）",
+        },
+        LaunchSaveTabFallback => "launch.save.tab_fallback" (fn launch_save_tab_fallback(index)) {
+            en: "Tab {index}",
+            zh_cn: "标签页 {index}",
+        },
+        LaunchSavePanesShort => "launch.save.panes_short" (fn launch_save_panes_short(panes)) {
+            en: "{panes}p",
+            zh_cn: "{panes} 窗格",
+        },
     }
 }
 

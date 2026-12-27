@@ -21,8 +21,8 @@ pub use client::{
 pub use protocol::{
     IPC_PROTOCOL_VERSION, IpcDiscoveryRecord, IpcDispatchFuture, IpcEnvelope, IpcError,
     IpcErrorCode, IpcFrameError, IpcRequest, IpcRequestHandler, IpcResponse, IpcResponseData,
-    IpcTransportEndpoint, MAX_IPC_FRAME_BYTES, McpServerToolRequest, SessionSummary,
-    SplitPaneDirection, read_json_frame, write_json_frame,
+    IpcTransportEndpoint, LaunchConfigListItem, MAX_IPC_FRAME_BYTES, McpServerToolRequest,
+    SessionSummary, SplitPaneDirection, read_json_frame, write_json_frame,
 };
 pub use server::{IpcServer, IpcServerHandle};
 
@@ -292,6 +292,39 @@ mod tests {
                         handled: !flags.is_empty(),
                     })
                 }
+                IpcRequest::LaunchConfig { name, list, .. } => {
+                    if list {
+                        IpcResponse::ok(IpcResponseData::LaunchConfigs {
+                            configs: vec![LaunchConfigListItem {
+                                name: "dev".to_string(),
+                                description: "Local dev layout".to_string(),
+                                source: "user".to_string(),
+                                tab_count: 2,
+                                pane_count: 3,
+                                repo_root: None,
+                                trusted: true,
+                                has_startup_commands: false,
+                            }],
+                        })
+                    } else if let Some(cfg_name) = name {
+                        if cfg_name == "missing" {
+                            IpcResponse::err(IpcError::not_found(format!(
+                                "launch config '{cfg_name}' not found"
+                            )))
+                        } else {
+                            IpcResponse::ok(IpcResponseData::LaunchConfigOpened {
+                                name: cfg_name,
+                                tabs_opened: 2,
+                                panes_opened: 3,
+                                prompting_trust: false,
+                            })
+                        }
+                    } else {
+                        IpcResponse::err(IpcError::invalid_request(
+                            "launch config name is required",
+                        ))
+                    }
+                }
                 IpcRequest::McpToolCall { .. } => {
                     IpcResponse::err(IpcError::disabled("MCP server disabled in mock"))
                 }
@@ -479,7 +512,83 @@ mod tests {
         );
         assert_eq!(*mock.active_theme.lock(), "tokyo-night");
 
+        // (9) launch (list + launch named config + missing config error)
+        let r9_list = rt
+            .block_on(client.request(IpcRequest::LaunchConfig {
+                name: None,
+                repo: None,
+                list: true,
+            }))
+            .expect("launch --list");
+        let list_json = format_cli_response(
+            &CliSubcommand::Launch {
+                name: None,
+                repo: None,
+                list: true,
+                json: true,
+            },
+            &r9_list,
+        );
+        let parsed_cfgs: Vec<LaunchConfigListItem> =
+            serde_json::from_str(&list_json).expect("valid JSON launch config list");
+        assert_eq!(parsed_cfgs.len(), 1);
+        assert_eq!(parsed_cfgs[0].name, "dev");
+
+        let list_table = format_cli_response(
+            &CliSubcommand::Launch {
+                name: None,
+                repo: None,
+                list: true,
+                json: false,
+            },
+            &r9_list,
+        );
+        assert!(list_table.contains("NAME") && list_table.contains("dev"));
+
+        let r9_open = rt
+            .block_on(client.request(IpcRequest::LaunchConfig {
+                name: Some("dev".to_string()),
+                repo: None,
+                list: false,
+            }))
+            .expect("launch dev");
+        assert_eq!(
+            r9_open,
+            IpcResponseData::LaunchConfigOpened {
+                name: "dev".to_string(),
+                tabs_opened: 2,
+                panes_opened: 3,
+                prompting_trust: false,
+            }
+        );
+
+        let r9_missing = rt.block_on(client.request(IpcRequest::LaunchConfig {
+            name: Some("missing".to_string()),
+            repo: None,
+            list: false,
+        }));
+        assert!(matches!(
+            r9_missing,
+            Err(IpcClientError::Remote(IpcError {
+                code: IpcErrorCode::NotFound,
+                ..
+            }))
+        ));
+
         // Subcommand -> request mapping sanity check
+        assert_eq!(
+            subcommand_to_request(&CliSubcommand::Launch {
+                name: Some("dev".to_string()),
+                repo: Some(PathBuf::from("/tmp/project")),
+                list: false,
+                json: false,
+            }),
+            IpcRequest::LaunchConfig {
+                name: Some("dev".to_string()),
+                repo: Some("/tmp/project".to_string()),
+                list: false,
+            }
+        );
         assert_eq!(
             subcommand_to_request(&CliSubcommand::SplitPane {
                 direction: CliSplitDirection::Left,

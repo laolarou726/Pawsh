@@ -398,6 +398,42 @@ pawsh_core::define_catalog! {
             en: "Pinned tab",
             zh_cn: "已固定标签页",
         },
+        SidebarLaunchConfigs => "sidebar.launch_configs" {
+            en: "Launch Configs",
+            zh_cn: "启动配置",
+        },
+        SidebarSaveLayout => "sidebar.save_layout" {
+            en: "Save Current Layout",
+            zh_cn: "保存当前布局",
+        },
+        SidebarManageLaunchConfigs => "sidebar.manage_launch_configs" {
+            en: "Manage Launch Configs",
+            zh_cn: "管理启动配置",
+        },
+        SidebarLaunchConfigRun => "sidebar.launch_config.run" {
+            en: "Open launch config",
+            zh_cn: "打开启动配置",
+        },
+        SidebarLaunchConfigDelete => "sidebar.launch_config.delete" {
+            en: "Delete launch config",
+            zh_cn: "删除启动配置",
+        },
+        SidebarLaunchConfigTrusted => "sidebar.launch_config.trusted" {
+            en: "Trusted",
+            zh_cn: "已信任",
+        },
+        SidebarLaunchConfigUntrusted => "sidebar.launch_config.untrusted" {
+            en: "Untrusted",
+            zh_cn: "未信任",
+        },
+        SidebarLaunchConfigRevokeTrust => "sidebar.launch_config.revoke_trust" {
+            en: "Revoke workspace trust",
+            zh_cn: "撤销工作区信任",
+        },
+        SidebarLaunchConfigRepo => "sidebar.launch_config.repo" {
+            en: "Project",
+            zh_cn: "项目",
+        },
     }
 }
 

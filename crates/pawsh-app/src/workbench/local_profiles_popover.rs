@@ -2,6 +2,7 @@
 //! titlebar `+ ▾` button (`CORE_POPOVER_LOCAL_PROFILES`).
 
 use crate::i18n::{AppSettingsKey, WorkbenchKey};
+use crate::workbench::launch_configs_modal::render_popover_launch_configs_section;
 use crate::workbench::state::PopoverWorkingDirSelection;
 use crate::workbench::titlebar::{
     CORE_CMD_OPEN_FOLDER, CORE_CMD_POPOVER_CWD_BROWSE, CORE_CMD_POPOVER_CWD_CURRENT,
@@ -22,7 +23,7 @@ use pawsh_config::{
     workspace_folder_comparison_key,
 };
 use pawsh_motion::{PopoverEdge, PresencePhase, SmoothScrollExt, lerp_hsla, with_hover_motion};
-use pawsh_plugin_api::{CommandId, HostAction};
+use pawsh_plugin_api::{CommandId, HostAction, LaunchConfigService};
 use pawsh_term::{LocalProfileCatalog, LocalProfileKind};
 use pawsh_ui::icons::{ICON_INLINE, ICON_SM, IconName, render_icon};
 use pawsh_ui::theme_runtime::rgb_to_hsla;
@@ -110,7 +111,17 @@ pub fn render_local_profiles_popover(
     } else {
         56.0
     };
-    let lists_budget = (popover_max_h_design - 184.0 - working_dir_overhead).max(88.0);
+    let launch_configs_opt = view
+        .services
+        .get::<std::sync::Arc<dyn LaunchConfigService>>()
+        .map(|svc| svc.list_configs());
+    let launch_configs_overhead = match &launch_configs_opt {
+        Some(items) if !items.is_empty() => 38.0 + (items.len().min(4) as f32) * 26.0,
+        Some(_) => 34.0,
+        None => 0.0,
+    };
+    let lists_budget =
+        (popover_max_h_design - 184.0 - working_dir_overhead - launch_configs_overhead).max(88.0);
     let (list_max_h, workspaces_max_h) = if recent_workspaces.is_empty() {
         ((lists_budget - 34.0).clamp(54.0, 260.0), 42.0)
     } else {
@@ -1146,7 +1157,7 @@ pub fn render_local_profiles_popover(
         },
     );
 
-    let popover = Popover::new("local-profiles-popover", comp)
+    let mut popover = Popover::new("local-profiles-popover", comp)
         .edge(if bar_bottom {
             PopoverEdge::Bottom
         } else {
@@ -1163,7 +1174,21 @@ pub fn render_local_profiles_popover(
         .child(list)
         .child(Divider::horizontal(comp))
         .child(workspaces_header)
-        .child(workspaces_list)
+        .child(workspaces_list);
+
+    if let Some(ref launch_configs) = launch_configs_opt {
+        popover =
+            popover
+                .child(Divider::horizontal(comp))
+                .child(render_popover_launch_configs_section(
+                    launch_configs,
+                    exiting,
+                    view,
+                    sink,
+                ));
+    }
+
+    let popover = popover
         .child(Divider::horizontal(comp))
         .child(new_win_row)
         .child(manage_row);

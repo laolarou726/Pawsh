@@ -6,8 +6,12 @@
 //! thread so Windows Shell I/O never blocks GPUI rendering.
 
 use crate::platform::OsMenuSyncRequest;
-use crate::state::{QuickLaunchOpenBehavior, duplicate_title_set, is_valid_entry_id};
+use crate::state::{
+    QuickLaunchOpenBehavior, duplicate_title_set, is_valid_entry_id,
+    sanitize_launch_config_cli_name,
+};
 use pawsh_core::LOCAL_TRANSPORT_ID;
+use std::path::Path;
 
 /// Fallback AppUserModelID matching `pawsh-app`'s `PAWSH_APP_IDENTIFIER`.
 pub const DEFAULT_WINDOWS_AUMID: &str = "dev.pawsh.terminal";
@@ -89,6 +93,77 @@ pub fn parse_open_history_id_from_args(args: &str) -> Option<String> {
     None
 }
 
+/// Quotes a single command-line argument following Win32 `CommandLineToArgvW` / Microsoft CRT
+/// escaping rules so arbitrary characters (`"`, `\`, whitespace, `;`, `&`, `$`, `%`) are passed
+/// verbatim as one argv token without injection or argument splitting.
+#[must_use]
+pub fn escape_windows_cmdline_arg(arg: &str) -> String {
+    let needs_quotes = arg.is_empty()
+        || arg
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '%'));
+    if !needs_quotes {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 4);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..=(backslashes * 2) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// Formats Win32 `IShellLinkW` arguments for invoking `pawsh cli launch -- <name>` safely.
+///
+/// The `--` separator prevents launch config names starting with `-` (such as `--repo=...`) from
+/// ever being interpreted as CLI options.
+#[must_use]
+pub fn format_windows_launch_config_args(name: &str) -> Option<String> {
+    format_windows_launch_config_args_with_repo(name, None)
+}
+
+/// Formats Win32 `IShellLinkW` arguments for invoking either a global user config
+/// (`cli launch -- <name>`) or a project-workspace config (`cli launch --repo <repo> -- <name>`)
+/// so Jump List entries continue working across Pawsh restarts without shadowing.
+#[must_use]
+pub fn format_windows_launch_config_args_with_repo(
+    name: &str,
+    repo_root: Option<&Path>,
+) -> Option<String> {
+    let clean = sanitize_launch_config_cli_name(name)?;
+    let escaped_name = escape_windows_cmdline_arg(&clean);
+    if let Some(root) = repo_root {
+        let raw_root = root.to_string_lossy();
+        if raw_root.trim().is_empty() || raw_root.chars().any(char::is_control) {
+            return None;
+        }
+        let escaped_repo = escape_windows_cmdline_arg(&raw_root);
+        return Some(format!(
+            "cli launch --repo {escaped_repo} -- {escaped_name}"
+        ));
+    }
+    Some(format!("cli launch -- {escaped_name}"))
+}
+
 /// Builds the platform-independent Jump List plan from an [`OsMenuSyncRequest`].
 #[must_use]
 pub fn build_windows_jump_list_plan(req: &OsMenuSyncRequest) -> WindowsJumpListPlan {
@@ -127,6 +202,27 @@ pub fn build_windows_jump_list_plan(req: &OsMenuSyncRequest) -> WindowsJumpListP
     }
 
     let mut categories = Vec::new();
+    let launch_links: Vec<WindowsJumpListLink> = req
+        .launch_configs
+        .iter()
+        .filter_map(|cfg| {
+            let arguments =
+                format_windows_launch_config_args_with_repo(&cfg.name, cfg.repo_root.as_deref())?;
+            Some(WindowsJumpListLink {
+                title: cfg.os_menu_label(),
+                description: req.labels.format_launch_config_desc(cfg),
+                arguments,
+                icon: WindowsJumpListIcon::App,
+                entry_id: None,
+            })
+        })
+        .collect();
+    if !launch_links.is_empty() {
+        categories.push(WindowsJumpListCategory {
+            name: req.labels.category_launch_configs.clone(),
+            items: launch_links,
+        });
+    }
     if !pinned_links.is_empty() {
         categories.push(WindowsJumpListCategory {
             name: req.labels.category_pinned.clone(),

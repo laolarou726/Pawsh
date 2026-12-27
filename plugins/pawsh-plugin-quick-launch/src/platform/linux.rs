@@ -9,12 +9,15 @@
 //! unit-test coverage.
 
 use crate::platform::OsMenuSyncRequest;
-use crate::state::sanitize_single_line;
+use crate::state::{compute_entry_id, sanitize_launch_config_cli_name, sanitize_single_line};
 use pawsh_core::LOCAL_TRANSPORT_ID;
 use std::path::Path;
 
 /// Prefix identifying desktop action IDs and sections managed by `pawsh.quick_launch`.
 pub const MANAGED_ACTION_PREFIX: &str = "quick-launch-";
+
+/// Prefix identifying managed desktop action sections for named launch configs.
+pub const MANAGED_LAUNCH_CONFIG_ACTION_PREFIX: &str = "quick-launch-cfg-";
 
 /// Managed quick-task action ID for opening a new Pawsh window.
 pub const MANAGED_NEW_WINDOW_ACTION: &str = "quick-launch-new-window";
@@ -234,6 +237,54 @@ pub fn render_desktop_entry_with_quick_launch(
 
     let mut managed_action_ids: Vec<String> = Vec::new();
     let mut managed_sections: Vec<DesktopSection> = Vec::new();
+
+    for cfg in &req.launch_configs {
+        let Some(clean_name) = sanitize_launch_config_cli_name(&cfg.name) else {
+            continue;
+        };
+        let (action_key, exec) = if let Some(ref root) = cfg.repo_root {
+            let raw_root = root.to_string_lossy();
+            if raw_root.trim().is_empty() || raw_root.chars().any(char::is_control) {
+                continue;
+            }
+            let escaped_repo = escape_desktop_exec_arg(&raw_root);
+            let escaped_name = escape_desktop_exec_arg(&clean_name);
+            (
+                format!("repo:{raw_root}:{clean_name}"),
+                format!("{escaped_exe} cli launch --repo {escaped_repo} -- {escaped_name}"),
+            )
+        } else {
+            let escaped_name = escape_desktop_exec_arg(&clean_name);
+            (
+                format!("user:{clean_name}"),
+                format!("{escaped_exe} cli launch -- {escaped_name}"),
+            )
+        };
+        let action_id = format!(
+            "{MANAGED_LAUNCH_CONFIG_ACTION_PREFIX}{}",
+            compute_entry_id(&action_key)
+        );
+        if managed_action_ids
+            .iter()
+            .any(|existing| existing == &action_id)
+        {
+            continue;
+        }
+        let label = sanitize_desktop_value(&format!(
+            "{}: {}",
+            req.labels.category_launch_configs,
+            cfg.os_menu_label()
+        ));
+        managed_action_ids.push(action_id.clone());
+        managed_sections.push(DesktopSection {
+            header: Some(format!("[Desktop Action {action_id}]")),
+            lines: vec![
+                format!("Name={label}"),
+                format!("Exec={exec}"),
+                "Icon=pawsh".to_string(),
+            ],
+        });
+    }
 
     for entry in &req.entries {
         let action_id = format!("{MANAGED_ACTION_PREFIX}{}", entry.id);

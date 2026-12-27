@@ -8,9 +8,12 @@ pub mod macos;
 pub mod windows;
 
 use crate::i18n::QuickLaunchKey;
-use crate::state::{QuickLaunchEntry, QuickLaunchOpenBehavior};
+use crate::state::{
+    LaunchConfigMenuItem, MAX_DESCRIPTION_CHARS, QuickLaunchEntry, QuickLaunchOpenBehavior,
+    sanitize_single_line,
+};
 use gpui_kit::App;
-use pawsh_core::I18nSnapshot;
+use pawsh_core::{I18nSnapshot, truncate_chars};
 use std::path::{Path, PathBuf};
 
 /// Localized labels rendered inside native OS right-click taskbar/dock menus.
@@ -18,6 +21,9 @@ use std::path::{Path, PathBuf};
 pub struct OsMenuLabels {
     pub category_pinned: String,
     pub category_recent: String,
+    pub category_launch_configs: String,
+    pub launch_config_desc_template: String,
+    pub launch_config_desc_with_summary_template: String,
     pub task_new_window: String,
     pub task_new_window_desc: String,
     pub task_new_tab: String,
@@ -30,6 +36,10 @@ impl Default for OsMenuLabels {
         Self {
             category_pinned: "Pinned".to_string(),
             category_recent: "Recent Sessions".to_string(),
+            category_launch_configs: "Launch Configs".to_string(),
+            launch_config_desc_template: "Launch {name} ({tabs} tabs · {panes} panes)".to_string(),
+            launch_config_desc_with_summary_template: "{desc} ({tabs} tabs · {panes} panes)"
+                .to_string(),
             task_new_window: "New Window".to_string(),
             task_new_window_desc: "Open a new Pawsh terminal window".to_string(),
             task_new_tab: "New Local Tab".to_string(),
@@ -55,6 +65,18 @@ impl OsMenuLabels {
         Self {
             category_pinned: lookup(QuickLaunchKey::OsCategoryPinned, &defaults.category_pinned),
             category_recent: lookup(QuickLaunchKey::OsCategoryRecent, &defaults.category_recent),
+            category_launch_configs: lookup(
+                QuickLaunchKey::OsCategoryLaunchConfigs,
+                &defaults.category_launch_configs,
+            ),
+            launch_config_desc_template: lookup(
+                QuickLaunchKey::OsLaunchConfigDesc,
+                &defaults.launch_config_desc_template,
+            ),
+            launch_config_desc_with_summary_template: lookup(
+                QuickLaunchKey::OsLaunchConfigDescWithSummary,
+                &defaults.launch_config_desc_with_summary_template,
+            ),
             task_new_window: lookup(QuickLaunchKey::OsTaskNewWindow, &defaults.task_new_window),
             task_new_window_desc: lookup(
                 QuickLaunchKey::OsTaskNewWindowDesc,
@@ -71,6 +93,25 @@ impl OsMenuLabels {
             ),
         }
     }
+
+    /// Formats a localized OS tooltip/description for a launch config menu item (`en` / `zh-CN`).
+    #[must_use]
+    pub fn format_launch_config_desc(&self, item: &LaunchConfigMenuItem) -> String {
+        let tabs = item.tab_count.to_string();
+        let panes = item.pane_count.to_string();
+        let raw = if item.description.trim().is_empty() {
+            self.launch_config_desc_template
+                .replace("{tabs}", &tabs)
+                .replace("{panes}", &panes)
+                .replace("{name}", &item.name)
+        } else {
+            self.launch_config_desc_with_summary_template
+                .replace("{tabs}", &tabs)
+                .replace("{panes}", &panes)
+                .replace("{desc}", &item.description)
+        };
+        truncate_chars(&sanitize_single_line(&raw), MAX_DESCRIPTION_CHARS)
+    }
 }
 
 /// Complete self-contained snapshot passed to a platform backend to update the OS menu.
@@ -80,6 +121,7 @@ pub struct OsMenuSyncRequest {
     pub open_behavior: QuickLaunchOpenBehavior,
     pub show_quick_tasks: bool,
     pub entries: Vec<QuickLaunchEntry>,
+    pub launch_configs: Vec<LaunchConfigMenuItem>,
     pub labels: OsMenuLabels,
     pub home_dir: Option<PathBuf>,
 }

@@ -15,25 +15,33 @@ use pawsh_app::workbench::a11y::{
     A11Y_NODE_CONFIG_RECOVERY_RESET, A11Y_NODE_HISTORY_CLOSE, A11Y_NODE_HISTORY_DELETE,
     A11Y_NODE_HISTORY_DIALOG, A11Y_NODE_HISTORY_FILTERS, A11Y_NODE_HISTORY_INPUT,
     A11Y_NODE_HISTORY_INSERT, A11Y_NODE_HISTORY_LIST, A11Y_NODE_HISTORY_RUN,
+    A11Y_NODE_MANAGE_LAUNCH_CLOSE, A11Y_NODE_MANAGE_LAUNCH_DIALOG, A11Y_NODE_MANAGE_LAUNCH_SAVE,
     A11Y_NODE_MCP_APPROVAL_APPROVE, A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK,
     A11Y_NODE_MCP_APPROVAL_DENY, A11Y_NODE_MCP_APPROVAL_DIALOG, A11Y_NODE_PASTE_CONFIRM_CANCEL,
     A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE, A11Y_NODE_PASTE_CONFIRM_SINGLE,
     A11Y_NODE_PLUGIN_OVERLAY_CLOSE, A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
     A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST, A11Y_NODE_PROFILE_EDITOR_CANCEL,
     A11Y_NODE_PROFILE_EDITOR_CONTENT, A11Y_NODE_PROFILE_EDITOR_DIALOG,
-    A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SETTINGS_CLOSE, A11Y_NODE_SETTINGS_CONTENT,
-    A11Y_NODE_SETTINGS_DIALOG, A11Y_NODE_SETTINGS_NAV, ConfigRecoveryA11yLabels,
-    FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM, FOCUS_SCOPE_CLOSE_CONFIRM, FOCUS_SCOPE_COMMAND_GUARD,
-    FOCUS_SCOPE_HISTORY_SEARCH, FOCUS_SCOPE_MCP_APPROVAL, FOCUS_SCOPE_PASTE_CONFIRM,
-    FOCUS_SCOPE_PLUGIN_OVERLAY, FOCUS_SCOPE_PROFILE_EDITOR, FOCUS_SCOPE_SETTINGS,
-    HistorySearchA11yLabels, McpApprovalA11yLabels, announce_config_recovery,
+    A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SAVE_LAUNCH_CANCEL, A11Y_NODE_SAVE_LAUNCH_DESC,
+    A11Y_NODE_SAVE_LAUNCH_DIALOG, A11Y_NODE_SAVE_LAUNCH_NAME, A11Y_NODE_SAVE_LAUNCH_SUBMIT,
+    A11Y_NODE_SETTINGS_CLOSE, A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG,
+    A11Y_NODE_SETTINGS_NAV, A11Y_NODE_WORKSPACE_TRUST_APPROVE, A11Y_NODE_WORKSPACE_TRUST_CANCEL,
+    A11Y_NODE_WORKSPACE_TRUST_DIALOG, A11Y_NODE_WORKSPACE_TRUST_RESTRICTED,
+    ConfigRecoveryA11yLabels, FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM, FOCUS_SCOPE_CLOSE_CONFIRM,
+    FOCUS_SCOPE_COMMAND_GUARD, FOCUS_SCOPE_HISTORY_SEARCH, FOCUS_SCOPE_MANAGE_LAUNCH_CONFIGS,
+    FOCUS_SCOPE_MCP_APPROVAL, FOCUS_SCOPE_PASTE_CONFIRM, FOCUS_SCOPE_PLUGIN_OVERLAY,
+    FOCUS_SCOPE_PROFILE_EDITOR, FOCUS_SCOPE_SAVE_LAUNCH_CONFIG, FOCUS_SCOPE_SETTINGS,
+    FOCUS_SCOPE_WORKSPACE_TRUST, HistorySearchA11yLabels, McpApprovalA11yLabels,
+    SaveLaunchConfigA11yLabels, WorkspaceTrustA11yLabels, announce_config_recovery,
     ensure_a11y_i18n_registered, format_danger_guard_summary, pane_a11y_node_id,
     pop_modal_scope_with_nodes, push_clear_history_confirm_modal_scope,
     push_close_confirm_modal_scope, push_command_guard_modal_scope,
-    push_history_search_modal_scope, push_mcp_approval_modal_scope, push_paste_confirm_modal_scope,
-    push_plugin_overlay_modal_scope, push_profile_editor_modal_scope, push_settings_modal_scope,
-    sync_config_recovery_a11y, sync_root_focus_scope, sync_window_root_title,
-    update_command_guard_modal_entries, update_mcp_approval_modal_entries,
+    push_history_search_modal_scope, push_manage_launch_configs_modal_scope,
+    push_mcp_approval_modal_scope, push_paste_confirm_modal_scope, push_plugin_overlay_modal_scope,
+    push_profile_editor_modal_scope, push_save_launch_config_modal_scope,
+    push_settings_modal_scope, push_workspace_trust_modal_scope, sync_config_recovery_a11y,
+    sync_root_focus_scope, sync_window_root_title, update_command_guard_modal_entries,
+    update_mcp_approval_modal_entries,
 };
 use pawsh_core::{
     CompactCell, CursorState, HyperlinkSpec, I18nRegistry, Locale, NotificationProtocol, PaneId,
@@ -1771,5 +1779,196 @@ mod tests {
         ctrl.tree()
             .validate()
             .expect("A11yTree valid after closing Runbook CommandGuard modal");
+    }
+
+    #[test]
+    fn a11y_wiring_supports_p51_launch_configs_and_workspace_trust_modals_in_en_and_zh_cn() {
+        use pawsh_app::i18n::{APP_BUNDLES, WorkbenchKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(&PluginId::new("pawsh.app"), APP_BUNDLES);
+        assert_eq!(
+            reg.msg(WorkbenchKey::LaunchSaveTitle),
+            "Save Current Layout as Launch Config"
+        );
+        assert_eq!(
+            reg.msg(WorkbenchKey::WorkspaceTrustTitle),
+            "Trust Project Workspace?"
+        );
+        assert_eq!(
+            reg.msg(WorkbenchKey::WorkspaceTrustRestrictedBtn),
+            "Open Without Commands/Env"
+        );
+        assert_eq!(
+            reg.msg(WorkbenchKey::WorkspaceTrustApproveBtn),
+            "Trust & Open"
+        );
+        assert_eq!(
+            reg.msg(WorkbenchKey::LaunchManageTitle),
+            "Launch Configs & Project Workspaces"
+        );
+
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(
+            reg.msg(WorkbenchKey::LaunchSaveTitle),
+            "将当前布局保存为启动配置"
+        );
+        assert_eq!(
+            reg.msg(WorkbenchKey::WorkspaceTrustTitle),
+            "是否信任此项目工作区？"
+        );
+        assert_eq!(
+            reg.msg(WorkbenchKey::WorkspaceTrustRestrictedBtn),
+            "受限打开（跳过命令与环境变量）"
+        );
+        assert_eq!(
+            reg.msg(WorkbenchKey::WorkspaceTrustApproveBtn),
+            "信任并打开"
+        );
+        assert_eq!(
+            reg.msg(WorkbenchKey::LaunchManageTitle),
+            "启动配置与项目工作区"
+        );
+
+        for locale in [Locale::En, Locale::ZhCn] {
+            reg.set_locale(locale);
+            let probe = Arc::new(TestA11yBridge::new());
+            let mut ctrl = A11yController::with_bridge(
+                "Pawsh",
+                locale,
+                Box::new(SharedTestBridge(Arc::clone(&probe))),
+            );
+            let pane_id = PaneId::new();
+            let term_node_id = pane_a11y_node_id(pane_id);
+            sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local — zsh"), locale);
+
+            // 1. Save Launch Config modal focus trap
+            assert_eq!(
+                push_save_launch_config_modal_scope(
+                    &mut ctrl,
+                    &SaveLaunchConfigA11yLabels {
+                        title: reg.msg(WorkbenchKey::LaunchSaveTitle).as_ref(),
+                        name_label: reg.msg(WorkbenchKey::LaunchSaveNameLabel).as_ref(),
+                        desc_label: reg.msg(WorkbenchKey::LaunchSaveDescLabel).as_ref(),
+                        cancel_label: reg.msg(WorkbenchKey::LaunchSaveCancel).as_ref(),
+                        submit_label: reg.msg(WorkbenchKey::LaunchSaveSubmit).as_ref(),
+                    },
+                ),
+                Some(A11Y_NODE_SAVE_LAUNCH_NAME)
+            );
+            assert!(ctrl.focus_manager().is_trapped());
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_SAVE_LAUNCH_DESC)
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_SAVE_LAUNCH_CANCEL)
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_SAVE_LAUNCH_SUBMIT)
+            );
+            ctrl.tree()
+                .validate()
+                .expect("A11yTree valid with Save Launch Config modal mounted");
+            assert_eq!(
+                pop_modal_scope_with_nodes(
+                    &mut ctrl,
+                    FOCUS_SCOPE_SAVE_LAUNCH_CONFIG,
+                    A11Y_NODE_SAVE_LAUNCH_DIALOG,
+                ),
+                Some(term_node_id)
+            );
+
+            // 2. Workspace Trust modal focus trap — initial focus MUST land safely on Cancel!
+            assert_eq!(
+                push_workspace_trust_modal_scope(
+                    &mut ctrl,
+                    &WorkspaceTrustA11yLabels {
+                        title: reg.msg(WorkbenchKey::WorkspaceTrustTitle).as_ref(),
+                        cancel_label: reg.msg(WorkbenchKey::WorkspaceTrustCancelBtn).as_ref(),
+                        restricted_label: reg
+                            .msg(WorkbenchKey::WorkspaceTrustRestrictedBtn)
+                            .as_ref(),
+                        approve_label: reg.msg(WorkbenchKey::WorkspaceTrustApproveBtn).as_ref(),
+                    },
+                ),
+                Some(A11Y_NODE_WORKSPACE_TRUST_CANCEL)
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_WORKSPACE_TRUST_RESTRICTED)
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_WORKSPACE_TRUST_APPROVE)
+            );
+            ctrl.tree()
+                .validate()
+                .expect("A11yTree valid with Workspace Trust modal mounted");
+            assert_eq!(
+                pop_modal_scope_with_nodes(
+                    &mut ctrl,
+                    FOCUS_SCOPE_WORKSPACE_TRUST,
+                    A11Y_NODE_WORKSPACE_TRUST_DIALOG,
+                ),
+                Some(term_node_id)
+            );
+
+            // 3. Manage Launch Configs modal focus trap
+            assert_eq!(
+                push_manage_launch_configs_modal_scope(
+                    &mut ctrl,
+                    reg.msg(WorkbenchKey::LaunchManageTitle).as_ref(),
+                    reg.msg(WorkbenchKey::LaunchSaveCurrentBtn).as_ref(),
+                    reg.msg(WorkbenchKey::LaunchManageCloseBtn).as_ref(),
+                ),
+                Some(A11Y_NODE_MANAGE_LAUNCH_SAVE)
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_MANAGE_LAUNCH_CLOSE)
+            );
+            ctrl.tree()
+                .validate()
+                .expect("A11yTree valid with Manage Launch Configs modal mounted");
+            assert_eq!(
+                pop_modal_scope_with_nodes(
+                    &mut ctrl,
+                    FOCUS_SCOPE_MANAGE_LAUNCH_CONFIGS,
+                    A11Y_NODE_MANAGE_LAUNCH_DIALOG,
+                ),
+                Some(term_node_id)
+            );
+            assert!(!ctrl.focus_manager().is_trapped());
+            assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        }
+
+        #[cfg(feature = "plugin-tabs")]
+        {
+            use pawsh_plugin_tabs::i18n::{BUNDLES as TABS_BUNDLES, TabsKey};
+            reg.register_bundles(&PluginId::new(pawsh_plugin_tabs::PLUGIN_ID), TABS_BUNDLES);
+            reg.set_locale(Locale::En);
+            assert_eq!(reg.msg(TabsKey::SidebarLaunchConfigs), "Launch Configs");
+            reg.set_locale(Locale::ZhCn);
+            assert_eq!(reg.msg(TabsKey::SidebarLaunchConfigs), "启动配置");
+        }
+
+        #[cfg(feature = "plugin-quick-launch")]
+        {
+            use pawsh_plugin_quick_launch::i18n::{BUNDLES as QL_BUNDLES, QuickLaunchKey};
+            reg.register_bundles(
+                &PluginId::new(pawsh_plugin_quick_launch::PLUGIN_ID),
+                QL_BUNDLES,
+            );
+            reg.set_locale(Locale::En);
+            assert_eq!(
+                reg.msg(QuickLaunchKey::OsCategoryLaunchConfigs),
+                "Launch Configs"
+            );
+            reg.set_locale(Locale::ZhCn);
+            assert_eq!(reg.msg(QuickLaunchKey::OsCategoryLaunchConfigs), "启动配置");
+        }
     }
 }

@@ -5,6 +5,7 @@
 //! with **zero** cross-plugin compile-time dependencies. Services registered by a plugin are
 //! automatically purged when that plugin deactivates.
 
+use crate::commands::CommandId;
 use crate::events::{
     CommandExecutionContext, CommandInterceptDecision, HostAction, TerminalLineEvent,
     TerminalRawChunkEvent,
@@ -24,7 +25,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -1264,6 +1265,146 @@ pub trait ProfileAppearanceProvider: Send + Sync {
     ) -> ProfileAppearanceLookup;
 }
 
+/// Core command ID opening the "Save Current Layout as Launch Config…" dialog.
+pub const CORE_CMD_SAVE_LAUNCH_CONFIG: &str = "core.save_launch_config";
+
+/// Core command ID opening the "Manage Launch Configs & Workspaces…" modal.
+pub const CORE_CMD_MANAGE_LAUNCH_CONFIGS: &str = "core.manage_launch_configs";
+
+/// Core command ID prefix launching a named user launch config
+/// (`"core.launch_config:<name>"`).
+pub const CORE_CMD_LAUNCH_CONFIG_PREFIX: &str = "core.launch_config:";
+
+/// Core command ID prefix launching a repository-scoped project-workspace launch config
+/// (`"core.launch_repo_config:<root_byte_len>:<repo_root>:<name>"`).
+pub const CORE_CMD_LAUNCH_REPO_CONFIG_PREFIX: &str = "core.launch_repo_config:";
+
+/// Core command ID prefix deleting a user-saved launch config (`"core.delete_launch_config:<name>"`).
+pub const CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX: &str = "core.delete_launch_config:";
+
+/// Core command ID prefix revoking persisted trust for a project workspace
+/// (`"core.revoke_workspace_trust:<repo_root>"`).
+pub const CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX: &str = "core.revoke_workspace_trust:";
+
+/// Encodes `(name, repo_root)` into an unambiguous Core command ID string.
+///
+/// - User-scoped configs (`repo_root == None`) encode as `"core.launch_config:<name>"`.
+/// - Repo-scoped configs (`repo_root == Some(root)`) encode with a byte-length prefix
+///   `"core.launch_repo_config:<root_byte_len>:<root>:<name>"` so Windows drive letters
+///   (`C:\...`), spaces, Unicode, and colons inside paths or config names decode unambiguously
+///   and never shadow user or sibling-repo configs.
+#[must_use]
+pub fn encode_launch_config_command_id(name: &str, repo_root: Option<&Path>) -> String {
+    if let Some(root) = repo_root {
+        let root_str = root.to_string_lossy();
+        format!(
+            "{CORE_CMD_LAUNCH_REPO_CONFIG_PREFIX}{}:{root_str}:{name}",
+            root_str.len()
+        )
+    } else {
+        format!("{CORE_CMD_LAUNCH_CONFIG_PREFIX}{name}")
+    }
+}
+
+/// Decodes a Core launch-config command ID produced by [`encode_launch_config_command_id`] into
+/// `(name, repo_root)`.
+#[must_use]
+pub fn decode_launch_config_command_id(cmd_id: &str) -> Option<(String, Option<PathBuf>)> {
+    if let Some(rest) = cmd_id.strip_prefix(CORE_CMD_LAUNCH_REPO_CONFIG_PREFIX) {
+        let (len_str, after_len) = rest.split_once(':')?;
+        let root_len: usize = len_str.parse().ok()?;
+        let root_str = after_len.get(..root_len)?;
+        let after_root = after_len.get(root_len..)?;
+        let name = after_root.strip_prefix(':')?;
+        if root_str.is_empty() || name.is_empty() {
+            return None;
+        }
+        return Some((name.to_string(), Some(PathBuf::from(root_str))));
+    }
+    if let Some(name) = cmd_id.strip_prefix(CORE_CMD_LAUNCH_CONFIG_PREFIX) {
+        if name.is_empty() {
+            return None;
+        }
+        return Some((name.to_string(), None));
+    }
+    None
+}
+
+/// Origin of a [`LaunchConfigSummary`] surfaced by [`LaunchConfigService`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchConfigSource {
+    /// User-saved global launch config (`<config_root>/launch_configs.toml`).
+    User,
+    /// Project-scoped launch config discovered from `<repo>/.pawsh/workspace.toml`.
+    RepoWorkspace,
+}
+
+/// Decoupled read-only descriptor of a saved or active project-workspace launch configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchConfigSummary {
+    /// Stable identifier (`"user:<name>"` or `"repo:<name>"`).
+    pub id: String,
+    /// Human-readable launch config name (passed to `pawsh cli launch <name>`).
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub source: LaunchConfigSource,
+    pub tab_count: usize,
+    pub pane_count: usize,
+    #[serde(default)]
+    pub repo_root: Option<PathBuf>,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub has_startup_commands: bool,
+}
+
+impl LaunchConfigSummary {
+    /// Returns the collision-free Core [`CommandId`] for launching this exact config, preserving
+    /// `repo_root` for project-workspace configs so user configs never shadow them.
+    #[must_use]
+    pub fn launch_command_id(&self) -> CommandId {
+        CommandId::new(encode_launch_config_command_id(
+            &self.name,
+            self.repo_root.as_deref(),
+        ))
+    }
+}
+
+/// Decoupled Core service published in [`ServiceRegistry`] as `Arc<dyn LaunchConfigService>`
+/// so plugins (`pawsh.quick_launch`, `pawsh.tabs`, `pawsh.command_palette`) can enumerate and
+/// trigger named launch configs & project workspaces with zero Core→Plugin or Plugin→Plugin
+/// crate dependencies.
+pub trait LaunchConfigService: Send + Sync {
+    /// Lists all user-saved and currently active repository-workspace launch configurations.
+    fn list_configs(&self) -> Vec<LaunchConfigSummary>;
+
+    /// Looks up a launch configuration summary by case-insensitive trimmed name.
+    fn find_by_name(&self, name: &str) -> Option<LaunchConfigSummary> {
+        let needle = name.trim();
+        self.list_configs()
+            .into_iter()
+            .find(|c| c.name.eq_ignore_ascii_case(needle))
+    }
+
+    /// Monotonic revision bumped whenever saved launch configs or workspace trust state change.
+    fn revision(&self) -> u64 {
+        0
+    }
+
+    /// Returns the Core [`CommandId`] that invokes user config `name` via [`HostAction::InvokeCommand`].
+    fn launch_command_id(&self, name: &str) -> CommandId {
+        CommandId::new(encode_launch_config_command_id(name, None))
+    }
+
+    /// Returns the collision-free Core [`CommandId`] for `summary`, preserving `repo_root` when
+    /// `summary` comes from a project `.pawsh/workspace.toml`.
+    fn launch_command_id_for(&self, summary: &LaunchConfigSummary) -> CommandId {
+        summary.launch_command_id()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1642,5 +1783,52 @@ mod tests {
             })
             .expect("launch actions");
         assert_eq!(actions.len(), 1);
+    }
+
+    #[test]
+    fn launch_config_command_id_roundtrips_user_and_repo_paths_with_colons_and_unicode() {
+        let user_id = encode_launch_config_command_id("dev", None);
+        assert_eq!(user_id, "core.launch_config:dev");
+        assert_eq!(
+            decode_launch_config_command_id(&user_id),
+            Some(("dev".to_string(), None))
+        );
+
+        let unix_repo = PathBuf::from("/srv/work/my project");
+        let unix_id = encode_launch_config_command_id("dev", Some(&unix_repo));
+        assert_eq!(
+            decode_launch_config_command_id(&unix_id),
+            Some(("dev".to_string(), Some(unix_repo)))
+        );
+
+        let win_repo = PathBuf::from(r"C:\Users\alice\repo:1");
+        let win_id = encode_launch_config_command_id("ops:prod", Some(&win_repo));
+        assert_eq!(
+            decode_launch_config_command_id(&win_id),
+            Some(("ops:prod".to_string(), Some(win_repo)))
+        );
+
+        let unicode_repo = PathBuf::from("/Users/测试/项目");
+        let unicode_id = encode_launch_config_command_id("开发:后端", Some(&unicode_repo));
+        assert_eq!(
+            decode_launch_config_command_id(&unicode_id),
+            Some(("开发:后端".to_string(), Some(unicode_repo)))
+        );
+
+        // Malformed / truncated / mid-UTF-8-boundary encodings safely return None.
+        assert_eq!(decode_launch_config_command_id("core.launch_config:"), None);
+        assert_eq!(
+            decode_launch_config_command_id("core.launch_repo_config:999:/a:dev"),
+            None
+        );
+        assert_eq!(
+            decode_launch_config_command_id("core.launch_repo_config:1:测:dev"),
+            None
+        );
+        assert_eq!(
+            decode_launch_config_command_id("core.launch_repo_config:0::dev"),
+            None
+        );
+        assert_eq!(decode_launch_config_command_id("core.other:dev"), None);
     }
 }

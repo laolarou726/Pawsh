@@ -10,6 +10,8 @@
 
 ### 新增
 
+- **命名启动配置、`pawsh cli launch` 与系统快捷菜单集成（`pawsh-config`、`pawsh-app`、`pawsh.quick_launch`、`pawsh.tabs`）**：新增可复用的命名启动配置（`launch_configs.toml`），支持多标签页与递归分屏布局、按窗格配置工作目录、本地配置文件、环境变量、启动命令（自动接入危险命令保护拦截器）与 SSH 主机目标；新增**将当前布局保存为启动配置…**与**管理启动配置与项目工作区…**弹窗，集成至命令面板、`+ ▾` 快捷弹出菜单与标签页侧边栏，新增经本地认证 IPC 调度的 **`pawsh cli launch <name>`**（支持 `--list`、`--repo`、`--json`），并实时发布至 **Windows 任务栏跳转列表 / macOS 停靠栏菜单 / Linux `.desktop` 快捷操作**（严格防参数与命令注入转义）。
+- **仓库级 `.pawsh/workspace.toml` 与 SHA-256 绑定项目工作区信任（`pawsh-config`、`pawsh-app`）**：新增非阻塞仓库级 `.pawsh/workspace.toml` 自动探测（严格 256 KiB 体积上限与符号链接越界拦截），配合 `0o600` 权限持久化的 SHA-256 信任注册表（`workspace_trust.json`）及类 VS Code 双语**项目工作区信任弹窗**，执行前清晰预览全部标签页、SSH 目标、经 P1.5 脱敏的环境变量与启动命令，支持**信任并打开**、**受限打开（跳过命令与环境变量）**、随时撤销信任，以及 `.pawsh/workspace.toml` 被修改后自动重新提示确认。
 - **共享参数化模板引擎（`pawsh-core`）**：抽离并增强纯 Rust 模板引擎（`pawsh_core::template`），完整支持 `{{var|prompt|default}}`、`{{var:default}}`、枚举选择变量（`{{env|choice:dev,staging,prod}}`，支持可选提示语与默认值）、`\{{` 字面量转义，以及内置会话上下文变量（`{{host}}`、`{{user}}`、`{{cwd}}`、`{{session}}`、`{{date}}`、`{{time}}`）。
 - **交互式工作流与操作手册插件（`pawsh.runbooks`、`pawsh-plugin-api`）**：新增可热开关的内置操作手册抽屉（`⌘⌥J` / `Ctrl+Alt+J`）与新建/编辑手册弹窗，支持原生 Markdown（`.md` YAML Frontmatter + 有序 `## Step` 代码块）无损导入/导出、纯 Rust Warp 工作流 YAML（`.yaml`/`.yml`，支持单文档与多文档）导入、实时参数化命令预览、带冲突策略（重命名/跳过/覆盖）的非阻塞原子持久化、面向云同步解耦的 `RunbooksSyncProvider` / `SyncContributor`（`scope: "runbooks"`）、防误执行的单行化安全**插入**，以及强制经过 `pawsh.env_isolation` PROD/STAGING 危险命令守卫的逐步骤**运行**（`HostAction::ExecuteGuardedCommand`）。
 

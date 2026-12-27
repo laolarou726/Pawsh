@@ -99,6 +99,24 @@ pub const A11Y_NODE_TRANSFER_DIALOG: A11yNodeId = A11yNodeId(1000);
 pub const A11Y_NODE_TRANSFER_CHOOSE: A11yNodeId = A11yNodeId(1001);
 pub const A11Y_NODE_TRANSFER_CANCEL: A11yNodeId = A11yNodeId(1002);
 
+pub const FOCUS_SCOPE_SAVE_LAUNCH_CONFIG: FocusScopeId = FocusScopeId::new(1100);
+pub const A11Y_NODE_SAVE_LAUNCH_DIALOG: A11yNodeId = A11yNodeId(1100);
+pub const A11Y_NODE_SAVE_LAUNCH_NAME: A11yNodeId = A11yNodeId(1101);
+pub const A11Y_NODE_SAVE_LAUNCH_DESC: A11yNodeId = A11yNodeId(1102);
+pub const A11Y_NODE_SAVE_LAUNCH_CANCEL: A11yNodeId = A11yNodeId(1103);
+pub const A11Y_NODE_SAVE_LAUNCH_SUBMIT: A11yNodeId = A11yNodeId(1104);
+
+pub const FOCUS_SCOPE_WORKSPACE_TRUST: FocusScopeId = FocusScopeId::new(1200);
+pub const A11Y_NODE_WORKSPACE_TRUST_DIALOG: A11yNodeId = A11yNodeId(1200);
+pub const A11Y_NODE_WORKSPACE_TRUST_CANCEL: A11yNodeId = A11yNodeId(1201);
+pub const A11Y_NODE_WORKSPACE_TRUST_RESTRICTED: A11yNodeId = A11yNodeId(1202);
+pub const A11Y_NODE_WORKSPACE_TRUST_APPROVE: A11yNodeId = A11yNodeId(1203);
+
+pub const FOCUS_SCOPE_MANAGE_LAUNCH_CONFIGS: FocusScopeId = FocusScopeId::new(1300);
+pub const A11Y_NODE_MANAGE_LAUNCH_DIALOG: A11yNodeId = A11yNodeId(1300);
+pub const A11Y_NODE_MANAGE_LAUNCH_SAVE: A11yNodeId = A11yNodeId(1301);
+pub const A11Y_NODE_MANAGE_LAUNCH_CLOSE: A11yNodeId = A11yNodeId(1302);
+
 /// High-bit namespace separating dynamically allocated [`PaneId`] accessibility nodes from static
 /// chrome/modal IDs (`0x1000_0000_0000_0000 | pane_id`).
 const PANE_NODE_NAMESPACE: u64 = 1 << 60;
@@ -879,6 +897,139 @@ pub fn update_transfer_modal_entries(
     }
     let synced_focus = ctrl.focus_manager().focused();
     mirror_focus_to_tree_and_bridge(ctrl, synced_focus);
+}
+
+/// Accessible label bundle for the Save Current Layout as Launch Config modal.
+#[derive(Clone, Copy, Debug)]
+pub struct SaveLaunchConfigA11yLabels<'a> {
+    pub title: &'a str,
+    pub name_label: &'a str,
+    pub desc_label: &'a str,
+    pub cancel_label: &'a str,
+    pub submit_label: &'a str,
+}
+
+/// Pushes a blocking Save Launch Config modal focus trap onto `ctrl`.
+pub fn push_save_launch_config_modal_scope(
+    ctrl: &mut A11yController,
+    labels: &SaveLaunchConfigA11yLabels<'_>,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(A11Y_NODE_SAVE_LAUNCH_DIALOG, A11yRole::Dialog, labels.title)
+        .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(
+            A11Y_NODE_SAVE_LAUNCH_NAME,
+            A11yRole::TextField,
+            labels.name_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_SAVE_LAUNCH_DESC,
+            A11yRole::TextField,
+            labels.desc_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_SAVE_LAUNCH_CANCEL,
+            A11yRole::Button,
+            labels.cancel_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_SAVE_LAUNCH_SUBMIT,
+            A11yRole::Button,
+            labels.submit_label,
+        ),
+    ];
+    let entries = vec![
+        FocusEntry::new(A11Y_NODE_SAVE_LAUNCH_NAME, 0, A11yRole::TextField),
+        FocusEntry::new(A11Y_NODE_SAVE_LAUNCH_DESC, 1, A11yRole::TextField),
+        FocusEntry::new(A11Y_NODE_SAVE_LAUNCH_CANCEL, 2, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_SAVE_LAUNCH_SUBMIT, 3, A11yRole::Button),
+    ];
+    push_modal_scope_with_nodes(
+        ctrl,
+        FOCUS_SCOPE_SAVE_LAUNCH_CONFIG,
+        dialog,
+        children,
+        entries,
+    )
+}
+
+/// Accessible label bundle for the Project Workspace Trust modal.
+#[derive(Clone, Copy, Debug)]
+pub struct WorkspaceTrustA11yLabels<'a> {
+    pub title: &'a str,
+    pub cancel_label: &'a str,
+    pub restricted_label: &'a str,
+    pub approve_label: &'a str,
+}
+
+/// Pushes a blocking Workspace Trust modal focus trap onto `ctrl` (initial focus lands on Cancel
+/// so accidental Enter never silently trusts an untrusted repository).
+pub fn push_workspace_trust_modal_scope(
+    ctrl: &mut A11yController,
+    labels: &WorkspaceTrustA11yLabels<'_>,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(
+        A11Y_NODE_WORKSPACE_TRUST_DIALOG,
+        A11yRole::Dialog,
+        labels.title,
+    )
+    .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(
+            A11Y_NODE_WORKSPACE_TRUST_CANCEL,
+            A11yRole::Button,
+            labels.cancel_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_WORKSPACE_TRUST_RESTRICTED,
+            A11yRole::Button,
+            labels.restricted_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_WORKSPACE_TRUST_APPROVE,
+            A11yRole::Button,
+            labels.approve_label,
+        ),
+    ];
+    let entries = vec![
+        FocusEntry::new(A11Y_NODE_WORKSPACE_TRUST_CANCEL, 0, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_WORKSPACE_TRUST_RESTRICTED, 1, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_WORKSPACE_TRUST_APPROVE, 2, A11yRole::Button),
+    ];
+    push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_WORKSPACE_TRUST, dialog, children, entries)
+}
+
+/// Pushes a blocking Manage Launch Configs modal focus trap onto `ctrl`.
+pub fn push_manage_launch_configs_modal_scope(
+    ctrl: &mut A11yController,
+    title: &str,
+    save_label: &str,
+    close_label: &str,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(A11Y_NODE_MANAGE_LAUNCH_DIALOG, A11yRole::Dialog, title)
+        .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(A11Y_NODE_MANAGE_LAUNCH_SAVE, A11yRole::Button, save_label),
+        A11yNode::new(A11Y_NODE_MANAGE_LAUNCH_CLOSE, A11yRole::Button, close_label),
+    ];
+    let entries = vec![
+        FocusEntry::new(A11Y_NODE_MANAGE_LAUNCH_SAVE, 0, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_MANAGE_LAUNCH_CLOSE, 1, A11yRole::Button),
+    ];
+    push_modal_scope_with_nodes(
+        ctrl,
+        FOCUS_SCOPE_MANAGE_LAUNCH_CONFIGS,
+        dialog,
+        children,
+        entries,
+    )
+}
+
+/// Moves focus inside the active A11y focus scope to `node_id` and mirrors it to the
+/// [`A11yTree`] and OS assistive bridge (used when pointer clicks move focus between modal fields).
+pub fn focus_a11y_node(ctrl: &mut A11yController, node_id: A11yNodeId) {
+    let _ = ctrl.focus_manager_mut().set_focus(node_id);
+    mirror_focus_to_tree_and_bridge(ctrl, Some(node_id));
 }
 
 /// Pops `scope_id` from `ctrl`'s [`FocusTrapManager`], removes `dialog_node_id` from [`A11yTree`],

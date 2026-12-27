@@ -99,6 +99,7 @@ impl PawshWorkbench {
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
             || self.active_transfer.is_some()
+            || self.has_blocking_launch_modal()
         {
             return;
         }
@@ -116,6 +117,7 @@ impl PawshWorkbench {
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
             || self.active_transfer.is_some()
+            || self.has_blocking_launch_modal()
         {
             return;
         }
@@ -132,6 +134,7 @@ impl PawshWorkbench {
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
             || self.active_transfer.is_some()
+            || self.has_blocking_launch_modal()
         {
             return;
         }
@@ -148,6 +151,7 @@ impl PawshWorkbench {
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
             || self.active_transfer.is_some()
+            || self.has_blocking_launch_modal()
         {
             return;
         }
@@ -232,7 +236,24 @@ impl PawshWorkbench {
     }
 
     pub fn act_copy(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open || self.clear_history_confirm_open {
+        if self.close_confirm_open
+            || self.clear_history_confirm_open
+            || self.workspace_trust_modal.is_some()
+            || self.manage_launch_configs_open
+        {
+            return;
+        }
+        if let Some(modal) = self.save_launch_config_modal.as_ref() {
+            let active = if modal.focus_field == 0 {
+                &modal.name_input
+            } else {
+                &modal.desc_input
+            };
+            if let Some(selected) = active.copy_text(false)
+                && !selected.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            }
             return;
         }
         if let Some(overlay) = &self.history_overlay {
@@ -355,13 +376,21 @@ impl PawshWorkbench {
     }
 
     pub fn act_paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open || self.clear_history_confirm_open {
+        if self.close_confirm_open
+            || self.clear_history_confirm_open
+            || self.workspace_trust_modal.is_some()
+            || self.manage_launch_configs_open
+        {
             return;
         }
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
             return;
         };
         if text.is_empty() {
+            return;
+        }
+        if self.save_launch_config_modal.is_some() {
+            self.handle_save_launch_config_committed_text(&text, cx);
             return;
         }
         if self.history_overlay.is_some() {
@@ -528,7 +557,16 @@ impl PawshWorkbench {
     }
 
     pub fn act_select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open || self.clear_history_confirm_open {
+        if self.close_confirm_open
+            || self.clear_history_confirm_open
+            || self.workspace_trust_modal.is_some()
+            || self.manage_launch_configs_open
+        {
+            return;
+        }
+        if let Some(modal) = self.save_launch_config_modal.as_mut() {
+            modal.active_edit_mut().select_all();
+            cx.notify();
             return;
         }
         if let Some(overlay) = self.history_overlay.as_mut() {
@@ -616,6 +654,7 @@ impl PawshWorkbench {
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
             || self.active_transfer.is_some()
+            || self.has_blocking_launch_modal()
         {
             return;
         }

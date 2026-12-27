@@ -17,8 +17,14 @@ use gpui_kit::{
     px,
 };
 use pawsh_core::TabId;
-use pawsh_plugin_api::{HostAction, WorkspaceHub};
-use pawsh_ui::components::{ButtonVariant, IconButton, SectionHeader, TooltipView};
+use pawsh_plugin_api::{
+    CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX, CORE_CMD_MANAGE_LAUNCH_CONFIGS,
+    CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX, CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, HostAction,
+    LaunchConfigService, LaunchConfigSource, WorkspaceHub,
+};
+use pawsh_ui::components::{
+    Badge, ButtonVariant, ControlSize, IconButton, SectionHeader, Tone, TooltipView,
+};
 use pawsh_ui::motion::{MotionPolicy, MotionTokens, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
@@ -275,6 +281,201 @@ pub fn render_tabs_sidebar(
             sec = sec.child(render_sidebar_tab_node(
                 tab, false, None, panes, state, view, theme, motion, sink,
             ));
+        }
+        scroll = scroll.child(sec);
+    }
+
+    // 4. Launch Configs & Project Workspaces (via decoupled Core LaunchConfigService)
+    if let Some(launch_svc) = view
+        .services
+        .get::<Arc<dyn LaunchConfigService>>()
+        .map(|b| Arc::clone(&*b))
+    {
+        let configs = launch_svc.list_configs();
+        let save_sink = Rc::clone(sink);
+        let manage_sink = Rc::clone(sink);
+        let mut sec = div().flex().flex_col().gap(ui_rem(2.0)).child(
+            div()
+                .px(ui_rem(density.row_pad_x))
+                .py(ui_rem(2.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(4.0))
+                .child(
+                    div().flex_1().min_w(ui_rem(0.0)).child(
+                        SectionHeader::new(view.msg(TabsKey::SidebarLaunchConfigs), ct)
+                            .trailing(configs.len().to_string()),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(2.0))
+                        .child(
+                            IconButton::new("tabs-sb-save-layout", IconName::Plus, ct)
+                                .variant(ButtonVariant::Ghost)
+                                .box_size(18.0)
+                                .icon_size(11.0)
+                                .tooltip(view.msg(TabsKey::SidebarSaveLayout))
+                                .motion(motion)
+                                .on_click(move |window, cx| {
+                                    save_sink(
+                                        HostAction::InvokeCommand(CommandId::new(
+                                            CORE_CMD_SAVE_LAUNCH_CONFIG,
+                                        )),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        )
+                        .child(
+                            IconButton::new("tabs-sb-manage-launch", IconName::Settings, ct)
+                                .variant(ButtonVariant::Ghost)
+                                .box_size(18.0)
+                                .icon_size(11.0)
+                                .tooltip(view.msg(TabsKey::SidebarManageLaunchConfigs))
+                                .motion(motion)
+                                .on_click(move |window, cx| {
+                                    manage_sink(
+                                        HostAction::InvokeCommand(CommandId::new(
+                                            CORE_CMD_MANAGE_LAUNCH_CONFIGS,
+                                        )),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        ),
+                ),
+        );
+
+        for (idx, cfg) in configs.iter().take(12).enumerate() {
+            let run_cmd = launch_svc.launch_command_id_for(cfg);
+            let run_sink = Rc::clone(sink);
+            let is_repo = matches!(cfg.source, LaunchConfigSource::RepoWorkspace);
+            let mut trailing = div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(ui_rem(3.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            if is_repo {
+                trailing = trailing.child(
+                    Badge::new(
+                        view.msg(if cfg.trusted {
+                            TabsKey::SidebarLaunchConfigTrusted
+                        } else {
+                            TabsKey::SidebarLaunchConfigUntrusted
+                        }),
+                        ct,
+                    )
+                    .tone(if cfg.trusted {
+                        Tone::Success
+                    } else {
+                        Tone::Warning
+                    })
+                    .size(ControlSize::Xs),
+                );
+                if cfg.trusted
+                    && let Some(ref repo_root) = cfg.repo_root
+                {
+                    let revoke_cmd = CommandId::new(format!(
+                        "{CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX}{}",
+                        repo_root.display()
+                    ));
+                    let revoke_sink = Rc::clone(sink);
+                    trailing = trailing.child(
+                        IconButton::new(("tabs-sb-lc-revoke", idx), IconName::ShieldAlert, ct)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(18.0)
+                            .icon_size(11.0)
+                            .tooltip(view.msg(TabsKey::SidebarLaunchConfigRevokeTrust))
+                            .motion(motion)
+                            .on_click(move |window, cx| {
+                                revoke_sink(
+                                    HostAction::InvokeCommand(revoke_cmd.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    );
+                }
+            } else {
+                let del_cmd = CommandId::new(format!(
+                    "{CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX}{}",
+                    cfg.name
+                ));
+                let del_sink = Rc::clone(sink);
+                trailing = trailing.child(
+                    IconButton::new(("tabs-sb-lc-del", idx), IconName::Trash, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .danger_hover(true)
+                        .box_size(18.0)
+                        .icon_size(11.0)
+                        .tooltip(view.msg(TabsKey::SidebarLaunchConfigDelete))
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            del_sink(HostAction::InvokeCommand(del_cmd.clone()), window, cx);
+                        }),
+                );
+            }
+
+            let row = div()
+                .id(("tabs-sb-lc-row", idx))
+                .mx(ui_rem(6.0))
+                .px(ui_rem(6.0))
+                .py(ui_rem(4.0))
+                .rounded(ui_rem(ct.radius_sm))
+                .cursor_pointer()
+                .hover(|s| s.bg(ct.control_hover))
+                .tooltip(TooltipView::for_text(
+                    view.msg(TabsKey::SidebarLaunchConfigRun),
+                    ct,
+                    motion,
+                ))
+                .on_click(move |_, window, cx| {
+                    run_sink(HostAction::InvokeCommand(run_cmd.clone()), window, cx);
+                })
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(5.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(5.0))
+                        .child(
+                            render_icon(
+                                if is_repo {
+                                    IconName::FolderOpen
+                                } else {
+                                    IconName::Play
+                                },
+                                12.0,
+                                theme.accent,
+                            )
+                            .flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ct.text)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(cfg.name.clone()),
+                        ),
+                )
+                .child(trailing);
+            sec = sec.child(row);
         }
         scroll = scroll.child(sec);
     }

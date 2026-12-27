@@ -66,6 +66,13 @@ pub enum CliSubcommand {
     SetTheme { name: String },
     /// `pawsh cli toggle-quake`
     ToggleQuake,
+    /// `pawsh cli launch <name> [--repo <dir>]` or `pawsh cli launch --list [--repo <dir>] [--json]`
+    Launch {
+        name: Option<String>,
+        repo: Option<PathBuf>,
+        list: bool,
+        json: bool,
+    },
 }
 
 /// Parsed command-line launch options passed to the Pawsh Core workbench or headless CLI client.
@@ -593,6 +600,7 @@ where
         "focus-session" => parse_cli_focus_session(&rest, opts),
         "set-theme" => parse_cli_set_theme(&rest, opts),
         "toggle-quake" => parse_cli_toggle_quake(&rest, opts),
+        "launch" => parse_cli_launch(&rest, opts),
         unknown => {
             opts.cli_error = Some(format!(
                 "unknown cli subcommand '{unknown}' (run `pawsh cli --help` for usage)"
@@ -1070,6 +1078,81 @@ fn parse_cli_toggle_quake(args: &[String], opts: &mut CliLaunchOptions) {
     opts.cli_command = Some(CliSubcommand::ToggleQuake);
 }
 
+fn parse_cli_launch(args: &[String], opts: &mut CliLaunchOptions) {
+    let mut name_parts: Vec<String> = Vec::new();
+    let mut repo: Option<PathBuf> = None;
+    let mut list = false;
+    let mut json = false;
+    let mut i = 0;
+
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
+            "--list" | "-l" => {
+                list = true;
+                i += 1;
+            }
+            "--json" => {
+                json = true;
+                i += 1;
+            }
+            "--repo" | "--cwd" => {
+                let Some(val) = args.get(i + 1) else {
+                    opts.cli_error = Some(format!("missing repository directory after '{arg}'"));
+                    return;
+                };
+                let Some(dir) = sanitize_cli_cwd_arg(val) else {
+                    opts.cli_error = Some(format!("empty repository directory after '{arg}'"));
+                    return;
+                };
+                repo = Some(dir);
+                i += 2;
+            }
+            "--" => {
+                for tok in &args[i + 1..] {
+                    name_parts.push(tok.clone());
+                }
+                break;
+            }
+            _ => {
+                if let Some((flag, val)) = arg.split_once('=')
+                    && matches!(flag, "--repo" | "--cwd")
+                {
+                    let Some(dir) = sanitize_cli_cwd_arg(val) else {
+                        opts.cli_error = Some(format!("empty repository directory in '{arg}'"));
+                        return;
+                    };
+                    repo = Some(dir);
+                    i += 1;
+                    continue;
+                }
+                if arg.starts_with('-') {
+                    opts.cli_error = Some(format!("unexpected option '{arg}' for `launch`"));
+                    return;
+                }
+                name_parts.push(arg.to_string());
+                i += 1;
+            }
+        }
+    }
+
+    let joined = name_parts.join(" ").trim().to_string();
+    let name = (!joined.is_empty()).then_some(joined);
+    if !list && name.is_none() {
+        opts.cli_error = Some(
+            "missing <name> argument for `launch` (or pass `--list` to view saved launch configs)"
+                .to_string(),
+        );
+        return;
+    }
+    opts.cli_command = Some(CliSubcommand::Launch {
+        name,
+        repo,
+        list,
+        json,
+    });
+}
+
 /// Formats CLI usage text for `pawsh cli --help`.
 pub fn format_cli_help() -> String {
     String::from(
@@ -1094,7 +1177,11 @@ pub fn format_cli_help() -> String {
            set-theme <name>\n                            \
            Switch the active Pawsh color theme live\n  \
            toggle-quake\n                            \
-           Show or hide the Quake drop-down visor window (ideal for Wayland compositor shortcuts)\n",
+           Show or hide the Quake drop-down visor window (ideal for Wayland compositor shortcuts)\n  \
+           launch <name> [--repo <dir>]\n                            \
+           Open a named launch configuration or trusted project `.pawsh/workspace.toml` layout\n  \
+           launch --list [--repo <dir>] [--json]\n                            \
+           List available user and repository launch configurations\n",
     )
 }
 
@@ -1722,5 +1809,69 @@ mod tests {
 
         assert!(build_exec_session_target(&[], None, None).is_none());
         assert!(build_exec_session_target(&["   ".to_string()], None, None).is_none());
+    }
+
+    #[test]
+    fn cli_launch_parses_name_repo_list_json_and_rejects_invalid_args() {
+        let simple = parse_cli_args(["cli", "launch", "dev"], &[]);
+        assert!(simple.cli_error.is_none());
+        assert_eq!(
+            simple.cli_command,
+            Some(CliSubcommand::Launch {
+                name: Some("dev".to_string()),
+                repo: None,
+                list: false,
+                json: false,
+            })
+        );
+
+        let with_repo = parse_cli_args(
+            ["cli", "launch", "ops", "--repo", "/srv/my-app", "--json"],
+            &[],
+        );
+        assert!(with_repo.cli_error.is_none());
+        assert_eq!(
+            with_repo.cli_command,
+            Some(CliSubcommand::Launch {
+                name: Some("ops".to_string()),
+                repo: Some(PathBuf::from("/srv/my-app")),
+                list: false,
+                json: true,
+            })
+        );
+
+        let list_eq = parse_cli_args(["cli", "launch", "--list", "--repo=/tmp/repo"], &[]);
+        assert!(list_eq.cli_error.is_none());
+        assert_eq!(
+            list_eq.cli_command,
+            Some(CliSubcommand::Launch {
+                name: None,
+                repo: Some(PathBuf::from("/tmp/repo")),
+                list: true,
+                json: false,
+            })
+        );
+
+        let missing = parse_cli_args(["cli", "launch"], &[]);
+        assert!(missing.cli_error.is_some());
+        assert!(missing.cli_command.is_none());
+
+        let unknown = parse_cli_args(["cli", "launch", "--bogus"], &[]);
+        assert!(unknown.cli_error.is_some());
+
+        let dashed_name = parse_cli_args(["cli", "launch", "--", "--repo=/evil"], &[]);
+        assert!(dashed_name.cli_error.is_none());
+        assert_eq!(
+            dashed_name.cli_command,
+            Some(CliSubcommand::Launch {
+                name: Some("--repo=/evil".to_string()),
+                repo: None,
+                list: false,
+                json: false,
+            })
+        );
+
+        let help = format_cli_help();
+        assert!(help.contains("launch <name>"));
     }
 }

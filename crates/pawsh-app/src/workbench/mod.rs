@@ -15,6 +15,9 @@ pub mod config_recovery_banner;
 pub mod history_overlay;
 pub mod input;
 pub mod ipc_handler;
+pub mod launch_configs;
+pub mod launch_configs_modal;
+pub mod launch_configs_service;
 pub mod local_profiles_popover;
 pub mod mcp_approval;
 pub mod observer_bridge;
@@ -237,6 +240,15 @@ pub struct PawshWorkbench {
     history_overlay_motion: PresenceController,
     pub(super) clear_history_confirm_open: bool,
     clear_history_confirm_motion: PresenceController,
+    pub(crate) launch_configs_state: Arc<RwLock<launch_configs::LaunchConfigsSharedState>>,
+    pub(crate) save_launch_config_modal: Option<launch_configs_modal::SaveLaunchConfigModalState>,
+    pub(super) save_launch_config_motion: PresenceController,
+    pub(crate) workspace_trust_modal: Option<launch_configs_modal::WorkspaceTrustModalState>,
+    pub(super) workspace_trust_motion: PresenceController,
+    pub(crate) manage_launch_configs_open: bool,
+    pub(super) manage_launch_configs_motion: PresenceController,
+    launch_configs_save_task: Option<Task<()>>,
+    workspace_trust_save_task: Option<Task<()>>,
     pub(super) quake_controller: QuakeWindowController,
     pub(super) window_alive: Arc<AtomicBool>,
     pub(super) system_tray: SystemTrayController,
@@ -920,6 +932,7 @@ impl PawshWorkbench {
     ) {
         pawsh_core::set_global_locale(resolved);
         self.refresh_i18n_snapshot();
+        self.sync_launch_config_commands();
         self.a11y.set_locale(resolved);
         self.sync_root_a11y_focus_scope();
         self.ui_extensions.refresh_settings_tabs();

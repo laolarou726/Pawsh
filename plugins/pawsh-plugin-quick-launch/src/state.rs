@@ -3,9 +3,12 @@
 
 use pawsh_config::{normalize_workspace_folder_path, workspace_folder_comparison_key};
 use pawsh_core::{LOCAL_TRANSPORT_ID, LocalShellConfig, SessionId, SessionTarget, truncate_chars};
+use pawsh_plugin_api::{LaunchConfigService, LaunchConfigSource, LaunchConfigSummary};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Current schema version for `<config_root>/quick_launch_history.json`.
 pub const HISTORY_SCHEMA_VERSION: u32 = 1;
@@ -97,6 +100,8 @@ pub struct QuickLaunchConfig {
     pub track_other_transports: bool,
     #[serde(default = "default_true")]
     pub show_quick_tasks: bool,
+    #[serde(default = "default_true")]
+    pub show_launch_configs: bool,
 }
 
 impl Default for QuickLaunchConfig {
@@ -109,6 +114,7 @@ impl Default for QuickLaunchConfig {
             track_ssh_hosts: true,
             track_other_transports: true,
             show_quick_tasks: true,
+            show_launch_configs: true,
         }
     }
 }
@@ -141,6 +147,7 @@ impl QuickLaunchConfig {
             track_ssh_hosts: self.track_ssh_hosts,
             track_other_transports: self.track_other_transports,
             show_quick_tasks: self.show_quick_tasks,
+            show_launch_configs: self.show_launch_configs,
         }
     }
 
@@ -447,8 +454,58 @@ pub enum PlatformMenuBackend {
     LinuxFlatpakReadOnly,
 }
 
+/// Sanitized launch configuration descriptor published into OS Jump Lists / Dock menus / Linux quicklists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchConfigMenuItem {
+    pub name: String,
+    pub description: String,
+    pub tab_count: usize,
+    pub pane_count: usize,
+    pub repo_root: Option<PathBuf>,
+    pub is_repo_workspace: bool,
+    pub trusted: bool,
+}
+
+impl LaunchConfigMenuItem {
+    #[must_use]
+    pub fn from_summary(summary: &LaunchConfigSummary) -> Option<Self> {
+        let name = sanitize_launch_config_cli_name(&summary.name)?;
+        let repo_root = match summary.repo_root.as_ref() {
+            Some(root) => {
+                let raw = root.to_string_lossy();
+                if raw.trim().is_empty() || raw.chars().any(char::is_control) {
+                    return None;
+                }
+                Some(root.clone())
+            }
+            None => None,
+        };
+        Some(Self {
+            name,
+            description: sanitize_single_line(&summary.description),
+            tab_count: summary.tab_count,
+            pane_count: summary.pane_count,
+            repo_root,
+            is_repo_workspace: matches!(summary.source, LaunchConfigSource::RepoWorkspace),
+            trusted: summary.trusted,
+        })
+    }
+
+    #[must_use]
+    pub fn os_menu_label(&self) -> String {
+        truncate_chars(&sanitize_single_line(&self.name), MAX_DISPLAY_LABEL_CHARS)
+    }
+}
+
+/// Sanitizes a launch config name before passing it as a CLI argument (`pawsh cli launch <name>`),
+/// stripping control characters (`\0`, `\r`, `\n`, tabs, etc.) and rejecting empty names.
+#[must_use]
+pub fn sanitize_launch_config_cli_name(raw: &str) -> Option<String> {
+    let cleaned = sanitize_single_line(raw);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// Shared synchronized state owned by `pawsh.quick_launch`.
-#[derive(Debug)]
 pub struct QuickLaunchState {
     pub active: bool,
     pub config: QuickLaunchConfig,
@@ -456,6 +513,8 @@ pub struct QuickLaunchState {
     pub history: QuickLaunchHistoryFile,
     /// Active live sessions remembered so OSC 7 CWD changes inherit the session's local profile.
     pub live_sessions: HashMap<SessionId, SessionTarget>,
+    /// Decoupled Core launch-config service resolved from `ServiceRegistry` (cleared on deactivate).
+    pub launch_configs_service: Option<Arc<dyn LaunchConfigService>>,
     /// Fingerprint of the last synced OS taskbar/dock menu to avoid redundant COM/disk writes.
     pub last_synced_fingerprint: Option<u64>,
     /// True after a manual or automatic OS sync succeeded in this session (drives UI badge).
@@ -466,6 +525,19 @@ pub struct QuickLaunchState {
     pub backend: PlatformMenuBackend,
 }
 
+impl fmt::Debug for QuickLaunchState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QuickLaunchState")
+            .field("active", &self.active)
+            .field("config", &self.config)
+            .field("config_root", &self.config_root)
+            .field("history_len", &self.history.entries.len())
+            .field("has_launch_service", &self.launch_configs_service.is_some())
+            .field("backend", &self.backend)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for QuickLaunchState {
     fn default() -> Self {
         Self {
@@ -474,6 +546,7 @@ impl Default for QuickLaunchState {
             config_root: None,
             history: QuickLaunchHistoryFile::default(),
             live_sessions: HashMap::new(),
+            launch_configs_service: None,
             last_synced_fingerprint: None,
             sync_feedback_ok: false,
             last_sync_error: None,
@@ -497,9 +570,28 @@ impl QuickLaunchState {
     pub fn deactivate(&mut self) {
         self.active = false;
         self.live_sessions.clear();
+        self.launch_configs_service = None;
         self.last_synced_fingerprint = None;
         self.sync_feedback_ok = false;
         self.last_sync_error = None;
+    }
+
+    /// Returns visible named launch configurations from Core's decoupled [`LaunchConfigService`]
+    /// eligible for OS Jump Lists / Dock menus / Linux desktop quicklists.
+    #[must_use]
+    pub fn visible_launch_configs(&self) -> Vec<LaunchConfigMenuItem> {
+        if !self.config.enabled || !self.config.show_launch_configs {
+            return Vec::new();
+        }
+        let Some(ref svc) = self.launch_configs_service else {
+            return Vec::new();
+        };
+        let limit = self.config.clamped().max_items;
+        svc.list_configs()
+            .iter()
+            .filter_map(LaunchConfigMenuItem::from_summary)
+            .take(limit)
+            .collect()
     }
 
     /// Returns the ordered list of visible entries eligible for the OS taskbar / dock menu
@@ -685,6 +777,7 @@ pub enum QuickLaunchMessage {
     SetOpenBehavior(QuickLaunchOpenBehavior),
     SetMaxItems(usize),
     SetShowQuickTasks(bool),
+    SetShowLaunchConfigs(bool),
     SetTrackLocalDirs(bool),
     SetTrackSshHosts(bool),
     SetTrackOtherTransports(bool),
@@ -1083,9 +1176,21 @@ pub fn compute_menu_fingerprint(
     locale_code: &str,
     entries: &[QuickLaunchEntry],
 ) -> u64 {
+    compute_menu_fingerprint_with_launch_configs(config, locale_code, entries, &[])
+}
+
+/// Computes a deterministic fingerprint incorporating both history entries and published launch configs.
+#[must_use]
+pub fn compute_menu_fingerprint_with_launch_configs(
+    config: &QuickLaunchConfig,
+    locale_code: &str,
+    entries: &[QuickLaunchEntry],
+    launch_configs: &[LaunchConfigMenuItem],
+) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     fnv1a_bytes(&mut hash, &[u8::from(config.enabled)]);
     fnv1a_bytes(&mut hash, &[u8::from(config.show_quick_tasks)]);
+    fnv1a_bytes(&mut hash, &[u8::from(config.show_launch_configs)]);
     fnv1a_bytes(
         &mut hash,
         &[u8::try_from(config.open_behavior.index()).unwrap_or(0)],
@@ -1102,6 +1207,20 @@ pub fn compute_menu_fingerprint(
             fnv1a_bytes(&mut hash, sub.as_bytes());
         }
         fnv1a_bytes(&mut hash, &[u8::from(entry.pinned)]);
+        fnv1a_bytes(&mut hash, b";");
+    }
+    fnv1a_bytes(&mut hash, b"#LC#");
+    for cfg in launch_configs {
+        fnv1a_bytes(&mut hash, cfg.name.as_bytes());
+        fnv1a_bytes(&mut hash, b":");
+        fnv1a_bytes(&mut hash, cfg.description.as_bytes());
+        fnv1a_bytes(&mut hash, b":");
+        if let Some(ref root) = cfg.repo_root {
+            fnv1a_bytes(&mut hash, root.to_string_lossy().as_bytes());
+        }
+        fnv1a_bytes(&mut hash, &(cfg.tab_count as u64).to_le_bytes());
+        fnv1a_bytes(&mut hash, &(cfg.pane_count as u64).to_le_bytes());
+        fnv1a_bytes(&mut hash, &[u8::from(cfg.is_repo_workspace)]);
         fnv1a_bytes(&mut hash, b";");
     }
     hash

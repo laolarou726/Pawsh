@@ -17,10 +17,10 @@ mod settings_tab;
 pub use platform::{
     OsMenuLabels, OsMenuSyncOutcome, OsMenuSyncRequest,
     linux::{
-        MANAGED_ACTION_PREFIX, MANAGED_NEW_TAB_ACTION, MANAGED_NEW_WINDOW_ACTION,
-        clear_desktop_file_at, default_desktop_entry_template, escape_desktop_exec_arg,
-        render_desktop_entry_with_quick_launch, sanitize_desktop_value, strip_quick_launch_actions,
-        sync_desktop_file_at,
+        MANAGED_ACTION_PREFIX, MANAGED_LAUNCH_CONFIG_ACTION_PREFIX, MANAGED_NEW_TAB_ACTION,
+        MANAGED_NEW_WINDOW_ACTION, clear_desktop_file_at, default_desktop_entry_template,
+        escape_desktop_exec_arg, render_desktop_entry_with_quick_launch, sanitize_desktop_value,
+        strip_quick_launch_actions, sync_desktop_file_at,
     },
     macos::{
         CMD_CLEAR_HISTORY, CMD_CORE_NEW_TAB, CMD_CORE_NEW_WINDOW, CMD_OPEN_PREFIX,
@@ -29,17 +29,21 @@ pub use platform::{
     windows::{
         CLI_FLAG_OPEN_HISTORY, DEFAULT_WINDOWS_AUMID, WindowsJumpListCategory, WindowsJumpListIcon,
         WindowsJumpListLink, WindowsJumpListPlan, build_windows_jump_list_plan,
-        format_windows_open_history_args, parse_open_history_id_from_args,
+        escape_windows_cmdline_arg, format_windows_launch_config_args,
+        format_windows_launch_config_args_with_repo, format_windows_open_history_args,
+        parse_open_history_id_from_args,
     },
 };
 pub use state::{
-    DEFAULT_MENU_ITEMS, HISTORY_SCHEMA_VERSION, MAX_DESCRIPTION_CHARS, MAX_DISMISSED_IDS,
-    MAX_DISPLAY_LABEL_CHARS, MAX_ITEMS_PRESETS, MAX_MENU_ITEMS, MAX_STORED_PINNED,
-    MAX_STORED_UNPINNED, MIN_MENU_ITEMS, PlatformMenuBackend, QuickLaunchConfig, QuickLaunchEntry,
-    QuickLaunchHistoryFile, QuickLaunchMessage, QuickLaunchOpenBehavior, QuickLaunchState,
-    build_entry_from_target, build_local_folder_entry, compute_entry_id, compute_menu_fingerprint,
+    DEFAULT_MENU_ITEMS, HISTORY_SCHEMA_VERSION, LaunchConfigMenuItem, MAX_DESCRIPTION_CHARS,
+    MAX_DISMISSED_IDS, MAX_DISPLAY_LABEL_CHARS, MAX_ITEMS_PRESETS, MAX_MENU_ITEMS,
+    MAX_STORED_PINNED, MAX_STORED_UNPINNED, MIN_MENU_ITEMS, PlatformMenuBackend, QuickLaunchConfig,
+    QuickLaunchEntry, QuickLaunchHistoryFile, QuickLaunchMessage, QuickLaunchOpenBehavior,
+    QuickLaunchState, build_entry_from_target, build_local_folder_entry, compute_entry_id,
+    compute_menu_fingerprint, compute_menu_fingerprint_with_launch_configs,
     detect_platform_backend, duplicate_title_set, folder_display_name, is_plausible_local_dir_path,
-    is_valid_entry_id, sanitize_session_target, sanitize_single_line, transport_badge_label,
+    is_valid_entry_id, sanitize_launch_config_cli_name, sanitize_session_target,
+    sanitize_single_line, transport_badge_label,
 };
 pub use store::{QUICK_LAUNCH_HISTORY_FILENAME, QuickLaunchStore};
 
@@ -49,9 +53,10 @@ use parking_lot::Mutex;
 use parking_lot::RwLock;
 use pawsh_core::{PluginId, SessionTarget, global_i18n};
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActions,
-    PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem, SettingsTabDescriptor,
+    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, LaunchConfigService, PawshPlugin,
+    PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
+    SettingsTabDescriptor,
 };
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -89,7 +94,8 @@ const CAPABILITIES: PluginCapabilities = PluginCapabilities::SESSION_HOOKS
 const SUBSCRIBED_HOOKS: HookFlags = HookFlags::ON_SESSION_OPENED
     .union(HookFlags::ON_SESSION_CLOSED)
     .union(HookFlags::ON_CWD_CHANGED)
-    .union(HookFlags::ON_LOCALE_CHANGED);
+    .union(HookFlags::ON_LOCALE_CHANGED)
+    .union(HookFlags::ON_CONFIG_SAVED);
 
 /// Serializes OS taskbar/desktop background synchronization (COM STA Jump List & XDG `.desktop`
 /// writes) so concurrent events never overlap on the same AUMID or file.
@@ -211,10 +217,16 @@ impl PawshPlugin for QuickLaunchPlugin {
         let store = QuickLaunchStore::in_config_dir(&config_root);
         let loaded_history = store.load_or_seed();
 
+        let launch_svc = ctx
+            .services()
+            .get::<Arc<dyn LaunchConfigService>>()
+            .map(|b| Arc::clone(&*b));
+
         {
             let mut guard = self.shared.write();
             guard.activate_with(ctx.raw_config(), config_root);
             guard.history = loaded_history;
+            guard.launch_configs_service = launch_svc;
         }
 
         ctx.subscribe_hooks(SUBSCRIBED_HOOKS)?;
@@ -292,7 +304,13 @@ impl QuickLaunchUiPlugin {
                 return;
             }
             let visible = guard.visible_os_menu_entries();
-            let fp = compute_menu_fingerprint(&guard.config, i18n.locale().code(), &visible);
+            let launch_configs = guard.visible_launch_configs();
+            let fp = compute_menu_fingerprint_with_launch_configs(
+                &guard.config,
+                i18n.locale().code(),
+                &visible,
+                &launch_configs,
+            );
             if !force && guard.last_synced_fingerprint == Some(fp) {
                 return;
             }
@@ -302,6 +320,7 @@ impl QuickLaunchUiPlugin {
                 open_behavior: guard.config.open_behavior,
                 show_quick_tasks: guard.config.show_quick_tasks,
                 entries: visible,
+                launch_configs,
                 labels: OsMenuLabels::from_i18n(&i18n),
                 home_dir: dirs::home_dir(),
             }
@@ -460,6 +479,18 @@ impl QuickLaunchUiPlugin {
                 let save = {
                     let mut guard = self.shared.write();
                     guard.config.show_quick_tasks = *show;
+                    guard.last_synced_fingerprint = None;
+                    ACTIONS.save_config(guard.config.to_toml())
+                };
+                if let Some(app) = cx {
+                    self.schedule_os_menu_sync(false, false, app);
+                }
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            QuickLaunchMessage::SetShowLaunchConfigs(show) => {
+                let save = {
+                    let mut guard = self.shared.write();
+                    guard.config.show_launch_configs = *show;
                     guard.last_synced_fingerprint = None;
                     ACTIONS.save_config(guard.config.to_toml())
                 };
@@ -717,6 +748,10 @@ impl UiPlugin for QuickLaunchUiPlugin {
                 self.schedule_os_menu_sync(true, false, cx);
                 vec![HostAction::NotifyPluginUi]
             }
+            HostEvent::ConfigSaved { .. } => {
+                self.schedule_os_menu_sync(false, false, cx);
+                vec![HostAction::NotifyPluginUi]
+            }
             _ => Vec::new(),
         }
     }
@@ -899,6 +934,7 @@ mod tests {
             track_ssh_hosts: false,
             track_other_transports: true,
             show_quick_tasks: false,
+            show_launch_configs: false,
         };
         let raw = custom.to_toml();
         let parsed = QuickLaunchConfig::from_toml(Some(&raw));
@@ -1067,6 +1103,7 @@ mod tests {
             open_behavior: QuickLaunchOpenBehavior::ReuseWindow,
             show_quick_tasks: true,
             entries: vec![e_a.clone(), e_b, e_ssh.clone()],
+            launch_configs: Vec::new(),
             labels: OsMenuLabels::default(),
             home_dir: None,
         };
@@ -1107,6 +1144,7 @@ mod tests {
             open_behavior: QuickLaunchOpenBehavior::ReuseWindow,
             show_quick_tasks: true,
             entries: vec![e_pin, e_rec],
+            launch_configs: Vec::new(),
             labels: OsMenuLabels::default(),
             home_dir: None,
         };
@@ -1161,6 +1199,7 @@ Exec=/usr/bin/pawsh --cwd /tmp
             open_behavior: QuickLaunchOpenBehavior::ReuseWindow,
             show_quick_tasks: true,
             entries: vec![pinned.clone()],
+            launch_configs: Vec::new(),
             labels: OsMenuLabels::default(),
             home_dir: None,
         };
@@ -1450,6 +1489,214 @@ Exec=/usr/bin/pawsh --cwd /tmp
             );
         })
         .expect("gpui window update");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct StubLaunchConfigService {
+        configs: Vec<pawsh_plugin_api::LaunchConfigSummary>,
+    }
+
+    impl LaunchConfigService for StubLaunchConfigService {
+        fn list_configs(&self) -> Vec<pawsh_plugin_api::LaunchConfigSummary> {
+            self.configs.clone()
+        }
+    }
+
+    #[test]
+    fn launch_configs_jump_lists_dock_and_desktop_escape_hostile_names_safely() {
+        use pawsh_plugin_api::{LaunchConfigSource, LaunchConfigSummary};
+
+        // Hostile injection names MUST be safely escaped across all OS backends.
+        let hostile_names = [
+            "$(rm -rf /)",
+            "`id`; calc.exe",
+            "dev \"quoted\" \\\\",
+            "line1\nExec=/bin/evil",
+        ];
+        assert_eq!(
+            format_windows_launch_config_args("dev").as_deref(),
+            Some("cli launch -- dev")
+        );
+        assert_eq!(
+            format_windows_launch_config_args("dev \"quoted\" \\").as_deref(),
+            Some("cli launch -- \"dev \\\"quoted\\\" \\\\\"")
+        );
+        assert_eq!(
+            format_windows_launch_config_args("$(rm -rf /)").as_deref(),
+            Some("cli launch -- \"$(rm -rf /)\"")
+        );
+        assert_eq!(
+            format_windows_launch_config_args("--repo=/evil").as_deref(),
+            Some("cli launch -- --repo=/evil")
+        );
+        assert!(format_windows_launch_config_args("   \r\n\t  ").is_none());
+
+        let summaries: Vec<LaunchConfigSummary> = hostile_names
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| LaunchConfigSummary {
+                id: format!("user:{idx}"),
+                name: (*name).to_string(),
+                description: "Workspace layout".to_string(),
+                source: LaunchConfigSource::User,
+                tab_count: 2,
+                pane_count: 3,
+                repo_root: None,
+                trusted: true,
+                has_startup_commands: false,
+            })
+            .collect();
+
+        let dir = temp_config_dir("launch-configs-svc");
+        let shared = Arc::new(RwLock::new(QuickLaunchState::default()));
+        let domain: Box<dyn PawshPlugin> = Box::new(QuickLaunchPlugin {
+            shared: Arc::clone(&shared),
+        });
+        let mut host = PluginHost::new();
+        let svc: Arc<dyn LaunchConfigService> =
+            Arc::new(StubLaunchConfigService { configs: summaries });
+        host.services().register_core(Arc::new(svc));
+        let id = host.register(domain).expect("register");
+        host.activate_plugin(&id, &PluginsConfig::default(), &dir)
+            .expect("activate");
+
+        let menu_configs = shared.read().visible_launch_configs();
+        assert_eq!(menu_configs.len(), hostile_names.len());
+
+        let req = OsMenuSyncRequest {
+            enabled: true,
+            open_behavior: QuickLaunchOpenBehavior::ReuseWindow,
+            show_quick_tasks: false,
+            entries: Vec::new(),
+            launch_configs: menu_configs,
+            labels: OsMenuLabels::default(),
+            home_dir: None,
+        };
+
+        // 1. Windows Jump List puts Launch Configs in their own category with safe argv quoting.
+        let plan = build_windows_jump_list_plan(&req);
+        assert_eq!(plan.categories.len(), 1);
+        assert_eq!(plan.categories[0].name, "Launch Configs");
+        assert_eq!(plan.categories[0].items.len(), hostile_names.len());
+        assert_eq!(
+            plan.categories[0].items[0].arguments,
+            "cli launch -- \"$(rm -rf /)\""
+        );
+
+        // 2. Linux `.desktop` quicklist hashes section IDs, strips newlines from Name, and escapes Exec.
+        let rendered = render_desktop_entry_with_quick_launch(None, "/usr/bin/pawsh", &req);
+        assert!(rendered.contains(MANAGED_LAUNCH_CONFIG_ACTION_PREFIX));
+        assert!(rendered.contains("Exec=/usr/bin/pawsh cli launch -- \"\\$(rm -rf /)\""));
+        assert!(rendered.contains("Exec=/usr/bin/pawsh cli launch -- \"\\`id\\`; calc.exe\""));
+        assert!(!rendered.contains("\nExec=/bin/evil\n"));
+        // Stripping quick-launch actions removes all launch-config actions cleanly.
+        let stripped = strip_quick_launch_actions(&rendered);
+        assert!(!stripped.contains(MANAGED_LAUNCH_CONFIG_ACTION_PREFIX));
+
+        // 3. macOS Dock menu emits 1 action per launch config.
+        let dock_items = build_dock_menu_items(&req);
+        assert_eq!(dock_items.len(), hostile_names.len());
+
+        // 4. Repo-scoped launch configs preserve `--repo <escaped_repo> -- <escaped_name>` across
+        //    Windows Jump Lists & Linux `.desktop`, stay distinct from same-named user configs,
+        //    and reject control-character repo paths.
+        let hostile_repo = PathBuf::from("/srv/my repo \"$(id)\"");
+        let repo_args = format_windows_launch_config_args_with_repo("dev", Some(&hostile_repo));
+        assert_eq!(
+            repo_args.as_deref(),
+            Some("cli launch --repo \"/srv/my repo \\\"$(id)\\\"\" -- dev")
+        );
+        assert!(
+            format_windows_launch_config_args_with_repo(
+                "dev",
+                Some(Path::new("/tmp/bad\nExec=/bin/evil"))
+            )
+            .is_none()
+        );
+
+        let user_dev = LaunchConfigSummary {
+            id: "user:dev".to_string(),
+            name: "dev".to_string(),
+            description: String::new(),
+            source: LaunchConfigSource::User,
+            tab_count: 1,
+            pane_count: 2,
+            repo_root: None,
+            trusted: true,
+            has_startup_commands: false,
+        };
+        let repo_dev = LaunchConfigSummary {
+            id: "repo:dev".to_string(),
+            name: "dev".to_string(),
+            description: "Project layout".to_string(),
+            source: LaunchConfigSource::RepoWorkspace,
+            tab_count: 2,
+            pane_count: 4,
+            repo_root: Some(hostile_repo),
+            trusted: true,
+            has_startup_commands: true,
+        };
+        let bad_repo_dev = LaunchConfigSummary {
+            repo_root: Some(PathBuf::from("/tmp/evil\nExec=/bin/pwn")),
+            ..repo_dev.clone()
+        };
+        assert!(LaunchConfigMenuItem::from_summary(&bad_repo_dev).is_none());
+
+        let i18n_reg = pawsh_core::I18nRegistry::new();
+        i18n_reg.register_bundles(&PluginId::from(PLUGIN_ID), i18n::BUNDLES);
+        i18n_reg.set_locale(pawsh_core::Locale::ZhCn);
+        let zh_labels = OsMenuLabels::from_i18n(&i18n_reg.snapshot());
+        assert_eq!(zh_labels.category_launch_configs, "启动配置");
+
+        let repo_req = OsMenuSyncRequest {
+            enabled: true,
+            open_behavior: QuickLaunchOpenBehavior::ReuseWindow,
+            show_quick_tasks: false,
+            entries: Vec::new(),
+            launch_configs: vec![
+                LaunchConfigMenuItem::from_summary(&user_dev).expect("user_dev"),
+                LaunchConfigMenuItem::from_summary(&repo_dev).expect("repo_dev"),
+            ],
+            labels: zh_labels,
+            home_dir: None,
+        };
+        let win_repo_plan = build_windows_jump_list_plan(&repo_req);
+        assert_eq!(win_repo_plan.categories.len(), 1);
+        assert_eq!(win_repo_plan.categories[0].name, "启动配置");
+        assert_eq!(win_repo_plan.categories[0].items.len(), 2);
+        assert_eq!(
+            win_repo_plan.categories[0].items[0].arguments,
+            "cli launch -- dev"
+        );
+        assert_eq!(
+            win_repo_plan.categories[0].items[0].description,
+            "启动 dev（1 个标签页 · 2 个窗格）"
+        );
+        assert_eq!(
+            win_repo_plan.categories[0].items[1].arguments,
+            "cli launch --repo \"/srv/my repo \\\"$(id)\\\"\" -- dev"
+        );
+        assert_eq!(
+            win_repo_plan.categories[0].items[1].description,
+            "Project layout（2 个标签页 · 4 个窗格）"
+        );
+
+        let linux_repo = render_desktop_entry_with_quick_launch(None, "/usr/bin/pawsh", &repo_req);
+        let desktop_prefix = format!("[Desktop Action {MANAGED_LAUNCH_CONFIG_ACTION_PREFIX}");
+        assert_eq!(linux_repo.matches(&desktop_prefix).count(), 2);
+        assert!(linux_repo.contains("Exec=/usr/bin/pawsh cli launch -- dev\n"));
+        assert!(linux_repo.contains(
+            "Exec=/usr/bin/pawsh cli launch --repo \"/srv/my repo \\\"\\$(id)\\\"\" -- dev\n"
+        ));
+
+        let mac_repo_items = build_dock_menu_items(&repo_req);
+        assert_eq!(mac_repo_items.len(), 2);
+
+        // 5. Hot-disable clears the service reference cleanly.
+        host.deactivate_plugin(&id).expect("deactivate");
+        assert!(shared.read().launch_configs_service.is_none());
+        assert_eq!(shared.read().visible_launch_configs().len(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

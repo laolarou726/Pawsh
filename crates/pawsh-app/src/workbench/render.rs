@@ -12,6 +12,11 @@ use super::config_recovery_banner::{ConfigRecoveryBannerProps, render_config_rec
 use super::history_overlay::{
     HistoryOverlayRenderProps, render_clear_history_confirm_modal, render_history_search_overlay,
 };
+use super::launch_configs_modal::{
+    ManageLaunchConfigsRenderProps, SaveLaunchConfigRenderProps, WorkspaceTrustRenderProps,
+    render_manage_launch_configs_modal, render_save_launch_config_modal,
+    render_workspace_trust_modal,
+};
 use super::mcp_approval::{McpApprovalRenderProps, render_mcp_approval_modal};
 use super::services::resolve_titlebar_update_badge;
 use super::transfer_modal::{TransferModalRenderProps, render_transfer_progress_modal};
@@ -99,6 +104,18 @@ impl Render for PawshWorkbench {
             self.clear_history_confirm_motion
                 .tick_with_cx(window, cx, &self.motion, true);
         let clear_history_phase = self.clear_history_confirm_motion.phase();
+        let save_launch_progress =
+            self.save_launch_config_motion
+                .tick_with_cx(window, cx, &self.motion, true);
+        let save_launch_phase = self.save_launch_config_motion.phase();
+        let workspace_trust_progress =
+            self.workspace_trust_motion
+                .tick_with_cx(window, cx, &self.motion, true);
+        let workspace_trust_phase = self.workspace_trust_motion.phase();
+        let manage_launch_progress =
+            self.manage_launch_configs_motion
+                .tick_with_cx(window, cx, &self.motion, true);
+        let manage_launch_phase = self.manage_launch_configs_motion.phase();
         if self.state.settings_open {
             self.state.terminal_ui.history_entry_count = self.history_service.cached_len();
         }
@@ -576,6 +593,9 @@ impl Render for PawshWorkbench {
             || (transfer_modal_phase.is_mounted() && self.active_transfer.is_some())
             || (history_overlay_phase.is_mounted() && self.history_overlay.is_some())
             || clear_history_phase.is_mounted()
+            || (save_launch_phase.is_mounted() && self.save_launch_config_modal.is_some())
+            || (workspace_trust_phase.is_mounted() && self.workspace_trust_modal.is_some())
+            || (manage_launch_phase.is_mounted() && self.manage_launch_configs_open)
             || self.notice_slot.rendered().is_some()
             || update_snap
                 .should_show_toast(&self.state.config.update)
@@ -618,6 +638,15 @@ impl Render for PawshWorkbench {
                 && !history_overlay_phase.is_exiting()
                 && self.history_overlay.is_some())
             || (clear_history_phase.is_mounted() && !clear_history_phase.is_exiting())
+            || (save_launch_phase.is_mounted()
+                && !save_launch_phase.is_exiting()
+                && self.save_launch_config_modal.is_some())
+            || (workspace_trust_phase.is_mounted()
+                && !workspace_trust_phase.is_exiting()
+                && self.workspace_trust_modal.is_some())
+            || (manage_launch_phase.is_mounted()
+                && !manage_launch_phase.is_exiting()
+                && self.manage_launch_configs_open)
             || has_pane_context_menu;
         if has_interactive_overlay != self.last_has_interactive_overlay {
             self.last_has_interactive_overlay = has_interactive_overlay;
@@ -835,6 +864,57 @@ impl Render for PawshWorkbench {
                 &cb,
             )
         });
+
+        let save_launch_config_modal = self
+            .save_launch_config_modal
+            .as_ref()
+            .filter(|_| save_launch_phase.is_mounted())
+            .map(|modal_state| {
+                let cb = Self::make_save_launch_config_callback(cx);
+                let props = SaveLaunchConfigRenderProps {
+                    state: modal_state,
+                    focused_a11y_node,
+                    presence: (save_launch_phase, save_launch_progress),
+                    i18n,
+                    theme: &self.theme,
+                    motion: self.motion,
+                };
+                render_save_launch_config_modal(&props, &cb)
+            });
+
+        let workspace_trust_modal = self
+            .workspace_trust_modal
+            .as_ref()
+            .filter(|_| workspace_trust_phase.is_mounted())
+            .map(|modal_state| {
+                let cb = Self::make_workspace_trust_callback(cx);
+                let props = WorkspaceTrustRenderProps {
+                    state: modal_state,
+                    focused_a11y_node: close_confirm_focused_node,
+                    presence: (workspace_trust_phase, workspace_trust_progress),
+                    i18n,
+                    theme: &self.theme,
+                    motion: self.motion,
+                };
+                render_workspace_trust_modal(&props, &cb)
+            });
+
+        let manage_launch_configs_modal =
+            (manage_launch_phase.is_mounted() && self.manage_launch_configs_open).then(|| {
+                let configs = self.launch_config_summaries();
+                let trusted = self.trusted_workspace_entries();
+                let cb = Self::make_manage_launch_configs_callback(cx);
+                let props = ManageLaunchConfigsRenderProps {
+                    configs: &configs,
+                    trusted_workspaces: &trusted,
+                    focused_a11y_node: close_confirm_focused_node,
+                    presence: (manage_launch_phase, manage_launch_progress),
+                    i18n,
+                    theme: &self.theme,
+                    motion: self.motion,
+                };
+                render_manage_launch_configs_modal(&props, &cb)
+            });
 
         // 8. Responsive Simultaneous Panel Clamping: guarantee the terminal viewport never
         //    crushes below `min_center_w` even when SSH sidebar + SFTP right drawer are both open.
@@ -1369,6 +1449,18 @@ impl Render for PawshWorkbench {
             root = root.child(modal);
         }
 
+        if let Some(modal) = manage_launch_configs_modal {
+            root = root.child(modal);
+        }
+
+        if let Some(modal) = save_launch_config_modal {
+            root = root.child(modal);
+        }
+
+        if let Some(modal) = workspace_trust_modal {
+            root = root.child(modal);
+        }
+
         if !self.ime_marked_text.is_empty() {
             let anchor = (!self.state.settings_open
                 && self.state.active_overlay.is_none()
@@ -1377,7 +1469,8 @@ impl Render for PawshWorkbench {
                 && !self.close_confirm_open
                 && self.command_guard_pending.is_none()
                 && self.mcp_approval_pending.is_none()
-                && self.active_transfer.is_none())
+                && self.active_transfer.is_none()
+                && !self.has_blocking_launch_modal())
             .then(|| {
                 self.state
                     .active_pane_and_session()

@@ -6,6 +6,7 @@
 
 use crate::platform::OsMenuSyncRequest;
 use gpui_kit::MenuItem;
+use pawsh_plugin_api::encode_launch_config_command_id;
 use pawsh_ui::DispatchPluginCommand;
 
 /// Dynamic plugin command prefix routed by Core's `invoke_command` directly to `pawsh.quick_launch`.
@@ -32,6 +33,20 @@ pub fn build_dock_menu_items(req: &OsMenuSyncRequest) -> Vec<MenuItem> {
     let recent: Vec<_> = req.entries.iter().filter(|e| !e.pinned).collect();
 
     let mut items = Vec::new();
+
+    for cfg in &req.launch_configs {
+        let label = format!("▸ {}", cfg.os_menu_label());
+        items.push(MenuItem::action(
+            label,
+            DispatchPluginCommand {
+                command_id: encode_launch_config_command_id(&cfg.name, cfg.repo_root.as_deref()),
+            },
+        ));
+    }
+
+    if !req.launch_configs.is_empty() && (!pinned.is_empty() || !recent.is_empty()) {
+        items.push(MenuItem::separator());
+    }
 
     for entry in &pinned {
         let label = format!("★ {}", entry.os_flat_menu_label(home_dir));

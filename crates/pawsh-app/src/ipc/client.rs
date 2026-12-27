@@ -3,8 +3,8 @@
 use crate::cli::{CliLaunchOptions, CliSplitDirection, CliSubcommand};
 use crate::ipc::protocol::{
     IpcDiscoveryRecord, IpcEnvelope, IpcError, IpcFrameError, IpcRequest, IpcResponse,
-    IpcResponseData, IpcTransportEndpoint, SessionSummary, SplitPaneDirection, read_json_frame,
-    write_json_frame,
+    IpcResponseData, IpcTransportEndpoint, LaunchConfigListItem, SessionSummary,
+    SplitPaneDirection, read_json_frame, write_json_frame,
 };
 use crate::ipc::{discovery_file_path, resolve_ipc_runtime_dir};
 use std::path::Path;
@@ -262,6 +262,13 @@ pub fn subcommand_to_request(subcommand: &CliSubcommand) -> IpcRequest {
         },
         CliSubcommand::SetTheme { name } => IpcRequest::SetTheme { name: name.clone() },
         CliSubcommand::ToggleQuake => IpcRequest::ToggleQuake,
+        CliSubcommand::Launch {
+            name, repo, list, ..
+        } => IpcRequest::LaunchConfig {
+            name: name.clone(),
+            repo: repo.as_ref().map(|p| p.to_string_lossy().into_owned()),
+            list: *list,
+        },
     }
 }
 
@@ -314,8 +321,66 @@ pub fn format_cli_response(subcommand: &CliSubcommand, data: &IpcResponseData) -
                 "quake visor hidden".to_string()
             }
         }
+        (CliSubcommand::Launch { json: true, .. }, IpcResponseData::LaunchConfigs { configs }) => {
+            serde_json::to_string_pretty(configs).unwrap_or_else(|_| "[]".to_string())
+        }
+        (CliSubcommand::Launch { json: false, .. }, IpcResponseData::LaunchConfigs { configs }) => {
+            format_launch_configs_table(configs)
+        }
+        (
+            _,
+            IpcResponseData::LaunchConfigOpened {
+                name,
+                tabs_opened,
+                panes_opened,
+                prompting_trust,
+            },
+        ) => {
+            if *prompting_trust {
+                format!("workspace trust prompt opened in Pawsh for '{name}'")
+            } else {
+                format!("launched '{name}' ({tabs_opened} tabs, {panes_opened} panes)")
+            }
+        }
         (_, other) => serde_json::to_string_pretty(other).unwrap_or_default(),
     }
+}
+
+/// Formats a compact aligned table for `pawsh cli launch --list`.
+pub fn format_launch_configs_table(configs: &[LaunchConfigListItem]) -> String {
+    use std::fmt::Write as _;
+
+    if configs.is_empty() {
+        return "No launch configurations found.".to_string();
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{:<24}  {:<10}  {:<10}  {:<11}  DESCRIPTION",
+        "NAME", "SOURCE", "TRUST", "LAYOUT"
+    );
+    for c in configs {
+        let trust = if c.source == "user" {
+            "-"
+        } else if c.trusted {
+            "trusted"
+        } else {
+            "untrusted"
+        };
+        let layout = format!("{}t/{}p", c.tab_count, c.pane_count);
+        let desc = if c.description.trim().is_empty() {
+            "-"
+        } else {
+            c.description.as_str()
+        };
+        let _ = writeln!(
+            out,
+            "{:<24}  {:<10}  {:<10}  {:<11}  {desc}",
+            c.name, c.source, trust, layout
+        );
+    }
+    out.trim_end_matches('\n').to_string()
 }
 
 /// Formats a compact aligned table for `pawsh cli list-sessions`.
@@ -387,6 +452,7 @@ pub fn run_cli_subcommand_with_client_blocking(
         IpcRequest::NewWindow { cwd }
         | IpcRequest::NewTab { cwd, .. }
         | IpcRequest::SplitPane { cwd, .. } => absolutize_ipc_cwd(cwd),
+        IpcRequest::LaunchConfig { repo, .. } => absolutize_ipc_cwd(repo),
         _ => {}
     }
     if matches!(
@@ -396,6 +462,7 @@ pub fn run_cli_subcommand_with_client_blocking(
             | IpcRequest::FocusSession { .. }
             | IpcRequest::NewTab { .. }
             | IpcRequest::NewWindow { .. }
+            | IpcRequest::LaunchConfig { list: false, .. }
     ) {
         client.allow_server_foreground();
     }

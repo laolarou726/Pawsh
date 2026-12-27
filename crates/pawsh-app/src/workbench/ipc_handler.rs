@@ -4,9 +4,10 @@
 //! across every open [`PawshWorkbench`] window with zero plugin compile-time coupling.
 
 use crate::ipc::{
-    IpcError, IpcRequest, IpcResponse, IpcResponseData, McpServerToolRequest, SessionSummary,
-    SplitPaneDirection,
+    IpcError, IpcRequest, IpcResponse, IpcResponseData, LaunchConfigListItem, McpServerToolRequest,
+    SessionSummary, SplitPaneDirection,
 };
+use crate::workbench::launch_configs::LaunchConfigInvokeOutcome;
 use crate::workbench::sessions::McpApprovalEnqueueRequest;
 use crate::workbench::workspace_persistence::{
     apply_cwd_to_local_target, resolve_existing_cwd_dir,
@@ -331,6 +332,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
         IpcRequest::ToggleQuake => "toggle_quake",
         IpcRequest::WakeHiddenQuake => "wake_hidden_quake",
         IpcRequest::DispatchCliFlags { .. } => "dispatch_cli_flags",
+        IpcRequest::LaunchConfig { .. } => "launch_config",
         IpcRequest::McpToolCall { .. } => "mcp_tool_call",
     };
 
@@ -845,23 +847,295 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
                 ))),
             }
         }
+        IpcRequest::LaunchConfig { .. } => IpcResponse::err(IpcError::unavailable(
+            "Pawsh launch config IPC requests require handle_ipc_request_async_in_app",
+        )),
         IpcRequest::McpToolCall { .. } => IpcResponse::err(IpcError::unavailable(
             "Pawsh MCP tool calls require interactive approval via handle_ipc_request_async_in_app",
         )),
     }
 }
 
+enum IpcRepoLookup {
+    ExplicitRaw(String),
+    DiscoveredRoot(PathBuf),
+}
+
+/// Asynchronous IPC handler for `pawsh cli launch` (`--list`, user configs, and repo workspaces).
+///
+/// All filesystem probing and `.pawsh/workspace.toml` reads + SHA-256 verification run off the
+/// GPUI UI thread via `cx.background_executor()`, while purely in-memory user configs and
+/// `--list` (without `--repo`) reply immediately.
+fn handle_ipc_launch_config_async(
+    name: Option<&str>,
+    repo: Option<&str>,
+    list: bool,
+    reply_tx: tokio::sync::oneshot::Sender<IpcResponse>,
+    cx: &mut App,
+) {
+    let windows = all_workbench_windows(cx);
+    let active_window: Option<(AnyWindowHandle, Entity<PawshWorkbench>)> = cx
+        .active_window()
+        .and_then(|h| workbench_from_window(h, cx).map(|wb| (h, wb)))
+        .or_else(|| windows.first().cloned());
+
+    let Some((target_handle, target_wb)) = active_window else {
+        let _ = reply_tx.send(IpcResponse::err(IpcError::unavailable(
+            "no active Pawsh workbench window available",
+        )));
+        return;
+    };
+
+    let raw_repo = repo
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if list {
+        let mut items: Vec<LaunchConfigListItem> = target_wb
+            .read(cx)
+            .launch_config_summaries()
+            .into_iter()
+            .map(|s| LaunchConfigListItem {
+                name: s.name,
+                description: s.description,
+                source: match s.source {
+                    pawsh_plugin_api::LaunchConfigSource::User => "user".to_string(),
+                    pawsh_plugin_api::LaunchConfigSource::RepoWorkspace => "workspace".to_string(),
+                },
+                tab_count: s.tab_count,
+                pane_count: s.pane_count,
+                repo_root: s.repo_root.map(|p| p.display().to_string()),
+                trusted: s.trusted,
+                has_startup_commands: s.has_startup_commands,
+            })
+            .collect();
+
+        let Some(raw) = raw_repo else {
+            let _ = reply_tx.send(IpcResponse::ok(IpcResponseData::LaunchConfigs {
+                configs: items,
+            }));
+            return;
+        };
+
+        cx.spawn(async move |cx| {
+            let loaded: Result<Option<pawsh_config::RepoWorkspaceConfig>, IpcError> = cx
+                .background_executor()
+                .spawn(async move {
+                    let Some(dir) = resolve_existing_cwd_dir(Path::new(&raw)) else {
+                        return Err(IpcError::invalid_request(format!(
+                            "repository directory does not exist: {raw}"
+                        )));
+                    };
+                    pawsh_config::load_repo_workspace_config(&dir)
+                        .map_err(|err| IpcError::invalid_request(err.to_string()))
+                })
+                .await;
+
+            let resp = match loaded {
+                Ok(Some(repo_ws)) => {
+                    let trusted = cx.update(|cx| {
+                        target_wb
+                            .read(cx)
+                            .launch_configs_state
+                            .read()
+                            .trust_file
+                            .check_trust(&repo_ws.repo_root, &repo_ws.sha256_hex)
+                            .is_trusted()
+                    });
+                    let repo_str = repo_ws.repo_root.display().to_string();
+                    for cfg in &repo_ws.configs {
+                        if !items.iter().any(|existing| {
+                            existing.name.eq_ignore_ascii_case(&cfg.name)
+                                && existing.repo_root.as_deref() == Some(repo_str.as_str())
+                        }) {
+                            items.push(LaunchConfigListItem {
+                                name: cfg.name.clone(),
+                                description: cfg.description.clone(),
+                                source: "workspace".to_string(),
+                                tab_count: cfg.tab_count(),
+                                pane_count: cfg.pane_count(),
+                                repo_root: Some(repo_str.clone()),
+                                trusted,
+                                has_startup_commands: cfg.has_startup_commands(),
+                            });
+                        }
+                    }
+                    IpcResponse::ok(IpcResponseData::LaunchConfigs { configs: items })
+                }
+                Ok(None) => IpcResponse::ok(IpcResponseData::LaunchConfigs { configs: items }),
+                Err(err) => IpcResponse::err(err),
+            };
+            let _ = reply_tx.send(resp);
+        })
+        .detach();
+        return;
+    }
+
+    let Some(cfg_name) = name.map(str::trim).filter(|s| !s.is_empty()) else {
+        let _ = reply_tx.send(IpcResponse::err(IpcError::invalid_request(
+            "launch config name is required (or pass --list)",
+        )));
+        return;
+    };
+    let cfg_name_owned = cfg_name.to_string();
+
+    // Fast in-memory path for user-saved configs when no explicit `--repo` was passed.
+    if raw_repo.is_none() && target_wb.read(cx).has_user_launch_config(&cfg_name_owned) {
+        cx.activate(true);
+        let update_res = target_handle.update(cx, |_, window, cx| {
+            target_wb.update(cx, |wb, cx| {
+                if wb.system_tray.in_tray {
+                    wb.system_tray.restore_from_tray(window);
+                }
+                wb.ensure_quake_visible(window, cx);
+                window.activate_window();
+                wb.launch_user_config_by_name(&cfg_name_owned, window, cx)
+            })
+        });
+        let resp = match update_res {
+            Ok(Some(LaunchConfigInvokeOutcome::Opened {
+                name,
+                tabs_opened,
+                panes_opened,
+            })) => IpcResponse::ok(IpcResponseData::LaunchConfigOpened {
+                name,
+                tabs_opened,
+                panes_opened,
+                prompting_trust: false,
+            }),
+            Ok(Some(LaunchConfigInvokeOutcome::PromptingTrust { name, repo_root })) => {
+                IpcResponse::err(IpcError::denied(format!(
+                    "workspace '{}' requires trust approval for '{name}'",
+                    repo_root.display()
+                )))
+            }
+            Ok(None) => IpcResponse::err(IpcError::not_found(format!(
+                "launch config '{cfg_name_owned}' not found"
+            ))),
+            Err(err) => IpcResponse::err(IpcError::internal(format!(
+                "failed to launch config: {err}"
+            ))),
+        };
+        let _ = reply_tx.send(resp);
+        return;
+    }
+
+    // Repository workspace lookup: offload filesystem canonicalization, read, and SHA-256 to
+    // `background_executor()` so the GPUI UI thread never performs blocking disk I/O.
+    let lookup = if let Some(raw) = raw_repo {
+        IpcRepoLookup::ExplicitRaw(raw)
+    } else if let Some(root) = target_wb
+        .read(cx)
+        .find_active_repo_root_for_config(&cfg_name_owned)
+    {
+        IpcRepoLookup::DiscoveredRoot(root)
+    } else {
+        let _ = reply_tx.send(IpcResponse::err(IpcError::not_found(format!(
+            "launch config '{cfg_name_owned}' not found"
+        ))));
+        return;
+    };
+
+    cx.spawn(async move |cx| {
+        let loaded: Result<pawsh_config::RepoWorkspaceConfig, IpcError> = cx
+            .background_executor()
+            .spawn(async move {
+                let (repo_dir, missing_msg) = match lookup {
+                    IpcRepoLookup::ExplicitRaw(raw) => {
+                        let Some(dir) = resolve_existing_cwd_dir(Path::new(&raw)) else {
+                            return Err(IpcError::invalid_request(format!(
+                                "repository directory does not exist: {raw}"
+                            )));
+                        };
+                        let msg =
+                            format!("no `.pawsh/workspace.toml` found in '{}'", dir.display());
+                        (dir, msg)
+                    }
+                    IpcRepoLookup::DiscoveredRoot(root) => {
+                        let msg = format!(
+                            "`.pawsh/workspace.toml` was removed from '{}'",
+                            root.display()
+                        );
+                        (root, msg)
+                    }
+                };
+                match pawsh_config::load_repo_workspace_config(&repo_dir) {
+                    Ok(Some(ws)) => Ok(ws),
+                    Ok(None) => Err(IpcError::not_found(missing_msg)),
+                    Err(err) => Err(IpcError::invalid_request(err.to_string())),
+                }
+            })
+            .await;
+
+        let resp = match loaded {
+            Ok(repo_ws) => cx.update(|cx| {
+                cx.activate(true);
+                let update_res = target_handle.update(cx, |_, window, cx| {
+                    target_wb.update(cx, |wb, cx| {
+                        if wb.system_tray.in_tray {
+                            wb.system_tray.restore_from_tray(window);
+                        }
+                        wb.ensure_quake_visible(window, cx);
+                        window.activate_window();
+                        wb.invoke_repo_workspace_config(repo_ws, &cfg_name_owned, window, cx)
+                    })
+                });
+                match update_res {
+                    Ok(Ok(LaunchConfigInvokeOutcome::Opened {
+                        name,
+                        tabs_opened,
+                        panes_opened,
+                    })) => IpcResponse::ok(IpcResponseData::LaunchConfigOpened {
+                        name,
+                        tabs_opened,
+                        panes_opened,
+                        prompting_trust: false,
+                    }),
+                    Ok(Ok(LaunchConfigInvokeOutcome::PromptingTrust { name, repo_root })) => {
+                        IpcResponse::err(IpcError::denied(format!(
+                            "workspace '{}' is untrusted or its `.pawsh/workspace.toml` changed; review and approve '{name}' in the Pawsh Workspace Trust prompt",
+                            repo_root.display()
+                        )))
+                    }
+                    Ok(Err(msg)) => {
+                        if msg.contains("not found") {
+                            IpcResponse::err(IpcError::not_found(msg))
+                        } else {
+                            IpcResponse::err(IpcError::invalid_request(msg))
+                        }
+                    }
+                    Err(err) => IpcResponse::err(IpcError::internal(format!(
+                        "failed to launch config: {err}"
+                    ))),
+                }
+            }),
+            Err(err) => IpcResponse::err(err),
+        };
+        let _ = reply_tx.send(resp);
+    })
+    .detach();
+}
+
 /// Dispatches an authenticated [`IpcRequest`] on GPUI's main thread, supporting asynchronous
-/// user-approval modals for opt-in `pawsh mcp` tool calls (`IpcRequest::McpToolCall`).
+/// user-approval modals for opt-in `pawsh mcp` tool calls (`IpcRequest::McpToolCall`) and
+/// non-blocking off-UI-thread project workspace resolution for `pawsh cli launch`.
 pub fn handle_ipc_request_async_in_app(
     request: IpcRequest,
     reply_tx: tokio::sync::oneshot::Sender<IpcResponse>,
     cx: &mut App,
 ) {
-    let IpcRequest::McpToolCall { tool } = request else {
-        let resp = handle_ipc_request_in_app(request, cx);
-        let _ = reply_tx.send(resp);
-        return;
+    let tool = match request {
+        IpcRequest::McpToolCall { tool } => tool,
+        IpcRequest::LaunchConfig { name, repo, list } => {
+            handle_ipc_launch_config_async(name.as_deref(), repo.as_deref(), list, reply_tx, cx);
+            return;
+        }
+        other => {
+            let resp = handle_ipc_request_in_app(other, cx);
+            let _ = reply_tx.send(resp);
+            return;
+        }
     };
 
     let windows = all_workbench_windows(cx);

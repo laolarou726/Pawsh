@@ -7,7 +7,10 @@ use crate::workbench::titlebar::{
 use gpui_kit::{App, KeyBinding, KeyBindingContextPredicate};
 use pawsh_config::{KeybindingEntry, KeybindingPlatform, KeybindingsConfig};
 use pawsh_core::PluginId;
-use pawsh_plugin_api::{CommandId, CommandRegistry, CommandSpec};
+use pawsh_plugin_api::{
+    CORE_CMD_MANAGE_LAUNCH_CONFIGS, CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, CommandRegistry,
+    CommandSpec,
+};
 use pawsh_term::LocalTerminalProfile;
 use pawsh_ui::DispatchPluginCommand;
 use pawsh_ui::icons::IconName;
@@ -126,6 +129,26 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         .with_description("Open a new local terminal tab in the active tab's working folder")
         .with_category("Terminal")
         .with_icon(IconName::Folder.asset_path()),
+        CommandSpec::new(
+            CORE_CMD_SAVE_LAUNCH_CONFIG,
+            owner.clone(),
+            "Save Current Layout as Launch Config…",
+        )
+        .with_description(
+            "Snapshot open tabs, split layouts, working directories, and SSH targets as a reusable launch config",
+        )
+        .with_category("Workspace")
+        .with_icon(IconName::Layers.asset_path()),
+        CommandSpec::new(
+            CORE_CMD_MANAGE_LAUNCH_CONFIGS,
+            owner.clone(),
+            "Manage Launch Configs & Project Workspaces…",
+        )
+        .with_description(
+            "Launch, delete, or revoke trust for saved launch configurations and `.pawsh/workspace.toml` workspaces",
+        )
+        .with_category("Workspace")
+        .with_icon(IconName::Settings.asset_path()),
         CommandSpec::new("core.new_window", owner.clone(), "New Window")
             .with_description("Open a new terminal window")
             .with_category("Window")

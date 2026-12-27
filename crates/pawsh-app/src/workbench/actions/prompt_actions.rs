@@ -39,6 +39,7 @@ impl PawshWorkbench {
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
             || self.active_transfer.is_some()
+            || self.has_blocking_launch_modal()
             || self.history_overlay.is_some()
             || self.clear_history_confirm_open
             || self.state.active_overlay.is_some()
@@ -290,6 +291,7 @@ impl PawshWorkbench {
             || self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
             || self.active_transfer.is_some()
+            || self.has_blocking_launch_modal()
         {
             return;
         }

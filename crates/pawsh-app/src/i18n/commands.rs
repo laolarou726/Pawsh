@@ -498,11 +498,31 @@ pawsh_core::define_catalog! {
             en: "Switch Ctrl+R between Pawsh's fuzzy history overlay and passing through to the shell",
             zh_cn: "在 Pawsh 模糊历史面板与透传至 Shell 之间切换 Ctrl+R 行为",
         },
+        CoreSaveLaunchConfigTitle => "core.save_launch_config.title" {
+            en: "Save Current Layout as Launch Config…",
+            zh_cn: "将当前布局保存为启动配置…",
+        },
+        CoreSaveLaunchConfigDesc => "core.save_launch_config.desc" {
+            en: "Snapshot open tabs, split panes, working directories, and SSH targets as a reusable named launch config",
+            zh_cn: "将当前打开的标签页、分屏布局、工作目录与 SSH 目标保存为可复用的命名启动配置",
+        },
+        CoreManageLaunchConfigsTitle => "core.manage_launch_configs.title" {
+            en: "Manage Launch Configs & Workspaces…",
+            zh_cn: "管理启动配置与项目工作区…",
+        },
+        CoreManageLaunchConfigsDesc => "core.manage_launch_configs.desc" {
+            en: "Launch, delete, or revoke trust for saved launch configurations and `.pawsh/workspace.toml` project workspaces",
+            zh_cn: "打开、删除已保存的启动配置，或管理 `.pawsh/workspace.toml` 项目工作区的信任状态",
+        },
 
         // Canonical Command Palette categories (queried as `cmd.category.<lower>` by palette search)
         CategoryTerminal => "category.terminal" {
             en: "Terminal",
             zh_cn: "终端",
+        },
+        CategoryWorkspace => "category.workspace" {
+            en: "Workspace",
+            zh_cn: "工作区",
         },
         CategoryPreferences => "category.preferences" {
             en: "Preferences",

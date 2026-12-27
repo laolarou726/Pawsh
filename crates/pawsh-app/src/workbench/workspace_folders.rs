@@ -358,6 +358,7 @@ impl PawshWorkbench {
         };
 
         self.record_recent_workspace_folder(&clean_dir, cx);
+        Self::probe_repo_workspace_async(clean_dir.clone(), window, cx);
 
         let base = base_target.unwrap_or_else(|| self.state.default_local_target());
         let target = workspace_persistence::apply_cwd_to_local_target(&base, &clean_dir, true);

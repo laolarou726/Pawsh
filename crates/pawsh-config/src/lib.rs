@@ -8,6 +8,7 @@ pub mod app_config;
 pub mod appearance;
 pub mod history;
 pub mod keybindings;
+pub mod launch_configs;
 pub mod logging;
 pub mod plugins;
 pub mod recent_workspaces;
@@ -18,6 +19,7 @@ pub mod ui;
 pub mod update;
 pub mod window;
 pub mod workspace;
+pub mod workspace_trust;
 
 pub use app_config::{AppConfig, migrate_legacy_v0_table};
 pub use appearance::{
@@ -28,6 +30,16 @@ pub use history::{CtrlRMode, HistorySettings};
 pub use keybindings::{
     KeybindingConflict, KeybindingEntry, KeybindingOverride, KeybindingPlatform, KeybindingsConfig,
     NormalizedChord, detect_keybinding_conflicts, normalize_chord,
+};
+pub use launch_configs::{
+    LAUNCH_CONFIGS_FILENAME, LAUNCH_CONFIGS_SCHEMA_VERSION, LaunchConfig, LaunchConfigError,
+    LaunchConfigStore, LaunchConfigsFile, LaunchPaneSpec, LaunchSplitNode, LaunchTabSpec,
+    MAX_ENV_VARS_PER_PANE, MAX_LAUNCH_CONFIG_DESC_CHARS, MAX_LAUNCH_CONFIG_NAME_CHARS,
+    MAX_LAUNCH_CONFIGS, MAX_PANES_PER_TAB, MAX_REPO_WORKSPACE_FILE_BYTES, MAX_SPLIT_TREE_DEPTH,
+    MAX_STARTUP_COMMANDS_PER_PANE, MAX_TABS_PER_LAUNCH_CONFIG, MAX_TRUSTED_WORKSPACES,
+    REPO_WORKSPACE_DIR, REPO_WORKSPACE_FILENAME, RepoWorkspaceConfig, WORKSPACE_TRUST_FILENAME,
+    WORKSPACE_TRUST_SCHEMA_VERSION, WorkspaceTrustEntry, WorkspaceTrustFile, WorkspaceTrustStatus,
+    WorkspaceTrustStore, load_repo_workspace_config, resolve_launch_pane_cwd, sha256_hex,
 };
 pub use logging::LogConfig;
 pub use pawsh_core::AmbiguousWidth;

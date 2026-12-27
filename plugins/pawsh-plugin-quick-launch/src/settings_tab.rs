@@ -13,7 +13,10 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div,
 };
 use pawsh_core::LOCAL_TRANSPORT_ID;
-use pawsh_plugin_api::PluginActions;
+use pawsh_plugin_api::{
+    CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, HostAction, LaunchConfigService, LaunchConfigSource,
+    LaunchConfigSummary, PluginActions,
+};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
     IconButton, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
@@ -24,6 +27,7 @@ use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
@@ -385,6 +389,20 @@ pub fn render_settings_tab(
                 sink,
                 QuickLaunchMessage::SetShowQuickTasks(!cfg.show_quick_tasks),
             )),
+        )
+        .child(
+            ToggleRow::new(
+                "ql-show-launch-configs",
+                view.msg(QuickLaunchKey::SettingsShowLaunchConfigsTitle),
+                cfg.show_launch_configs,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                QuickLaunchMessage::SetShowLaunchConfigs(!cfg.show_launch_configs),
+            )),
         );
 
     // 3. Tracked session sources
@@ -433,7 +451,171 @@ pub fn render_settings_tab(
             )),
         );
 
-    // 4. Interactive history list
+    // 4a. Saved & Project Workspace Launch Configs (from decoupled Core LaunchConfigService)
+    let launch_svc = view
+        .services
+        .get::<Arc<dyn LaunchConfigService>>()
+        .map(|b| Arc::clone(&*b));
+    let launch_configs: Vec<LaunchConfigSummary> =
+        launch_svc.as_ref().map_or_default(|svc| svc.list_configs());
+    let save_layout_sink = Rc::clone(sink);
+    let launch_configs_header =
+        SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionLaunchConfigs), ct)
+            .icon(IconName::Layers)
+            .trailing_element(
+                Button::new(
+                    "ql-save-current-layout",
+                    view.msg(QuickLaunchKey::SettingsLaunchConfigsSaveCurrent),
+                    ct,
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .icon(IconName::Plus)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    save_layout_sink(HostAction::CloseSettings, window, cx);
+                    save_layout_sink(
+                        HostAction::InvokeCommand(CommandId::new(CORE_CMD_SAVE_LAUNCH_CONFIG)),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+
+    let launch_configs_card = if launch_configs.is_empty() {
+        Card::new(ct)
+            .padding(8.0)
+            .elevation(Elevation::Flat)
+            .motion(motion)
+            .child(
+                EmptyState::new(view.msg(QuickLaunchKey::SettingsLaunchConfigsEmpty), ct)
+                    .icon(IconName::Layers)
+                    .motion(motion),
+            )
+    } else {
+        let mut list = div().w_full().flex().flex_col().gap(ui_rem(2.0));
+        for (idx, cfg_item) in launch_configs.iter().take(16).enumerate() {
+            if idx > 0 {
+                list = list.child(Divider::horizontal(ct).margin(1.0));
+            }
+            let open_cmd = launch_svc.as_ref().map_or_else(
+                || cfg_item.launch_command_id(),
+                |svc| svc.launch_command_id_for(cfg_item),
+            );
+            let open_sink = Rc::clone(sink);
+            let mut badges = div()
+                .flex_shrink_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(ui_rem(4.0))
+                .child(
+                    Badge::new(
+                        view.fmt(QuickLaunchKey::settings_launch_configs_tabs_meta(
+                            cfg_item.tab_count,
+                            cfg_item.pane_count,
+                        )),
+                        ct,
+                    )
+                    .tone(Tone::Neutral)
+                    .size(ControlSize::Xs),
+                );
+            if matches!(cfg_item.source, LaunchConfigSource::RepoWorkspace) {
+                badges = badges
+                    .child(
+                        Badge::new(view.msg(QuickLaunchKey::SettingsLaunchConfigsRepoBadge), ct)
+                            .tone(Tone::Accent)
+                            .size(ControlSize::Xs),
+                    )
+                    .child(
+                        Badge::new(
+                            view.msg(if cfg_item.trusted {
+                                QuickLaunchKey::SettingsLaunchConfigsTrustedBadge
+                            } else {
+                                QuickLaunchKey::SettingsLaunchConfigsUntrustedBadge
+                            }),
+                            ct,
+                        )
+                        .tone(if cfg_item.trusted {
+                            Tone::Success
+                        } else {
+                            Tone::Warning
+                        })
+                        .size(ControlSize::Xs),
+                    );
+            }
+            let mut col = div()
+                .flex_1()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(1.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(ui_rem(6.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(12.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ct.text)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(cfg_item.name.clone()),
+                        )
+                        .child(badges),
+                );
+            if !cfg_item.description.trim().is_empty() {
+                col = col.child(
+                    div()
+                        .w_full()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(cfg_item.description.clone()),
+                );
+            }
+            list = list.child(
+                div()
+                    .id(("ql-launch-config-row", idx))
+                    .w_full()
+                    .px(ui_rem(6.0))
+                    .py(ui_rem(5.0))
+                    .rounded(ui_rem(ct.radius_sm))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(ct.control_hover))
+                    .tooltip(TooltipView::for_text(
+                        view.msg(QuickLaunchKey::SettingsLaunchConfigsOpenTooltip),
+                        ct,
+                        motion,
+                    ))
+                    .on_click(move |_ev, window, cx| {
+                        open_sink(HostAction::CloseSettings, window, cx);
+                        open_sink(HostAction::InvokeCommand(open_cmd.clone()), window, cx);
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(ui_rem(8.0))
+                    .child(render_icon(IconName::Play, 13.0, ct.accent).flex_shrink_0())
+                    .child(col),
+            );
+        }
+        Card::new(ct)
+            .padding(6.0)
+            .elevation(Elevation::Flat)
+            .motion(motion)
+            .child(list)
+    };
+
+    // 4b. Interactive history list
     let total_entries = state.history.entries.len();
     let mut history_header =
         SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionHistory), ct)
@@ -558,6 +740,9 @@ pub fn render_settings_tab(
             .icon(IconName::Layers),
     )
     .child(sources_card)
+    .child(Divider::horizontal(ct))
+    .child(launch_configs_header)
+    .child(launch_configs_card)
     .child(Divider::horizontal(ct))
     .child(history_header)
     .child(history_card)

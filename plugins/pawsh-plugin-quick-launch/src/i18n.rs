@@ -27,6 +27,18 @@ pawsh_core::define_catalog! {
             en: "Recent Sessions",
             zh_cn: "最近会话",
         },
+        OsCategoryLaunchConfigs => "os.category.launch_configs" {
+            en: "Launch Configs",
+            zh_cn: "启动配置",
+        },
+        OsLaunchConfigDesc => "os.launch_config.desc" (fn os_launch_config_desc(name, tabs, panes)) {
+            en: "Launch {name} ({tabs} tabs · {panes} panes)",
+            zh_cn: "启动 {name}（{tabs} 个标签页 · {panes} 个窗格）",
+        },
+        OsLaunchConfigDescWithSummary => "os.launch_config.desc_with_summary" (fn os_launch_config_desc_with_summary(desc, tabs, panes)) {
+            en: "{desc} ({tabs} tabs · {panes} panes)",
+            zh_cn: "{desc}（{tabs} 个标签页 · {panes} 个窗格）",
+        },
         OsTaskNewWindow => "os.task.new_window" {
             en: "New Window",
             zh_cn: "新建窗口",
@@ -113,6 +125,42 @@ pawsh_core::define_catalog! {
         SettingsQuickTasksTitle => "settings.quick_tasks.title" {
             en: "Show Quick Tasks",
             zh_cn: "显示快捷任务",
+        },
+        SettingsShowLaunchConfigsTitle => "settings.show_launch_configs.title" {
+            en: "Show Launch Configs",
+            zh_cn: "显示启动配置",
+        },
+        SettingsSectionLaunchConfigs => "settings.section.launch_configs" {
+            en: "LAUNCH CONFIGS & WORKSPACES",
+            zh_cn: "启动配置与项目工作区",
+        },
+        SettingsLaunchConfigsEmpty => "settings.launch_configs.empty" {
+            en: "No launch configs saved yet",
+            zh_cn: "暂未保存启动配置",
+        },
+        SettingsLaunchConfigsSaveCurrent => "settings.launch_configs.save_current" {
+            en: "Save Current Layout…",
+            zh_cn: "保存当前布局…",
+        },
+        SettingsLaunchConfigsOpenTooltip => "settings.launch_configs.open_tooltip" {
+            en: "Open launch config",
+            zh_cn: "打开此启动配置",
+        },
+        SettingsLaunchConfigsRepoBadge => "settings.launch_configs.repo_badge" {
+            en: "Project",
+            zh_cn: "项目",
+        },
+        SettingsLaunchConfigsTrustedBadge => "settings.launch_configs.trusted_badge" {
+            en: "Trusted",
+            zh_cn: "已信任",
+        },
+        SettingsLaunchConfigsUntrustedBadge => "settings.launch_configs.untrusted_badge" {
+            en: "Untrusted",
+            zh_cn: "未信任",
+        },
+        SettingsLaunchConfigsTabsMeta => "settings.launch_configs.tabs_meta" (fn settings_launch_configs_tabs_meta(tabs, panes)) {
+            en: "{tabs} tabs · {panes} panes",
+            zh_cn: "{tabs} 个标签 · {panes} 个窗格",
         },
 
         SettingsSectionSources => "settings.section.sources" {

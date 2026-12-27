@@ -325,6 +325,24 @@ impl PawshWorkbench {
             return;
         }
 
+        // -1.8 Blocking Project Workspace Trust modal (`P5.1`)
+        if self.workspace_trust_modal.is_some() {
+            self.handle_workspace_trust_key_down(event, window, cx);
+            return;
+        }
+
+        // -1.7 Blocking Save Launch Config modal (`P5.1`)
+        if self.save_launch_config_modal.is_some() {
+            self.handle_save_launch_config_key_down(event, window, cx);
+            return;
+        }
+
+        // -1.6 Blocking Manage Launch Configs modal (`P5.1`)
+        if self.manage_launch_configs_open {
+            self.handle_manage_launch_configs_key_down(event, window, cx);
+            return;
+        }
+
         // -1.5 Blocking Clear Command History confirmation modal
         if self.clear_history_confirm_open {
             self.handle_clear_history_confirm_key_down(event, window, cx);
@@ -1206,6 +1224,7 @@ impl PawshWorkbench {
         if self.command_guard_pending.is_some()
             || self.mcp_approval_pending.is_some()
             || self.active_transfer.is_some()
+            || self.has_blocking_launch_modal()
             || self.history_overlay.is_some()
             || self.clear_history_confirm_open
             || self.close_confirm_open
@@ -1267,7 +1286,18 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if text.is_empty() || self.close_confirm_open || self.clear_history_confirm_open {
+        if text.is_empty()
+            || self.close_confirm_open
+            || self.clear_history_confirm_open
+            || self.workspace_trust_modal.is_some()
+            || self.manage_launch_configs_open
+        {
+            return;
+        }
+
+        // -1.7 Save Launch Config modal text / IME input
+        if self.save_launch_config_modal.is_some() {
+            self.handle_save_launch_config_committed_text(text, cx);
             return;
         }
 

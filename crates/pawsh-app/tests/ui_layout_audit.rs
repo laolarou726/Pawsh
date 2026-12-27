@@ -9762,4 +9762,616 @@ mod tests {
         );
         assert!(ui.render_overlay(&overlay_id, &view, &sink).is_none());
     }
+
+    #[gpui_kit::test]
+    fn p5_1_launch_configs_modals_and_popover_layout_audit_matrix(cx: &mut TestAppContext) {
+        use pawsh_app::workbench::launch_configs::WorkbenchLaunchConfigService;
+        use pawsh_app::workbench::launch_configs_modal::{
+            ManageLaunchConfigsCallback, ManageLaunchConfigsRenderProps, SaveLaunchConfigCallback,
+            SaveLaunchConfigModalState, SaveLaunchConfigRenderProps, WorkspaceTrustCallback,
+            WorkspaceTrustModalState, WorkspaceTrustRenderProps,
+            render_manage_launch_configs_modal, render_save_launch_config_modal,
+            render_workspace_trust_modal,
+        };
+        use pawsh_app::workbench::state::PopoverWorkingDirSelection;
+        use pawsh_app::workbench::titlebar::render_local_profiles_popover;
+        use pawsh_config::{
+            LaunchConfig, LaunchConfigsFile, LaunchPaneSpec, LaunchSplitNode, LaunchTabSpec,
+            RecentWorkspacesState, RepoWorkspaceConfig, WorkspaceTrustEntry, WorkspaceTrustFile,
+            WorkspaceTrustStatus, sha256_hex,
+        };
+        use pawsh_core::{SplitDirection, ThemeColors};
+        use pawsh_plugin_api::{LaunchConfigService, LaunchConfigSource, LaunchConfigSummary};
+        use std::collections::BTreeMap;
+
+        struct P51ModalHarness {
+            variant: u8,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            save_state: SaveLaunchConfigModalState,
+            trust_untrusted: WorkspaceTrustModalState,
+            trust_tampered: WorkspaceTrustModalState,
+            summaries: Vec<LaunchConfigSummary>,
+            trusted_entries: Vec<WorkspaceTrustEntry>,
+            catalog: LocalProfileCatalog,
+            recent_ws: RecentWorkspacesState,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            term_cfg: TerminalSettings,
+            captured: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P51ModalHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let slot = Rc::clone(&self.captured);
+
+                let content = match self.variant {
+                    0 => {
+                        let cb: SaveLaunchConfigCallback = Rc::new(|_, _, _| {});
+                        render_save_launch_config_modal(
+                            &SaveLaunchConfigRenderProps {
+                                state: &self.save_state,
+                                focused_a11y_node: None,
+                                presence: (PresencePhase::Entered, 1.0),
+                                i18n: &i18n,
+                                theme: &self.theme,
+                                motion,
+                            },
+                            &cb,
+                        )
+                    }
+                    1 => {
+                        let cb: WorkspaceTrustCallback = Rc::new(|_, _, _| {});
+                        render_workspace_trust_modal(
+                            &WorkspaceTrustRenderProps {
+                                state: &self.trust_untrusted,
+                                focused_a11y_node: None,
+                                presence: (PresencePhase::Entered, 1.0),
+                                i18n: &i18n,
+                                theme: &self.theme,
+                                motion,
+                            },
+                            &cb,
+                        )
+                    }
+                    2 => {
+                        let cb: WorkspaceTrustCallback = Rc::new(|_, _, _| {});
+                        render_workspace_trust_modal(
+                            &WorkspaceTrustRenderProps {
+                                state: &self.trust_tampered,
+                                focused_a11y_node: None,
+                                presence: (PresencePhase::Entered, 1.0),
+                                i18n: &i18n,
+                                theme: &self.theme,
+                                motion,
+                            },
+                            &cb,
+                        )
+                    }
+                    3 => {
+                        let cb: ManageLaunchConfigsCallback = Rc::new(|_, _, _| {});
+                        render_manage_launch_configs_modal(
+                            &ManageLaunchConfigsRenderProps {
+                                configs: &self.summaries,
+                                trusted_workspaces: &self.trusted_entries,
+                                focused_a11y_node: None,
+                                presence: (PresencePhase::Entered, 1.0),
+                                i18n: &i18n,
+                                theme: &self.theme,
+                                motion,
+                            },
+                            &cb,
+                        )
+                    }
+                    _ => {
+                        let sink = host_action_sink(|_, _, _| {});
+                        let view = WorkspaceRenderView {
+                            window_id: WindowId::new(),
+                            theme: &self.theme,
+                            i18n: &i18n,
+                            motion: &motion,
+                            system_tone: ThemeTone::Dark,
+                            system_accent: None,
+                            terminal_settings: &self.term_cfg,
+                            active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                            tabs: &[],
+                            active_tab: TabId::new(),
+                            active_pane: None,
+                            active_session: None,
+                            active_cursor: None,
+                            active_env_style: None,
+                            all_sessions: &[],
+                            zoomed_pane: None,
+                            font_zoom_percent: None,
+                            window_focused: true,
+                            viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                            active_overlay: None,
+                            active_popover: None,
+                            settings_open: false,
+                            active_settings_tab: None,
+                            reduce_motion: false,
+                            commands: &self.commands,
+                            quick_connect: &[],
+                            plugin_descriptors: &[],
+                            services: &self.services,
+                        };
+                        let cwd = PopoverWorkingDirSelection::Default;
+                        render_local_profiles_popover(
+                            &self.catalog,
+                            None,
+                            &self.recent_ws,
+                            &cwd,
+                            None,
+                            (PresencePhase::Entered, 1.0),
+                            &view,
+                            &sink,
+                        )
+                    }
+                };
+
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .child(content)
+                    .child(
+                        canvas(
+                            move |b, _, _| *slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32| {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            ("hc-dark", make_hc_dark_theme()),
+            ("hc-light", make_hc_light_theme()),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let mut env_map = BTreeMap::new();
+        env_map.insert("RUST_LOG".to_string(), "debug".to_string());
+        env_map.insert(
+            "GITHUB_TOKEN".to_string(),
+            "ghp_1234567890abcdef1234567890abcdef1234".to_string(),
+        );
+        env_map.insert("CUSTOM_API_KEY".to_string(), "plain-secret-val".to_string());
+
+        let sample_cfg = LaunchConfig {
+            name: "fullstack-dev".to_string(),
+            description: "API server + Vite frontend + staging SSH".to_string(),
+            tabs: vec![
+                LaunchTabSpec {
+                    title: Some("Services".to_string()),
+                    layout: LaunchSplitNode::split(
+                        SplitDirection::Horizontal,
+                        0.55,
+                        LaunchSplitNode::pane(LaunchPaneSpec {
+                            cwd: Some("/srv/project/api".to_string()),
+                            profile: Some("zsh".to_string()),
+                            env: env_map,
+                            startup_commands: vec![
+                                "cargo watch -x run".to_string(),
+                                "echo ready".to_string(),
+                            ],
+                            ssh_target: None,
+                        }),
+                        LaunchSplitNode::pane(LaunchPaneSpec {
+                            cwd: None,
+                            profile: None,
+                            env: BTreeMap::new(),
+                            startup_commands: vec!["tail -f /var/log/app.log".to_string()],
+                            ssh_target: Some("staging-app-1".to_string()),
+                        }),
+                    ),
+                },
+                LaunchTabSpec::single_pane(Some("Shell".to_string()), LaunchPaneSpec::default()),
+            ],
+        };
+
+        let digest_v1 = sha256_hex(b"v1");
+        let digest_v2 = sha256_hex(b"v2-tampered");
+        let repo_ws = RepoWorkspaceConfig {
+            repo_root: PathBuf::from("/Users/alice/projects/pawsh-demo"),
+            file_path: PathBuf::from("/Users/alice/projects/pawsh-demo/.pawsh/workspace.toml"),
+            sha256_hex: digest_v2,
+            default_launch: Some("fullstack-dev".to_string()),
+            configs: vec![sample_cfg.clone()],
+        };
+
+        let summaries = vec![
+            LaunchConfigSummary {
+                id: "user:fullstack-dev".to_string(),
+                name: "fullstack-dev".to_string(),
+                description: "API + Web + Staging".to_string(),
+                source: LaunchConfigSource::User,
+                tab_count: 2,
+                pane_count: 3,
+                repo_root: None,
+                trusted: true,
+                has_startup_commands: true,
+            },
+            LaunchConfigSummary {
+                id: "repo:demo".to_string(),
+                name: "demo-repo".to_string(),
+                description: "Repo workspace".to_string(),
+                source: LaunchConfigSource::RepoWorkspace,
+                tab_count: 1,
+                pane_count: 2,
+                repo_root: Some(PathBuf::from("/Users/alice/projects/pawsh-demo")),
+                trusted: false,
+                has_startup_commands: true,
+            },
+        ];
+        let trusted_entries = vec![WorkspaceTrustEntry {
+            repo_root: "/Users/alice/projects/trusted-repo".to_string(),
+            workspace_toml_sha256: digest_v1.clone(),
+            trusted_at_epoch_ms: 1_735_000_000_000,
+        }];
+
+        let mut user_file = LaunchConfigsFile::default();
+        user_file.upsert(&sample_cfg).unwrap();
+        let svc = Arc::new(WorkbenchLaunchConfigService::new(
+            user_file,
+            WorkspaceTrustFile::default(),
+        ));
+        svc.state.write().record_repo_workspace(repo_ws.clone());
+        let trait_arc: Arc<dyn LaunchConfigService> = svc;
+
+        let mut save_state =
+            SaveLaunchConfigModalState::new(sample_cfg, vec!["fullstack-dev".to_string()]);
+        save_state.error = Some("Duplicate name notice".to_string());
+        let trust_untrusted = WorkspaceTrustModalState {
+            repo_workspace: repo_ws.clone(),
+            requested_config_name: Some("fullstack-dev".to_string()),
+            trust_status: WorkspaceTrustStatus::Untrusted,
+        };
+        let trust_tampered = WorkspaceTrustModalState {
+            repo_workspace: repo_ws,
+            requested_config_name: Some("fullstack-dev".to_string()),
+            trust_status: WorkspaceTrustStatus::DigestChanged {
+                previous_sha256: digest_v1,
+            },
+        };
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for variant in 0u8..5 {
+                            let (vp_w, vp_h) = (1280.0_f32, 820.0_f32);
+                            let captured = Rc::new(RefCell::new(None));
+                            let services = ServiceRegistry::new();
+                            services.register_core(Arc::new(Arc::clone(&trait_arc)));
+
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let save_state = save_state.clone();
+                                let trust_untrusted = trust_untrusted.clone();
+                                let trust_tampered = trust_tampered.clone();
+                                let summaries = summaries.clone();
+                                let trusted_entries = trusted_entries.clone();
+                                let captured = Rc::clone(&captured);
+                                move |_, _| P51ModalHarness {
+                                    variant,
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    save_state,
+                                    trust_untrusted,
+                                    trust_tampered,
+                                    summaries,
+                                    trusted_entries,
+                                    catalog: LocalProfileCatalog::default(),
+                                    recent_ws: RecentWorkspacesState::default(),
+                                    commands: CommandRegistry::new(),
+                                    services,
+                                    term_cfg: TerminalSettings::default(),
+                                    captured,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p5.1 launch configs audit");
+
+                            let bounds = captured
+                                .borrow()
+                                .expect("p5.1 launch config modal/popover should prepaint");
+                            let w = f32::from(bounds.size.width);
+                            let h = f32::from(bounds.size.height);
+                            assert!(
+                                w >= 200.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                "[p5.1 variant={variant} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(all(feature = "plugin-tabs", feature = "plugin-quick-launch"))]
+    #[gpui_kit::test]
+    fn p5_1_sidebar_and_quick_launch_configs_layout_audit_and_hot_disable(cx: &mut TestAppContext) {
+        use pawsh_app::workbench::launch_configs::WorkbenchLaunchConfigService;
+        use pawsh_config::{
+            LaunchConfig, LaunchConfigsFile, LaunchTabSpec, PluginsConfig, WorkspaceTrustFile,
+        };
+        use pawsh_core::PluginId;
+        use pawsh_plugin_api::{LaunchConfigService, PluginHost};
+        use pawsh_plugin_quick_launch::TAB_QUICK_LAUNCH;
+        use pawsh_plugin_tabs::create_plugin as create_tabs_plugin;
+        use pawsh_ui::UiPlugin;
+
+        struct PluginP51Harness {
+            theme: Arc<ResolvedTheme>,
+            locale: Locale,
+            host: PluginHost,
+            term_cfg: TerminalSettings,
+            ql_ui: Box<dyn UiPlugin>,
+            tabs_ui: Box<dyn UiPlugin>,
+            cfg_dir: PathBuf,
+            activated: bool,
+            deactivated: bool,
+            sidebar_rendered: Rc<RefCell<bool>>,
+            ql_settings_rendered: Rc<RefCell<bool>>,
+        }
+
+        impl Render for PluginP51Harness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                if !self.activated {
+                    self.ql_ui.on_activate(None, &self.cfg_dir, window, cx);
+                    self.tabs_ui.on_activate(None, &self.cfg_dir, window, cx);
+                    let init_view = WorkspaceRenderView {
+                        window_id: WindowId::new(),
+                        theme: &self.theme,
+                        i18n: &i18n,
+                        motion: &motion,
+                        system_tone: ThemeTone::Dark,
+                        system_accent: None,
+                        terminal_settings: &self.term_cfg,
+                        active_sessions_display: pawsh_config::ActiveSessionsDisplay::LeftList,
+                        chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                        tabs: &[],
+                        active_tab: TabId::new(),
+                        active_pane: None,
+                        active_session: None,
+                        active_cursor: None,
+                        active_env_style: None,
+                        all_sessions: &[],
+                        zoomed_pane: None,
+                        font_zoom_percent: None,
+                        window_focused: true,
+                        viewport_size: size(px(1200.0), px(800.0)),
+                        active_overlay: None,
+                        active_popover: None,
+                        settings_open: true,
+                        active_settings_tab: Some(TAB_QUICK_LAUNCH),
+                        reduce_motion: false,
+                        commands: self.host.commands(),
+                        quick_connect: &[],
+                        plugin_descriptors: &[],
+                        services: self.host.services(),
+                    };
+                    let _ = self.tabs_ui.handle_command(
+                        &pawsh_plugin_api::CommandId::new("tabs.toggle_sidebar"),
+                        &init_view,
+                        window,
+                        cx,
+                    );
+                    self.activated = true;
+                }
+                if self.deactivated {
+                    self.ql_ui.on_deactivate(window, cx);
+                    self.tabs_ui.on_deactivate(window, cx);
+                }
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &self.term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::LeftList,
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(1200.0), px(800.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(TAB_QUICK_LAUNCH),
+                    reduce_motion: false,
+                    commands: self.host.commands(),
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: self.host.services(),
+                };
+                let sidebar = self.tabs_ui.render_sidebar(&view, window, &sink);
+                let ql_tab = self
+                    .ql_ui
+                    .render_settings_tab(TAB_QUICK_LAUNCH, &view, &sink);
+                *self.sidebar_rendered.borrow_mut() = sidebar.is_some();
+                *self.ql_settings_rendered.borrow_mut() = ql_tab.is_some();
+
+                let mut root = div().w(px(1200.0)).h(px(800.0)).flex().flex_row();
+                if let Some(sb) = sidebar {
+                    root = root.child(div().w(px(260.0)).h_full().child(sb.element));
+                }
+                if let Some(tab) = ql_tab {
+                    root = root.child(div().flex_1().h_full().child(tab));
+                }
+                root
+            }
+        }
+
+        let dir = temp_config_dir("p51-plugins");
+        let mut user_file = LaunchConfigsFile::default();
+        user_file
+            .upsert(&LaunchConfig {
+                name: "dev-stack".to_string(),
+                description: "Backend + Frontend".to_string(),
+                tabs: vec![LaunchTabSpec::default()],
+            })
+            .unwrap();
+        let svc = Arc::new(WorkbenchLaunchConfigService::new(
+            user_file,
+            WorkspaceTrustFile::default(),
+        ));
+        let trait_arc: Arc<dyn LaunchConfigService> = svc;
+
+        let mut host = PluginHost::new();
+        host.services()
+            .register_core(Arc::new(Arc::clone(&trait_arc)));
+
+        let (ql_domain, ql_ui) = pawsh_plugin_quick_launch::create_plugin();
+        let (tabs_domain, tabs_ui) = create_tabs_plugin();
+        host.register(ql_domain).unwrap();
+        host.register(tabs_domain).unwrap();
+
+        let mut plugins_cfg = PluginsConfig::default();
+        plugins_cfg.set_enabled(pawsh_plugin_quick_launch::PLUGIN_ID, true);
+        plugins_cfg.set_enabled(pawsh_plugin_tabs::PLUGIN_ID, true);
+        host.activate_configured(&plugins_cfg, &dir);
+
+        let sidebar_rendered = Rc::new(RefCell::new(false));
+        let ql_settings_rendered = Rc::new(RefCell::new(false));
+        let win = cx.open_window(size(px(1200.0), px(800.0)), {
+            let sr = Rc::clone(&sidebar_rendered);
+            let qr = Rc::clone(&ql_settings_rendered);
+            let cfg_dir = dir.clone();
+            move |_, _| PluginP51Harness {
+                theme: make_dark_acrylic_theme(),
+                locale: Locale::En,
+                host,
+                term_cfg: TerminalSettings::default(),
+                ql_ui,
+                tabs_ui,
+                cfg_dir,
+                activated: false,
+                deactivated: false,
+                sidebar_rendered: sr,
+                ql_settings_rendered: qr,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        assert!(*sidebar_rendered.borrow());
+        assert!(*ql_settings_rendered.borrow());
+
+        // Hot-disable both plugins -> cleanly unmount without panic or leftover UI!
+        win.update(cx, |h, _, cx| {
+            h.host
+                .deactivate_plugin(&PluginId::new(pawsh_plugin_quick_launch::PLUGIN_ID))
+                .unwrap();
+            h.host
+                .deactivate_plugin(&PluginId::new(pawsh_plugin_tabs::PLUGIN_ID))
+                .unwrap();
+            h.deactivated = true;
+            cx.notify();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        assert!(!*sidebar_rendered.borrow());
+        assert!(!*ql_settings_rendered.borrow());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

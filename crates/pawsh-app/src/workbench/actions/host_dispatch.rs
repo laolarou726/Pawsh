@@ -32,8 +32,10 @@ use pawsh_core::{
     CommandBlockId, Locale, PluginId, SessionId, SpatialDirection, SplitDirection, TabId, WindowId,
 };
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, ObserverInterest, OverlayId, SnippetProvider,
-    TerminalInputKind, TerminalRawChunkEvent, WorkspaceHub,
+    CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX, CORE_CMD_MANAGE_LAUNCH_CONFIGS,
+    CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX, CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, HookFlags,
+    HostAction, HostEvent, ObserverInterest, OverlayId, SnippetProvider, TerminalInputKind,
+    TerminalRawChunkEvent, WorkspaceHub, decode_launch_config_command_id,
 };
 use pawsh_ui::UiScale;
 use std::collections::VecDeque;
@@ -823,6 +825,30 @@ impl PawshWorkbench {
             }
             CORE_CMD_NEW_TAB_IN_CURRENT_FOLDER => {
                 self.open_local_tab_in_current_folder(window, cx);
+                return;
+            }
+            CORE_CMD_SAVE_LAUNCH_CONFIG => {
+                self.open_save_launch_config_modal(window, cx);
+                return;
+            }
+            CORE_CMD_MANAGE_LAUNCH_CONFIGS => {
+                self.open_manage_launch_configs_modal(window, cx);
+                return;
+            }
+            other if decode_launch_config_command_id(other).is_some() => {
+                if let Some((name, repo_root)) = decode_launch_config_command_id(other) {
+                    self.launch_config_by_ref_async(&name, repo_root, window, cx);
+                }
+                return;
+            }
+            other if other.starts_with(CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX) => {
+                let name = &other[CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX.len()..];
+                self.delete_user_launch_config(name, window, cx);
+                return;
+            }
+            other if other.starts_with(CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX) => {
+                let raw_repo = &other[CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX.len()..];
+                self.revoke_workspace_trust(std::path::Path::new(raw_repo), window, cx);
                 return;
             }
             CORE_CMD_POPOVER_CWD_DEFAULT => {

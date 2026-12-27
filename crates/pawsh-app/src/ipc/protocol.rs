@@ -152,6 +152,15 @@ pub enum IpcRequest {
     },
     /// Approval-gated MCP tool call forwarded by `pawsh mcp` (`P3.4`).
     McpToolCall { tool: McpServerToolRequest },
+    /// Open or list named launch configurations & project workspaces (`pawsh cli launch`).
+    LaunchConfig {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        list: bool,
+    },
 }
 
 /// Structured tool request forwarded by `pawsh mcp` over Pawsh's local IPC layer.
@@ -266,6 +275,23 @@ pub struct SessionSummary {
     pub rows: u16,
 }
 
+/// Summary entry returned by `pawsh cli launch --list`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchConfigListItem {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub source: String,
+    pub tab_count: usize,
+    pub pane_count: usize,
+    #[serde(default)]
+    pub repo_root: Option<String>,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub has_startup_commands: bool,
+}
+
 /// Successful payload returned inside [`IpcResponse::Ok`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -326,6 +352,16 @@ pub enum IpcResponseData {
         payload: serde_json::Value,
         #[serde(default)]
         redacted_count: usize,
+    },
+    LaunchConfigOpened {
+        name: String,
+        tabs_opened: usize,
+        panes_opened: usize,
+        #[serde(default)]
+        prompting_trust: bool,
+    },
+    LaunchConfigs {
+        configs: Vec<LaunchConfigListItem>,
     },
 }
 
