@@ -14,6 +14,10 @@
 - **Linux AppImage 与独立 `tar.gz` 自动更新及包管理器升级指引（`pawsh-app`）**：新增 Linux 运行时安装方式检测（`AppImage`、`tar.gz`、`Flatpak`、`deb`、`rpm`、`AUR`、`Nix`），为 AppImage 与用户可写目录的独立 `tar.gz` 安装启用经 SHA-256 与 ELF 校验的原子替换自动更新及早期退出回滚守护；对 Flatpak、APT、DNF、AUR 与 Nix 等外部包管理器安装保持禁止自覆盖，并在**偏好设置 → 关于**中展示带一键复制命令的双语升级提示。
 - **Flatpak 最小权限沙箱收紧、Nix Flake 与打包文档（`packaging`、`flake.nix`、`docs/packaging.md`）**：同步收紧 Flatpak 清单与清单生成脚本，移除宽泛的 `--filesystem=home` 与 `--talk-name=org.freedesktop.Flatpak`，改用 XDG Desktop Portals（`org.freedesktop.portal.Desktop`）、限定目录 `xdg-{config,data,cache}/pawsh:create` 与只读 `~/.ssh:ro`；新增纯 Rust 跨平台 `flake.nix`（支持 `x86_64`/`aarch64` Linux 与 macOS）以及完整的 `docs/packaging.md`（涵盖更新矩阵、自动回滚、Flatpak 权限覆写、Nix 用法、Snap 评估与暂缓代码签名说明）。
 
+### 变更
+
+- **插件大文件模块化重构（`pawsh.sftp`、`pawsh.cloud_sync`、`pawsh.ssh`、`pawsh.intellisense`）**：重构六个超过 3,000 行的插件大文件（`pawsh-plugin-sftp` 状态模块、`pawsh-plugin-cloud-sync` 状态模块、`pawsh-plugin-ssh` 侧边栏与 UI 插件模块、`pawsh-plugin-intellisense` 补全引擎与动态路径提供者模块），拆分为 42 个职责内聚且均少于 1,500 行的子模块，零行为变更。
+
 ## [1.12.0] - 2026-12-28
 
 ### 亮点

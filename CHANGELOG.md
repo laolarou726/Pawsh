@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Linux AppImage & Standalone `tar.gz` Auto-Update + Package-Manager Guidance (`pawsh-app`)**: Added runtime Linux install-method detection (`AppImage`, `tar.gz`, `Flatpak`, `deb`, `rpm`, `AUR`, `Nix`), enabling SHA-256- and ELF-verified atomic in-place auto-updates with early-exit rollback monitoring for AppImage and user-writable `tar.gz` installs while showing clear bilingual package-manager upgrade notices with one-click copy in **Preferences → About** for Flatpak, APT, DNF, AUR, and Nix installs.
 - **Least-Privilege Flatpak Sandbox, Nix Flake & Packaging Guide (`packaging`, `flake.nix`, `docs/packaging.md`)**: Tightened the Flatpak manifest and manifest generator by replacing broad `--filesystem=home` and `--talk-name=org.freedesktop.Flatpak` with XDG Desktop Portals (`org.freedesktop.portal.Desktop`), scoped `xdg-{config,data,cache}/pawsh:create`, and read-only `~/.ssh:ro`; added a pure-Rust cross-platform `flake.nix` (`x86_64`/`aarch64` Linux & macOS) and comprehensive `docs/packaging.md` covering update channels, rollback behavior, Flatpak overrides, Nix usage, Snap evaluation, and deferred code signing.
 
+### Changed
+
+- **Plugin Large-File Modularization (`pawsh.sftp`, `pawsh.cloud_sync`, `pawsh.ssh`, `pawsh.intellisense`)**: Refactored six large plugin modules (`pawsh-plugin-sftp` state, `pawsh-plugin-cloud-sync` state, `pawsh-plugin-ssh` sidebar & UI plugin, and `pawsh-plugin-intellisense` engine & dynamic path providers) into 42 cohesive submodules strictly under 1,500 lines each with zero behavior changes.
+
 ## [1.12.0] - 2026-12-28
 
 ### Highlights
