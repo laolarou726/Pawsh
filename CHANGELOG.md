@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **AI Assistant Real-Time Streaming, Cancellation & Reasoning Blocks (`pawsh.ai`)**: Upgraded all 5 BYOK providers (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama) to incremental pure-Rust SSE/NDJSON streaming with bounded buffer limits, UTF-8/CRLF chunk-boundary safety, idle/overall timeouts, a bilingual Stop button (`Esc`) that aborts in-flight requests cleanly while preserving partial output, and a collapsible Reasoning disclosure for structured thinking deltas and `<think>` blocks strictly stripped from extracted shell commands.
+
 ## [1.9.0] - 2026-12-27
 
 ### Highlights

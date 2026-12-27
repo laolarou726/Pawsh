@@ -43,9 +43,9 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P3.1 | Streaming | `pending` | — | |
-| P3.2 | Multi-turn chat | `pending` | — | |
-| P3.3 | Limits, retries and usage | `pending` | — | |
+| P3.1 | Streaming | `done` | `49f7cbf` | Pure-Rust SSE/NDJSON streaming for all 5 providers (OpenAI, Anthropic, Gemini, OpenAI-compat, Ollama), bounded framing/timeouts, bilingual Stop (`Esc`) + hot-disable abort, collapsible `<think>`/reasoning disclosure stripped from commands (`p3-ai-stream`) |
+| P3.2 | Multi-turn chat | `in_progress` | — | Assigned (`p3-ai-chat`) |
+| P3.3 | Limits, retries and usage | `in_progress` | — | Assigned (`p3-ai-limits`) |
 | P3.4 | Agent mode with MCP | `pending` | — | |
 | P3.5 | Tests | `pending` | — | |
 
