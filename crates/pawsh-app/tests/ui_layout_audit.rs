@@ -6789,4 +6789,651 @@ mod tests {
             }
         }
     }
+
+    #[cfg(feature = "plugin-sftp")]
+    #[gpui_kit::test]
+    fn p4_2_sftp2_settings_compare_dialogs_queue_history_layout_audit(cx: &mut TestAppContext) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_api::TitlebarSlot;
+        use pawsh_plugin_sftp::{
+            CompareEntry, CompareMethod, CompareStatus, FolderCompareModalState,
+            FolderCompareReport, LocalEntry, PlannedSyncAction, SFTP_BUNDLES, SftpBinding,
+            SftpConfig, SftpConnectionState, SftpDirEntry, SftpFileKind, SftpInstanceKey,
+            SftpInstanceSnapshot, SftpMetadata, SftpOperationDialog, SftpSharedState, SftpUiPlugin,
+            SyncDirection, TAB_SFTP, TransferDirection, TransferHistoryEntry,
+            TransferHistoryStatus, TransferId, TransferItem, TransferPanelView, TransferStatus,
+            VIEW_ID_SFTP, settings_tab::render_settings_tab, view::render_workspace_view,
+        };
+        use pawsh_ui::UiPlugin as _;
+
+        struct P42SftpAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            cfg: SftpConfig,
+            snap: SftpInstanceSnapshot,
+            transfers: Vec<TransferItem>,
+            history: Vec<TransferHistoryEntry>,
+            show_history: bool,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            settings_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            workspace_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P42SftpAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(TAB_SFTP),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let panel = TransferPanelView {
+                    transfers: &self.transfers,
+                    history: &self.history,
+                    expanded: true,
+                    show_history: self.show_history,
+                };
+
+                let sb = Rc::clone(&self.settings_bounds);
+                let wb = Rc::clone(&self.workspace_bounds);
+
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(420.0))
+                            .h(px(self.vp_h))
+                            .p(px(10.0))
+                            .child(render_settings_tab(&self.cfg, &view, &sink))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *sb.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .h(px(self.vp_h))
+                            .child(render_workspace_view(
+                                &self.snap,
+                                &panel,
+                                &[],
+                                &[],
+                                None,
+                                &view,
+                                &sink,
+                            ))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *wb.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(&PluginId::from(pawsh_plugin_sftp::PLUGIN_ID), SFTP_BUNDLES);
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let sample_entry = SftpDirEntry {
+            name: "release-v1.11.tar.gz".to_string(),
+            path: "/srv/deploy/release-v1.11.tar.gz".to_string(),
+            longname: "-rw-r--r-- 1 ops ops 2048000 release-v1.11.tar.gz".to_string(),
+            metadata: SftpMetadata {
+                kind: SftpFileKind::File,
+                size: 2_048_000,
+                permissions: 0o644,
+                uid: Some(1000),
+                gid: Some(1000),
+                mtime: Some(1_735_000_000),
+                atime: None,
+            },
+        };
+
+        let make_base_snap = || -> SftpInstanceSnapshot {
+            let shared = Arc::new(SftpSharedState::new());
+            let mut snap = shared.ensure_instance(SftpInstanceKey::Standalone);
+            snap.connection = SftpConnectionState::Connected {
+                label: "ops@prod-eu-1.example.com".to_string(),
+                binding: SftpBinding::Standalone,
+                epoch: 1,
+            };
+            snap.remote_dir = "/srv/deploy".to_string();
+            snap.remote_home = "/home/ops".to_string();
+            snap.local_dir = PathBuf::from("/Users/dev/project");
+            snap.local_entries = vec![
+                LocalEntry {
+                    name: "src".to_string(),
+                    path: PathBuf::from("/Users/dev/project/src"),
+                    is_dir: true,
+                    size: 0,
+                    modified_secs: Some(1_735_000_000),
+                },
+                LocalEntry {
+                    name: "Cargo.toml".to_string(),
+                    path: PathBuf::from("/Users/dev/project/Cargo.toml"),
+                    is_dir: false,
+                    size: 4096,
+                    modified_secs: Some(1_735_000_000),
+                },
+                LocalEntry {
+                    name: "deploy.sh".to_string(),
+                    path: PathBuf::from("/Users/dev/project/deploy.sh"),
+                    is_dir: false,
+                    size: 1200,
+                    modified_secs: Some(1_735_000_000),
+                },
+            ];
+            snap.remote_entries = vec![
+                sample_entry.clone(),
+                SftpDirEntry {
+                    name: "current".to_string(),
+                    path: "/srv/deploy/current".to_string(),
+                    longname: "lrwxrwxrwx 1 ops ops 12 current".to_string(),
+                    metadata: SftpMetadata {
+                        kind: SftpFileKind::Symlink,
+                        size: 12,
+                        permissions: 0o777,
+                        uid: Some(1000),
+                        gid: Some(1000),
+                        mtime: Some(1_735_000_000),
+                        atime: None,
+                    },
+                },
+                SftpDirEntry {
+                    name: "main.rs".to_string(),
+                    path: "/srv/deploy/main.rs".to_string(),
+                    longname: "-rw-r--r-- 1 ops ops 8192 main.rs".to_string(),
+                    metadata: SftpMetadata {
+                        kind: SftpFileKind::File,
+                        size: 8192,
+                        permissions: 0o644,
+                        uid: Some(1000),
+                        gid: Some(1000),
+                        mtime: Some(1_735_000_000),
+                        atime: None,
+                    },
+                },
+            ];
+            snap.selected_remote = Some(sample_entry.path.clone());
+            snap
+        };
+
+        let now = std::time::Instant::now();
+        let sample_transfers = vec![
+            TransferItem {
+                id: TransferId(1),
+                instance_key: SftpInstanceKey::Standalone,
+                direction: TransferDirection::Upload,
+                label: "bundle.tar.gz".to_string(),
+                local_path: PathBuf::from("/Users/dev/bundle.tar.gz"),
+                remote_path: "/srv/deploy/bundle.tar.gz".to_string(),
+                is_directory: false,
+                bytes_transferred: 5_242_880,
+                resumed_from_offset: 1_048_576,
+                total_bytes: 10_485_760,
+                speed_bytes_per_sec: 1_048_576,
+                ewma_speed_bps: 1_048_576.0,
+                items_completed: 0,
+                items_total: 1,
+                status: TransferStatus::Running,
+                retry_count: 1,
+                max_retries: 3,
+                auto_resuming: false,
+                was_resumed: true,
+                cancel_token: pawsh_plugin_sftp::TransferQueue::new()
+                    .enqueue(TransferDirection::Upload, "tmp", PathBuf::new(), "", 0)
+                    .1,
+                started_at: now,
+                last_sample_at: now,
+                last_sample_bytes: 5_242_880,
+            },
+            TransferItem {
+                id: TransferId(2),
+                instance_key: SftpInstanceKey::Standalone,
+                direction: TransferDirection::Download,
+                label: "access.log".to_string(),
+                local_path: PathBuf::from("/Users/dev/access.log"),
+                remote_path: "/srv/deploy/access.log".to_string(),
+                is_directory: false,
+                bytes_transferred: 0,
+                resumed_from_offset: 0,
+                total_bytes: 2_097_152,
+                speed_bytes_per_sec: 0,
+                ewma_speed_bps: 0.0,
+                items_completed: 0,
+                items_total: 1,
+                status: TransferStatus::Queued,
+                retry_count: 0,
+                max_retries: 3,
+                auto_resuming: false,
+                was_resumed: false,
+                cancel_token: pawsh_plugin_sftp::TransferQueue::new()
+                    .enqueue(TransferDirection::Download, "tmp2", PathBuf::new(), "", 0)
+                    .1,
+                started_at: now,
+                last_sample_at: now,
+                last_sample_bytes: 0,
+            },
+        ];
+
+        let sample_history = vec![
+            TransferHistoryEntry {
+                id: 101,
+                timestamp_unix_secs: 1_735_000_000,
+                host_label: "ops@prod-eu-1.example.com".to_string(),
+                direction: TransferDirection::Upload,
+                file_name: "release-v1.11.tar.gz".to_string(),
+                local_path: PathBuf::from("/Users/dev/release-v1.11.tar.gz"),
+                remote_path: "/srv/deploy/release-v1.11.tar.gz".to_string(),
+                is_directory: false,
+                bytes_transferred: 2_048_000,
+                total_bytes: 2_048_000,
+                duration_ms: 1_850,
+                status: TransferHistoryStatus::Completed,
+                error: None,
+                resumed: true,
+                resumed_from_offset: 524_288,
+            },
+            TransferHistoryEntry {
+                id: 100,
+                timestamp_unix_secs: 1_734_999_500,
+                host_label: "ops@prod-eu-1.example.com".to_string(),
+                direction: TransferDirection::Download,
+                file_name: "db.dump".to_string(),
+                local_path: PathBuf::from("/Users/dev/db.dump"),
+                remote_path: "/srv/deploy/db.dump".to_string(),
+                is_directory: false,
+                bytes_transferred: 128_000,
+                total_bytes: 4_096_000,
+                duration_ms: 4_200,
+                status: TransferHistoryStatus::Failed,
+                error: Some("SFTP stream closed".to_string()),
+                resumed: false,
+                resumed_from_offset: 0,
+            },
+        ];
+
+        let make_compare_state = || -> FolderCompareModalState {
+            let mut st = FolderCompareModalState::new(
+                PathBuf::from("/Users/dev/project"),
+                "/srv/deploy".to_string(),
+                false,
+            );
+            st.report = Some(FolderCompareReport {
+                local_root: PathBuf::from("/Users/dev/project"),
+                remote_root: "/srv/deploy".to_string(),
+                direction: SyncDirection::TwoWay,
+                method: CompareMethod::Sha256Hash {
+                    mtime_tolerance_secs: 2,
+                },
+                entries: vec![
+                    CompareEntry {
+                        relative_path: "src/main.rs".to_string(),
+                        is_dir: false,
+                        local_size: Some(4096),
+                        remote_size: None,
+                        local_mtime: Some(1_735_000_100),
+                        remote_mtime: None,
+                        local_sha256: None,
+                        remote_sha256: None,
+                        status: CompareStatus::OnlyLocal,
+                        planned_action: PlannedSyncAction::Upload,
+                        selected: true,
+                    },
+                    CompareEntry {
+                        relative_path: "config.toml".to_string(),
+                        is_dir: false,
+                        local_size: Some(1024),
+                        remote_size: Some(1024),
+                        local_mtime: Some(1_735_000_050),
+                        remote_mtime: Some(1_735_000_051),
+                        local_sha256: Some("aaaa".to_string()),
+                        remote_sha256: Some("bbbb".to_string()),
+                        status: CompareStatus::DifferentContent,
+                        planned_action: PlannedSyncAction::Conflict,
+                        selected: false,
+                    },
+                    CompareEntry {
+                        relative_path: "logs/prod.log".to_string(),
+                        is_dir: false,
+                        local_size: None,
+                        remote_size: Some(8192),
+                        local_mtime: None,
+                        remote_mtime: Some(1_735_000_200),
+                        local_sha256: None,
+                        remote_sha256: None,
+                        status: CompareStatus::OnlyRemote,
+                        planned_action: PlannedSyncAction::Download,
+                        selected: true,
+                    },
+                ],
+                truncated: false,
+                hash_fallback_note: Some("check-file-name unavailable".to_string()),
+            });
+            st
+        };
+
+        let cfg = SftpConfig {
+            max_parallel_transfers: 5,
+            ..SftpConfig::default()
+        };
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for variant in [
+                            "queue_and_compare",
+                            "history_and_symlink",
+                            "chown_dialog",
+                            "archive_dialog",
+                        ] {
+                            let (vp_w, vp_h) = (1280.0_f32, 800.0_f32);
+                            let settings_bounds = Rc::new(RefCell::new(None));
+                            let workspace_bounds = Rc::new(RefCell::new(None));
+                            let mut snap = make_base_snap();
+                            let show_history = variant == "history_and_symlink";
+                            match variant {
+                                "queue_and_compare" => {
+                                    snap.compare = Some(make_compare_state());
+                                }
+                                "history_and_symlink" => {
+                                    snap.operation_dialog = Some(SftpOperationDialog::new_symlink(
+                                        "/srv/deploy".to_string(),
+                                        Some("/srv/deploy/release-v1.11.tar.gz"),
+                                    ));
+                                }
+                                "chown_dialog" => {
+                                    snap.operation_dialog =
+                                        Some(SftpOperationDialog::new_chown(&sample_entry));
+                                }
+                                _ => {
+                                    snap.operation_dialog =
+                                        Some(SftpOperationDialog::new_compress(
+                                            "/srv/deploy".to_string(),
+                                            &sample_entry,
+                                        ));
+                                }
+                            }
+
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let cfg = cfg.clone();
+                                let transfers = sample_transfers.clone();
+                                let history = sample_history.clone();
+                                let sb = Rc::clone(&settings_bounds);
+                                let wb = Rc::clone(&workspace_bounds);
+                                move |_, _| P42SftpAuditHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    cfg,
+                                    snap,
+                                    transfers,
+                                    history,
+                                    show_history,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    settings_bounds: sb,
+                                    workspace_bounds: wb,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p4.2 sftp2 audit");
+
+                            let sb = settings_bounds
+                                .borrow()
+                                .expect("sftp2 settings should prepaint");
+                            let wb = workspace_bounds
+                                .borrow()
+                                .expect("sftp2 workspace should prepaint");
+                            let sw = f32::from(sb.size.width);
+                            let sh = f32::from(sb.size.height);
+                            let ww = f32::from(wb.size.width);
+                            let wh = f32::from(wb.size.height);
+                            assert!(
+                                sw >= 360.0 && sw <= vp_w + 1.0 && sh >= 200.0,
+                                "[p4.2-sftp-settings {variant} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {sw:.1}x{sh:.1}"
+                            );
+                            assert!(
+                                ww >= 400.0 && ww <= vp_w + 1.0 && wh >= 300.0 && wh <= vp_h + 1.0,
+                                "[p4.2-sftp-workspace {variant} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {ww:.1}x{wh:.1}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify clean hot-disable of pawsh.sftp while compare/operation dialogs are open.
+        let shared = Arc::new(SftpSharedState::new());
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        shared.open_operation_dialog(
+            SftpInstanceKey::Standalone,
+            SftpOperationDialog::new_chown(&sample_entry),
+        );
+        let theme = make_dark_acrylic_theme();
+        let i18n = make_i18n(Locale::En);
+        let motion = MotionPolicy::instant();
+        let term_cfg = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let sink = host_action_sink(|_, _, _| {});
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            i18n: &i18n,
+            motion: &motion,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_cfg,
+            active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        assert!(ui.wants_input(&view));
+        assert!(ui.render_settings_tab(TAB_SFTP, &view, &sink).is_some());
+        assert!(
+            ui.render_workspace_view(VIEW_ID_SFTP, None, &view, &sink)
+                .is_some()
+        );
+        assert!(
+            !ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
+                .is_empty()
+        );
+
+        shared.deactivate();
+        assert!(!ui.wants_input(&view));
+        assert!(ui.render_settings_tab(TAB_SFTP, &view, &sink).is_none());
+        assert!(
+            ui.render_workspace_view(VIEW_ID_SFTP, None, &view, &sink)
+                .is_none()
+        );
+        assert!(
+            ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
+                .is_empty()
+        );
+    }
 }

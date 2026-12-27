@@ -8,6 +8,7 @@
 use crate::ACTIONS;
 use crate::i18n::SftpKey;
 use crate::state::{SftpConfig, SftpUiMsg};
+use crate::transfers::{MAX_MAX_PARALLEL_TRANSFERS, MIN_MAX_PARALLEL_TRANSFERS};
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_ssh::TransferConflictPolicy;
 use pawsh_ssh::sftp::{MAX_SFTP_REQUEST_TIMEOUT_SECS, MIN_SFTP_REQUEST_TIMEOUT_SECS};
@@ -20,6 +21,7 @@ use std::rc::Rc;
 
 const TIMEOUT_STEP_SECS: u64 = 5;
 const TIMEOUT_PRESETS_SECS: [u64; 4] = [10, 30, 60, 120];
+const PARALLEL_PRESETS: [usize; 4] = [1, 3, 5, 8];
 const CONFLICT_POLICIES: [(TransferConflictPolicy, SftpKey); 5] = [
     (TransferConflictPolicy::Ask, SftpKey::ConflictPolicyAsk),
     (
@@ -150,8 +152,81 @@ pub fn render_settings_tab(
         );
     }
 
+    let parallel_count = cfg
+        .max_parallel_transfers
+        .clamp(MIN_MAX_PARALLEL_TRANSFERS, MAX_MAX_PARALLEL_TRANSFERS);
+    let dec_parallel = parallel_count
+        .saturating_sub(1)
+        .max(MIN_MAX_PARALLEL_TRANSFERS);
+    let inc_parallel = parallel_count
+        .saturating_add(1)
+        .min(MAX_MAX_PARALLEL_TRANSFERS);
+
+    let mut parallel_presets = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(density.form_field_gap));
+    for (idx, preset) in PARALLEL_PRESETS.into_iter().enumerate() {
+        parallel_presets = parallel_presets.child(
+            Chip::new(
+                ("sftp-settings-parallel-preset", idx),
+                view.fmt(SftpKey::settings_parallel_value(preset)),
+                ct,
+            )
+            .size(ControlSize::Sm)
+            .bordered(true)
+            .active(parallel_count == preset)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::SetMaxParallelTransfers(preset))),
+        );
+    }
+
+    let parallel_stepper = NumericStepper::new(
+        "sftp-settings-parallel-stepper",
+        view.fmt(SftpKey::settings_parallel_value(parallel_count)),
+        IconName::Minus,
+        IconName::Plus,
+        ct,
+    )
+    .tooltips(
+        view.msg(SftpKey::SettingsParallelDecrease),
+        view.msg(SftpKey::SettingsParallelIncrease),
+    )
+    .size(ControlSize::Sm)
+    .min_value_width(88.0)
+    .can_decrement(parallel_count > MIN_MAX_PARALLEL_TRANSFERS)
+    .can_increment(parallel_count < MAX_MAX_PARALLEL_TRANSFERS)
+    .motion(motion)
+    .on_decrement(dispatch(
+        sink,
+        SftpUiMsg::SetMaxParallelTransfers(dec_parallel),
+    ))
+    .on_increment(dispatch(
+        sink,
+        SftpUiMsg::SetMaxParallelTransfers(inc_parallel),
+    ));
+
     let behavior_group = SettingsGroup::new(ct)
         .motion(motion)
+        .child(
+            SettingRow::new(
+                "sftp-settings-parallel-row",
+                view.msg(SftpKey::SettingsParallelTitle),
+                ct,
+            )
+            .subtitle(view.msg(SftpKey::SettingsParallelSubtitle))
+            .control(parallel_stepper)
+            .motion(motion),
+        )
+        .child(
+            div()
+                .w_full()
+                .px(ui_rem(density.row_pad_x))
+                .pb(ui_rem(density.row_pad_y))
+                .child(parallel_presets),
+        )
         .child(
             SettingRow::new(
                 "sftp-settings-conflict-row",

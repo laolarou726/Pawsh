@@ -764,6 +764,321 @@ pawsh_core::define_catalog! {
             en: "Automatically sync saved changes back to the remote server when editing remotely.",
             zh_cn: "使用外部编辑器保存远程文件时自动将更改同步回服务器。",
         },
+        // P4.2: Parallel Transfers, ETA, Total Progress & History
+        SettingsParallelTitle => "settings.parallel.title" {
+            en: "Max Parallel Transfers",
+            zh_cn: "最大并行传输数",
+        },
+        SettingsParallelSubtitle => "settings.parallel.subtitle" {
+            en: "Maximum number of files uploaded or downloaded simultaneously over a single SFTP session (1–8).",
+            zh_cn: "单个 SFTP 会话允许同时上传或下载的最大文件并发数（1–8）。",
+        },
+        SettingsParallelValue => "settings.parallel.value" (fn settings_parallel_value(count)) {
+            en: "{count} concurrent",
+            zh_cn: "{count} 个并行",
+        },
+        SettingsParallelDecrease => "settings.parallel.decrease" {
+            en: "Decrease parallel transfers",
+            zh_cn: "减少并行传输数",
+        },
+        SettingsParallelIncrease => "settings.parallel.increase" {
+            en: "Increase parallel transfers",
+            zh_cn: "增加并行传输数",
+        },
+        QueueTabActive => "queue.tab.active" {
+            en: "Queue",
+            zh_cn: "队列",
+        },
+        QueueTabHistory => "queue.tab.history" {
+            en: "History",
+            zh_cn: "历史记录",
+        },
+        QueueEta => "queue.eta" (fn queue_eta(eta)) {
+            en: "ETA {eta}",
+            zh_cn: "剩余 {eta}",
+        },
+        QueueAutoResuming => "queue.auto_resuming" (fn queue_auto_resuming(attempt, max)) {
+            en: "Auto-resuming ({attempt}/{max})…",
+            zh_cn: "正在自动续传（{attempt}/{max}）…",
+        },
+        QueueTotalSummary => "queue.total_summary" (fn queue_total_summary(done_files, total_files, done_bytes, total_bytes)) {
+            en: "{done_files}/{total_files} files · {done_bytes} / {total_bytes}",
+            zh_cn: "{done_files}/{total_files} 个文件 · {done_bytes} / {total_bytes}",
+        },
+        HistoryEmpty => "history.empty" {
+            en: "No transfer history yet",
+            zh_cn: "暂无传输历史记录",
+        },
+        HistoryClear => "history.clear" {
+            en: "Clear History",
+            zh_cn: "清空历史",
+        },
+        HistoryRetry => "history.retry" {
+            en: "Retry Transfer",
+            zh_cn: "重新传输",
+        },
+        // P4.2: Folder Compare & 1-Way / 2-Way Sync
+        ActionCompareSync => "action.compare_sync" {
+            en: "Compare & Sync",
+            zh_cn: "目录对比与同步",
+        },
+        CompareTitle => "compare.title" {
+            en: "Folder Compare & Sync (Dry-Run Preview)",
+            zh_cn: "目录对比与同步（预览确认）",
+        },
+        CompareDirUpload => "compare.dir.upload" {
+            en: "1-Way Upload →",
+            zh_cn: "单向本地 → 远程",
+        },
+        CompareDirDownload => "compare.dir.download" {
+            en: "← 1-Way Download",
+            zh_cn: "← 单向远程 → 本地",
+        },
+        CompareDirTwoWay => "compare.dir.two_way" {
+            en: "2-Way Sync",
+            zh_cn: "双向同步",
+        },
+        CompareMethodSizeMtime => "compare.method.size_mtime" {
+            en: "Size + Time (±2s)",
+            zh_cn: "大小 + 修改时间（±2s）",
+        },
+        CompareMethodHash => "compare.method.hash" {
+            en: "SHA-256 Hash",
+            zh_cn: "SHA-256 哈希校验",
+        },
+        CompareRescan => "compare.rescan" {
+            en: "Compare",
+            zh_cn: "重新对比",
+        },
+        CompareScanning => "compare.scanning" {
+            en: "Comparing local and remote directories…",
+            zh_cn: "正在对比本地与远程目录…",
+        },
+        CompareEmpty => "compare.empty" {
+            en: "Directories are empty or identical",
+            zh_cn: "目录为空或完全一致",
+        },
+        CompareSelectAll => "compare.select_all" {
+            en: "Select All",
+            zh_cn: "全选",
+        },
+        CompareSelectNone => "compare.select_none" {
+            en: "Deselect All",
+            zh_cn: "全不选",
+        },
+        CompareExecute => "compare.execute" {
+            en: "Execute Sync",
+            zh_cn: "执行同步",
+        },
+        CompareExecuting => "compare.executing" {
+            en: "Queueing Sync…",
+            zh_cn: "正在加入同步队列…",
+        },
+        CompareExecuteCount => "compare.execute_count" (fn compare_execute_count(count, bytes)) {
+            en: "Execute Sync ({count} · {bytes})",
+            zh_cn: "执行同步（{count} 项 · {bytes}）",
+        },
+        CompareSummaryUploads => "compare.summary.uploads" (fn compare_summary_uploads(count, bytes)) {
+            en: "Upload {count} ({bytes})",
+            zh_cn: "上传 {count}（{bytes}）",
+        },
+        CompareSummaryDownloads => "compare.summary.downloads" (fn compare_summary_downloads(count, bytes)) {
+            en: "Download {count} ({bytes})",
+            zh_cn: "下载 {count}（{bytes}）",
+        },
+        CompareSummaryConflicts => "compare.summary.conflicts" (fn compare_summary_conflicts(count)) {
+            en: "{count} conflicts",
+            zh_cn: "{count} 项冲突",
+        },
+        CompareSummarySkipped => "compare.summary.skipped" (fn compare_summary_skipped(count)) {
+            en: "{count} skipped",
+            zh_cn: "跳过 {count} 项",
+        },
+        CompareHashFallback => "compare.hash_fallback" (fn compare_hash_fallback(reason)) {
+            en: "Remote SHA-256 unavailable ({reason}); fell back to size + mtime.",
+            zh_cn: "远程 SHA-256 不可用（{reason}），已回退为大小 + 时间对比。",
+        },
+        CompareStatusOnlyLocal => "compare.status.only_local" {
+            en: "Only Local",
+            zh_cn: "仅本地",
+        },
+        CompareStatusOnlyRemote => "compare.status.only_remote" {
+            en: "Only Remote",
+            zh_cn: "仅远程",
+        },
+        CompareStatusLocalNewer => "compare.status.local_newer" {
+            en: "Local Newer",
+            zh_cn: "本地较新",
+        },
+        CompareStatusRemoteNewer => "compare.status.remote_newer" {
+            en: "Remote Newer",
+            zh_cn: "远程较新",
+        },
+        CompareStatusDifferent => "compare.status.different" {
+            en: "Different",
+            zh_cn: "内容不同",
+        },
+        CompareStatusIdentical => "compare.status.identical" {
+            en: "Identical",
+            zh_cn: "一致",
+        },
+        CompareStatusConflict => "compare.status.conflict" {
+            en: "Conflict",
+            zh_cn: "冲突",
+        },
+        CompareActionUpload => "compare.action.upload" {
+            en: "Upload →",
+            zh_cn: "上传 →",
+        },
+        CompareActionDownload => "compare.action.download" {
+            en: "← Download",
+            zh_cn: "← 下载",
+        },
+        CompareActionSkip => "compare.action.skip" {
+            en: "Skip",
+            zh_cn: "跳过",
+        },
+        CompareActionConflict => "compare.action.conflict" {
+            en: "Choose",
+            zh_cn: "需选择",
+        },
+        NoticeCompareQueued => "notice.compare_queued" (fn notice_compare_queued(count)) {
+            en: "Queued {count} sync transfers",
+            zh_cn: "已加入 {count} 项同步传输任务",
+        },
+        // P4.2: Symlink, Chown, Server-Side Copy, Server-Side Archive & Extract
+        ActionCreateSymlink => "action.create_symlink" {
+            en: "Symlink",
+            zh_cn: "创建软链",
+        },
+        ActionChown => "action.chown" {
+            en: "Chown",
+            zh_cn: "修改所有者",
+        },
+        ActionCopyRemote => "action.copy_remote" {
+            en: "Copy",
+            zh_cn: "服务端复制",
+        },
+        ActionCompress => "action.compress" {
+            en: "Archive",
+            zh_cn: "压缩归档",
+        },
+        ActionExtract => "action.extract" {
+            en: "Extract",
+            zh_cn: "解压",
+        },
+        DialogSymlinkTitle => "dialog.symlink.title" {
+            en: "Create Symbolic Link",
+            zh_cn: "创建符号链接",
+        },
+        DialogSymlinkLinkLabel => "dialog.symlink.link_label" {
+            en: "Link Name (or Absolute Path)",
+            zh_cn: "链接名称（或绝对路径）",
+        },
+        DialogSymlinkLinkPlaceholder => "dialog.symlink.link_placeholder" {
+            en: "e.g. current or /var/www/current",
+            zh_cn: "例如 current 或 /var/www/current",
+        },
+        DialogSymlinkTargetLabel => "dialog.symlink.target_label" {
+            en: "Target Path",
+            zh_cn: "目标路径",
+        },
+        DialogSymlinkTargetPlaceholder => "dialog.symlink.target_placeholder" {
+            en: "e.g. /var/www/release-1.0",
+            zh_cn: "例如 /var/www/release-1.0",
+        },
+        DialogChownTitle => "dialog.chown.title" {
+            en: "Change Owner (UID / GID)",
+            zh_cn: "修改所有者（UID / GID）",
+        },
+        DialogChownUidLabel => "dialog.chown.uid_label" {
+            en: "Owner UID",
+            zh_cn: "所有者 UID",
+        },
+        DialogChownGidLabel => "dialog.chown.gid_label" {
+            en: "Group GID",
+            zh_cn: "所属组 GID",
+        },
+        DialogCopyTitle => "dialog.copy.title" {
+            en: "Server-Side Copy",
+            zh_cn: "服务端复制",
+        },
+        DialogCopyDstLabel => "dialog.copy.dst_label" {
+            en: "Destination Remote Path",
+            zh_cn: "远程目标路径",
+        },
+        DialogCopyDstPlaceholder => "dialog.copy.dst_placeholder" {
+            en: "/path/to/copy",
+            zh_cn: "/path/to/copy",
+        },
+        DialogArchiveTitle => "dialog.archive.title" {
+            en: "Compress on Server",
+            zh_cn: "服务端压缩归档",
+        },
+        DialogArchiveFormatLabel => "dialog.archive.format_label" {
+            en: "Archive Format",
+            zh_cn: "归档格式",
+        },
+        DialogArchiveNameLabel => "dialog.archive.name_label" {
+            en: "Archive Filename",
+            zh_cn: "归档文件名",
+        },
+        DialogArchiveNamePlaceholder => "dialog.archive.name_placeholder" {
+            en: "backup.tar.gz",
+            zh_cn: "backup.tar.gz",
+        },
+        DialogExtractTitle => "dialog.extract.title" {
+            en: "Extract Archive on Server",
+            zh_cn: "服务端解压归档",
+        },
+        DialogExtractDestLabel => "dialog.extract.dest_label" {
+            en: "Extract Destination Directory",
+            zh_cn: "解压目标目录",
+        },
+        ErrorInvalidUidGid => "error.invalid_uid_gid" {
+            en: "UID and GID must be valid non-negative integers",
+            zh_cn: "UID 和 GID 必须为有效的非负整数",
+        },
+        ErrorNotConnected => "error.not_connected" {
+            en: "Not connected to an SFTP server",
+            zh_cn: "未连接到 SFTP 服务器",
+        },
+        ErrorSymlinkFieldsRequired => "error.symlink_fields_required" {
+            en: "Symlink name and target path are required",
+            zh_cn: "请填写软链接名称和目标路径",
+        },
+        ErrorCopyDestRequired => "error.copy_dest_required" {
+            en: "Destination path cannot be empty",
+            zh_cn: "目标路径不能为空",
+        },
+        ErrorArchiveNameRequired => "error.archive_name_required" {
+            en: "Archive name cannot be empty",
+            zh_cn: "归档文件名不能为空",
+        },
+        ErrorExtractDestRequired => "error.extract_dest_required" {
+            en: "Destination directory cannot be empty",
+            zh_cn: "解压目标目录不能为空",
+        },
+        NoticeSymlinkCreated => "notice.symlink_created" (fn notice_symlink_created(link, target)) {
+            en: "Created symlink {link} → {target}",
+            zh_cn: "已创建软链接 {link} → {target}",
+        },
+        NoticeChown => "notice.chown" (fn notice_chown(name, uid, gid)) {
+            en: "Updated owner of {name} to {uid}:{gid}",
+            zh_cn: "已将 {name} 的所有者更新为 {uid}:{gid}",
+        },
+        NoticeCopied => "notice.copied" (fn notice_copied(dst, method)) {
+            en: "Copied to {dst} ({method})",
+            zh_cn: "已复制到 {dst}（{method}）",
+        },
+        NoticeArchived => "notice.archived" (fn notice_archived(path)) {
+            en: "Created archive {path}",
+            zh_cn: "已创建归档 {path}",
+        },
+        NoticeExtracted => "notice.extracted" (fn notice_extracted(dest)) {
+            en: "Extracted archive into {dest}",
+            zh_cn: "已解压归档至 {dest}",
+        },
     }
 }
 

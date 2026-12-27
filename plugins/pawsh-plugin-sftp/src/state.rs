@@ -5,23 +5,24 @@
 //! - [`SftpInstanceKey::BoundTab`]: full dual-pane workspace tab bound to a specific SSH session
 //! - [`SftpInstanceKey::Standalone`]: independent dual-pane tab or standalone OS window
 
+use crate::archive_ui::SftpOperationDialog;
 use crate::bookmarks::{
     HostBookmark, add_or_update_bookmark, bookmarks_for_host, default_label_for_path,
     normalize_host_key, remove_bookmark, rename_bookmark,
 };
+use crate::compare::FolderCompareModalState;
 use crate::conflict::{ConflictBroker, ConflictPromptId, next_conflict_policy};
+use crate::history::TransferHistoryStore;
 use crate::i18n::SftpKey;
 use crate::preview::{
     MAX_PREVIEW_IMAGE_BYTES, MAX_PREVIEW_TEXT_BYTES, PreviewContentKind, PreviewFileHint,
     RemotePreviewState, classify_preview_extension, is_probably_binary, launch_external_editor,
 };
-use crate::transfer_ops::{
-    TransferExecContext, TransferOutcome, download_entry_recursive, format_sftp_error,
-    read_local_dir_async, upload_path_recursive, write_preview_image_temp,
-};
+use crate::transfer_ops::{format_sftp_error, read_local_dir_async, write_preview_image_temp};
 use crate::transfers::{
-    TransferDirection, TransferId, TransferQueue, format_permissions_octal, normalize_remote_path,
-    parse_octal_mode, parse_quick_connect_target, remote_parent_path,
+    DEFAULT_MAX_PARALLEL_TRANSFERS, MAX_MAX_PARALLEL_TRANSFERS, MIN_MAX_PARALLEL_TRANSFERS,
+    TransferConcurrencyGate, TransferId, TransferQueue, format_permissions_octal,
+    normalize_remote_path, parse_octal_mode, parse_quick_connect_target, remote_parent_path,
 };
 use gpui_kit::{App, Keystroke};
 use parking_lot::{Mutex as SyncMutex, RwLock};
@@ -31,11 +32,11 @@ use pawsh_ssh::sftp::{
     DEFAULT_SFTP_REQUEST_TIMEOUT_SECS, MAX_SFTP_REQUEST_TIMEOUT_SECS, MIN_SFTP_REQUEST_TIMEOUT_SECS,
 };
 use pawsh_ssh::{
-    DEFAULT_REMOTE_EDIT_MAX_BYTES, LiveSshSession, RemoteEditUploadOutcome, RemoteFileEditSession,
-    RemoteSearchMatch, RemoteSearchOptions, RemoteSearchPattern, RemoteSearchReport, SftpBinding,
-    SftpClient, SftpDirEntry, SftpError, SftpFileKind, SshConfigLoader, SshConnectOptions,
-    SshProfile, SshSessionRegistry, TransferCancelToken, TransferConflictPolicy, join_remote_path,
-    search_remote, validate_sftp_entry_name,
+    ArchiveFormat, DEFAULT_REMOTE_EDIT_MAX_BYTES, LiveSshSession, PlannedSyncAction,
+    RemoteEditUploadOutcome, RemoteFileEditSession, RemoteSearchMatch, RemoteSearchOptions,
+    RemoteSearchPattern, RemoteSearchReport, SftpBinding, SftpClient, SftpDirEntry, SftpError,
+    SftpFileKind, SshConfigLoader, SshConnectOptions, SshProfile, SshSessionRegistry,
+    SyncDirection, TransferCancelToken, TransferConflictPolicy, join_remote_path, search_remote,
 };
 use pawsh_ui::{TextEditOutcome, TextEditState};
 use serde::{Deserialize, Serialize};
@@ -142,6 +143,8 @@ pub struct SftpConfig {
     pub remote_edit_poll_interval_ms: u64,
     /// Per-request SFTP RPC timeout in seconds (default: 30s, range: 5–300s).
     pub request_timeout_secs: u64,
+    /// Maximum concurrent parallel transfers (`1..=8`, default `3`).
+    pub max_parallel_transfers: usize,
     pub bookmarks: HashMap<String, Vec<HostBookmark>>,
 }
 
@@ -160,6 +163,7 @@ impl Default for SftpConfig {
             auto_upload_edited_files: true,
             remote_edit_poll_interval_ms: 1500,
             request_timeout_secs: DEFAULT_SFTP_REQUEST_TIMEOUT_SECS,
+            max_parallel_transfers: DEFAULT_MAX_PARALLEL_TRANSFERS,
             bookmarks: HashMap::new(),
         }
     }
@@ -183,6 +187,9 @@ impl SftpConfig {
         self.request_timeout_secs = self
             .request_timeout_secs
             .clamp(MIN_SFTP_REQUEST_TIMEOUT_SECS, MAX_SFTP_REQUEST_TIMEOUT_SECS);
+        self.max_parallel_transfers = self
+            .max_parallel_transfers
+            .clamp(MIN_MAX_PARALLEL_TRANSFERS, MAX_MAX_PARALLEL_TRANSFERS);
         self
     }
 
@@ -198,6 +205,7 @@ impl SftpConfig {
     pub fn matches_default_preferences(&self) -> bool {
         let def = Self::default();
         self.request_timeout_secs == def.request_timeout_secs
+            && self.max_parallel_transfers == def.max_parallel_transfers
             && self.conflict_policy == def.conflict_policy
             && self.follow_active_ssh == def.follow_active_ssh
             && self.follow_terminal_cwd == def.follow_terminal_cwd
@@ -438,6 +446,8 @@ pub struct SftpInstanceSnapshot {
     pub bookmarks: Vec<HostBookmark>,
     pub active_edits: Vec<ActiveRemoteEditSnapshot>,
     pub preview: Option<RemotePreviewState>,
+    pub compare: Option<FolderCompareModalState>,
+    pub operation_dialog: Option<SftpOperationDialog>,
     pub drag_out: DragOutState,
 }
 
@@ -575,9 +585,9 @@ impl ActiveRemoteEditRuntime {
     }
 }
 
-struct SftpSessionPane {
-    snap: SftpInstanceSnapshot,
-    client: Option<Arc<SftpClient>>,
+pub(crate) struct SftpSessionPane {
+    pub(crate) snap: SftpInstanceSnapshot,
+    pub(crate) client: Option<Arc<SftpClient>>,
     epoch_watcher: Option<JoinHandle<()>>,
     bound_sync_watcher: Option<JoinHandle<()>>,
     sync_wake: Arc<tokio::sync::Notify>,
@@ -586,6 +596,7 @@ struct SftpSessionPane {
     connect_seq: u64,
     nav_seq: u64,
     search_cancel: Option<TransferCancelToken>,
+    pub(crate) compare_cancel: Option<TransferCancelToken>,
     remote_edits: Vec<ActiveRemoteEditRuntime>,
     local_loaded_once: bool,
     /// Suppresses automatic re-attachment for this SSH session after an explicit Disconnect
@@ -596,7 +607,7 @@ struct SftpSessionPane {
 }
 
 impl SftpSessionPane {
-    fn new(key: SftpInstanceKey, cfg: &SftpConfig) -> Self {
+    pub(crate) fn new(key: SftpInstanceKey, cfg: &SftpConfig) -> Self {
         Self {
             snap: SftpInstanceSnapshot {
                 key,
@@ -631,6 +642,8 @@ impl SftpSessionPane {
                 bookmarks: Vec::new(),
                 active_edits: Vec::new(),
                 preview: None,
+                compare: None,
+                operation_dialog: None,
                 drag_out: DragOutState::default(),
             },
             client: None,
@@ -642,6 +655,7 @@ impl SftpSessionPane {
             connect_seq: 0,
             nav_seq: 0,
             search_cancel: None,
+            compare_cancel: None,
             remote_edits: Vec::new(),
             local_loaded_once: false,
             auto_attach_suppressed_for: None,
@@ -663,6 +677,15 @@ impl SftpSessionPane {
             tok.cancel();
         }
         self.snap.remote_search.searching = false;
+    }
+
+    pub(crate) fn cancel_compare(&mut self) {
+        if let Some(tok) = self.compare_cancel.take() {
+            tok.cancel();
+        }
+        if let Some(ref mut cmp) = self.snap.compare {
+            cmp.scanning = false;
+        }
     }
 
     fn cleanup_all_remote_edits(&mut self) -> Vec<RemoteFileEditSession> {
@@ -875,26 +898,90 @@ pub enum SftpUiMsg {
     DockBoundSession(Option<SessionId>),
     // Preferences -> SFTP Settings Tab
     SetRequestTimeoutSecs(u64),
+    SetMaxParallelTransfers(usize),
     SetConflictPolicy(TransferConflictPolicy),
     SetAutoUploadEditedFiles(bool),
     SetShowHiddenGlobal(bool),
     SetFollowActiveSshGlobal(bool),
     SetFollowTerminalCwdGlobal(bool),
     ResetSettingsDefaults,
+    // P4.2: Queue/History tabs, Folder Compare & Sync, Server-Side Ops Dialogs
+    SetQueueTabHistory(bool),
+    ClearTransferHistory,
+    RetryTransferHistory {
+        key: SftpInstanceKey,
+        entry_id: u64,
+    },
+    OpenFolderCompare(SftpInstanceKey),
+    CloseFolderCompare(SftpInstanceKey),
+    RunFolderCompare(SftpInstanceKey),
+    CancelFolderCompare(SftpInstanceKey),
+    SetCompareDirection {
+        key: SftpInstanceKey,
+        direction: SyncDirection,
+    },
+    ToggleCompareHash(SftpInstanceKey),
+    ToggleCompareHidden(SftpInstanceKey),
+    ToggleCompareEntry {
+        key: SftpInstanceKey,
+        relative_path: String,
+    },
+    ResolveCompareEntry {
+        key: SftpInstanceKey,
+        relative_path: String,
+        action: PlannedSyncAction,
+    },
+    CompareSelectAll {
+        key: SftpInstanceKey,
+        selected: bool,
+    },
+    ExecuteFolderCompare(SftpInstanceKey),
+    OpenSymlinkDialog(SftpInstanceKey),
+    OpenChownDialog {
+        key: SftpInstanceKey,
+        entry: SftpDirEntry,
+    },
+    OpenCopyDialog {
+        key: SftpInstanceKey,
+        entry: SftpDirEntry,
+    },
+    OpenArchiveDialog {
+        key: SftpInstanceKey,
+        entry: SftpDirEntry,
+    },
+    OpenExtractDialog {
+        key: SftpInstanceKey,
+        entry: SftpDirEntry,
+    },
+    SetArchiveDialogFormat {
+        key: SftpInstanceKey,
+        format: ArchiveFormat,
+    },
+    SetOperationDialogSelection {
+        key: SftpInstanceKey,
+        field: u8,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    SubmitOperationDialog(SftpInstanceKey),
+    CloseOperationDialog(SftpInstanceKey),
 }
 
 /// Thread-safe shared state powering `SftpPlugin` and `SftpUiPlugin`.
 pub struct SftpSharedState {
     active: AtomicBool,
     drawer_open: AtomicBool,
-    queue_expanded: AtomicBool,
+    pub(crate) queue_expanded: AtomicBool,
+    queue_tab_history: AtomicBool,
     has_focused_input: AtomicBool,
     has_open_preview: AtomicBool,
+    pub(crate) has_open_modal: AtomicBool,
+    history_loaded: AtomicBool,
     revision: AtomicU64,
     notify: Arc<tokio::sync::Notify>,
     next_edit_id: AtomicU64,
-    config: RwLock<SftpConfig>,
-    instances: RwLock<HashMap<SftpInstanceKey, SftpSessionPane>>,
+    pub(crate) config: RwLock<SftpConfig>,
+    pub(crate) instances: RwLock<HashMap<SftpInstanceKey, SftpSessionPane>>,
     focused_instance: RwLock<Option<SftpInstanceKey>>,
     last_active_ssh_session: RwLock<Option<SessionId>>,
     session_cwds: RwLock<HashMap<SessionId, String>>,
@@ -908,6 +995,8 @@ pub struct SftpSharedState {
     saved_profiles: RwLock<Vec<SshProfile>>,
     profiles_loaded: AtomicBool,
     pub transfers: Arc<TransferQueue>,
+    pub transfer_gate: Arc<TransferConcurrencyGate>,
+    pub transfer_history: Arc<TransferHistoryStore>,
     pub conflicts: Arc<ConflictBroker>,
     session_registry: Arc<SshSessionRegistry>,
     runtime_handle: RwLock<Option<tokio::runtime::Handle>>,
@@ -927,12 +1016,26 @@ impl SftpSharedState {
 
     /// Creates state wired to an injectable [`SshSessionRegistry`] (ideal for unit tests).
     pub fn with_session_registry(session_registry: Arc<SshSessionRegistry>) -> Self {
+        Self::with_session_registry_and_history(
+            session_registry,
+            Arc::new(TransferHistoryStore::new()),
+        )
+    }
+
+    /// Creates state wired to injectable [`SshSessionRegistry`] and [`TransferHistoryStore`].
+    pub fn with_session_registry_and_history(
+        session_registry: Arc<SshSessionRegistry>,
+        transfer_history: Arc<TransferHistoryStore>,
+    ) -> Self {
         Self {
             active: AtomicBool::new(false),
             drawer_open: AtomicBool::new(false),
             queue_expanded: AtomicBool::new(false),
+            queue_tab_history: AtomicBool::new(false),
             has_focused_input: AtomicBool::new(false),
             has_open_preview: AtomicBool::new(false),
+            has_open_modal: AtomicBool::new(false),
+            history_loaded: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             notify: Arc::new(tokio::sync::Notify::new()),
             next_edit_id: AtomicU64::new(1),
@@ -948,6 +1051,8 @@ impl SftpSharedState {
             saved_profiles: RwLock::new(Vec::new()),
             profiles_loaded: AtomicBool::new(false),
             transfers: Arc::new(TransferQueue::new()),
+            transfer_gate: Arc::new(TransferConcurrencyGate::new(DEFAULT_MAX_PARALLEL_TRANSFERS)),
+            transfer_history,
             conflicts: Arc::new(ConflictBroker::new()),
             session_registry,
             runtime_handle: RwLock::new(None),
@@ -970,6 +1075,23 @@ impl SftpSharedState {
     #[inline]
     pub fn has_open_preview(&self) -> bool {
         self.has_open_preview.load(Ordering::Acquire)
+    }
+
+    /// Lock-free check for whether any SFTP instance has an open Compare or Operation modal.
+    #[inline]
+    pub fn has_open_modal(&self) -> bool {
+        self.has_open_modal.load(Ordering::Acquire)
+    }
+
+    pub fn is_queue_tab_history(&self) -> bool {
+        self.queue_tab_history.load(Ordering::Acquire)
+    }
+
+    pub fn set_queue_tab_history(&self, show_history: bool) {
+        self.queue_tab_history
+            .store(show_history, Ordering::Release);
+        self.queue_expanded.store(true, Ordering::Release);
+        self.bump_revision();
     }
 
     pub fn bump_revision(&self) {
@@ -1018,6 +1140,8 @@ impl SftpSharedState {
     pub fn set_config(&self, cfg: SftpConfig) {
         let cfg = cfg.clamped();
         let request_timeout = cfg.request_timeout();
+        self.transfer_gate
+            .set_max_parallel(cfg.max_parallel_transfers);
         {
             let mut instances = self.instances.write();
             for (&key, pane) in &mut *instances {
@@ -1038,6 +1162,16 @@ impl SftpSharedState {
         }
         *self.config.write() = cfg;
         self.bump_revision();
+    }
+
+    /// Updates the maximum parallel SFTP transfer limit (clamped to `1..=8`) and applies it live.
+    pub fn set_max_parallel_transfers(&self, count: usize) -> SftpConfig {
+        let mut cfg = self.config();
+        cfg.max_parallel_transfers =
+            count.clamp(MIN_MAX_PARALLEL_TRANSFERS, MAX_MAX_PARALLEL_TRANSFERS);
+        let out = cfg.clone();
+        self.set_config(cfg);
+        out
     }
 
     /// Updates the per-request SFTP timeout (clamped to 5–300s) and propagates it live to all
@@ -1097,6 +1231,7 @@ impl SftpSharedState {
         let def = SftpConfig::default();
         let mut cfg = self.config();
         cfg.request_timeout_secs = def.request_timeout_secs;
+        cfg.max_parallel_transfers = def.max_parallel_transfers;
         cfg.conflict_policy = def.conflict_policy;
         cfg.follow_active_ssh = def.follow_active_ssh;
         cfg.follow_terminal_cwd = def.follow_terminal_cwd;
@@ -1150,6 +1285,15 @@ impl SftpSharedState {
         if let Some(svc) = services {
             self.sync_services(svc);
         }
+        if !self.history_loaded.swap(true, Ordering::AcqRel)
+            && self.transfer_history.storage_path().is_some()
+        {
+            let handle = self.tokio_handle();
+            let notify = Arc::clone(&self.notify);
+            self.transfer_history.spawn_load_async(&handle, move || {
+                notify.notify_waiters();
+            });
+        }
         self.bump_revision();
     }
 
@@ -1157,6 +1301,7 @@ impl SftpSharedState {
         self.active.store(false, Ordering::Release);
         self.drawer_open.store(false, Ordering::Release);
         self.transfers.cancel_all();
+        self.transfer_gate.wake_waiters();
         self.conflicts.cancel_all();
         let mut sessions_to_cleanup = Vec::new();
         let mut preview_files_to_cleanup = Vec::new();
@@ -1168,6 +1313,9 @@ impl SftpSharedState {
                 pane.nav_seq = pane.nav_seq.wrapping_add(1);
                 pane.abort_watcher();
                 pane.cancel_search();
+                pane.cancel_compare();
+                pane.snap.compare = None;
+                pane.snap.operation_dialog = None;
                 sessions_to_cleanup.extend(pane.cleanup_all_remote_edits());
                 if let Some(paths) = pane.take_preview_temp_files() {
                     preview_files_to_cleanup.push(paths);
@@ -1190,6 +1338,7 @@ impl SftpSharedState {
         *self.ssh_profiles_service.write() = None;
         self.has_focused_input.store(false, Ordering::Release);
         self.has_open_preview.store(false, Ordering::Release);
+        self.has_open_modal.store(false, Ordering::Release);
         self.spawn_cleanup_edit_sessions(sessions_to_cleanup);
         self.spawn_cleanup_preview_files(preview_files_to_cleanup);
         if !clients_to_close.is_empty() {
@@ -1683,6 +1832,9 @@ impl SftpSharedState {
                     pane.nav_seq = pane.nav_seq.wrapping_add(1);
                     pane.abort_watcher();
                     pane.cancel_search();
+                    pane.cancel_compare();
+                    pane.snap.compare = None;
+                    pane.snap.operation_dialog = None;
                     edit_sessions_to_drop.extend(pane.cleanup_all_remote_edits());
                     if let Some(paths) = pane.take_preview_temp_files() {
                         preview_files_to_cleanup.push(paths);
@@ -1701,6 +1853,10 @@ impl SftpSharedState {
             if changed {
                 let any_preview = guard.values().any(|p| p.snap.preview.is_some());
                 self.has_open_preview.store(any_preview, Ordering::Release);
+                let any_modal = guard
+                    .values()
+                    .any(|p| p.snap.compare.is_some() || p.snap.operation_dialog.is_some());
+                self.has_open_modal.store(any_modal, Ordering::Release);
             }
         }
         for key in keys_to_cancel_conflicts {
@@ -2351,7 +2507,11 @@ impl SftpSharedState {
             };
             pane.cancel_search();
             let Some(client) = pane.client.clone() else {
-                pane.snap.remote_search.error = Some("Not connected to an SFTP server".to_string());
+                pane.snap.remote_search.error = Some(
+                    pawsh_core::global_i18n()
+                        .msg(SftpKey::ErrorNotConnected)
+                        .into_owned(),
+                );
                 drop(guard);
                 self.bump_revision();
                 return;
@@ -2446,7 +2606,13 @@ impl SftpSharedState {
             )
         };
         let Some(client) = client else {
-            self.set_banner(key, true, "Not connected to an SFTP server".to_string());
+            self.set_banner(
+                key,
+                true,
+                pawsh_core::global_i18n()
+                    .msg(SftpKey::ErrorNotConnected)
+                    .into_owned(),
+            );
             return;
         };
 
@@ -2636,8 +2802,11 @@ impl SftpSharedState {
             if let Some(pane) = self.instances.write().get_mut(&key)
                 && let Some(ref mut prev) = pane.snap.preview
             {
-                prev.kind =
-                    PreviewContentKind::Error("Not connected to an SFTP server".to_string());
+                prev.kind = PreviewContentKind::Error(
+                    pawsh_core::global_i18n()
+                        .msg(SftpKey::ErrorNotConnected)
+                        .into_owned(),
+                );
             }
             self.bump_revision();
             return;
@@ -3221,6 +3390,9 @@ impl SftpSharedState {
                 pane.nav_seq = pane.nav_seq.wrapping_add(1);
                 pane.abort_watcher();
                 pane.cancel_search();
+                pane.cancel_compare();
+                pane.snap.compare = None;
+                pane.snap.operation_dialog = None;
                 let edits = pane.cleanup_all_remote_edits();
                 let preview_paths = pane.take_preview_temp_files();
                 pane.auto_attach_suppressed_for = pane.snap.bound_session_id;
@@ -3239,12 +3411,13 @@ impl SftpSharedState {
             }
         };
         {
-            let any_preview = self
-                .instances
-                .read()
-                .values()
-                .any(|p| p.snap.preview.is_some());
+            let guard = self.instances.read();
+            let any_preview = guard.values().any(|p| p.snap.preview.is_some());
             self.has_open_preview.store(any_preview, Ordering::Release);
+            let any_modal = guard
+                .values()
+                .any(|p| p.snap.compare.is_some() || p.snap.operation_dialog.is_some());
+            self.has_open_modal.store(any_modal, Ordering::Release);
         }
         self.spawn_cleanup_edit_sessions(edit_sessions);
         if let Some(paths) = preview_files {
@@ -3631,295 +3804,28 @@ impl SftpSharedState {
     // Resumable, Conflict-Aware Uploads & Downloads
     // -----------------------------------------------------------------------
 
-    /// Uploads a local file or directory recursively into the instance's active remote directory
-    /// using resumable SFTP writes and conflict-policy evaluation (zero blocking `std::fs` on UI
-    /// thread and zero locks held across network I/O or conflict prompts).
-    pub fn spawn_upload(self: &Arc<Self>, key: SftpInstanceKey, local_path: PathBuf) {
-        let (client, remote_dir, cached_hint) = {
-            let guard = self.instances.read();
-            let Some(pane) = guard.get(&key) else {
-                return;
-            };
-            let hint = pane
-                .snap
-                .local_entries
-                .iter()
-                .find(|entry| entry.path == local_path)
-                .map(|entry| (entry.is_dir, entry.size));
-            (pane.client.clone(), pane.snap.remote_dir.clone(), hint)
-        };
-        let Some(client) = client else {
-            self.set_banner(key, true, "Not connected to an SFTP server".to_string());
-            return;
-        };
-
-        let name = local_path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "upload".to_string());
-        let remote_dest = join_remote_path(&remote_dir, &name);
-        let (is_dir, initial_size) = cached_hint.unwrap_or((false, 0));
-
-        let (tid, cancel_token) = self.transfers.enqueue_for_instance(
-            key,
-            TransferDirection::Upload,
-            name.clone(),
-            local_path.clone(),
-            remote_dest.clone(),
-            is_dir,
-            initial_size,
-        );
-        self.queue_expanded.store(true, Ordering::Release);
-        self.bump_revision();
-
-        let shared = Arc::clone(self);
-        self.tokio_handle().spawn(async move {
-            shared.transfers.mark_running(tid);
-            shared.bump_revision();
-
-            let ctx = TransferExecContext {
-                client: &client,
-                key,
-                cancel: &cancel_token,
-                shared: &shared,
-                tid,
-            };
-            let res = upload_path_recursive(&ctx, &local_path, &remote_dest).await;
-
-            match res {
-                Ok(TransferOutcome::Transferred(total)) => {
-                    shared.transfers.mark_completed(tid, total);
-                    shared.set_banner(
-                        key,
-                        false,
-                        pawsh_core::global_i18n().fmt(SftpKey::notice_uploaded(&name)),
-                    );
-                    shared.spawn_refresh_remote(key);
-                }
-                Ok(TransferOutcome::Skipped) => {
-                    shared.transfers.mark_skipped(tid);
-                    shared.set_banner(
-                        key,
-                        false,
-                        pawsh_core::global_i18n().fmt(SftpKey::notice_skipped(&name)),
-                    );
-                }
-                Err(SftpError::Cancelled) => {
-                    shared.transfers.mark_cancelled(tid);
-                }
-                Err(err) => {
-                    let err_msg = format_sftp_error(&err);
-                    shared.transfers.mark_failed(tid, err_msg.clone());
-                    shared.set_banner(key, true, err_msg);
-                }
-            }
-            if shared.transfers.active_count() == 0 {
-                shared.conflicts.clear_batch_override(key);
-            }
-            shared.bump_revision();
-        });
-    }
-
-    /// Downloads a remote file or directory recursively into the instance's active local directory.
-    pub fn spawn_download(self: &Arc<Self>, key: SftpInstanceKey, entry: SftpDirEntry) {
-        let local_dir = {
-            let guard = self.instances.read();
-            let Some(pane) = guard.get(&key) else {
-                return;
-            };
-            pane.snap.local_dir.clone()
-        };
-        self.spawn_download_to_dir(key, entry, local_dir);
-    }
-
-    /// Downloads a remote file or directory into an explicit `target_dir` using resumable SFTP
-    /// transfers and conflict-policy evaluation.
-    pub fn spawn_download_to_dir(
-        self: &Arc<Self>,
-        key: SftpInstanceKey,
-        entry: SftpDirEntry,
-        target_dir: PathBuf,
-    ) {
-        if let Err(err) = validate_sftp_entry_name(&entry.name) {
-            self.set_banner(key, true, format_sftp_error(&err));
-            return;
-        }
-        let client = {
-            let guard = self.instances.read();
-            let Some(pane) = guard.get(&key) else {
-                return;
-            };
-            pane.client.clone()
-        };
-        let Some(client) = client else {
-            self.set_banner(key, true, "Not connected to an SFTP server".to_string());
-            return;
-        };
-
-        let local_dest = target_dir.join(&entry.name);
-        let is_dir = entry.metadata.is_dir();
-        let (tid, cancel_token) = self.transfers.enqueue_for_instance(
-            key,
-            TransferDirection::Download,
-            entry.name.clone(),
-            local_dest.clone(),
-            entry.path.clone(),
-            is_dir,
-            entry.metadata.size,
-        );
-        self.queue_expanded.store(true, Ordering::Release);
-        self.bump_revision();
-
-        let shared = Arc::clone(self);
-        self.tokio_handle().spawn(async move {
-            if let Err(err) = tokio::fs::create_dir_all(&target_dir).await {
-                shared.transfers.mark_failed(tid, err.to_string());
-                shared.set_banner(key, true, err.to_string());
-                shared.bump_revision();
-                return;
-            }
-            shared.transfers.mark_running(tid);
-            shared.bump_revision();
-
-            let ctx = TransferExecContext {
-                client: &client,
-                key,
-                cancel: &cancel_token,
-                shared: &shared,
-                tid,
-            };
-            let res = download_entry_recursive(&ctx, &entry, &local_dest).await;
-
-            match res {
-                Ok(TransferOutcome::Transferred(total)) => {
-                    shared.transfers.mark_completed(tid, total);
-                    shared.set_banner(
-                        key,
-                        false,
-                        pawsh_core::global_i18n().fmt(SftpKey::notice_downloaded(&entry.name)),
-                    );
-                    shared.spawn_refresh_local(key);
-                }
-                Ok(TransferOutcome::Skipped) => {
-                    shared.transfers.mark_skipped(tid);
-                    shared.set_banner(
-                        key,
-                        false,
-                        pawsh_core::global_i18n().fmt(SftpKey::notice_skipped(&entry.name)),
-                    );
-                }
-                Err(SftpError::Cancelled) => {
-                    shared.transfers.mark_cancelled(tid);
-                }
-                Err(err) => {
-                    let err_msg = format_sftp_error(&err);
-                    shared.transfers.mark_failed(tid, err_msg.clone());
-                    shared.set_banner(key, true, err_msg);
-                }
-            }
-            if shared.transfers.active_count() == 0 {
-                shared.conflicts.clear_batch_override(key);
-            }
-            shared.bump_revision();
-        });
-    }
-
-    /// Resumes an interrupted (`Cancelled` or `Failed`) upload or download using Wave 1
-    /// `upload_file_resumable` / `download_file_resumable` with automatic partial-offset probing.
-    pub fn spawn_resume_transfer(self: &Arc<Self>, id: TransferId) {
-        let Some((item, cancel_token)) = self.transfers.prepare_resume(id) else {
-            return;
-        };
-        let key = item.instance_key;
-        let client = self
-            .instances
+    pub(crate) fn active_client(&self, key: SftpInstanceKey) -> Option<Arc<SftpClient>> {
+        self.instances
             .read()
             .get(&key)
-            .and_then(|p| p.client.clone());
-        let Some(client) = client else {
-            self.transfers
-                .mark_failed(id, "Not connected to an SFTP server");
-            self.bump_revision();
-            return;
-        };
-        self.queue_expanded.store(true, Ordering::Release);
-        self.bump_revision();
+            .and_then(|p| p.client.clone())
+    }
 
-        let shared = Arc::clone(self);
-        self.tokio_handle().spawn(async move {
-            shared.transfers.mark_running(id);
-            shared.bump_revision();
+    pub(crate) fn connection_label(&self, key: SftpInstanceKey) -> Option<String> {
+        self.instances
+            .read()
+            .get(&key)
+            .and_then(|p| p.snap.connection.label().map(ToString::to_string))
+    }
 
-            let res = match item.direction {
-                TransferDirection::Upload => {
-                    client
-                        .upload_file_resumable(
-                            &item.local_path,
-                            &item.remote_path,
-                            None,
-                            &cancel_token,
-                            |p| {
-                                shared.transfers.update_progress(id, &p);
-                                shared.bump_revision();
-                            },
-                        )
-                        .await
-                }
-                TransferDirection::Download => {
-                    client
-                        .download_file_resumable(
-                            &item.remote_path,
-                            &item.local_path,
-                            None,
-                            &cancel_token,
-                            |p| {
-                                shared.transfers.update_progress(id, &p);
-                                shared.bump_revision();
-                            },
-                        )
-                        .await
-                }
-            };
-
-            match res {
-                Ok(summary) => {
-                    shared
-                        .transfers
-                        .set_resumed_from_offset(id, summary.resumed_from_offset);
-                    shared.transfers.mark_completed(id, summary.total_bytes);
-                    match item.direction {
-                        TransferDirection::Upload => {
-                            shared.set_banner(
-                                key,
-                                false,
-                                pawsh_core::global_i18n()
-                                    .fmt(SftpKey::notice_uploaded(&item.label)),
-                            );
-                            shared.spawn_refresh_remote(key);
-                        }
-                        TransferDirection::Download => {
-                            shared.set_banner(
-                                key,
-                                false,
-                                pawsh_core::global_i18n()
-                                    .fmt(SftpKey::notice_downloaded(&item.label)),
-                            );
-                            shared.spawn_refresh_local(key);
-                        }
-                    }
-                }
-                Err(SftpError::Cancelled) => {
-                    shared.transfers.mark_cancelled(id);
-                }
-                Err(err) => {
-                    let err_msg = format_sftp_error(&err);
-                    shared.transfers.mark_failed(id, err_msg.clone());
-                    shared.set_banner(key, true, err_msg);
-                }
-            }
-            shared.bump_revision();
-        });
+    pub(crate) fn refresh_open_modal_flag(
+        instances: &HashMap<SftpInstanceKey, SftpSessionPane>,
+        flag: &AtomicBool,
+    ) {
+        let any = instances
+            .values()
+            .any(|p| p.snap.compare.is_some() || p.snap.operation_dialog.is_some());
+        flag.store(any, Ordering::Release);
     }
 }
 

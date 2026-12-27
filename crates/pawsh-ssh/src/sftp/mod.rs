@@ -1,12 +1,19 @@
 //! Pure-Rust pipelined SFTP v3 client supporting both live-session sharing (`from_live_session`)
 //! and standalone connections (`connect_standalone`) over `russh` channels.
 
+pub mod archive;
 pub mod client;
 pub mod conflict;
+pub mod ops;
 pub mod protocol;
 pub mod remote_edit;
 pub mod search;
+pub mod sync;
 
+pub use archive::{
+    ArchiveFormat, ArchiveOpOutcome, DEFAULT_ARCHIVE_TIMEOUT, build_compress_command,
+    build_extract_command, detect_archive_format, escape_posix_arg,
+};
 pub use client::{
     DEFAULT_SFTP_REQUEST_TIMEOUT, DEFAULT_SFTP_REQUEST_TIMEOUT_SECS, MAX_SFTP_REQUEST_TIMEOUT_SECS,
     MIN_SFTP_REQUEST_TIMEOUT_SECS, ResumableTransferResult, SftpClient, SftpTransferSummary,
@@ -17,7 +24,15 @@ pub use conflict::{
     generate_non_colliding_path, generate_renamed_candidate, resolve_local_conflict,
     resolve_local_conflict_async, resolve_remote_conflict,
 };
-pub use protocol::{FileAttributes, SFTP_PROTOCOL_VERSION, ServerVersion};
+pub use ops::{
+    COPY_DATA_CHUNK_BYTES, RemoteCopyMethod, RemoteCopyOutcome, RemoteHashMethod,
+    RemoteHashOutcome, SymlinkWireOrder, build_remote_copy_exec_command,
+    build_remote_sha256_exec_command, encode_symlink_packet, parse_sha256_stdout,
+};
+pub use protocol::{
+    EXT_CHECK_FILE_HANDLE, EXT_CHECK_FILE_NAME, EXT_COPY_DATA, EXT_POSIX_RENAME, FileAttributes,
+    SFTP_PROTOCOL_VERSION, ServerVersion,
+};
 pub use remote_edit::{
     DEFAULT_REMOTE_EDIT_MAX_BYTES, RemoteEditUploadOutcome, RemoteFileEditSession,
 };
@@ -25,6 +40,12 @@ pub use search::{
     DEFAULT_SEARCH_MAX_DEPTH, DEFAULT_SEARCH_MAX_FILE_BYTES, DEFAULT_SEARCH_MAX_RESULTS,
     RemoteContentMatch, RemoteSearchMatch, RemoteSearchOptions, RemoteSearchPattern,
     RemoteSearchReport, SimpleRegex, search_remote,
+};
+pub use sync::{
+    CompareEntry, CompareMethod, CompareStatus, DEFAULT_COMPARE_MAX_DEPTH,
+    DEFAULT_COMPARE_MAX_ENTRIES, DEFAULT_MTIME_TOLERANCE_SECS, FolderCompareOptions,
+    FolderCompareReport, PlannedSyncAction, ScannedEntryMeta, SyncDirection, classify_entry_pair,
+    compare_folders, hash_local_file_sha256_async, planned_action_for,
 };
 
 use pawsh_core::{SessionId, TransportError};

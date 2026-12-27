@@ -1193,4 +1193,106 @@ mod tests {
             }
         }
     }
+
+    #[cfg(feature = "plugin-sftp")]
+    #[test]
+    fn a11y_wiring_supports_sftp2_compare_queue_history_and_operation_dialog_labels() {
+        use pawsh_plugin_sftp::i18n::{SFTP_BUNDLES, SftpKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(&PluginId::new(pawsh_plugin_sftp::PLUGIN_ID), SFTP_BUNDLES);
+        assert_eq!(
+            reg.msg(SftpKey::SettingsParallelTitle),
+            "Max Parallel Transfers"
+        );
+        assert_eq!(
+            reg.msg(SftpKey::CompareTitle),
+            "Folder Compare & Sync (Dry-Run Preview)"
+        );
+        assert_eq!(reg.msg(SftpKey::CompareDirUpload), "1-Way Upload →");
+        assert_eq!(reg.msg(SftpKey::CompareDirDownload), "← 1-Way Download");
+        assert_eq!(reg.msg(SftpKey::CompareDirTwoWay), "2-Way Sync");
+        assert_eq!(reg.msg(SftpKey::CompareMethodHash), "SHA-256 Hash");
+        assert_eq!(reg.msg(SftpKey::QueueTabActive), "Queue");
+        assert_eq!(reg.msg(SftpKey::QueueTabHistory), "History");
+        assert_eq!(reg.msg(SftpKey::HistoryClear), "Clear History");
+        assert_eq!(reg.msg(SftpKey::HistoryRetry), "Retry Transfer");
+        assert_eq!(reg.msg(SftpKey::DialogSymlinkTitle), "Create Symbolic Link");
+        assert_eq!(
+            reg.msg(SftpKey::DialogChownTitle),
+            "Change Owner (UID / GID)"
+        );
+        assert_eq!(reg.msg(SftpKey::DialogCopyTitle), "Server-Side Copy");
+        assert_eq!(reg.msg(SftpKey::DialogArchiveTitle), "Compress on Server");
+        assert_eq!(
+            reg.msg(SftpKey::DialogExtractTitle),
+            "Extract Archive on Server"
+        );
+
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(SftpKey::SettingsParallelTitle), "最大并行传输数");
+        assert_eq!(reg.msg(SftpKey::CompareTitle), "目录对比与同步（预览确认）");
+        assert_eq!(reg.msg(SftpKey::CompareDirUpload), "单向本地 → 远程");
+        assert_eq!(reg.msg(SftpKey::CompareDirDownload), "← 单向远程 → 本地");
+        assert_eq!(reg.msg(SftpKey::CompareDirTwoWay), "双向同步");
+        assert_eq!(reg.msg(SftpKey::CompareMethodHash), "SHA-256 哈希校验");
+        assert_eq!(reg.msg(SftpKey::QueueTabActive), "队列");
+        assert_eq!(reg.msg(SftpKey::QueueTabHistory), "历史记录");
+        assert_eq!(reg.msg(SftpKey::HistoryClear), "清空历史");
+        assert_eq!(reg.msg(SftpKey::HistoryRetry), "重新传输");
+        assert_eq!(reg.msg(SftpKey::DialogSymlinkTitle), "创建符号链接");
+        assert_eq!(
+            reg.msg(SftpKey::DialogChownTitle),
+            "修改所有者（UID / GID）"
+        );
+        assert_eq!(reg.msg(SftpKey::DialogCopyTitle), "服务端复制");
+        assert_eq!(reg.msg(SftpKey::DialogArchiveTitle), "服务端压缩归档");
+        assert_eq!(reg.msg(SftpKey::DialogExtractTitle), "服务端解压归档");
+
+        // Verify modal focus-trap push/pop restoration for SFTP 2.0 Folder Compare / Operation modals.
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::ZhCn,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let term_node_id = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("prod — bash"), Locale::ZhCn);
+
+        assert_eq!(
+            push_plugin_overlay_modal_scope(
+                &mut ctrl,
+                reg.msg(SftpKey::CompareTitle).as_ref(),
+                Locale::ZhCn,
+            ),
+            Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+        );
+        assert!(ctrl.focus_manager().is_trapped());
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_LIST)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_CLOSE)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with SFTP 2.0 Compare modal mounted");
+
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_PLUGIN_OVERLAY,
+                A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+            ),
+            Some(term_node_id)
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid after closing SFTP 2.0 Compare modal");
+    }
 }

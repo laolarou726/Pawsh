@@ -9,6 +9,7 @@
 use crate::PLUGIN_ID;
 use crate::conflict::ConflictPromptSnapshot;
 use crate::i18n::SftpKey;
+use crate::icons::icon_for_path;
 use crate::preview::{PreviewContentKind, RemotePreviewState};
 use crate::state::{
     ActiveRemoteEditSnapshot, RemoteDragPayload, RemoteEditSyncStatus, SftpActiveInput,
@@ -626,11 +627,7 @@ pub fn render_remote_search_panel(
 
             for (idx, m) in report.matches.iter().take(80).enumerate() {
                 let is_dir = m.metadata.is_dir();
-                let icon = if is_dir {
-                    IconName::Folder
-                } else {
-                    IconName::File
-                };
+                let icon = icon_for_path(is_dir, &m.path);
                 let entry_for_preview = SftpDirEntry {
                     name: m.name.clone(),
                     path: m.path.clone(),

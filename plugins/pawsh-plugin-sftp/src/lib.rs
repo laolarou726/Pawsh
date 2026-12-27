@@ -8,9 +8,13 @@
 //! - **Individual / Standalone**: independent dual-pane workspace tab or standalone OS window
 //!   (`HostAction::OpenPluginWindow`) connecting via `SftpClient::connect_standalone`.
 
+pub mod archive_ui;
 pub mod bookmarks;
+pub mod compare;
 pub mod conflict;
+pub mod history;
 pub mod i18n;
+pub mod icons;
 pub mod modals;
 pub mod preview;
 pub mod settings_tab;
@@ -19,14 +23,29 @@ mod transfer_ops;
 pub mod transfers;
 pub mod view;
 
+pub use archive_ui::SftpOperationDialog;
 pub use bookmarks::HostBookmark;
+pub use compare::FolderCompareModalState;
 pub use conflict::{
     ConflictBroker, ConflictPromptId, ConflictPromptSnapshot, ConflictResolution,
     conflict_policy_i18n_key, conflict_policy_key, next_conflict_policy,
 };
+pub use history::{
+    MAX_TRANSFER_HISTORY_ENTRIES, NewTransferHistoryRecord, TransferHistoryEntry,
+    TransferHistoryStatus, TransferHistoryStore, default_history_path,
+};
 pub use i18n::{
     SFTP_BUNDLE_EN, SFTP_BUNDLE_ZH_CN, SFTP_BUNDLES, SFTP_CMD_BUNDLE_EN, SFTP_CMD_BUNDLE_ZH_CN,
     SftpCmdKey, SftpKey,
+};
+pub use icons::{
+    FileIconCategory, classify_file_icon, icon_for_local_entry, icon_for_path,
+    icon_for_remote_entry,
+};
+pub use pawsh_ssh::{
+    ArchiveFormat, CompareEntry, CompareMethod, CompareStatus, FolderCompareOptions,
+    FolderCompareReport, PlannedSyncAction, SftpBinding, SftpDirEntry, SftpFileKind, SftpMetadata,
+    SyncDirection, TransferConflictPolicy,
 };
 pub use preview::{
     MAX_PREVIEW_IMAGE_BYTES, MAX_PREVIEW_TEXT_BYTES, PreviewContentKind, PreviewFileHint,
@@ -40,10 +59,14 @@ pub use state::{
     SftpUiMsg, SortColumn,
 };
 pub use transfers::{
-    TransferDirection, TransferId, TransferItem, TransferQueue, TransferStatus, format_mtime,
-    format_permissions_octal, format_permissions_rwx, normalize_remote_path, parse_octal_mode,
-    parse_quick_connect_target, remote_breadcrumbs, remote_parent_path,
+    DEFAULT_MAX_AUTO_RESUME_RETRIES, DEFAULT_MAX_PARALLEL_TRANSFERS, MAX_MAX_PARALLEL_TRANSFERS,
+    MIN_MAX_PARALLEL_TRANSFERS, TotalQueueProgress, TransferConcurrencyGate, TransferDirection,
+    TransferId, TransferItem, TransferQueue, TransferSlotGuard, TransferStatus,
+    compute_total_queue_progress, estimate_eta_ms, format_mtime, format_permissions_octal,
+    format_permissions_rwx, normalize_remote_path, parse_octal_mode, parse_quick_connect_target,
+    remote_breadcrumbs, remote_parent_path,
 };
+pub use view::TransferPanelView;
 
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
@@ -483,6 +506,7 @@ impl SftpUiPlugin {
             }
             SftpUiMsg::CancelTransfer(id) => {
                 self.shared.transfers.cancel(id);
+                self.shared.transfer_gate.wake_waiters();
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
             }
@@ -671,6 +695,10 @@ impl SftpUiPlugin {
                 let cfg = self.shared.set_request_timeout_secs(secs);
                 ACTIONS.save_config_and_notify(cfg.to_toml())
             }
+            SftpUiMsg::SetMaxParallelTransfers(count) => {
+                let cfg = self.shared.set_max_parallel_transfers(count);
+                ACTIONS.save_config_and_notify(cfg.to_toml())
+            }
             SftpUiMsg::SetConflictPolicy(policy) => {
                 let cfg = self.shared.set_conflict_policy(policy);
                 ACTIONS.save_config_and_notify(cfg.to_toml())
@@ -694,6 +722,162 @@ impl SftpUiPlugin {
             SftpUiMsg::ResetSettingsDefaults => {
                 let cfg = self.shared.reset_settings_to_defaults();
                 ACTIONS.save_config_and_notify(cfg.to_toml())
+            }
+            SftpUiMsg::SetQueueTabHistory(show_history) => {
+                self.shared.set_queue_tab_history(show_history);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ClearTransferHistory => {
+                let handle = self.shared.tokio_handle();
+                self.shared.transfer_history.clear(Some(&handle));
+                self.shared.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RetryTransferHistory { key, entry_id } => {
+                self.shared.retry_transfer_history_entry(key, entry_id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenFolderCompare(key) => {
+                self.shared.open_folder_compare(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CloseFolderCompare(key) => {
+                self.shared.close_folder_compare(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::RunFolderCompare(key) => {
+                compare::spawn_folder_compare(&self.shared, key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CancelFolderCompare(key) => {
+                self.shared.cancel_folder_compare(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetCompareDirection { key, direction } => {
+                self.shared.mutate_compare(key, |cmp| {
+                    cmp.direction = direction;
+                    if let Some(ref mut rep) = cmp.report {
+                        rep.recompute_plan_for_direction(direction);
+                    }
+                    true
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleCompareHash(key) => {
+                let toggled = self.shared.mutate_compare(key, |cmp| {
+                    cmp.use_hash = !cmp.use_hash;
+                    true
+                });
+                if toggled {
+                    compare::spawn_folder_compare(&self.shared, key);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleCompareHidden(key) => {
+                let toggled = self.shared.mutate_compare(key, |cmp| {
+                    cmp.include_hidden = !cmp.include_hidden;
+                    true
+                });
+                if toggled {
+                    compare::spawn_folder_compare(&self.shared, key);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ToggleCompareEntry { key, relative_path } => {
+                self.shared.mutate_compare(key, |cmp| {
+                    cmp.report
+                        .as_mut()
+                        .is_some_and(|r| r.toggle_entry_selected(&relative_path))
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ResolveCompareEntry {
+                key,
+                relative_path,
+                action,
+            } => {
+                self.shared.mutate_compare(key, |cmp| {
+                    cmp.report
+                        .as_mut()
+                        .is_some_and(|r| r.set_entry_action(&relative_path, action))
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CompareSelectAll { key, selected } => {
+                self.shared.mutate_compare(key, |cmp| {
+                    if let Some(ref mut rep) = cmp.report {
+                        rep.select_all_executable(selected);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ExecuteFolderCompare(key) => {
+                compare::spawn_execute_compare_sync(&self.shared, key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenSymlinkDialog(key) => {
+                let snap = self.shared.ensure_instance(key);
+                let target_hint = snap.selected_remote_entry().map(|e| e.path.clone());
+                self.shared.open_operation_dialog(
+                    key,
+                    SftpOperationDialog::new_symlink(snap.remote_dir, target_hint.as_deref()),
+                );
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenChownDialog { key, entry } => {
+                self.shared
+                    .open_operation_dialog(key, SftpOperationDialog::new_chown(&entry));
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenCopyDialog { key, entry } => {
+                self.shared
+                    .open_operation_dialog(key, SftpOperationDialog::new_copy_remote(&entry));
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenArchiveDialog { key, entry } => {
+                let snap = self.shared.ensure_instance(key);
+                self.shared.open_operation_dialog(
+                    key,
+                    SftpOperationDialog::new_compress(snap.remote_dir, &entry),
+                );
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenExtractDialog { key, entry } => {
+                let snap = self.shared.ensure_instance(key);
+                if let Some(dialog) = SftpOperationDialog::new_extract(snap.remote_dir, &entry) {
+                    self.shared.open_operation_dialog(key, dialog);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetArchiveDialogFormat { key, format } => {
+                self.shared.mutate_operation_dialog(key, |dlg| {
+                    dlg.set_archive_format(format);
+                    true
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetOperationDialogSelection {
+                key,
+                field,
+                anchor,
+                cursor,
+            } => {
+                self.shared.mutate_operation_dialog(key, |dlg| {
+                    dlg.set_selection(field, anchor, cursor);
+                    true
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SubmitOperationDialog(key) => {
+                archive_ui::spawn_submit_operation_dialog(&self.shared, key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CloseOperationDialog(key) => {
+                self.shared.close_operation_dialog(key);
+                vec![HostAction::NotifyPluginUi]
             }
         }
     }
@@ -721,6 +905,65 @@ impl SftpUiPlugin {
                     .conflicts
                     .resolve(prompt.id, ConflictResolution::Cancel);
                 self.shared.bump_revision();
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return Some(Vec::new());
+        }
+
+        // 1b. Handle active Operation Dialog (Symlink / Chown / Copy / Archive / Extract).
+        if let Some(op_key) = self.shared.open_operation_dialog_instance() {
+            if is_escape_key(keystroke) {
+                self.shared.close_operation_dialog(op_key);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            if FormKeyDispatch::is_submit_key(keystroke) {
+                archive_ui::spawn_submit_operation_dialog(&self.shared, op_key);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            if keystroke.key.as_str() == "tab" {
+                self.shared.mutate_operation_dialog(op_key, |dlg| {
+                    dlg.cycle_focus(keystroke.modifiers.shift);
+                    true
+                });
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            if keystroke.key.as_str() == "backspace" {
+                self.shared.mutate_operation_dialog(op_key, |dlg| {
+                    dlg.backspace();
+                    true
+                });
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            if keystroke.key.as_str() == "u"
+                && (keystroke.modifiers.control || keystroke.modifiers.platform)
+            {
+                self.shared.mutate_operation_dialog(op_key, |dlg| {
+                    dlg.clear_active();
+                    true
+                });
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            if keystroke.modifiers.control || keystroke.modifiers.platform {
+                return None;
+            }
+            if !keystroke.modifiers.alt
+                && let Some(ref ch) = keystroke.key_char
+                && !ch.is_empty()
+                && !ch.chars().all(char::is_control)
+            {
+                self.shared.mutate_operation_dialog(op_key, |dlg| {
+                    dlg.insert_text(ch);
+                    true
+                });
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            return Some(Vec::new());
+        }
+
+        // 1c. Handle active Folder Compare & Sync modal (`Escape` closes).
+        if let Some(cmp_key) = self.shared.open_compare_instance() {
+            if is_escape_key(keystroke) {
+                self.shared.close_folder_compare(cmp_key);
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
             return Some(Vec::new());
@@ -991,6 +1234,7 @@ impl UiPlugin for SftpUiPlugin {
             return false;
         }
         self.shared.conflicts.has_pending()
+            || self.shared.has_open_modal()
             || self.shared.has_open_preview()
             || (self.shared.has_focused_input() && self.has_active_input_context(view))
     }
@@ -1119,13 +1363,31 @@ impl UiPlugin for SftpUiPlugin {
         _window: &mut Window,
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
-        if !view.settings_open
-            && view.active_overlay.is_none()
-            && view.active_popover.is_none()
-            && (self.shared.conflicts.front_prompt().is_some()
-                || self.shared.open_preview_instance().is_some())
-        {
-            return self.process_key_down(keystroke);
+        if !view.settings_open && view.active_overlay.is_none() && view.active_popover.is_none() {
+            if let Some(op_key) = self.shared.open_operation_dialog_instance() {
+                if !is_escape_key(keystroke)
+                    && !FormKeyDispatch::is_submit_key(keystroke)
+                    && keystroke.key != "tab"
+                    && !(keystroke.key == "u"
+                        && (keystroke.modifiers.control || keystroke.modifiers.platform))
+                {
+                    let mut outcome = TextEditOutcome::Ignored;
+                    self.shared.mutate_operation_dialog(op_key, |dlg| {
+                        outcome = dlg.handle_keystroke(keystroke, cx);
+                        !matches!(outcome, TextEditOutcome::Ignored)
+                    });
+                    if !matches!(outcome, TextEditOutcome::Ignored) {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                }
+                return self.process_key_down(keystroke);
+            }
+            if self.shared.conflicts.front_prompt().is_some()
+                || self.shared.open_compare_instance().is_some()
+                || self.shared.open_preview_instance().is_some()
+            {
+                return self.process_key_down(keystroke);
+            }
         }
         if !self.ensure_input_context_active(view) {
             return None;
@@ -1161,18 +1423,23 @@ impl UiPlugin for SftpUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !view.settings_open
-            && view.active_overlay.is_none()
-            && view.active_popover.is_none()
-            && let Some(preview_key) = self.shared.open_preview_instance()
-        {
-            if self
-                .shared
-                .mutate_preview(preview_key, |p| p.insert_text(text))
-            {
+        if !view.settings_open && view.active_overlay.is_none() && view.active_popover.is_none() {
+            if let Some(op_key) = self.shared.open_operation_dialog_instance() {
+                self.shared.mutate_operation_dialog(op_key, |dlg| {
+                    dlg.insert_text(text);
+                    true
+                });
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
-            return Some(Vec::new());
+            if let Some(preview_key) = self.shared.open_preview_instance() {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, |p| p.insert_text(text))
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                return Some(Vec::new());
+            }
         }
         if !self.ensure_input_context_active(view) {
             return None;
@@ -1192,18 +1459,26 @@ impl UiPlugin for SftpUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
-        if !view.settings_open
-            && view.active_overlay.is_none()
-            && view.active_popover.is_none()
-            && let Some(preview_key) = self.shared.open_preview_instance()
-        {
-            let snap = self.shared.ensure_instance(preview_key);
-            if let Some(draft) = snap
-                .preview
-                .as_ref()
-                .and_then(RemotePreviewState::text_draft)
-            {
-                return Some(draft.to_string());
+        if !view.settings_open && view.active_overlay.is_none() && view.active_popover.is_none() {
+            if let Some(op_key) = self.shared.open_operation_dialog_instance() {
+                let snap = self.shared.ensure_instance(op_key);
+                if let Some(copied) = snap
+                    .operation_dialog
+                    .as_ref()
+                    .and_then(SftpOperationDialog::copy_selection)
+                {
+                    return Some(copied);
+                }
+            }
+            if let Some(preview_key) = self.shared.open_preview_instance() {
+                let snap = self.shared.ensure_instance(preview_key);
+                if let Some(draft) = snap
+                    .preview
+                    .as_ref()
+                    .and_then(RemotePreviewState::text_draft)
+                {
+                    return Some(draft.to_string());
+                }
             }
         }
         if !self.has_active_input_context(view) {
@@ -1351,7 +1626,13 @@ impl UiPlugin for SftpUiPlugin {
 
         let snap = self.shared.snapshot_instance(SftpInstanceKey::BoundDrawer);
         let transfers = self.shared.transfers.snapshot();
-        let queue_expanded = self.shared.is_queue_expanded();
+        let history = self.shared.transfer_history.snapshot();
+        let panel = TransferPanelView {
+            transfers: &transfers,
+            history: &history,
+            expanded: self.shared.is_queue_expanded(),
+            show_history: self.shared.is_queue_tab_history(),
+        };
         let live_sessions = self.shared.live_ssh_sessions();
         let saved_profiles = self.shared.saved_profiles();
         let width_px = self.shared.config().drawer_width_px;
@@ -1362,8 +1643,7 @@ impl UiPlugin for SftpUiPlugin {
 
         let element = view::render_drawer(
             &snap,
-            &transfers,
-            queue_expanded,
+            &panel,
             &live_sessions,
             &saved_profiles,
             conflict_prompt.as_ref(),
@@ -1397,15 +1677,20 @@ impl UiPlugin for SftpUiPlugin {
 
         let snap = self.shared.snapshot_instance(key);
         let transfers = self.shared.transfers.snapshot();
-        let queue_expanded = self.shared.is_queue_expanded();
+        let history = self.shared.transfer_history.snapshot();
+        let panel = TransferPanelView {
+            transfers: &transfers,
+            history: &history,
+            expanded: self.shared.is_queue_expanded(),
+            show_history: self.shared.is_queue_tab_history(),
+        };
         let live_sessions = self.shared.live_ssh_sessions();
         let saved_profiles = self.shared.saved_profiles();
         let conflict_prompt = self.shared.conflicts.active_prompt_for(key);
 
         Some(view::render_workspace_view(
             &snap,
-            &transfers,
-            queue_expanded,
+            &panel,
             &live_sessions,
             &saved_profiles,
             conflict_prompt.as_ref(),
@@ -1433,6 +1718,10 @@ impl UiPlugin for SftpUiPlugin {
                 .with_section(SftpKey::SettingsSectionConnection.key())
                 .with_description(SftpKey::SettingsTimeoutSubtitle.key())
                 .with_keywords(["sftp", "timeout", "request", "hang"]),
+            SettingsSearchItem::new(TAB_SFTP, SftpKey::SettingsParallelTitle.key())
+                .with_section(SftpKey::SettingsSectionBehavior.key())
+                .with_description(SftpKey::SettingsParallelSubtitle.key())
+                .with_keywords(["sftp", "parallel", "concurrent", "transfers", "queue"]),
             SettingsSearchItem::new(TAB_SFTP, SftpKey::SettingsConflictTitle.key())
                 .with_section(SftpKey::SettingsSectionBehavior.key())
                 .with_description(SftpKey::SettingsConflictSubtitle.key())
@@ -1888,11 +2177,12 @@ mod tests {
             default_local_dir: None,
             sort_column: SortColumn::Modified,
             sort_ascending: false,
-            conflict_policy: pawsh_ssh::TransferConflictPolicy::Rename,
+            conflict_policy: TransferConflictPolicy::Rename,
             external_editor: Some("code --wait".to_string()),
             auto_upload_edited_files: false,
             remote_edit_poll_interval_ms: 2500,
             request_timeout_secs: 45,
+            max_parallel_transfers: 4,
             bookmarks: std::collections::HashMap::new(),
         };
         assert_eq!(SftpConfig::from_toml(Some(&cfg.to_toml())), cfg);
@@ -2978,9 +3268,7 @@ mod tests {
             Duration::from_secs(45)
         );
 
-        let _ = ui.process_message(SftpUiMsg::SetConflictPolicy(
-            pawsh_ssh::TransferConflictPolicy::Rename,
-        ));
+        let _ = ui.process_message(SftpUiMsg::SetConflictPolicy(TransferConflictPolicy::Rename));
         assert!(!shared.config().matches_default_preferences());
         let _ = ui.process_message(SftpUiMsg::ResetSettingsDefaults);
         assert!(shared.config().matches_default_preferences());
@@ -3033,7 +3321,7 @@ mod tests {
 
         assert_eq!(ui.settings_tabs().len(), 1);
         assert_eq!(ui.settings_tabs()[0].id, TAB_SFTP);
-        assert_eq!(ui.settings_search_items(&view).len(), 6);
+        assert_eq!(ui.settings_search_items(&view).len(), 7);
         assert!(ui.render_settings_tab(TAB_SFTP, &view, &sink).is_some());
         assert!(
             !ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
@@ -3361,7 +3649,7 @@ mod tests {
         // Now resolve the conflict prompt with Overwrite -> upload completes cleanly.
         shared.conflicts.resolve(
             prompt.id,
-            ConflictResolution::Apply(pawsh_ssh::TransferConflictPolicy::Overwrite),
+            ConflictResolution::Apply(TransferConflictPolicy::Overwrite),
         );
         let done_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while tokio::time::Instant::now() < done_deadline {
@@ -3379,5 +3667,79 @@ mod tests {
         shared.disconnect_instance(key);
         srv_task.abort();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sftp_config_parallel_transfers_backward_compat_clamping_and_hot_disable_cleanup() {
+        // Legacy TOML config lacking `max_parallel_transfers` cleanly defaults to 3.
+        let legacy: toml::Value =
+            toml::from_str("show_hidden = true\nrequest_timeout_secs = 45\n").unwrap();
+        let parsed = SftpConfig::from_toml(Some(&legacy));
+        assert!(parsed.show_hidden);
+        assert_eq!(parsed.request_timeout_secs, 45);
+        assert_eq!(
+            parsed.max_parallel_transfers,
+            DEFAULT_MAX_PARALLEL_TRANSFERS
+        );
+
+        // Out-of-range values clamp strictly to 1..=8.
+        let mut low = SftpConfig {
+            max_parallel_transfers: 0,
+            ..SftpConfig::default()
+        };
+        low = low.clamped();
+        assert_eq!(low.max_parallel_transfers, MIN_MAX_PARALLEL_TRANSFERS);
+
+        let mut high = SftpConfig {
+            max_parallel_transfers: 42,
+            ..SftpConfig::default()
+        };
+        high = high.clamped();
+        assert_eq!(high.max_parallel_transfers, MAX_MAX_PARALLEL_TRANSFERS);
+
+        // Modal + hot-disable cleanup.
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::Standalone;
+
+        ui.process_message(SftpUiMsg::SetMaxParallelTransfers(6));
+        assert_eq!(shared.config().max_parallel_transfers, 6);
+        assert_eq!(shared.transfer_gate.max_parallel(), 6);
+
+        ui.process_message(SftpUiMsg::OpenSymlinkDialog(key));
+        assert!(shared.has_open_modal());
+        assert_eq!(shared.open_operation_dialog_instance(), Some(key));
+
+        // Escape closes dialog cleanly.
+        let esc = Keystroke::parse("escape").unwrap();
+        assert!(ui.process_key_down(&esc).is_some());
+        assert!(!shared.has_open_modal());
+
+        // Open Compare modal and hot-disable -> clears cleanly.
+        let entry = SftpDirEntry {
+            name: "archive.tar.gz".to_string(),
+            path: "/srv/archive.tar.gz".to_string(),
+            longname: String::new(),
+            metadata: SftpMetadata {
+                kind: SftpFileKind::File,
+                size: 1024,
+                permissions: 0o644,
+                uid: Some(1000),
+                gid: Some(1000),
+                mtime: Some(1_700_000_000),
+                atime: None,
+            },
+        };
+        ui.process_message(SftpUiMsg::OpenExtractDialog { key, entry });
+        assert!(shared.has_open_modal());
+        shared.deactivate();
+        assert!(!shared.is_active());
+        assert!(!shared.has_open_modal());
+        assert_eq!(shared.open_operation_dialog_instance(), None);
+        assert_eq!(shared.open_compare_instance(), None);
     }
 }

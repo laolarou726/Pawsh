@@ -10,6 +10,9 @@
 
 ### 新增
 
+- **SFTP 2.0 并发传输、剩余时间估算与断线自动续传（`pawsh-ssh`、`pawsh.sftp`）**：传输调度升级为可配置并发队列（**偏好设置 → SFTP** 中支持 `1–8` 并发，默认 `3`），提供实时滑动速率、单文件与总队列进度/ETA，并在临时断线或部分失败后自动校验偏移量续传（服务端不支持偏移寻址时安全回退为全量传输）。
+- **SFTP 文件夹比对与单向/双向同步（`pawsh-ssh`、`pawsh.sftp`）**：新增非阻塞本地与远端目录递归比对，支持按大小/修改时间或可选 SHA-256 哈希（优先 `check-file-name`/`check-file-handle` 扩展，回退 SSH `sha256sum`），执行前强制展示预演预览表，支持逐项勾选、空目录创建与显式冲突裁决。
+- **SFTP 服务端文件操作、文件类型图标与持久化传输历史（`pawsh-ssh`、`pawsh.sftp`）**：新增严格 POSIX 转义的服务端 `tar.gz`/`zip` 打包与解压、创建符号链接（`SSH_FXP_SYMLINK`）、修改属主（`chown`）、服务端复制（优先 `copy-data` 扩展，回退转义 `cp -RP`），为文件浏览器补齐语义化文件类型图标，并新增后台串行持久化、支持重试与清空的传输历史。
 - **RDP 与 VNC 支持「通过 SSH 主机连接」（`pawsh-plugin-api`、`pawsh.ssh`、`pawsh.rdp`、`pawsh.vnc`）**：在 `pawsh-plugin-api` 中新增解耦的 `SshJumpTunnelProvider` 服务（由 `pawsh.ssh` 实现），并在 RDP / VNC 连接弹窗中新增**通过 SSH 主机连接**选择器（`RdpProfile` / `VncProfile` 向后兼容新增 `via_ssh_host_id`）。连接时自动建立仅监听回环地址的临时 `-L` 端口转发（`127.0.0.1:<ephemeral>`，优先复用已有 SSH 会话或支持完整 `ProxyJump` 拨号），TLS/TOFU 证书校验保持使用逻辑远程主机名，实时展示 `via <ssh-host> -> 127.0.0.1:<port>` 状态徽章，并在断开、取消、出错或热禁用 SSH 插件时确定性释放隧道。
 - **SSH 隧道快捷数据库端口转发模板（`pawsh.ssh_tunnels`、`pawsh.ssh`）**：在 SSH 隧道页面及命令面板新增 **PostgreSQL (5432)**、**MySQL (3306)**、**Redis (6379)**、**MongoDB (27017)** 及可编辑**自定义端口**一键临时转发模板，支持通过任意已保存 SSH 主机（含 `ProxyJump`）启动后自动复制 `127.0.0.1:<port>` 到剪贴板，并提供双语提示、启动中取消、再次复制与一键停止控制。
 

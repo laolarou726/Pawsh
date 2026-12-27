@@ -72,6 +72,15 @@ pub const SSH_FILEXFER_ATTR_EXTENDED: u32 = 0x8000_0000;
 /// OpenSSH atomic POSIX rename extension (`posix-rename@openssh.com`).
 pub const EXT_POSIX_RENAME: &str = "posix-rename@openssh.com";
 
+/// Server-side file data copy extension (`copy-data`, OpenSSH & `draft-ietf-secsh-filexfer-extensions-00`).
+pub const EXT_COPY_DATA: &str = "copy-data";
+
+/// Server-side file checksum extension by path (`check-file-name`).
+pub const EXT_CHECK_FILE_NAME: &str = "check-file-name";
+
+/// Server-side file checksum extension by open handle (`check-file-handle`).
+pub const EXT_CHECK_FILE_HANDLE: &str = "check-file-handle";
+
 /// SFTP v3 wire-level file attributes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileAttributes {
@@ -87,6 +96,14 @@ impl FileAttributes {
     pub fn with_permissions(mode: u32) -> Self {
         Self {
             permissions: Some(mode),
+            ..Default::default()
+        }
+    }
+
+    pub fn with_uid_gid(uid: u32, gid: u32) -> Self {
+        Self {
+            uid: Some(uid),
+            gid: Some(gid),
             ..Default::default()
         }
     }
@@ -123,8 +140,24 @@ pub struct ServerVersion {
 }
 
 impl ServerVersion {
+    pub fn has_extension(&self, name: &str) -> bool {
+        self.extensions.contains_key(name)
+    }
+
     pub fn supports_posix_rename(&self) -> bool {
-        self.extensions.contains_key(EXT_POSIX_RENAME)
+        self.has_extension(EXT_POSIX_RENAME)
+    }
+
+    pub fn supports_copy_data(&self) -> bool {
+        self.has_extension(EXT_COPY_DATA)
+    }
+
+    pub fn supports_check_file_name(&self) -> bool {
+        self.has_extension(EXT_CHECK_FILE_NAME)
+    }
+
+    pub fn supports_check_file_handle(&self) -> bool {
+        self.has_extension(EXT_CHECK_FILE_HANDLE)
     }
 }
 

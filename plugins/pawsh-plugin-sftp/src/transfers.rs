@@ -3,16 +3,31 @@
 use crate::state::SftpInstanceKey;
 use parking_lot::RwLock;
 use pawsh_ssh::{SshProfile, SshProfileSource, TransferCancelToken, TransferProgress};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Default maximum number of concurrent SFTP transfers running in parallel.
+pub const DEFAULT_MAX_PARALLEL_TRANSFERS: usize = 3;
+
+/// Minimum user-configurable parallel transfer concurrency.
+pub const MIN_MAX_PARALLEL_TRANSFERS: usize = 1;
+
+/// Maximum user-configurable parallel transfer concurrency.
+pub const MAX_MAX_PARALLEL_TRANSFERS: usize = 8;
+
+/// Default bounded automatic resume retry attempts after transient disconnects/failures.
+pub const DEFAULT_MAX_AUTO_RESUME_RETRIES: u8 = 3;
 
 /// Unique identifier for a queued or active SFTP transfer task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TransferId(pub u64);
 
 /// Direction of an SFTP transfer entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TransferDirection {
     Upload,
     Download,
@@ -57,9 +72,14 @@ pub struct TransferItem {
     pub resumed_from_offset: u64,
     pub total_bytes: u64,
     pub speed_bytes_per_sec: u64,
+    pub ewma_speed_bps: f64,
     pub items_completed: usize,
     pub items_total: usize,
     pub status: TransferStatus,
+    pub retry_count: u8,
+    pub max_retries: u8,
+    pub auto_resuming: bool,
+    pub was_resumed: bool,
     pub cancel_token: TransferCancelToken,
     pub started_at: Instant,
     pub last_sample_at: Instant,
@@ -86,8 +106,222 @@ impl TransferItem {
         }
     }
 
+    /// Estimated remaining duration in milliseconds based on rolling throughput, or `None` if
+    /// queued, completed, or speed is not yet measured.
+    pub fn eta_ms(&self) -> Option<u64> {
+        if !matches!(self.status, TransferStatus::Running) {
+            return None;
+        }
+        estimate_eta_ms(
+            self.total_bytes.saturating_sub(self.bytes_transferred),
+            self.speed_bytes_per_sec,
+        )
+    }
+
+    /// Wall-clock duration in milliseconds since this transfer started running.
+    pub fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
     pub fn can_resume(&self) -> bool {
         self.status.is_resumable()
+    }
+}
+
+/// Computes estimated remaining transfer duration in milliseconds from remaining bytes and speed.
+pub fn estimate_eta_ms(remaining_bytes: u64, speed_bytes_per_sec: u64) -> Option<u64> {
+    if remaining_bytes == 0 || speed_bytes_per_sec == 0 {
+        return None;
+    }
+    let secs = remaining_bytes as f64 / speed_bytes_per_sec as f64;
+    if !secs.is_finite() || secs <= 0.0 {
+        return None;
+    }
+    let ms = (secs * 1000.0).ceil();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "ms is finite, positive, and clamped below u64::MAX"
+    )]
+    let out = ms.min(u64::MAX as f64) as u64;
+    Some(out.max(1))
+}
+
+/// Aggregate progress across all transfers currently tracked in [`TransferQueue`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TotalQueueProgress {
+    pub active_count: usize,
+    pub running_count: usize,
+    pub queued_count: usize,
+    pub completed_files: usize,
+    pub total_files: usize,
+    pub bytes_transferred: u64,
+    pub total_bytes: u64,
+    pub aggregate_speed_bps: u64,
+    pub eta_ms: Option<u64>,
+}
+
+impl TotalQueueProgress {
+    pub fn fraction(&self) -> f32 {
+        if self.total_bytes > 0 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "aggregate queue progress ratio is clamped to [0.0, 1.0] for f32 UI progress bar"
+            )]
+            let ratio =
+                (self.bytes_transferred as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32;
+            ratio
+        } else if self.total_files > 0 {
+            (self.completed_files as f32 / self.total_files as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Computes aggregate queue progress (completed/total files, transferred/total bytes, combined
+/// speed, and total ETA) from a snapshot slice of [`TransferItem`]s.
+pub fn compute_total_queue_progress(items: &[TransferItem]) -> TotalQueueProgress {
+    let mut agg = TotalQueueProgress::default();
+    for item in items {
+        let count_in_batch = !matches!(
+            item.status,
+            TransferStatus::Cancelled | TransferStatus::Failed(_)
+        );
+        match item.status {
+            TransferStatus::Queued => {
+                agg.active_count += 1;
+                agg.queued_count += 1;
+            }
+            TransferStatus::Running => {
+                agg.active_count += 1;
+                agg.running_count += 1;
+                agg.aggregate_speed_bps = agg
+                    .aggregate_speed_bps
+                    .saturating_add(item.speed_bytes_per_sec);
+            }
+            TransferStatus::Completed | TransferStatus::Skipped => {
+                agg.completed_files += item.items_total.max(1);
+            }
+            TransferStatus::Cancelled | TransferStatus::Failed(_) => {}
+        }
+        if count_in_batch {
+            agg.total_files += item.items_total.max(1);
+            if matches!(item.status, TransferStatus::Running) {
+                agg.completed_files += item.items_completed.min(item.items_total);
+            }
+            let item_total = item.total_bytes.max(item.bytes_transferred);
+            let item_done = match item.status {
+                TransferStatus::Completed | TransferStatus::Skipped => item_total,
+                _ => item.bytes_transferred.min(item_total),
+            };
+            agg.bytes_transferred = agg.bytes_transferred.saturating_add(item_done);
+            agg.total_bytes = agg.total_bytes.saturating_add(item_total);
+        }
+    }
+    if agg.active_count > 0 {
+        let remaining = agg.total_bytes.saturating_sub(agg.bytes_transferred);
+        agg.eta_ms = estimate_eta_ms(remaining, agg.aggregate_speed_bps);
+    }
+    agg
+}
+
+/// Dynamic, lock-free-across-await bounded concurrency scheduler gate for parallel SFTP transfers.
+///
+/// Allows `1..=8` transfers to execute concurrently over P1.4's multiplexed `Arc<SftpClient>`
+/// and applies live limit updates immediately without cancelling running tasks.
+pub struct TransferConcurrencyGate {
+    max_parallel: AtomicUsize,
+    in_flight: AtomicUsize,
+    notify: tokio::sync::Notify,
+}
+
+impl Default for TransferConcurrencyGate {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_PARALLEL_TRANSFERS)
+    }
+}
+
+impl TransferConcurrencyGate {
+    pub fn new(max_parallel: usize) -> Self {
+        let clamped = max_parallel.clamp(MIN_MAX_PARALLEL_TRANSFERS, MAX_MAX_PARALLEL_TRANSFERS);
+        Self {
+            max_parallel: AtomicUsize::new(clamped),
+            in_flight: AtomicUsize::new(0),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    #[inline]
+    pub fn max_parallel(&self) -> usize {
+        self.max_parallel.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn in_flight_count(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// Updates the maximum concurrent transfer slots (`1..=8`) live and wakes queued waiters.
+    pub fn set_max_parallel(&self, limit: usize) {
+        let clamped = limit.clamp(MIN_MAX_PARALLEL_TRANSFERS, MAX_MAX_PARALLEL_TRANSFERS);
+        self.max_parallel.store(clamped, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    /// Wakes queued waiters (e.g. after cancelling a queued transfer).
+    pub fn wake_waiters(&self) {
+        self.notify.notify_waiters();
+    }
+
+    /// Acquires a bounded execution slot or returns `None` if `cancel` is triggered while waiting.
+    pub async fn acquire(
+        self: &Arc<Self>,
+        cancel: &TransferCancelToken,
+    ) -> Option<TransferSlotGuard> {
+        loop {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            let limit = self.max_parallel.load(Ordering::Acquire);
+            let current = self.in_flight.load(Ordering::Acquire);
+            if current < limit {
+                if self
+                    .in_flight
+                    .compare_exchange(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Some(TransferSlotGuard {
+                        gate: Arc::clone(self),
+                    });
+                }
+                continue;
+            }
+            // Pin and enable the waiter BEFORE re-checking state so a concurrent
+            // `notify_waiters()` cannot be missed between the check and `.await`.
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if cancel.is_cancelled() {
+                return None;
+            }
+            if self.in_flight.load(Ordering::Acquire) < self.max_parallel.load(Ordering::Acquire) {
+                continue;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(100), notified).await;
+        }
+    }
+}
+
+/// RAII slot guard automatically releasing a concurrency slot on drop and waking the next queued task.
+pub struct TransferSlotGuard {
+    gate: Arc<TransferConcurrencyGate>,
+}
+
+impl Drop for TransferSlotGuard {
+    fn drop(&mut self) {
+        self.gate.in_flight.fetch_sub(1, Ordering::AcqRel);
+        self.gate.notify.notify_waiters();
     }
 }
 
@@ -163,9 +397,14 @@ impl TransferQueue {
             resumed_from_offset: 0,
             total_bytes,
             speed_bytes_per_sec: 0,
+            ewma_speed_bps: 0.0,
             items_completed: 0,
             items_total: 1,
             status: TransferStatus::Queued,
+            retry_count: 0,
+            max_retries: DEFAULT_MAX_AUTO_RESUME_RETRIES,
+            auto_resuming: false,
+            was_resumed: false,
             cancel_token: token.clone(),
             started_at: now,
             last_sample_at: now,
@@ -221,10 +460,34 @@ impl TransferQueue {
     pub fn set_resumed_from_offset(&self, id: TransferId, offset: u64) {
         if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id) {
             item.resumed_from_offset = offset;
+            item.was_resumed = offset > 0;
             if offset > item.bytes_transferred {
                 item.bytes_transferred = offset;
             }
         }
+    }
+
+    /// Marks an active transfer as performing an automatic bounded reconnect/partial-failure resume.
+    pub fn mark_auto_resuming(&self, id: TransferId, retry_attempt: u8, resumed_offset: u64) {
+        if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id)
+            && item.status.is_active()
+        {
+            item.retry_count = retry_attempt;
+            item.auto_resuming = true;
+            if resumed_offset > 0 {
+                item.resumed_from_offset = resumed_offset;
+                item.was_resumed = true;
+            }
+            item.speed_bytes_per_sec = 0;
+            item.last_sample_at = Instant::now();
+            item.last_sample_bytes = item.bytes_transferred;
+        }
+    }
+
+    /// Computes aggregate progress across all transfers currently in the queue.
+    pub fn total_progress(&self) -> TotalQueueProgress {
+        let guard = self.items.read();
+        compute_total_queue_progress(&guard)
     }
 
     /// Resets a `Cancelled` or `Failed` transfer item back to `Queued` with a fresh cancel token
@@ -240,6 +503,9 @@ impl TransferQueue {
         item.cancel_token = token.clone();
         item.status = TransferStatus::Queued;
         item.speed_bytes_per_sec = 0;
+        item.ewma_speed_bps = 0.0;
+        item.retry_count = 0;
+        item.auto_resuming = false;
         item.started_at = now;
         item.last_sample_at = now;
         item.last_sample_bytes = item.bytes_transferred;
@@ -275,27 +541,41 @@ impl TransferQueue {
             }
 
             let now = Instant::now();
+            item.auto_resuming = false;
             let elapsed = now.duration_since(item.last_sample_at).as_secs_f64();
             if elapsed >= 0.2 {
                 let delta = p.bytes_transferred.saturating_sub(item.last_sample_bytes);
+                let instant_bps = delta as f64 / elapsed;
+                // Exponentially weighted moving average (alpha = 0.35) for smooth real rolling speed & ETA.
+                let rolling = if item.ewma_speed_bps <= 0.0 {
+                    instant_bps
+                } else {
+                    0.35 * instant_bps + 0.65 * item.ewma_speed_bps
+                };
+                item.ewma_speed_bps = rolling;
                 #[expect(
                     clippy::cast_possible_truncation,
                     clippy::cast_sign_loss,
-                    reason = "delta is non-negative and elapsed >= 0.2 so bytes/sec rate is finite and non-negative"
+                    reason = "rolling rate is finite and non-negative"
                 )]
-                let speed = (delta as f64 / elapsed).round() as u64;
+                let speed = rolling.round().max(0.0) as u64;
                 item.speed_bytes_per_sec = speed;
                 item.last_sample_at = now;
                 item.last_sample_bytes = p.bytes_transferred;
             } else {
                 let total_elapsed = now.duration_since(item.started_at).as_secs_f64();
                 if total_elapsed >= 0.05 {
+                    let net_bytes = p.bytes_transferred.saturating_sub(item.resumed_from_offset);
+                    let bps = net_bytes as f64 / total_elapsed;
+                    if item.ewma_speed_bps <= 0.0 {
+                        item.ewma_speed_bps = bps;
+                    }
                     #[expect(
                         clippy::cast_possible_truncation,
                         clippy::cast_sign_loss,
-                        reason = "bytes_transferred is non-negative and total_elapsed >= 0.05 so bytes/sec rate is finite and non-negative"
+                        reason = "net_bytes is non-negative and total_elapsed >= 0.05 so bytes/sec rate is finite and non-negative"
                     )]
-                    let speed = (p.bytes_transferred as f64 / total_elapsed).round() as u64;
+                    let speed = bps.round().max(0.0) as u64;
                     item.speed_bytes_per_sec = speed;
                 }
             }
@@ -308,6 +588,7 @@ impl TransferQueue {
             item.total_bytes = item.total_bytes.max(final_bytes);
             item.items_completed = item.items_total.max(1);
             item.speed_bytes_per_sec = 0;
+            item.auto_resuming = false;
             item.status = TransferStatus::Completed;
             tracing::info!(
                 transfer_id = id.0,
@@ -321,6 +602,7 @@ impl TransferQueue {
     pub fn mark_skipped(&self, id: TransferId) {
         if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id) {
             item.speed_bytes_per_sec = 0;
+            item.auto_resuming = false;
             item.status = TransferStatus::Skipped;
         }
     }
@@ -329,6 +611,7 @@ impl TransferQueue {
         if let Some(item) = self.items.write().iter_mut().find(|i| i.id == id) {
             item.cancel_token.cancel();
             item.speed_bytes_per_sec = 0;
+            item.auto_resuming = false;
             item.status = TransferStatus::Cancelled;
         }
     }
@@ -343,6 +626,7 @@ impl TransferQueue {
                 "SFTP transfer failed"
             );
             item.speed_bytes_per_sec = 0;
+            item.auto_resuming = false;
             item.status = TransferStatus::Failed(err_msg);
         }
     }
@@ -564,4 +848,116 @@ fn default_username() -> String {
     std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "root".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pawsh_core::format_duration_ms;
+
+    #[test]
+    fn eta_and_total_queue_progress_compute_accurate_aggregate_metrics() {
+        assert_eq!(estimate_eta_ms(0, 1000), None);
+        assert_eq!(estimate_eta_ms(1000, 0), None);
+        assert_eq!(estimate_eta_ms(2_000, 1_000), Some(2_000));
+        assert_eq!(
+            format_duration_ms(estimate_eta_ms(65_000, 1_000).unwrap()),
+            "1m 05s"
+        );
+
+        let queue = TransferQueue::new();
+        let (id1, _) = queue.enqueue(
+            TransferDirection::Upload,
+            "a.bin",
+            PathBuf::from("/local/a.bin"),
+            "/remote/a.bin",
+            1_000,
+        );
+        let (id2, _) = queue.enqueue(
+            TransferDirection::Upload,
+            "b.bin",
+            PathBuf::from("/local/b.bin"),
+            "/remote/b.bin",
+            3_000,
+        );
+        let (id3, _) = queue.enqueue(
+            TransferDirection::Download,
+            "c.bin",
+            PathBuf::from("/local/c.bin"),
+            "/remote/c.bin",
+            2_000,
+        );
+
+        queue.mark_completed(id1, 1_000);
+        queue.mark_running(id2);
+        {
+            let mut guard = queue.items.write();
+            if let Some(item) = guard.iter_mut().find(|i| i.id == id2) {
+                item.bytes_transferred = 1_500;
+                item.speed_bytes_per_sec = 500;
+            }
+        }
+        // id3 stays Queued (0 / 2_000)
+
+        let agg = queue.total_progress();
+        assert_eq!(agg.active_count, 2);
+        assert_eq!(agg.running_count, 1);
+        assert_eq!(agg.queued_count, 1);
+        assert_eq!(agg.completed_files, 1);
+        assert_eq!(agg.total_files, 3);
+        assert_eq!(agg.bytes_transferred, 2_500);
+        assert_eq!(agg.total_bytes, 6_000);
+        assert_eq!(agg.aggregate_speed_bps, 500);
+        // Remaining 3_500 bytes at 500 B/s => 7_000 ms (7.0s)
+        assert_eq!(agg.eta_ms, Some(7_000));
+        assert_eq!(format_duration_ms(agg.eta_ms.unwrap()), "7.0s");
+        assert!((agg.fraction() - (2_500.0 / 6_000.0)).abs() < 0.001);
+
+        // Item-level ETA for id2: 1_500 remaining at 500 B/s => 3_000 ms
+        assert_eq!(queue.get(id2).unwrap().eta_ms(), Some(3_000));
+        assert_eq!(queue.get(id1).unwrap().eta_ms(), None);
+        assert_eq!(queue.get(id3).unwrap().eta_ms(), None);
+    }
+
+    #[tokio::test]
+    async fn concurrency_gate_bounds_parallel_slots_and_wakes_on_cancel_or_limit_increase() {
+        let gate = Arc::new(TransferConcurrencyGate::new(3));
+        assert_eq!(gate.max_parallel(), 3);
+        let cancel = TransferCancelToken::new();
+
+        let g1 = gate.acquire(&cancel).await.unwrap();
+        let g2 = gate.acquire(&cancel).await.unwrap();
+        let g3 = gate.acquire(&cancel).await.unwrap();
+        assert_eq!(gate.in_flight_count(), 3);
+
+        // 4th acquisition blocks until cancelled or a slot is released.
+        let cancel4 = TransferCancelToken::new();
+        let gate4 = Arc::clone(&gate);
+        let c4 = cancel4.clone();
+        let waiter = tokio::spawn(async move { gate4.acquire(&c4).await.is_some() });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!waiter.is_finished());
+
+        cancel4.cancel();
+        gate.wake_waiters();
+        assert!(!waiter.await.unwrap());
+
+        // Raising limit live immediately unblocks a waiting 4th slot (well below 100ms timeout).
+        let gate5 = Arc::clone(&gate);
+        let c5 = cancel.clone();
+        let waiter5 = tokio::spawn(async move { gate5.acquire(&c5).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let t0 = Instant::now();
+        gate.set_max_parallel(4);
+        let g4 = waiter5.await.unwrap().unwrap();
+        assert!(
+            t0.elapsed() < Duration::from_millis(60),
+            "expected immediate Notify wakeup, took {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(gate.in_flight_count(), 4);
+
+        drop((g1, g2, g3, g4));
+        assert_eq!(gate.in_flight_count(), 0);
+    }
 }

@@ -3,8 +3,12 @@
 //! - Streamlined right-docked browser (`render_right_drawer`) bound to the active SSH window/session
 
 use crate::ACTIONS;
+use crate::archive_ui::render_operation_dialog;
+use crate::compare::render_compare_modal;
 use crate::conflict::{ConflictPromptSnapshot, conflict_policy_key};
+use crate::history::{TransferHistoryEntry, render_transfer_history_list};
 use crate::i18n::SftpKey;
+use crate::icons::{icon_for_local_entry, icon_for_remote_entry};
 use crate::modals::{
     RemoteDragPreviewView, render_active_edits_strip, render_bookmarks_bar, render_conflict_modal,
     render_drawer_drag_drop_zone, render_preview_modal, render_remote_search_panel,
@@ -14,15 +18,15 @@ use crate::state::{
     SftpUiMsg, SortColumn,
 };
 use crate::transfers::{
-    TransferDirection, TransferItem, TransferStatus, format_mtime, format_permissions_octal,
-    format_permissions_rwx, remote_breadcrumbs,
+    TransferDirection, TransferItem, TransferStatus, compute_total_queue_progress, format_mtime,
+    format_permissions_octal, format_permissions_rwx, remote_breadcrumbs,
 };
 use gpui_kit::{
     AnyElement, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_core::{CoreKey, SessionId, format_bytes, format_rate};
-use pawsh_ssh::{SftpDirEntry, SftpFileKind, SshProfile};
+use pawsh_core::{CoreKey, SessionId, format_bytes, format_duration_ms, format_rate};
+use pawsh_ssh::{SftpDirEntry, SftpFileKind, SshProfile, detect_archive_format};
 use pawsh_ui::components::{
     Badge, Banner, BreadcrumbBar, Button, ButtonVariant, Chip, DrawerContainer, DrawerDock,
     EmptyState, Icon, IconButton, ListRow, ProgressBar, SectionHeader, StatusDot, TextInput,
@@ -111,16 +115,23 @@ fn row_action_button(
     .into_any_element()
 }
 
+/// Borrowed view model for the Transfer Queue & History footer panel.
+pub struct TransferPanelView<'a> {
+    pub transfers: &'a [TransferItem],
+    pub history: &'a [TransferHistoryEntry],
+    pub expanded: bool,
+    pub show_history: bool,
+}
+
 /// Renders the right-docked SFTP browser drawer bound to the active/locked SSH session,
 /// wrapped in [`DrawerContainer`] (`DrawerDock::Right`) driven by [`pawsh_ui::motion::PresenceController`].
 #[allow(
     clippy::too_many_arguments,
-    reason = "SFTP drawer renderer receives instance snapshot, transfers, sessions, profiles, conflict state, dimensions, view, and sink"
+    reason = "SFTP drawer renderer receives instance snapshot, transfer panel view, sessions, profiles, conflict state, dimensions, view, and sink"
 )]
 pub fn render_drawer(
     snap: &SftpInstanceSnapshot,
-    transfers: &[TransferItem],
-    queue_expanded: bool,
+    panel: &TransferPanelView<'_>,
     live_sessions: &[(SessionId, String)],
     saved_profiles: &[SshProfile],
     conflict_prompt: Option<&ConflictPromptSnapshot>,
@@ -298,8 +309,9 @@ pub fn render_drawer(
     }
 
     body = body.child(render_transfer_queue(
-        transfers,
-        queue_expanded,
+        panel,
+        key,
+        snap.connection.is_connected(),
         true,
         view,
         sink,
@@ -309,6 +321,22 @@ pub fn render_drawer(
     let mut modal_overlays: Vec<AnyElement> = Vec::new();
     if let Some(ref preview) = snap.preview {
         let el = render_preview_modal(snap, preview, view, sink);
+        if portal_modal {
+            modal_overlays.push(el);
+        } else {
+            body = body.child(el);
+        }
+    }
+    if let Some(ref compare) = snap.compare {
+        let el = render_compare_modal(snap, compare, view, sink);
+        if portal_modal {
+            modal_overlays.push(el);
+        } else {
+            body = body.child(el);
+        }
+    }
+    if let Some(ref dialog) = snap.operation_dialog {
+        let el = render_operation_dialog(key, dialog, view, sink);
         if portal_modal {
             modal_overlays.push(el);
         } else {
@@ -361,14 +389,9 @@ pub fn render_drawer(
 }
 
 /// Renders the full dual-pane SFTP workspace view (used in Workspace Tabs & Standalone OS Windows).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "SFTP workspace view renderer receives instance snapshot, transfers, sessions, profiles, conflict state, view, and sink"
-)]
 pub fn render_workspace_view(
     snap: &SftpInstanceSnapshot,
-    transfers: &[TransferItem],
-    queue_expanded: bool,
+    panel: &TransferPanelView<'_>,
     live_sessions: &[(SessionId, String)],
     saved_profiles: &[SshProfile],
     conflict_prompt: Option<&ConflictPromptSnapshot>,
@@ -620,8 +643,9 @@ pub fn render_workspace_view(
                 .child(right_pane),
         )
         .child(render_transfer_queue(
-            transfers,
-            queue_expanded,
+            panel,
+            key,
+            snap.connection.is_connected(),
             false,
             view,
             sink,
@@ -629,6 +653,12 @@ pub fn render_workspace_view(
 
     if let Some(ref preview) = snap.preview {
         root = root.child(render_preview_modal(snap, preview, view, sink));
+    }
+    if let Some(ref compare) = snap.compare {
+        root = root.child(render_compare_modal(snap, compare, view, sink));
+    }
+    if let Some(ref dialog) = snap.operation_dialog {
+        root = root.child(render_operation_dialog(key, dialog, view, sink));
     }
     if let Some(prompt) = conflict_prompt {
         root = root.child(render_conflict_modal(prompt, view, sink));
@@ -1108,6 +1138,32 @@ fn render_dual_pane_toolbar(
                     initial: String::new(),
                 },
             )),
+        )
+        .child(
+            Button::new(
+                format!("sftp-{slug}-act-compare"),
+                view.msg(SftpKey::ActionCompareSync),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .icon(IconName::FolderSync)
+            .disabled(!connected)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::OpenFolderCompare(key))),
+        )
+        .child(
+            Button::new(
+                format!("sftp-{slug}-act-symlink"),
+                view.msg(SftpKey::ActionCreateSymlink),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .icon(IconName::FileSymlink)
+            .disabled(!connected)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::OpenSymlinkDialog(key))),
         );
 
     if let Some(entry) = selected_remote {
@@ -1198,6 +1254,80 @@ fn render_dual_pane_toolbar(
                         initial: mode_str,
                     },
                 )),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-act-chown"),
+                    view.msg(SftpKey::ActionChown),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .disabled(!connected)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::OpenChownDialog {
+                        key,
+                        entry: entry.clone(),
+                    },
+                )),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-act-copy"),
+                    view.msg(SftpKey::ActionCopyRemote),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .disabled(!connected)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::OpenCopyDialog {
+                        key,
+                        entry: entry.clone(),
+                    },
+                )),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-act-archive"),
+                    view.msg(SftpKey::ActionCompress),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .disabled(!connected)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::OpenArchiveDialog {
+                        key,
+                        entry: entry.clone(),
+                    },
+                )),
+            )
+            .children(
+                (is_file && detect_archive_format(&entry.name).is_some()).then(|| {
+                    Button::new(
+                        format!("sftp-{slug}-act-extract"),
+                        view.msg(SftpKey::ActionExtract),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Xs)
+                    .disabled(!connected)
+                    .motion(motion)
+                    .on_click(dispatch(
+                        sink,
+                        SftpUiMsg::OpenExtractDialog {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    ))
+                }),
             )
             .child(
                 Button::new(
@@ -1339,6 +1469,29 @@ fn render_drawer_actions_bar(
                     initial: String::new(),
                 },
             )),
+        )
+        .child(
+            Button::new(
+                format!("sftp-{slug}-drw-compare"),
+                view.msg(SftpKey::ActionCompareSync),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .icon(IconName::FolderSync)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::OpenFolderCompare(key))),
+        )
+        .child(
+            Button::new(
+                format!("sftp-{slug}-drw-symlink"),
+                view.msg(SftpKey::ActionCreateSymlink),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::OpenSymlinkDialog(key))),
         );
 
     if let Some(entry) = selected {
@@ -1468,6 +1621,76 @@ fn render_drawer_actions_bar(
                         initial: mode_str,
                     },
                 )),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-drw-chown"),
+                    view.msg(SftpKey::ActionChown),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::OpenChownDialog {
+                        key,
+                        entry: entry.clone(),
+                    },
+                )),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-drw-copy"),
+                    view.msg(SftpKey::ActionCopyRemote),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::OpenCopyDialog {
+                        key,
+                        entry: entry.clone(),
+                    },
+                )),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-drw-archive"),
+                    view.msg(SftpKey::ActionCompress),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::OpenArchiveDialog {
+                        key,
+                        entry: entry.clone(),
+                    },
+                )),
+            )
+            .children(
+                (is_file && detect_archive_format(&entry.name).is_some()).then(|| {
+                    Button::new(
+                        format!("sftp-{slug}-drw-extract"),
+                        view.msg(SftpKey::ActionExtract),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(dispatch(
+                        sink,
+                        SftpUiMsg::OpenExtractDialog {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    ))
+                }),
             )
             .child(
                 Button::new(
@@ -2064,11 +2287,7 @@ fn render_local_row(
         entry.name.clone(),
         &theme.components,
     )
-    .icon(if entry.is_dir {
-        IconName::Folder
-    } else {
-        IconName::File
-    })
+    .icon(icon_for_local_entry(entry.is_dir, &entry.name))
     .selected(selected)
     .compact(true)
     .trailing(trailing)
@@ -2273,11 +2492,7 @@ fn render_remote_row(
         },
     );
 
-    let icon = match entry.metadata.kind {
-        SftpFileKind::Directory => IconName::Folder,
-        SftpFileKind::Symlink => IconName::FileSymlink,
-        SftpFileKind::File | SftpFileKind::Other => IconName::File,
-    };
+    let icon = icon_for_remote_entry(entry);
     let size_text = if is_dir {
         "—".to_string()
     } else {
@@ -2517,16 +2732,22 @@ fn render_disconnected_panel(
 }
 
 fn render_transfer_queue(
-    transfers: &[TransferItem],
-    expanded: bool,
+    panel: &TransferPanelView<'_>,
+    active_key: crate::state::SftpInstanceKey,
+    connected: bool,
     compact: bool,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let transfers = panel.transfers;
+    let history = panel.history;
+    let expanded = panel.expanded;
+    let show_history = panel.show_history;
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = view.effective_motion();
-    let active = transfers.iter().filter(|t| t.status.is_active()).count();
+    let total_prog = compute_total_queue_progress(transfers);
+    let active = total_prog.active_count;
     let has_finished = transfers.iter().any(|t| t.status.is_finished());
     let prefix = if compact { "drw" } else { "full" };
 
@@ -2557,6 +2778,7 @@ fn render_transfer_queue(
         .border_t_1()
         .border_color(theme.divider_hairline)
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(6.0))
@@ -2574,7 +2796,7 @@ fn render_transfer_queue(
                     div()
                         .id(SharedString::from(format!("sftp-{prefix}-queue-toggle")))
                         .flex_1()
-                        .min_w_0()
+                        .min_w(ui_rem(90.0))
                         .overflow_hidden()
                         .px(px(4.0))
                         .py(px(2.0))
@@ -2609,203 +2831,335 @@ fn render_transfer_queue(
             },
         ));
 
-    if has_finished {
-        bar = bar.child(
-            div().flex_shrink_0().child(
-                Button::new(
-                    format!("sftp-{prefix}-queue-clear"),
-                    view.msg(SftpKey::ActionClearFinished),
-                    ct,
-                )
-                .variant(ButtonVariant::Ghost)
+    let history_label = if history.is_empty() {
+        view.msg(SftpKey::QueueTabHistory)
+    } else {
+        SharedString::from(format!(
+            "{} ({})",
+            view.msg(SftpKey::QueueTabHistory),
+            history.len()
+        ))
+    };
+
+    let mut right_controls = div()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            Chip::new(
+                format!("sftp-{prefix}-tab-queue"),
+                view.msg(SftpKey::QueueTabActive),
+                ct,
+            )
+            .size(ControlSize::Xs)
+            .active(!show_history)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::SetQueueTabHistory(false))),
+        )
+        .child(
+            Chip::new(format!("sftp-{prefix}-tab-history"), history_label, ct)
                 .size(ControlSize::Xs)
+                .icon(IconName::History)
+                .active(show_history)
                 .motion(motion)
-                .on_click(dispatch(sink, SftpUiMsg::ClearFinishedTransfers)),
-            ),
+                .on_click(dispatch(sink, SftpUiMsg::SetQueueTabHistory(true))),
+        );
+
+    if show_history && !history.is_empty() {
+        right_controls = right_controls.child(
+            Button::new(
+                format!("sftp-{prefix}-history-clear"),
+                view.msg(SftpKey::HistoryClear),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::ClearTransferHistory)),
+        );
+    } else if !show_history && has_finished {
+        right_controls = right_controls.child(
+            Button::new(
+                format!("sftp-{prefix}-queue-clear"),
+                view.msg(SftpKey::ActionClearFinished),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::ClearFinishedTransfers)),
         );
     }
 
+    bar = bar.child(right_controls);
+
     let mut container = div().w_full().flex_shrink_0().flex().flex_col().child(bar);
 
-    if expanded {
-        let mut list = div()
-            .id(SharedString::from(format!("sftp-{prefix}-queue-scroll")))
-            .w_full()
-            .min_h_0()
-            .max_h(px(160.0))
-            .overflow_y_scroll()
-            .bg(theme.control_bg)
-            .flex()
-            .flex_col();
-
-        if transfers.is_empty() {
-            list = list.child(empty_notice(view.msg(SftpKey::QueueEmpty), None, view));
-        } else {
-            for item in transfers.iter().take(24) {
-                let frac = item.fraction();
-                let dir_icon = match item.direction {
-                    TransferDirection::Upload => IconName::Upload,
-                    TransferDirection::Download => IconName::Download,
-                };
-                let (status_color, bar_tone, detail) = match &item.status {
-                    TransferStatus::Queued => (
-                        theme.text_muted,
-                        Tone::Neutral,
-                        view.msg(SftpKey::QueueQueued),
-                    ),
-                    TransferStatus::Running => (
-                        theme.accent,
-                        Tone::Accent,
-                        SharedString::from(format!(
-                            "{} / {} · {}",
-                            format_bytes(item.bytes_transferred),
-                            format_bytes(item.total_bytes),
-                            format_rate(item.speed_bytes_per_sec)
-                        )),
-                    ),
-                    TransferStatus::Completed => (
-                        theme.success,
-                        Tone::Success,
-                        if item.resumed_from_offset > 0 {
-                            let offset = format_bytes(item.resumed_from_offset);
-                            SharedString::from(format!(
-                                "{} · {} ({})",
-                                view.msg(SftpKey::QueueCompleted),
-                                format_bytes(item.bytes_transferred),
-                                view.fmt(SftpKey::queue_resumed_from(&offset)),
-                            ))
-                        } else {
-                            SharedString::from(format!(
-                                "{} · {}",
-                                view.msg(SftpKey::QueueCompleted),
-                                format_bytes(item.bytes_transferred)
-                            ))
-                        },
-                    ),
-                    TransferStatus::Skipped => (
-                        theme.text_muted,
-                        Tone::Neutral,
-                        view.msg(SftpKey::QueueSkipped),
-                    ),
-                    TransferStatus::Cancelled => (
-                        theme.warning,
-                        Tone::Warning,
-                        view.msg(SftpKey::QueueCancelled),
-                    ),
-                    TransferStatus::Failed(err) => (
-                        theme.danger,
-                        Tone::Danger,
-                        SharedString::from(format!("{}: {err}", view.msg(SftpKey::QueueFailed))),
-                    ),
-                };
-
-                let mut row = div()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(5.0))
-                    .border_t_1()
-                    .border_color(theme.divider_hairline)
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        render_icon(dir_icon, 12.0, status_color).flex_shrink_0(),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(ui_rem(11.0))
-                                            .text_color(theme.text)
-                                            .truncate()
-                                            .child(SharedString::from(item.label.clone())),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .max_w(ui_rem(if compact { 130.0 } else { 220.0 }))
-                                            .font_family(platform_mono_font())
-                                            .text_size(ui_rem(10.5))
-                                            .text_color(status_color)
-                                            .truncate()
-                                            .child(detail),
-                                    )
-                                    .children(item.can_resume().then(|| {
-                                        IconButton::new(
-                                            format!("sftp-{prefix}-resume-{}", item.id.0),
-                                            IconName::Play,
-                                            ct,
-                                        )
-                                        .box_size(18.0)
-                                        .icon_size(11.0)
-                                        .tooltip(view.msg(SftpKey::TooltipResumeTransfer))
-                                        .motion(motion)
-                                        .on_click(
-                                            dispatch(sink, SftpUiMsg::ResumeTransfer(item.id)),
-                                        )
-                                    }))
-                                    .children(item.status.is_active().then(|| {
-                                        IconButton::new(
-                                            format!("sftp-{prefix}-cancel-{}", item.id.0),
-                                            IconName::Close,
-                                            ct,
-                                        )
-                                        .box_size(18.0)
-                                        .icon_size(11.0)
-                                        .danger_hover(true)
-                                        .tooltip(view.msg(SftpKey::TooltipCancelTransfer))
-                                        .motion(motion)
-                                        .on_click(
-                                            dispatch(sink, SftpUiMsg::CancelTransfer(item.id)),
-                                        )
-                                    })),
-                            ),
-                    );
-
-                if item.status.is_active() {
-                    row = row.child(
-                        ProgressBar::new(
-                            ElementId::NamedInteger(
-                                SharedString::from(format!("sftp-{prefix}-xfer-prog")),
-                                item.id.0,
-                            ),
-                            frac,
-                            ct,
-                        )
-                        .height(3.0)
-                        .tone(bar_tone)
-                        .motion(motion),
-                    );
-                }
-
-                list = list.child(row);
-            }
+    // Aggregate Total Queue Progress strip (visible whenever active or batch items exist).
+    if total_prog.active_count > 0 && total_prog.total_files > 0 {
+        let done_b = format_bytes(total_prog.bytes_transferred);
+        let total_b = format_bytes(total_prog.total_bytes);
+        let mut summary_text = view
+            .fmt(SftpKey::queue_total_summary(
+                total_prog.completed_files,
+                total_prog.total_files,
+                &done_b,
+                &total_b,
+            ))
+            .to_string();
+        if total_prog.aggregate_speed_bps > 0 {
+            summary_text.push_str(" · ");
+            summary_text.push_str(&format_rate(total_prog.aggregate_speed_bps));
         }
-        container = container.child(list.smooth_scroll().motion_enter(
-            SharedString::from(format!("sftp-{prefix}-queue-list-enter")),
-            &motion,
-            TransitionPreset::Fade,
-        ));
+        if let Some(eta_ms) = total_prog.eta_ms {
+            let eta_fmt = format_duration_ms(eta_ms);
+            summary_text.push_str(" · ");
+            summary_text.push_str(&view.fmt(SftpKey::queue_eta(&eta_fmt)));
+        }
+
+        container = container.child(
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(4.0))
+                .bg(theme.control_bg)
+                .border_t_1()
+                .border_color(theme.divider_hairline)
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .w_full()
+                        .font_family(platform_mono_font())
+                        .text_size(ui_rem(10.0))
+                        .text_color(theme.text_muted)
+                        .truncate()
+                        .child(SharedString::from(summary_text)),
+                )
+                .child(
+                    ProgressBar::new(
+                        SharedString::from(format!("sftp-{prefix}-queue-total-prog")),
+                        total_prog.fraction(),
+                        ct,
+                    )
+                    .height(4.0)
+                    .tone(Tone::Accent)
+                    .motion(motion),
+                ),
+        );
+    }
+
+    if expanded {
+        if show_history {
+            container = container.child(render_transfer_history_list(
+                history, active_key, connected, compact, view, sink,
+            ));
+        } else {
+            let mut list = div()
+                .id(SharedString::from(format!("sftp-{prefix}-queue-scroll")))
+                .w_full()
+                .min_h_0()
+                .max_h(px(160.0))
+                .overflow_y_scroll()
+                .bg(theme.control_bg)
+                .flex()
+                .flex_col();
+
+            if transfers.is_empty() {
+                list = list.child(empty_notice(view.msg(SftpKey::QueueEmpty), None, view));
+            } else {
+                for item in transfers.iter().take(24) {
+                    let frac = item.fraction();
+                    let dir_icon = match item.direction {
+                        TransferDirection::Upload => IconName::Upload,
+                        TransferDirection::Download => IconName::Download,
+                    };
+                    let (status_color, bar_tone, detail) = match &item.status {
+                        TransferStatus::Queued => (
+                            theme.text_muted,
+                            Tone::Neutral,
+                            view.msg(SftpKey::QueueQueued),
+                        ),
+                        TransferStatus::Running if item.auto_resuming => (
+                            theme.warning,
+                            Tone::Warning,
+                            view.fmt(SftpKey::queue_auto_resuming(
+                                item.retry_count,
+                                item.max_retries,
+                            )),
+                        ),
+                        TransferStatus::Running => {
+                            let mut text = format!(
+                                "{} / {} · {}",
+                                format_bytes(item.bytes_transferred),
+                                format_bytes(item.total_bytes),
+                                format_rate(item.speed_bytes_per_sec)
+                            );
+                            if let Some(eta_ms) = item.eta_ms() {
+                                let eta_fmt = format_duration_ms(eta_ms);
+                                text.push_str(" · ");
+                                text.push_str(&view.fmt(SftpKey::queue_eta(&eta_fmt)));
+                            }
+                            (theme.accent, Tone::Accent, SharedString::from(text))
+                        }
+                        TransferStatus::Completed => (
+                            theme.success,
+                            Tone::Success,
+                            if item.resumed_from_offset > 0 {
+                                let offset = format_bytes(item.resumed_from_offset);
+                                SharedString::from(format!(
+                                    "{} · {} ({})",
+                                    view.msg(SftpKey::QueueCompleted),
+                                    format_bytes(item.bytes_transferred),
+                                    view.fmt(SftpKey::queue_resumed_from(&offset)),
+                                ))
+                            } else {
+                                SharedString::from(format!(
+                                    "{} · {}",
+                                    view.msg(SftpKey::QueueCompleted),
+                                    format_bytes(item.bytes_transferred)
+                                ))
+                            },
+                        ),
+                        TransferStatus::Skipped => (
+                            theme.text_muted,
+                            Tone::Neutral,
+                            view.msg(SftpKey::QueueSkipped),
+                        ),
+                        TransferStatus::Cancelled => (
+                            theme.warning,
+                            Tone::Warning,
+                            view.msg(SftpKey::QueueCancelled),
+                        ),
+                        TransferStatus::Failed(err) => (
+                            theme.danger,
+                            Tone::Danger,
+                            SharedString::from(format!(
+                                "{}: {err}",
+                                view.msg(SftpKey::QueueFailed)
+                            )),
+                        ),
+                    };
+
+                    let resume_badge = (item.was_resumed && item.status.is_active()).then(|| {
+                        let offset = format_bytes(item.resumed_from_offset);
+                        Badge::new(view.fmt(SftpKey::queue_resumed_from(&offset)), ct)
+                            .tone(Tone::Accent)
+                            .size(ControlSize::Xs)
+                    });
+
+                    let mut row = div()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .border_t_1()
+                        .border_color(theme.divider_hairline)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            render_icon(dir_icon, 12.0, status_color)
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(ui_rem(11.0))
+                                                .text_color(theme.text)
+                                                .truncate()
+                                                .child(SharedString::from(item.label.clone())),
+                                        )
+                                        .children(resume_badge),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .max_w(ui_rem(if compact { 150.0 } else { 260.0 }))
+                                                .font_family(platform_mono_font())
+                                                .text_size(ui_rem(10.5))
+                                                .text_color(status_color)
+                                                .truncate()
+                                                .child(detail),
+                                        )
+                                        .children(item.can_resume().then(|| {
+                                            IconButton::new(
+                                                format!("sftp-{prefix}-resume-{}", item.id.0),
+                                                IconName::Play,
+                                                ct,
+                                            )
+                                            .box_size(18.0)
+                                            .icon_size(11.0)
+                                            .tooltip(view.msg(SftpKey::TooltipResumeTransfer))
+                                            .motion(motion)
+                                            .on_click(
+                                                dispatch(sink, SftpUiMsg::ResumeTransfer(item.id)),
+                                            )
+                                        }))
+                                        .children(item.status.is_active().then(|| {
+                                            IconButton::new(
+                                                format!("sftp-{prefix}-cancel-{}", item.id.0),
+                                                IconName::Close,
+                                                ct,
+                                            )
+                                            .box_size(18.0)
+                                            .icon_size(11.0)
+                                            .danger_hover(true)
+                                            .tooltip(view.msg(SftpKey::TooltipCancelTransfer))
+                                            .motion(motion)
+                                            .on_click(
+                                                dispatch(sink, SftpUiMsg::CancelTransfer(item.id)),
+                                            )
+                                        })),
+                                ),
+                        );
+
+                    if item.status.is_active() {
+                        row = row.child(
+                            ProgressBar::new(
+                                ElementId::NamedInteger(
+                                    SharedString::from(format!("sftp-{prefix}-xfer-prog")),
+                                    item.id.0,
+                                ),
+                                frac,
+                                ct,
+                            )
+                            .height(3.0)
+                            .tone(bar_tone)
+                            .motion(motion),
+                        );
+                    }
+
+                    list = list.child(row);
+                }
+            }
+            container = container.child(list.smooth_scroll().motion_enter(
+                SharedString::from(format!("sftp-{prefix}-queue-list-enter")),
+                &motion,
+                TransitionPreset::Fade,
+            ));
+        }
     }
 
     container.into_any_element()
