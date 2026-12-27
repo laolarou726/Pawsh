@@ -5,17 +5,22 @@
 //! jumps using [`MotionPolicy`] (springs on `Ultra`/`Balanced`, eased fallback or instant snap on
 //! `LowEnd`/`Off`).
 
+use crate::a11y::{
+    A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingOrientation,
+    apply_focus_ring, roving_direction_for_key,
+};
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::IconSource;
 use crate::tokens::{
     ClickHandler, ComponentTheme, ControlSize, WhenExt, element_group_name, resolve_motion, ui_rem,
 };
 use gpui_kit::{
-    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FontWeight,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, RenderOnce, SharedString, SpringState, Styled, Task, Window, div, point,
-    px, relative, rgba, size,
+    AnyElement, App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, FocusHandle,
+    FontWeight, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    InteractiveElement, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    SpringState, StatefulInteractiveElement, Styled, Task, Window, div, point, px, relative, rgba,
+    size,
 };
 use pawsh_motion::{EasingCurve, MotionPolicy, MotionTokens, SpringPreset, lerp_f32};
 use std::cell::Cell;
@@ -568,6 +573,8 @@ pub struct Slider {
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
     on_pick: SliderPickHandler,
+    a11y: A11yProps,
+    focus_handle: Option<FocusHandle>,
     #[cfg(test)]
     test_bounds: Option<Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>>,
 }
@@ -587,6 +594,8 @@ impl Slider {
             theme: *theme,
             motion: None,
             on_pick,
+            a11y: A11yProps::new().role(ComponentA11yRole::Region),
+            focus_handle: None,
             #[cfg(test)]
             test_bounds: None,
         }
@@ -607,12 +616,53 @@ impl Slider {
         self.motion = Some(policy);
         self
     }
+
+    pub fn a11y_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.a11y.label = Some(label.into());
+        self
+    }
+
+    pub fn focus_ring(mut self, focused: bool) -> Self {
+        self.a11y.focus_ring = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
+        self.focus_handle = Some(handle);
+        self
+    }
+}
+
+impl FocusableControl for Slider {
+    fn a11y_props(&self) -> A11yProps {
+        let mut props = self.a11y.clone();
+        props.disabled = self.disabled;
+        props
+    }
 }
 
 impl RenderOnce for Slider {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
+        let disabled = self.disabled;
+        let normalized = self.normalized.clamp(0.0, 1.0);
+        let show_focus_ring = !disabled
+            && (self.a11y.focus_ring
+                || self
+                    .focus_handle
+                    .as_ref()
+                    .is_some_and(|fh| fh.is_focused(window)));
+        let wrap_id = element_group_name("slider-wrap", &self.id);
+        let key_pick = Rc::clone(&self.on_pick);
+
         div()
+            .id(wrap_id)
+            .role(Role::Slider)
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(1.0)
+            .aria_numeric_value(f64::from(normalized))
+            .aria_numeric_value_step(0.05)
+            .when_some(self.a11y.label, StatefulInteractiveElement::aria_label)
             .w_full()
             .flex_1()
             .min_w(ui_rem(48.0))
@@ -620,8 +670,30 @@ impl RenderOnce for Slider {
             .min_h(ui_rem(22.0))
             .max_h(ui_rem(22.0))
             .px(ui_rem(8.0))
+            .rounded(ui_rem(self.theme.radius_sm))
             .flex()
             .items_center()
+            .when(show_focus_ring, |d| apply_focus_ring(d, true, &self.theme))
+            .when_some(self.focus_handle, |d, fh| {
+                d.track_focus(&fh)
+                    .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if disabled {
+                            return;
+                        }
+                        if let Some(dir) =
+                            roving_direction_for_key(&ev.keystroke, RovingOrientation::Both)
+                        {
+                            let next = match dir {
+                                RovingDirection::Prev => (normalized - 0.05).clamp(0.0, 1.0),
+                                RovingDirection::Next => (normalized + 0.05).clamp(0.0, 1.0),
+                                RovingDirection::First => 0.0,
+                                RovingDirection::Last => 1.0,
+                            };
+                            cx.stop_propagation();
+                            key_pick(next, window, cx);
+                        }
+                    })
+            })
             .child(SliderTrackElement {
                 id: self.id,
                 normalized: self.normalized,

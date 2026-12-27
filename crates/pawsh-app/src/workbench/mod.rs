@@ -719,7 +719,13 @@ impl PawshWorkbench {
                 line_count,
                 char_count,
             } => {
-                a11y::push_paste_confirm_modal_scope(&mut self.a11y, global_i18n().locale());
+                let initial_focus =
+                    a11y::push_paste_confirm_modal_scope(&mut self.a11y, global_i18n().locale());
+                if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+                    pane.update(cx, |p, cx| {
+                        p.set_paste_focused_a11y_node(initial_focus, cx);
+                    });
+                }
                 if self.refresh_a11y_active_hint() {
                     let _ = self.a11y.terminal_mut().announce_paste_confirmation(
                         line_count,
@@ -730,6 +736,11 @@ impl PawshWorkbench {
                 }
             }
             PaneA11yEvent::PasteConfirmClosed => {
+                if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+                    pane.update(cx, |p, cx| {
+                        p.set_paste_focused_a11y_node(None, cx);
+                    });
+                }
                 a11y::pop_modal_scope_with_nodes(
                     &mut self.a11y,
                     a11y::FOCUS_SCOPE_PASTE_CONFIRM,
@@ -2668,3 +2679,6 @@ mod cursor_context_helper_tests;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod motion_policy_tests;
+
+#[cfg(test)]
+mod a11y_p6_tests;

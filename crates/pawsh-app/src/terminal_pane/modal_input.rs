@@ -169,6 +169,19 @@ impl TerminalPaneView {
         true
     }
 
+    /// Synchronizes which button inside the in-pane multi-line paste confirmation modal holds
+    /// keyboard focus so visible WCAG focus rings track `Tab` / `Shift+Tab` traversal.
+    pub fn set_paste_focused_a11y_node(
+        &mut self,
+        node: Option<pawsh_ui::a11y::A11yNodeId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.paste_focused_a11y_node != node {
+            self.paste_focused_a11y_node = node;
+            cx.notify();
+        }
+    }
+
     /// Returns `true` when a multi-line paste confirmation modal is currently displayed.
     #[inline]
     #[must_use]
@@ -800,13 +813,19 @@ impl TerminalPaneView {
         });
 
         let weak_cancel = cx.weak_entity();
+        let cancel_label = i18n.msg_shared(WorkbenchKey::PanePasteGuardCancel);
         let cancel_btn = Button::new(
             ("paste-guard-cancel", self.pane_id.as_u64()),
-            i18n.msg_shared(WorkbenchKey::PanePasteGuardCancel),
+            cancel_label.clone(),
             ct,
         )
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Sm)
+        .a11y_label(cancel_label)
+        .focus_ring(
+            self.paste_focused_a11y_node
+                == Some(crate::workbench::a11y::A11Y_NODE_PASTE_CONFIRM_CANCEL),
+        )
         .motion(self.motion)
         .on_click(move |_window, cx| {
             let _ = weak_cancel.update(cx, |this, cx| {
@@ -815,13 +834,19 @@ impl TerminalPaneView {
         });
 
         let weak_single = cx.weak_entity();
+        let single_label = i18n.msg_shared(WorkbenchKey::PanePasteGuardPasteSingle);
         let single_btn = Button::new(
             ("paste-guard-single", self.pane_id.as_u64()),
-            i18n.msg_shared(WorkbenchKey::PanePasteGuardPasteSingle),
+            single_label.clone(),
             ct,
         )
         .variant(ButtonVariant::Secondary)
         .size(ControlSize::Sm)
+        .a11y_label(single_label)
+        .focus_ring(
+            self.paste_focused_a11y_node
+                == Some(crate::workbench::a11y::A11Y_NODE_PASTE_CONFIRM_SINGLE),
+        )
         .motion(self.motion)
         .on_click(move |_window, cx| {
             let _ = weak_single.update(cx, |this, cx| {
@@ -830,9 +855,10 @@ impl TerminalPaneView {
         });
 
         let weak_paste = cx.weak_entity();
+        let paste_label = i18n.msg_shared(WorkbenchKey::PanePasteGuardPaste);
         let paste_btn = Button::new(
             ("paste-guard-confirm", self.pane_id.as_u64()),
-            i18n.msg_shared(WorkbenchKey::PanePasteGuardPaste),
+            paste_label.clone(),
             ct,
         )
         .variant(if prompt.protected_env {
@@ -841,6 +867,11 @@ impl TerminalPaneView {
             ButtonVariant::Primary
         })
         .size(ControlSize::Sm)
+        .a11y_label(paste_label)
+        .focus_ring(
+            self.paste_focused_a11y_node
+                == Some(crate::workbench::a11y::A11Y_NODE_PASTE_CONFIRM_PASTE),
+        )
         .motion(self.motion)
         .on_click(move |_window, cx| {
             let _ = weak_paste.update(cx, |this, cx| {

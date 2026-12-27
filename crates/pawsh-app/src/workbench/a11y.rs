@@ -140,14 +140,19 @@ pub const A11Y_NODE_SETTINGS_RESET_CANCEL: A11yNodeId = A11yNodeId(1501);
 pub const A11Y_NODE_SETTINGS_RESET_CONFIRM: A11yNodeId = A11yNodeId(1502);
 
 /// High-bit namespace separating dynamically allocated [`PaneId`] accessibility nodes from static
-/// chrome/modal IDs (`0x1000_0000_0000_0000 | pane_id`).
+/// chrome/modal IDs (`0x1000_0000_0000_0000 | (pane_id & 0x0FFF_FFFF_FFFF_FFFF)`).
+///
+/// Masking the payload to the lower 60 bits guarantees bits 61..=63 remain `0`, keeping every
+/// live pane node strictly disjoint from AccessKit's synthetic live-region (`1 << 62`) and
+/// terminal `Role::TextRun` (`1 << 63`) ID namespaces even when `PaneId::as_u64()` has high bits set.
 const PANE_NODE_NAMESPACE: u64 = 1 << 60;
+const PANE_NODE_PAYLOAD_MASK: u64 = (1 << 60) - 1;
 
 /// Maps a live [`PaneId`] deterministically to its non-zero [`A11yNodeId`].
 #[inline]
 #[must_use]
 pub fn pane_a11y_node_id(pane_id: PaneId) -> A11yNodeId {
-    A11yNodeId(PANE_NODE_NAMESPACE | pane_id.as_u64())
+    A11yNodeId(PANE_NODE_NAMESPACE | (pane_id.as_u64() & PANE_NODE_PAYLOAD_MASK))
 }
 
 /// Updates the root [`A11yNodeId::ROOT`] window node's accessible title, emitting a native name
@@ -1357,6 +1362,15 @@ mod tests {
         ) {
             self.0
                 .notify_text_selection_changed(node_id, start_utf16, end_utf16);
+        }
+        fn notify_caret_moved(&self, node_id: A11yNodeId, char_offset: usize) {
+            self.0.notify_caret_moved(node_id, char_offset);
+        }
+        fn notify_text_inserted(&self, node_id: A11yNodeId, offset: usize, text: &str) {
+            self.0.notify_text_inserted(node_id, offset, text);
+        }
+        fn notify_window_activated(&self, title: &str) {
+            self.0.notify_window_activated(title);
         }
         fn announce(&self, announcement: &A11yAnnouncement) {
             self.0.announce(announcement);

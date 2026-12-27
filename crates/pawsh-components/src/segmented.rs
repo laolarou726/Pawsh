@@ -1034,6 +1034,9 @@ impl RenderOnce for SegmentedOption {
 
                         let mut el = root
                             .id("seg-opt-body")
+                            .role(gpui_kit::Role::Tab)
+                            .aria_label(label.clone())
+                            .aria_selected(active)
                             .flex_1()
                             .min_w(ui_rem(0.0))
                             .h(ui_rem(height_px))

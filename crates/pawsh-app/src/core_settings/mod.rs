@@ -21,6 +21,9 @@ pub mod workspace_tab;
 
 use crate::i18n::AppSettingsKey;
 use crate::updater::{UpdateSnapshot, UpdateStatus};
+use crate::workbench::a11y::{
+    A11Y_NODE_SETTINGS_CLOSE, A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_NAV,
+};
 pub use about_tab::{CoreUpdateAction, CoreUpdateCallback};
 use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -373,7 +376,10 @@ pub fn render_core_settings_modal(
         clear_search_cb(CoreSettingsSearchAction::ClearSearch, window, cx);
     });
 
+    let settings_focus = settings_search_ui.focused_a11y_node;
+    let nav_a11y_focused = settings_focus == Some(A11Y_NODE_SETTINGS_NAV);
     let close_sink = sink.clone();
+    let close_tip = i18n.msg_shared(AppSettingsKey::TooltipClose);
     let header = div()
         .w_full()
         .flex_shrink_0()
@@ -407,7 +413,9 @@ pub fn render_core_settings_modal(
                 .box_size(28.0)
                 .icon_size(ICON_TOOLBAR)
                 .disabled(exiting)
-                .tooltip_with_shortcut(i18n.msg_shared(AppSettingsKey::TooltipClose), "Esc")
+                .a11y_label(close_tip.clone())
+                .focus_ring(settings_focus == Some(A11Y_NODE_SETTINGS_CLOSE))
+                .tooltip_with_shortcut(close_tip, "Esc")
                 .motion(motion)
                 .on_click(move |window, cx| close_sink(HostAction::CloseSettings, window, cx)),
         );
@@ -635,12 +643,19 @@ pub fn render_core_settings_modal(
         );
 
     let left_rail = div()
+        .id("settings-nav-rail")
+        .role(gpui_kit::Role::Navigation)
+        .aria_label(i18n.msg_shared(CoreKey::Preferences))
         .w(px(nav_w))
         .h_full()
         .flex_shrink_0()
         .bg(theme.control_bg)
         .border_r_1()
-        .border_color(theme.divider_hairline)
+        .border_color(if nav_a11y_focused {
+            pawsh_components::resolve_focus_ring_color(comp, theme.control_bg)
+        } else {
+            theme.divider_hairline
+        })
         .flex()
         .flex_col()
         .overflow_hidden()
@@ -918,15 +933,22 @@ pub fn render_core_settings_modal(
         }
     };
 
+    let content_a11y_focused = settings_focus == Some(A11Y_NODE_SETTINGS_CONTENT);
     let mut modal_card = div()
         .id("pawsh-settings-panel")
+        .role(gpui_kit::Role::Dialog)
+        .aria_label(i18n.msg_shared(CoreKey::Preferences))
         .relative()
         .w(px(modal_w))
         .h(px(modal_h))
         .rounded(ui_rem(comp.radius_lg))
         .when(!comp.acrylic_blur, |d| d.bg(theme.modal_bg))
         .border_1()
-        .border_color(theme.overlay_border)
+        .border_color(if content_a11y_focused {
+            pawsh_components::resolve_focus_ring_color(comp, theme.modal_bg)
+        } else {
+            theme.overlay_border
+        })
         .shadow(comp.modal_shadow(&motion))
         .overflow_hidden()
         .flex()
@@ -1073,73 +1095,7 @@ pub fn render_core_settings_modal(
 }
 
 /// Backward-compatible alias for [`render_core_settings_modal`].
-#[allow(
-    clippy::too_many_arguments,
-    reason = "backward-compatible alias forwards all preferences modal render parameters"
-)]
-pub fn render_core_settings_drawer(
-    active_tab: &str,
-    modal_motion: &SettingsModalMotion<'_>,
-    settings_search_ui: &CoreSettingsSearchUiState,
-    terminal_ui: &CoreTerminalUiState,
-    keybindings_ui: &CoreKeybindingsUiState,
-    plugins_ui: &CorePluginsUiState,
-    workspace_ui: &CoreWorkspaceUiState,
-    settings_bundle_ui: &CoreSettingsBundleUiState,
-    current_window_size: (u16, u16),
-    keybindings_cfg: &KeybindingsConfig,
-    keybinding_conflicts: &[KeybindingConflict],
-    workspace_settings: &WorkspaceSettings,
-    window_settings: &WindowSettings,
-    ui_settings: &UiSettings,
-    log_config: &LogConfig,
-    log_dir: &Path,
-    local_profiles: &LocalProfileCatalog,
-    update_snapshot: &UpdateSnapshot,
-    update_settings: &UpdateSettings,
-    view: &WorkspaceRenderView<'_>,
-    ui_extensions: &UiExtensionRegistry,
-    sink: &HostActionSink,
-    on_search_action: &CoreSettingsSearchCallback,
-    on_terminal_action: &CoreTerminalCallback,
-    on_keybindings_action: &CoreKeybindingsCallback,
-    on_plugins_action: &CorePluginsCallback,
-    on_workspace_action: &CoreWorkspaceCallback,
-    on_update_action: &CoreUpdateCallback,
-    on_settings_bundle_action: &CoreSettingsBundleCallback,
-) -> AnyElement {
-    render_core_settings_modal(
-        active_tab,
-        modal_motion,
-        settings_search_ui,
-        terminal_ui,
-        keybindings_ui,
-        plugins_ui,
-        workspace_ui,
-        settings_bundle_ui,
-        current_window_size,
-        keybindings_cfg,
-        keybinding_conflicts,
-        workspace_settings,
-        window_settings,
-        ui_settings,
-        log_config,
-        log_dir,
-        local_profiles,
-        update_snapshot,
-        update_settings,
-        view,
-        ui_extensions,
-        sink,
-        on_search_action,
-        on_terminal_action,
-        on_keybindings_action,
-        on_plugins_action,
-        on_workspace_action,
-        on_update_action,
-        on_settings_bundle_action,
-    )
-}
+pub use render_core_settings_modal as render_core_settings_drawer;
 
 fn resolve_settings_page_header(
     slug: &str,

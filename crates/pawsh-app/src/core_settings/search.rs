@@ -298,6 +298,7 @@ pub struct CoreSettingsSearchUiState {
     pub content_scroll: ScrollHandle,
     pub content_viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub pending_anchor_scroll: Rc<Cell<bool>>,
+    pub focused_a11y_node: Option<pawsh_ui::a11y::A11yNodeId>,
     plugin_config_revision: u64,
     cache: RefCell<SettingsSearchCache>,
 }
@@ -316,6 +317,7 @@ impl Default for CoreSettingsSearchUiState {
             content_scroll: ScrollHandle::new(),
             content_viewport_bounds: Rc::new(Cell::new(None)),
             pending_anchor_scroll: Rc::new(Cell::new(false)),
+            focused_a11y_node: None,
             plugin_config_revision: 0,
             cache: RefCell::new(SettingsSearchCache::default()),
         }

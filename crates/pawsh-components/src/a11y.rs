@@ -6,7 +6,9 @@
 //! into the platform accessibility tree (`A11yTree`).
 
 use crate::scale::ui_rem;
-use crate::tokens::{ComponentTheme, contrast_fg_for, hsla_relative_luminance};
+use crate::tokens::{
+    ComponentTheme, composite_hsla_over, contrast_fg_for, hsla_relative_luminance,
+};
 use gpui_kit::{
     App, BoxShadow, Div, Hsla, Keystroke, ParentElement, Styled, Window, div, point, px,
 };
@@ -14,6 +16,9 @@ use std::rc::Rc;
 
 /// Minimum WCAG 2.1 SC 1.4.11 non-text contrast ratio for keyboard focus indicators (`3.0:1`).
 pub const MIN_FOCUS_RING_CONTRAST: f32 = 3.0;
+
+/// Minimum WCAG contrast ratio enforced for keyboard focus rings in High-Contrast themes (`4.5:1`).
+pub const MIN_HC_FOCUS_RING_CONTRAST: f32 = 4.5;
 
 /// Semantic accessibility role exposed by standalone [`crate`] UI controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -349,22 +354,28 @@ pub struct FocusRingStyle {
 }
 
 /// Resolves a focus ring color guaranteed to achieve at least [`MIN_FOCUS_RING_CONTRAST`] (`3.0:1`)
-/// against `surface_bg`, honoring `theme.accent` whenever its contrast is sufficient.
+/// — or [`MIN_HC_FOCUS_RING_CONTRAST`] (`4.5:1`) when `theme.high_contrast` is enabled — against
+/// `surface_bg`, honoring `theme.accent` whenever its contrast is sufficient.
 #[must_use]
 pub fn resolve_focus_ring_color(theme: &ComponentTheme, surface_bg: Hsla) -> Hsla {
+    let min_ratio = if theme.high_contrast {
+        MIN_HC_FOCUS_RING_CONTRAST
+    } else {
+        MIN_FOCUS_RING_CONTRAST
+    };
     let opaque_surface = surface_bg.alpha(1.0);
     let opaque_accent = theme.accent.alpha(1.0);
-    if hsla_contrast_ratio(opaque_accent, opaque_surface) >= MIN_FOCUS_RING_CONTRAST {
+    if hsla_contrast_ratio(opaque_accent, opaque_surface) >= min_ratio {
         return opaque_accent;
     }
 
     let opaque_focus = theme.focus_ring.alpha(1.0);
-    if hsla_contrast_ratio(opaque_focus, opaque_surface) >= MIN_FOCUS_RING_CONTRAST {
+    if hsla_contrast_ratio(opaque_focus, opaque_surface) >= min_ratio {
         return opaque_focus;
     }
 
     let opaque_text = theme.text.alpha(1.0);
-    if hsla_contrast_ratio(opaque_text, opaque_surface) >= MIN_FOCUS_RING_CONTRAST {
+    if hsla_contrast_ratio(opaque_text, opaque_surface) >= min_ratio {
         return opaque_text;
     }
 
@@ -439,8 +450,28 @@ pub fn apply_focus_ring_on_surface<E: Styled>(
     el.shadow(style.shadows)
 }
 
-/// Builds a sleek, border-only concentric WCAG 2.1 SC 1.4.11 (`>= 3.0:1`) focus ring overlay
-/// for a `.relative()` control with `corner_radius_px` and `parent_border_px`.
+/// Resolves the border stroke color used by [`focus_ring_overlay`], guaranteeing that the
+/// alpha-composited outline over `surface_bg` still achieves `>= 3.0:1` (standard) or `>= 4.5:1`
+/// (high-contrast).
+#[must_use]
+pub fn resolve_outline_focus_ring_color(theme: &ComponentTheme, surface_bg: Hsla) -> Hsla {
+    let ring_color = resolve_focus_ring_color(theme, surface_bg);
+    if theme.high_contrast {
+        return ring_color.alpha(1.0);
+    }
+    let opaque_surface = surface_bg.alpha(1.0);
+    for alpha in [0.85_f32, 0.92, 1.0] {
+        let candidate = ring_color.alpha(alpha);
+        let composited = composite_hsla_over(candidate, opaque_surface);
+        if hsla_contrast_ratio(composited, opaque_surface) >= MIN_FOCUS_RING_CONTRAST {
+            return candidate;
+        }
+    }
+    ring_color.alpha(1.0)
+}
+
+/// Builds a sleek, border-only concentric WCAG 2.1 SC 1.4.11 (`>= 3.0:1`, `>= 4.5:1` in HC)
+/// focus ring overlay for a `.relative()` control with `corner_radius_px` and `parent_border_px`.
 ///
 /// Unlike `BoxShadow`-based focus rings, this overlay leaves the interior completely transparent
 /// so it never bleeds through translucent or acrylic control fills.
@@ -451,15 +482,8 @@ pub fn focus_ring_overlay(
     theme: &ComponentTheme,
     surface_bg: Hsla,
 ) -> Div {
-    let ring_color = resolve_focus_ring_color(theme, surface_bg);
-    let halo_color = ring_color.alpha(if theme.high_contrast {
-        1.0
-    } else if theme.is_light {
-        0.36
-    } else {
-        0.44
-    });
-    // Draw a tight 2px translucent outer ring flush outside the parent's border edge.
+    let halo_color = resolve_outline_focus_ring_color(theme, surface_bg);
+    // Draw a tight 2px outer ring flush outside the parent's border edge.
     // Because GPUI positions `.absolute()` children relative to the padding box, include
     // `parent_border_px` in the negative offset.
     let ring_stroke = 2.0_f32;
@@ -567,10 +591,12 @@ mod tests {
     }
 
     #[test]
-    fn outline_focus_ring_overlay_leaves_interior_transparent_across_themes() {
+    fn outline_focus_ring_overlay_leaves_interior_transparent_and_meets_wcag_across_themes() {
         for theme in [
             ComponentTheme::dark_default(),
             ComponentTheme::light_default(),
+            ComponentTheme::high_contrast_dark_default(),
+            ComponentTheme::high_contrast_light_default(),
         ] {
             let mut overlay = focus_ring_overlay(4.5, 0.0, &theme, theme.surface);
             assert!(
@@ -578,6 +604,20 @@ mod tests {
                 "border-only focus ring overlay must never paint a background fill"
             );
             assert!(overlay.style().border_color.is_some());
+
+            let stroke = resolve_outline_focus_ring_color(&theme, theme.surface);
+            let composited = composite_hsla_over(stroke, theme.surface.alpha(1.0));
+            let ratio = hsla_contrast_ratio(composited, theme.surface.alpha(1.0));
+            let min_expected = if theme.high_contrast {
+                MIN_HC_FOCUS_RING_CONTRAST
+            } else {
+                MIN_FOCUS_RING_CONTRAST
+            };
+            assert!(
+                ratio >= min_expected,
+                "outline focus ring contrast {ratio:.2} < {min_expected} (hc={})",
+                theme.high_contrast
+            );
         }
     }
 

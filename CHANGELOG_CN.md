@@ -10,6 +10,7 @@
 
 ### 新增
 
+- **AccessKit 无障碍树桥接、完整 Linux AT-SPI2 D-Bus 信号发射与键盘/焦点环全面审计（`pawsh-ui`、`pawsh-components`、`pawsh-app`、`docs/accessibility.md`）**：新增纯 Rust AccessKit 0.24 无障碍树桥接模块（`crates/pawsh-ui/src/a11y/accesskit_bridge.rs`），完整映射工作台框架、标签页、侧边栏、偏好设置、弹窗、实时区域播报及终端文本/光标/选区（`Role::Terminal` 与 `Role::TextRun` 合成行），并支持双向 `ActionRequest` 路由与 GPUI 原生无障碍子树联动；补全 100% 纯 Rust 后台线程 Linux AT-SPI2 D-Bus 协议发现与信号发射（零 `libdbus` C 依赖、有界帧校验与无死锁释放），并增强 macOS NSAccessibility 与 Windows UI Automation 文本光标/选区事件通知；修复焦点环透明叠层对比度问题，确保 14 套内置主题（含全部 4 套高对比度主题 `>= 4.5:1`）满足 WCAG 标准，补全 `Slider` 键盘与 ARIA 支持，修复偏好设置、配置外观编辑器与多行粘贴确认弹窗的纯键盘焦点导航问题，并新增无障碍使用与测试指南 [`docs/accessibility.md`](docs/accessibility.md)。
 - **配置 JSON Schema 与编辑器校验（`pawsh-config`、`assets/schema/config.schema.json`）**：基于纯 Rust `schemars` 新增确定性 JSON Schema Draft 2020-12 生成（`assets/schema/config.schema.json`），覆盖 `AppConfig`、所有嵌套配置及全部 36 个内置插件命名空间，并在保存的 `config.toml` 顶部自动写入 `#:schema` 提示以支持 Taplo / Even Better TOML 自动补全与校验。
 - **未知配置键警告与版本化配置迁移（`pawsh-config`、`pawsh-app`）**：新增非阻断式基于 Schema 的未知配置键检测及可关闭的中英双语工作台警告横幅（支持**打开 `config.toml`** 与**忽略**，热重载修复后自动清除），并引入有序 `config_version` 迁移框架（`v0 → v1 → v2`），支持迁移前自动原子备份（备份失败时绝不覆盖原文件）与更高版本配置的安全前向兼容加载。
 - **设置导出、校验导入与重置（`pawsh-config`、`pawsh-app`）**：在**偏好设置 → 关于**中新增**导出设置**（纯 Rust `.zip` 归档，严格排除凭据/钥匙串/信任记录，并通过 `SecretRedactor` 脱敏 `config.toml`、`launch_configs.toml`、`profiles`、`keybindings` 与 `themes` 中的敏感值）、**导入设置**（防 Zip-Slip / Zip-Bomb / SHA-256 与 TOML 预校验、按文件/键展示差异预览弹窗、自动备份当前配置并支持从损坏配置恢复导入）以及**重置所有设置**（二次确认并自动创建带时间戳的备份）。

@@ -4,12 +4,14 @@
 
 use crate::a11y::platform::protocol::{
     MACOS_ANNOUNCEMENT_KEY, MACOS_ANNOUNCEMENT_REQUESTED, MACOS_FOCUSED_UI_ELEMENT_CHANGED,
-    MACOS_PRIORITY_KEY, MACOS_SELECTED_TEXT_CHANGED, MACOS_VALUE_CHANGED,
+    MACOS_LAYOUT_CHANGED, MACOS_MAIN_WINDOW_CHANGED, MACOS_PRIORITY_KEY,
+    MACOS_SELECTED_TEXT_CHANGED, MACOS_TITLE_CHANGED, MACOS_VALUE_CHANGED,
     macos_announcement_priority,
 };
 use crate::a11y::platform::{NativeWindowHandle, PlatformA11yBackend, PlatformA11yBridge};
 use crate::a11y::terminal_adapter::A11yAnnouncement;
-use crate::a11y::tree::{A11yLivePoliteness, A11yNode, A11yNodeId, A11yTreeUpdate};
+use crate::a11y::tree::{A11yLivePoliteness, A11yNode, A11yNodeId, A11yRole, A11yTreeUpdate};
+use parking_lot::Mutex;
 use std::ffi::{CString, c_char, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -176,10 +178,18 @@ unsafe fn voiceover_is_enabled() -> bool {
     }
 }
 
+#[derive(Debug, Default)]
+struct MacOsBridgeSnapshot {
+    focused_node: Option<(A11yNodeId, A11yRole, String)>,
+    last_caret_offset: Option<(A11yNodeId, usize)>,
+    last_selection_utf16: Option<(A11yNodeId, usize, usize)>,
+}
+
 /// macOS AppKit / VoiceOver accessibility bridge.
 #[derive(Debug, Default)]
 pub struct MacOsA11yBridge {
     ns_view: AtomicUsize,
+    snapshot: Mutex<MacOsBridgeSnapshot>,
 }
 
 impl MacOsA11yBridge {
@@ -187,7 +197,26 @@ impl MacOsA11yBridge {
     pub fn new() -> Self {
         Self {
             ns_view: AtomicUsize::new(0),
+            snapshot: Mutex::new(MacOsBridgeSnapshot::default()),
         }
+    }
+
+    /// Returns the most recently focused node mirrored through this bridge, if any.
+    #[must_use]
+    pub fn focused_node(&self) -> Option<(A11yNodeId, A11yRole, String)> {
+        self.snapshot.lock().focused_node.clone()
+    }
+
+    /// Returns the most recent `(node_id, char_offset)` caret update observed by this bridge.
+    #[must_use]
+    pub fn last_caret_offset(&self) -> Option<(A11yNodeId, usize)> {
+        self.snapshot.lock().last_caret_offset
+    }
+
+    /// Returns the most recent `(node_id, start_utf16, end_utf16)` selection update observed.
+    #[must_use]
+    pub fn last_selection_utf16(&self) -> Option<(A11yNodeId, usize, usize)> {
+        self.snapshot.lock().last_selection_utf16
     }
 
     unsafe fn target_element(&self) -> ObjcId {
@@ -254,12 +283,16 @@ impl PlatformA11yBridge for MacOsA11yBridge {
         if !self.is_active() || update.is_empty() {
             return;
         }
+        if !update.added.is_empty() || !update.removed.is_empty() {
+            self.post_simple(MACOS_LAYOUT_CHANGED);
+        }
         if update.focus_changed {
             self.post_simple(MACOS_FOCUSED_UI_ELEMENT_CHANGED);
         }
     }
 
-    fn notify_focus_changed(&self, _node: &A11yNode) {
+    fn notify_focus_changed(&self, node: &A11yNode) {
+        self.snapshot.lock().focused_node = Some((node.id, node.role, node.label.clone()));
         self.post_simple(MACOS_FOCUSED_UI_ELEMENT_CHANGED);
     }
 
@@ -268,16 +301,33 @@ impl PlatformA11yBridge for MacOsA11yBridge {
     }
 
     fn notify_name_changed(&self, _node_id: A11yNodeId, _name: &str) {
-        self.post_simple(MACOS_VALUE_CHANGED);
+        self.post_simple(MACOS_TITLE_CHANGED);
     }
 
     fn notify_text_selection_changed(
         &self,
-        _node_id: A11yNodeId,
-        _start_utf16: usize,
-        _end_utf16: usize,
+        node_id: A11yNodeId,
+        start_utf16: usize,
+        end_utf16: usize,
     ) {
+        self.snapshot.lock().last_selection_utf16 = Some((node_id, start_utf16, end_utf16));
         self.post_simple(MACOS_SELECTED_TEXT_CHANGED);
+    }
+
+    fn notify_caret_moved(&self, node_id: A11yNodeId, char_offset: usize) {
+        self.snapshot.lock().last_caret_offset = Some((node_id, char_offset));
+        self.post_simple(MACOS_SELECTED_TEXT_CHANGED);
+    }
+
+    fn notify_text_inserted(&self, _node_id: A11yNodeId, _offset: usize, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.post_simple(MACOS_VALUE_CHANGED);
+    }
+
+    fn notify_window_activated(&self, _title: &str) {
+        self.post_simple(MACOS_MAIN_WINDOW_CHANGED);
     }
 
     fn announce(&self, announcement: &A11yAnnouncement) {
@@ -320,5 +370,43 @@ impl PlatformA11yBridge for MacOsA11yBridge {
                 NSAccessibilityPostNotificationWithUserInfo(element, notif, user_info);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_bridge_tracks_focus_caret_selection_and_is_safe_without_window() {
+        let bridge = MacOsA11yBridge::new();
+        assert_eq!(bridge.backend(), PlatformA11yBackend::MacOsNsAccessibility);
+        bridge.attach_window(NativeWindowHandle::None);
+
+        let term = A11yNode::new(A11yNodeId(42), A11yRole::Terminal, "local — zsh");
+        bridge.notify_focus_changed(&term);
+        assert_eq!(
+            bridge.focused_node(),
+            Some((
+                A11yNodeId(42),
+                A11yRole::Terminal,
+                "local — zsh".to_string()
+            ))
+        );
+
+        bridge.notify_caret_moved(A11yNodeId(42), 18);
+        assert_eq!(bridge.last_caret_offset(), Some((A11yNodeId(42), 18)));
+
+        bridge.notify_text_selection_changed(A11yNodeId(42), 4, 18);
+        assert_eq!(bridge.last_selection_utf16(), Some((A11yNodeId(42), 4, 18)));
+
+        bridge.notify_name_changed(A11yNodeId::ROOT, "Pawsh — zsh");
+        bridge.notify_text_inserted(A11yNodeId(42), 18, "ok\n");
+        bridge.notify_window_activated("Pawsh — zsh");
+        bridge.announce(&A11yAnnouncement {
+            message: "Command succeeded".to_string(),
+            politeness: A11yLivePoliteness::Polite,
+            timestamp_ms: 100,
+        });
     }
 }

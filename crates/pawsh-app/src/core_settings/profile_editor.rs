@@ -5,6 +5,7 @@
 //! in both full builds and `--no-default-features` Core-only mode.
 
 use crate::i18n::AppSettingsKey;
+use crate::workbench::a11y::{A11Y_NODE_PROFILE_EDITOR_CANCEL, A11Y_NODE_PROFILE_EDITOR_SAVE};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
     SharedString, Styled, Window, div, px,
@@ -54,6 +55,7 @@ pub struct CoreProfileEditorState {
     pub shell_program: Option<String>,
     pub appearance: AppearanceEditorDraft,
     pub focused_field: Option<AppearanceDraftField>,
+    pub focused_a11y_node: Option<pawsh_ui::a11y::A11yNodeId>,
 }
 
 impl CoreProfileEditorState {
@@ -70,6 +72,7 @@ impl CoreProfileEditorState {
             shell_program: profile.shell.program.clone(),
             appearance: AppearanceEditorDraft::from_overrides(overrides, true),
             focused_field: None,
+            focused_a11y_node: None,
         }
     }
 
@@ -249,6 +252,8 @@ pub fn render_local_profile_editor_modal(
     let cb_dismiss = Rc::clone(on_action);
     let cb_save = Rc::clone(on_action);
 
+    let cancel_label = i18n.msg_shared(AppSettingsKey::ProfileAppearanceCancel);
+    let save_label = i18n.msg_shared(AppSettingsKey::ProfileAppearanceSave);
     let footer = div()
         .w_full()
         .flex()
@@ -258,30 +263,26 @@ pub fn render_local_profile_editor_modal(
         .justify_end()
         .gap(ui_rem(8.0))
         .child(
-            Button::new(
-                "local-profile-editor-cancel",
-                i18n.msg_shared(AppSettingsKey::ProfileAppearanceCancel),
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Md)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                cb_cancel(CoreProfileEditorAction::Cancel, window, cx);
-            }),
+            Button::new("local-profile-editor-cancel", cancel_label.clone(), ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Md)
+                .a11y_label(cancel_label)
+                .focus_ring(editor.focused_a11y_node == Some(A11Y_NODE_PROFILE_EDITOR_CANCEL))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cb_cancel(CoreProfileEditorAction::Cancel, window, cx);
+                }),
         )
         .child(
-            Button::new(
-                "local-profile-editor-save",
-                i18n.msg_shared(AppSettingsKey::ProfileAppearanceSave),
-                ct,
-            )
-            .variant(ButtonVariant::Primary)
-            .size(ControlSize::Md)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                cb_save(CoreProfileEditorAction::Save, window, cx);
-            }),
+            Button::new("local-profile-editor-save", save_label.clone(), ct)
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Md)
+                .a11y_label(save_label)
+                .focus_ring(editor.focused_a11y_node == Some(A11Y_NODE_PROFILE_EDITOR_SAVE))
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    cb_save(CoreProfileEditorAction::Save, window, cx);
+                }),
         );
 
     let title = SharedString::from(i18n.fmt(AppSettingsKey::profile_appearance_title(

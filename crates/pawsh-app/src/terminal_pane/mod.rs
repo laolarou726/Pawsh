@@ -53,7 +53,7 @@ use pawsh_core::{
     ClipboardLoadRequest, CursorBlinkStyle, EnvironmentVisualStyle, KeyCode, KeyEventKind,
     KittyKeyboardFlags, Modifiers as TermModifiers, MouseButton as TermMouseButton, PaneId,
     RgbColor, RowHighlighter, SessionId, SessionWatermark, TerminalInputEvent, TerminalModeFlags,
-    TerminalSize, TerminalSnapshot, f32_to_u16_clamped, f32_to_usize_clamped,
+    TerminalSize, TerminalSnapshot, f32_to_u16_clamped, f32_to_usize_clamped, global_i18n,
 };
 use pawsh_motion::{PresenceSlot, SmoothScrollAxis, SpringPreset, SpringValue};
 use pawsh_plugin_api::{HookFlags, SearchOverlayStore};
@@ -259,6 +259,11 @@ pub struct TerminalPaneView {
     on_a11y_event: Option<A11yEventCallback>,
     a11y_active_hint: Arc<AtomicBool>,
     last_a11y_sync_fp: u64,
+    gpui_a11y_cache: Option<(
+        u64,
+        Arc<pawsh_ui::a11y::TerminalTextIndex>,
+        Arc<pawsh_ui::a11y::TerminalCursorA11ySummary>,
+    )>,
     command_blocks_overlay_active: bool,
     last_blocks_fp: u64,
     last_cursor_sig: CursorSignature,
@@ -275,6 +280,7 @@ pub struct TerminalPaneView {
     last_hover_mod: bool,
     pending_clipboard_loads: VecDeque<ClipboardLoadRequest>,
     pending_paste: Option<PendingPastePrompt>,
+    pub(super) paste_focused_a11y_node: Option<pawsh_ui::a11y::A11yNodeId>,
     explicit_protected_env: bool,
     vi_state: Option<ViModeState>,
     vi_search_status: Option<(bool, usize)>,
@@ -396,6 +402,7 @@ impl TerminalPaneView {
             on_a11y_event: None,
             a11y_active_hint: Arc::new(AtomicBool::new(false)),
             last_a11y_sync_fp: 0,
+            gpui_a11y_cache: None,
             command_blocks_overlay_active: true,
             last_blocks_fp: 0,
             last_cursor_sig: initial_cursor_sig,
@@ -410,6 +417,7 @@ impl TerminalPaneView {
             last_hover_mod: false,
             pending_clipboard_loads: VecDeque::new(),
             pending_paste: None,
+            paste_focused_a11y_node: None,
             explicit_protected_env: false,
             vi_state: None,
             vi_search_status: None,
@@ -2198,8 +2206,87 @@ impl Render for TerminalPaneView {
             .as_ref()
             .is_some_and(|h| h.modifier_active);
 
+        let locale = global_i18n().locale();
+        let pane_a11y_label = self
+            .snapshot
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(
+                || {
+                    pawsh_ui::a11y::A11yKey::TerminalDefaultLabel
+                        .resolve(locale)
+                        .to_string()
+                },
+                ToString::to_string,
+            );
+        let gpui_a11y_snapshot = if window.is_a11y_active() {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = rustc_hash::FxHasher::default();
+            self.snapshot.generation.hash(&mut hasher);
+            self.snapshot.display_offset.hash(&mut hasher);
+            self.snapshot.cursor.row.hash(&mut hasher);
+            self.snapshot.cursor.col.hash(&mut hasher);
+            self.snapshot.mode.bits().hash(&mut hasher);
+            if let Some(sel) = self.snapshot.selection {
+                sel.start.line.hash(&mut hasher);
+                sel.start.col.hash(&mut hasher);
+                sel.end.line.hash(&mut hasher);
+                sel.end.col.hash(&mut hasher);
+                sel.block.hash(&mut hasher);
+            }
+            self.vi_state.is_some().hash(&mut hasher);
+            self.hint_session
+                .as_ref()
+                .map(|h| h.hints().len())
+                .hash(&mut hasher);
+            self.hovered_link
+                .as_ref()
+                .map(|h| h.display_target.as_str())
+                .hash(&mut hasher);
+            (locale as u8).hash(&mut hasher);
+            pane_a11y_label.hash(&mut hasher);
+            let cache_key = hasher.finish();
+
+            let (index, summary) = match self.gpui_a11y_cache.as_ref() {
+                Some((cached_key, idx, sum)) if *cached_key == cache_key => {
+                    (Arc::clone(idx), Arc::clone(sum))
+                }
+                _ => {
+                    let mode_state = self.a11y_mode_state(Some(pane_a11y_label.clone()));
+                    let (idx, sum) = pawsh_ui::a11y::TerminalA11yAdapter::extract_index_and_summary(
+                        locale,
+                        &self.snapshot,
+                        &mode_state,
+                    );
+                    let idx = Arc::new(idx);
+                    let sum = Arc::new(sum);
+                    self.gpui_a11y_cache = Some((cache_key, Arc::clone(&idx), Arc::clone(&sum)));
+                    (idx, sum)
+                }
+            };
+            let bounds = pawsh_ui::a11y::A11yBounds::from_gpui(self.bounds_cell.get());
+            Some((index, summary, bounds))
+        } else {
+            self.gpui_a11y_cache = None;
+            None
+        };
+
         let mut root = div()
             .id(ElementId::from(("terminal-pane", self.pane_id.as_u64())))
+            .role(gpui_kit::Role::Terminal)
+            .aria_label(pane_a11y_label)
+            .when_some(gpui_a11y_snapshot, |d, (index, summary, bounds)| {
+                d.a11y_synthetic_children(move |builder| {
+                    pawsh_ui::a11y::populate_gpui_terminal_subtree(
+                        builder,
+                        &index,
+                        Some(&summary),
+                        bounds,
+                    );
+                })
+            })
             .size_full()
             .relative()
             .overflow_hidden()

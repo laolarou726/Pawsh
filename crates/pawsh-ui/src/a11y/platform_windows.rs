@@ -6,9 +6,10 @@
 //! short-circuit immediately with zero heap allocation and zero FFI announcement overhead.
 
 use crate::a11y::platform::protocol::{
-    UIA_NOTIFICATION_KIND_OTHER, WIN_CHILDID_SELF, WIN_EVENT_OBJECT_FOCUS,
-    WIN_EVENT_OBJECT_LIVEREGIONCHANGED, WIN_EVENT_OBJECT_NAMECHANGE,
-    WIN_EVENT_OBJECT_TEXTSELECTIONCHANGED, WIN_EVENT_OBJECT_VALUECHANGE, WIN_OBJID_CLIENT,
+    UIA_NOTIFICATION_KIND_OTHER, UIA_TEXT_CHANGED_EVENT_ID, UIA_TEXT_SELECTION_CHANGED_EVENT_ID,
+    WIN_CHILDID_SELF, WIN_EVENT_OBJECT_FOCUS, WIN_EVENT_OBJECT_LIVEREGIONCHANGED,
+    WIN_EVENT_OBJECT_NAMECHANGE, WIN_EVENT_OBJECT_REORDER, WIN_EVENT_OBJECT_TEXTSELECTIONCHANGED,
+    WIN_EVENT_OBJECT_VALUECHANGE, WIN_EVENT_SYSTEM_FOREGROUND, WIN_OBJID_CLIENT,
     uia_notification_processing, win_child_id_for_node,
 };
 use crate::a11y::platform::{NativeWindowHandle, PlatformA11yBackend, PlatformA11yBridge};
@@ -36,11 +37,13 @@ type UiaClientsAreListeningFn = unsafe extern "system" fn() -> i32;
 type UiaHostProviderFromHwndFn = unsafe extern "system" fn(isize, *mut *mut c_void) -> i32;
 type UiaRaiseNotificationEventFn =
     unsafe extern "system" fn(*mut c_void, i32, i32, *mut u16, *mut u16) -> i32;
+type UiaRaiseAutomationEventFn = unsafe extern "system" fn(*mut c_void, i32) -> i32;
 
 struct UiaDynamicApi {
     clients_are_listening: Option<UiaClientsAreListeningFn>,
     host_provider_from_hwnd: Option<UiaHostProviderFromHwndFn>,
     raise_notification_event: Option<UiaRaiseNotificationEventFn>,
+    raise_automation_event: Option<UiaRaiseAutomationEventFn>,
 }
 
 impl UiaDynamicApi {
@@ -54,6 +57,7 @@ impl UiaDynamicApi {
                     clients_are_listening: None,
                     host_provider_from_hwnd: None,
                     raise_notification_event: None,
+                    raise_automation_event: None,
                 };
             };
 
@@ -68,11 +72,14 @@ impl UiaDynamicApi {
                 let raise_notification_event =
                     GetProcAddress(module, s!("UiaRaiseNotificationEvent"))
                         .map(|f| std::mem::transmute::<RawFarProc, UiaRaiseNotificationEventFn>(f));
+                let raise_automation_event = GetProcAddress(module, s!("UiaRaiseAutomationEvent"))
+                    .map(|f| std::mem::transmute::<RawFarProc, UiaRaiseAutomationEventFn>(f));
 
                 Self {
                     clients_are_listening,
                     host_provider_from_hwnd,
                     raise_notification_event,
+                    raise_automation_event,
                 }
             }
         })
@@ -220,6 +227,24 @@ impl WindowsA11yBridge {
         };
         raise_hr >= 0
     }
+
+    fn raise_uia_automation_event(hwnd: isize, event_id: i32) -> bool {
+        let api = UiaDynamicApi::load();
+        let (Some(get_host), Some(raise_fn)) =
+            (api.host_provider_from_hwnd, api.raise_automation_event)
+        else {
+            return false;
+        };
+        let mut raw_provider: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `hwnd` is live and `raw_provider` is a valid stack out-pointer.
+        let hr = unsafe { get_host(hwnd, &raw mut raw_provider) };
+        if hr < 0 || raw_provider.is_null() {
+            return false;
+        }
+        let provider = ComProviderGuard(raw_provider);
+        // SAFETY: `provider.0` is a live `IRawElementProviderSimple*` and `event_id` is a UIA constant.
+        unsafe { raise_fn(provider.0, event_id) >= 0 }
+    }
 }
 
 impl PlatformA11yBridge for WindowsA11yBridge {
@@ -242,6 +267,9 @@ impl PlatformA11yBridge for WindowsA11yBridge {
     fn push_tree_update(&self, update: &A11yTreeUpdate) {
         if !self.is_active() || update.is_empty() {
             return;
+        }
+        if !update.added.is_empty() || !update.removed.is_empty() {
+            self.emit_win_event(WIN_EVENT_OBJECT_REORDER, A11yNodeId::ROOT);
         }
         if update.focus_changed
             && let Some(focus_id) = update.focus
@@ -268,7 +296,33 @@ impl PlatformA11yBridge for WindowsA11yBridge {
         _start_utf16: usize,
         _end_utf16: usize,
     ) {
+        if self.is_active()
+            && let Some(hwnd) = self.live_hwnd()
+            && Self::raise_uia_automation_event(hwnd, UIA_TEXT_SELECTION_CHANGED_EVENT_ID)
+        {
+            return;
+        }
         self.emit_win_event(WIN_EVENT_OBJECT_TEXTSELECTIONCHANGED, node_id);
+    }
+
+    fn notify_caret_moved(&self, node_id: A11yNodeId, _char_offset: usize) {
+        self.notify_text_selection_changed(node_id, 0, 0);
+    }
+
+    fn notify_text_inserted(&self, node_id: A11yNodeId, _offset: usize, text: &str) {
+        if text.is_empty() || !self.is_active() {
+            return;
+        }
+        if let Some(hwnd) = self.live_hwnd()
+            && Self::raise_uia_automation_event(hwnd, UIA_TEXT_CHANGED_EVENT_ID)
+        {
+            return;
+        }
+        self.emit_win_event(WIN_EVENT_OBJECT_VALUECHANGE, node_id);
+    }
+
+    fn notify_window_activated(&self, _title: &str) {
+        self.emit_win_event(WIN_EVENT_SYSTEM_FOREGROUND, A11yNodeId::ROOT);
     }
 
     fn announce(&self, announcement: &A11yAnnouncement) {

@@ -86,6 +86,18 @@ pub enum PlatformA11yEvent {
         start_utf16: usize,
         end_utf16: usize,
     },
+    CaretMoved {
+        node_id: A11yNodeId,
+        char_offset: usize,
+    },
+    TextInserted {
+        node_id: A11yNodeId,
+        offset: usize,
+        text: String,
+    },
+    WindowActivated {
+        title: String,
+    },
     Announcement(A11yAnnouncement),
 }
 
@@ -121,6 +133,15 @@ pub trait PlatformA11yBridge: Send + Sync {
         start_utf16: usize,
         end_utf16: usize,
     );
+
+    /// Signals that the terminal or text-input caret moved to `char_offset`.
+    fn notify_caret_moved(&self, _node_id: A11yNodeId, _char_offset: usize) {}
+
+    /// Signals that text was inserted into a terminal or text-input control at `offset`.
+    fn notify_text_inserted(&self, _node_id: A11yNodeId, _offset: usize, _text: &str) {}
+
+    /// Signals that the top-level window became active with `title`.
+    fn notify_window_activated(&self, _title: &str) {}
 
     /// Dispatches a live announcement (polite or assertive) to the active screen reader.
     fn announce(&self, announcement: &A11yAnnouncement);
@@ -319,6 +340,36 @@ impl PlatformA11yBridge for TestA11yBridge {
             });
     }
 
+    fn notify_caret_moved(&self, node_id: A11yNodeId, char_offset: usize) {
+        if !self.is_active() {
+            return;
+        }
+        self.events.lock().push(PlatformA11yEvent::CaretMoved {
+            node_id,
+            char_offset,
+        });
+    }
+
+    fn notify_text_inserted(&self, node_id: A11yNodeId, offset: usize, text: &str) {
+        if !self.is_active() || text.is_empty() {
+            return;
+        }
+        self.events.lock().push(PlatformA11yEvent::TextInserted {
+            node_id,
+            offset,
+            text: text.to_string(),
+        });
+    }
+
+    fn notify_window_activated(&self, title: &str) {
+        if !self.is_active() {
+            return;
+        }
+        self.events.lock().push(PlatformA11yEvent::WindowActivated {
+            title: title.to_string(),
+        });
+    }
+
     fn announce(&self, announcement: &A11yAnnouncement) {
         if !self.is_active() || announcement.politeness == A11yLivePoliteness::Off {
             return;
@@ -335,6 +386,8 @@ pub mod protocol {
 
     // --- Windows WinEvent & UI Automation constants ---
 
+    pub const WIN_EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+    pub const WIN_EVENT_OBJECT_REORDER: u32 = 0x8004;
     pub const WIN_EVENT_OBJECT_FOCUS: u32 = 0x8005;
     pub const WIN_EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
     pub const WIN_EVENT_OBJECT_VALUECHANGE: u32 = 0x800E;
@@ -343,6 +396,12 @@ pub mod protocol {
     pub const WIN_OBJID_CLIENT: i32 = -4;
     pub const WIN_CHILDID_SELF: i32 = 0;
 
+    /// `UIA_AutomationFocusChangedEventId` (`20005`) from `UIAutomationClient.h`.
+    pub const UIA_AUTOMATION_FOCUS_CHANGED_EVENT_ID: i32 = 20005;
+    /// `UIA_Text_TextSelectionChangedEventId` (`20014`) from `UIAutomationClient.h`.
+    pub const UIA_TEXT_SELECTION_CHANGED_EVENT_ID: i32 = 20014;
+    /// `UIA_Text_TextChangedEventId` (`20015`) from `UIAutomationClient.h`.
+    pub const UIA_TEXT_CHANGED_EVENT_ID: i32 = 20015;
     /// `NotificationKind_Other` (`4`) from `UIAutomationCore.h`.
     pub const UIA_NOTIFICATION_KIND_OTHER: i32 = 4;
     /// `NotificationProcessing_ImportantAll` (`0`) — interrupts screen reader immediately.
@@ -383,7 +442,10 @@ pub mod protocol {
     pub const MACOS_ANNOUNCEMENT_REQUESTED: &str = "AXAnnouncementRequested";
     pub const MACOS_FOCUSED_UI_ELEMENT_CHANGED: &str = "AXFocusedUIElementChanged";
     pub const MACOS_VALUE_CHANGED: &str = "AXValueChanged";
+    pub const MACOS_TITLE_CHANGED: &str = "AXTitleChanged";
     pub const MACOS_SELECTED_TEXT_CHANGED: &str = "AXSelectedTextChanged";
+    pub const MACOS_MAIN_WINDOW_CHANGED: &str = "AXMainWindowChanged";
+    pub const MACOS_LAYOUT_CHANGED: &str = "AXLayoutChanged";
     pub const MACOS_ANNOUNCEMENT_KEY: &str = "AXAnnouncementKey";
     pub const MACOS_PRIORITY_KEY: &str = "AXPriorityKey";
     pub const MACOS_PRIORITY_LOW: i64 = 10;

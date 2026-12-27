@@ -7,7 +7,8 @@
 use crate::core_settings::{
     CoreKeybindingsAction, CoreSettingsSearchAction, CoreTerminalAction, CoreWorkspaceAction,
     TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TAB_WORKSPACE, TerminalAdvancedAction,
-    keybindings_tab::format_gpui_keystroke_as_chord,
+    keybindings_tab::format_gpui_keystroke_as_chord, ordered_settings_tabs,
+    resolve_active_settings_tab,
 };
 use crate::terminal_pane::font_plan::parse_font_features_list;
 use crate::terminal_pane::input::{KeyInputPolicy, key_down_to_terminal_input_with_policy};
@@ -18,7 +19,9 @@ use crate::workbench::a11y::{
     A11Y_NODE_COMMAND_GUARD_CLEAR, A11Y_NODE_COMMAND_GUARD_EXECUTE, A11Y_NODE_COMMAND_GUARD_INPUT,
     A11Y_NODE_MCP_APPROVAL_APPROVE, A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK,
     A11Y_NODE_MCP_APPROVAL_DENY, A11Y_NODE_PASTE_CONFIRM_CANCEL, A11Y_NODE_PASTE_CONFIRM_PASTE,
-    A11Y_NODE_PASTE_CONFIRM_SINGLE, A11Y_NODE_TRANSFER_CANCEL, A11Y_NODE_TRANSFER_CHOOSE,
+    A11Y_NODE_PASTE_CONFIRM_SINGLE, A11Y_NODE_PROFILE_EDITOR_CANCEL,
+    A11Y_NODE_PROFILE_EDITOR_CONTENT, A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SETTINGS_CLOSE,
+    A11Y_NODE_SETTINGS_NAV, A11Y_NODE_TRANSFER_CANCEL, A11Y_NODE_TRANSFER_CHOOSE,
 };
 use crate::workbench::command_guard::{CommandGuardAction, SessionCommandLineTracker};
 use crate::workbench::mcp_approval::McpApprovalAction;
@@ -706,27 +709,66 @@ impl PawshWorkbench {
             return;
         }
 
-        // 0.72 Local Terminal Profile Appearance editor modal intercepts all keys cleanly.
-        if let Some(outcome) = self
-            .profile_editor
-            .as_mut()
-            .map(|ed| ed.handle_key_down(ks, cx))
-        {
-            match outcome {
-                crate::core_settings::ProfileEditorKeyOutcome::Cancel => {
-                    self.close_profile_appearance_editor(cx);
+        // 0.72 Local Terminal Profile Appearance editor modal intercepts all keys cleanly,
+        //      routing Tab/Shift+Tab through `FOCUS_SCOPE_PROFILE_EDITOR` with visible focus rings.
+        if self.profile_editor.is_some() {
+            let no_cmd = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
+            if ks.key == "tab" && no_cmd {
+                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                    shift: ks.modifiers.shift,
+                });
+                let next_focus = self.a11y.focus_manager().focused();
+                if let Some(ed) = self.profile_editor.as_mut() {
+                    ed.focused_a11y_node = next_focus;
+                    if next_focus != Some(A11Y_NODE_PROFILE_EDITOR_CONTENT) {
+                        ed.focused_field = None;
+                    }
                 }
-                crate::core_settings::ProfileEditorKeyOutcome::Save => {
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            let focused_node = self.a11y.focus_manager().focused();
+            if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift))
+                && no_cmd
+                && matches!(
+                    focused_node,
+                    Some(A11Y_NODE_PROFILE_EDITOR_CANCEL | A11Y_NODE_PROFILE_EDITOR_SAVE)
+                )
+            {
+                if focused_node == Some(A11Y_NODE_PROFILE_EDITOR_CANCEL) {
+                    self.close_profile_appearance_editor(cx);
+                } else {
                     self.handle_profile_editor_action(
                         crate::core_settings::CoreProfileEditorAction::Save,
                         window,
                         cx,
                     );
                 }
-                crate::core_settings::ProfileEditorKeyOutcome::Consumed => {
-                    cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if let Some(outcome) = self
+                .profile_editor
+                .as_mut()
+                .map(|ed| ed.handle_key_down(ks, cx))
+            {
+                match outcome {
+                    crate::core_settings::ProfileEditorKeyOutcome::Cancel => {
+                        self.close_profile_appearance_editor(cx);
+                    }
+                    crate::core_settings::ProfileEditorKeyOutcome::Save => {
+                        self.handle_profile_editor_action(
+                            crate::core_settings::CoreProfileEditorAction::Save,
+                            window,
+                            cx,
+                        );
+                    }
+                    crate::core_settings::ProfileEditorKeyOutcome::Consumed => {
+                        cx.notify();
+                    }
+                    crate::core_settings::ProfileEditorKeyOutcome::Ignored => {}
                 }
-                crate::core_settings::ProfileEditorKeyOutcome::Ignored => {}
             }
             cx.stop_propagation();
             return;
@@ -860,19 +902,56 @@ impl PawshWorkbench {
             return;
         }
 
-        // 2.5 Modal focus-trap Tab / Shift+Tab traversal for Preferences and Plugin Z5 overlays.
+        // 2.5 Modal focus-trap Tab / Shift+Tab / Arrow / Enter / Space traversal for Preferences
+        //     and Plugin Z5 overlays.
         if (self.state.active_overlay.is_some() || self.state.settings_open)
-            && ks.key == "tab"
             && !ks.modifiers.control
             && !ks.modifiers.alt
             && !ks.modifiers.platform
         {
-            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
-                shift: ks.modifiers.shift,
-            });
-            cx.stop_propagation();
-            cx.notify();
-            return;
+            if ks.key == "tab" {
+                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                    shift: ks.modifiers.shift,
+                });
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if self.state.settings_open && self.state.active_overlay.is_none() {
+                let focused_node = self.a11y.focus_manager().focused();
+                if focused_node == Some(A11Y_NODE_SETTINGS_CLOSE)
+                    && (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift))
+                {
+                    self.set_settings_open(false, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                if focused_node == Some(A11Y_NODE_SETTINGS_NAV)
+                    && matches!(ks.key.as_str(), "up" | "down" | "home" | "end")
+                {
+                    let tabs = ordered_settings_tabs(&self.ui_extensions);
+                    if !tabs.is_empty() {
+                        let cur = resolve_active_settings_tab(
+                            &self.state.active_settings_tab,
+                            &self.ui_extensions,
+                        );
+                        let cur_idx = tabs.iter().position(|&s| s == cur).unwrap_or(0);
+                        let next_idx = match ks.key.as_str() {
+                            "up" => (cur_idx + tabs.len() - 1) % tabs.len(),
+                            "down" => (cur_idx + 1) % tabs.len(),
+                            "home" => 0,
+                            "end" => tabs.len() - 1,
+                            _ => cur_idx,
+                        };
+                        let next_slug = tabs[next_idx].to_string();
+                        self.open_settings_tab(next_slug, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
         }
 
         // 3. Global Escape closes inline pane context menu -> popovers -> modal overlays -> settings cleanly.
@@ -921,7 +1000,7 @@ impl PawshWorkbench {
             return;
         }
 
-        // 3.25 In-pane multi-line paste confirmation modal focus-trap Tab / Shift+Tab / Space traversal.
+        // 3.25 In-pane multi-line paste confirmation modal focus-trap Tab / Shift+Tab / Enter / Space traversal.
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
             && let Some(pane) = self.pane_views.get(&pane_id).cloned()
             && pane.read(cx).has_pending_paste()
@@ -934,10 +1013,12 @@ impl PawshWorkbench {
                 let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
                     shift: ks.modifiers.shift,
                 });
+                let next_focus = self.a11y.focus_manager().focused();
+                pane.update(cx, |p, cx| p.set_paste_focused_a11y_node(next_focus, cx));
                 cx.stop_propagation();
                 return;
             }
-            if ks.key == "space" && !ks.modifiers.shift {
+            if ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift) {
                 match self.a11y.focus_manager().focused() {
                     Some(A11Y_NODE_PASTE_CONFIRM_CANCEL) => {
                         let _ = pane.update(cx, super::TerminalPaneView::cancel_pending_paste);
@@ -1607,11 +1688,9 @@ impl PawshWorkbench {
         let upd_snap = self.updater.snapshot();
         let upd_cfg = &self.state.config.update;
 
-        let active_settings_tab = crate::core_settings::resolve_active_settings_tab(
-            &self.state.active_settings_tab,
-            &self.ui_extensions,
-        )
-        .to_string();
+        let active_settings_tab =
+            resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
+                .to_string();
         let view = pawsh_ui::WorkspaceRenderView {
             window_id: self.state.window_id,
             theme: &self.theme,

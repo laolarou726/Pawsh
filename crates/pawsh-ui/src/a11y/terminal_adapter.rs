@@ -588,6 +588,20 @@ impl TerminalA11yAdapter {
         TerminalTextIndex::from_snapshot(snapshot)
     }
 
+    /// Extracts both a [`TerminalTextIndex`] and matching [`TerminalCursorA11ySummary`] in a single
+    /// viewport pass, avoiding duplicate grid scans when mirroring live GPUI synthetic subtrees.
+    #[must_use]
+    pub fn extract_index_and_summary(
+        locale: Locale,
+        snapshot: &TerminalSnapshot,
+        mode_state: &TerminalA11yModeState,
+    ) -> (TerminalTextIndex, TerminalCursorA11ySummary) {
+        let index = TerminalTextIndex::from_snapshot(snapshot);
+        let vi_mode = mode_state.vi_mode || snapshot.mode.contains(TerminalModeFlags::VI_MODE);
+        let summary = build_cursor_summary(locale, snapshot, &index, mode_state, vi_mode);
+        (index, summary)
+    }
+
     /// Synchronizes the adapter against the latest [`TerminalSnapshot`] and mode overlay state.
     ///
     /// Rebuilds the text index when `snapshot.generation` advances, updates cursor/selection

@@ -2,6 +2,8 @@
 //! stack, terminal screen-reader text/announcement adapter, and native OS accessibility bridges
 //! (Windows UIA/WinEvent, macOS NSAccessibility, Linux AT-SPI2).
 
+pub mod accesskit_bridge;
+pub mod atspi_dbus;
 pub mod focus;
 pub mod i18n;
 pub mod platform;
@@ -14,6 +16,15 @@ pub mod platform_windows;
 pub mod terminal_adapter;
 pub mod tree;
 
+pub use accesskit_bridge::{
+    A11yAction, ACCESSKIT_LIVE_REGION_NODE_ID, AccessKitBridge, PawshA11yActionRequest,
+    populate_gpui_terminal_subtree, terminal_line_node_id, to_accesskit_node_id,
+    validate_initial_tree_update,
+};
+pub use atspi_dbus::{
+    ATSPI_ACCESSIBLE_ROOT_PATH, ATSPI_OBJECT_EVENT_IFACE, ATSPI_WINDOW_EVENT_IFACE, AtSpiEvent,
+    AtSpiNodeProperties, DbusMessageType, DbusWireError, DecodedDbusMessage,
+};
 pub use focus::{
     FocusDirection, FocusEntry, FocusKeyEvent, FocusMoveOutcome, FocusScopeId, FocusTrapManager,
     RovingKey,
@@ -41,8 +52,11 @@ pub struct A11yController {
     tree: A11yTree,
     focus: FocusTrapManager,
     terminal: TerminalA11yAdapter,
+    accesskit: AccessKitBridge,
     bridge: Box<dyn PlatformA11yBridge>,
     last_selection_utf16: Option<Range<usize>>,
+    last_caret_offset: Option<usize>,
+    last_terminal_text_len: usize,
 }
 
 impl A11yController {
@@ -64,8 +78,11 @@ impl A11yController {
             tree: A11yTree::new(root),
             focus: FocusTrapManager::new(),
             terminal: TerminalA11yAdapter::new(locale),
+            accesskit: AccessKitBridge::default(),
             bridge,
             last_selection_utf16: None,
+            last_caret_offset: None,
+            last_terminal_text_len: 0,
         }
     }
 
@@ -131,6 +148,66 @@ impl A11yController {
         self.bridge.as_ref()
     }
 
+    #[inline]
+    #[must_use]
+    pub const fn accesskit_bridge(&self) -> &AccessKitBridge {
+        &self.accesskit
+    }
+
+    #[inline]
+    pub fn accesskit_bridge_mut(&mut self) -> &mut AccessKitBridge {
+        &mut self.accesskit
+    }
+
+    /// Builds a full initial [`gpui_kit::accesskit::TreeUpdate`] reflecting the entire current
+    /// [`A11yTree`], active terminal `Role::TextRun` lines + caret/selection, and live region.
+    #[must_use]
+    pub fn build_accesskit_initial_tree(&mut self) -> gpui_kit::accesskit::TreeUpdate {
+        self.accesskit
+            .build_initial_tree(&self.tree, Some(&self.terminal), None)
+    }
+
+    /// Builds an incremental [`gpui_kit::accesskit::TreeUpdate`] from a Pawsh [`A11yTreeUpdate`].
+    #[must_use]
+    pub fn build_accesskit_incremental_update(
+        &mut self,
+        update: &A11yTreeUpdate,
+        announcement: Option<&A11yAnnouncement>,
+    ) -> Option<gpui_kit::accesskit::TreeUpdate> {
+        self.accesskit.build_incremental_update(
+            &self.tree,
+            update,
+            Some(&self.terminal),
+            announcement,
+        )
+    }
+
+    /// Translates and routes an incoming [`gpui_kit::accesskit::ActionRequest`].
+    ///
+    /// `Action::Focus` is routed directly through [`FocusTrapManager`] (respecting active modal
+    /// focus traps) and mirrored to [`A11yTree`] and the OS bridge; all decoded requests are
+    /// returned to the caller for UI action execution.
+    pub fn handle_accesskit_action(
+        &mut self,
+        request: &gpui_kit::accesskit::ActionRequest,
+    ) -> Option<PawshA11yActionRequest> {
+        let decoded =
+            self.accesskit
+                .handle_action_request(request, &self.tree, Some(&self.terminal))?;
+        if matches!(decoded.action, A11yAction::Focus)
+            && self.focus.set_focus(decoded.target_node)
+            && self
+                .tree
+                .set_focus(Some(decoded.target_node))
+                .unwrap_or(false)
+            && self.bridge.is_active()
+            && let Some(node) = self.tree.node(decoded.target_node)
+        {
+            self.bridge.notify_focus_changed(node);
+        }
+        Some(decoded)
+    }
+
     /// Diffs and commits `next` into the controller's [`A11yTree`], pushing incremental updates
     /// and focus notifications to the platform bridge when active.
     pub fn commit_tree(&mut self, next: A11yTree) -> Result<A11yTreeUpdate, A11yTreeError> {
@@ -182,6 +259,11 @@ impl A11yController {
         }
 
         if self.bridge.is_active() {
+            if self.last_caret_offset != Some(summary.char_offset) {
+                self.last_caret_offset = Some(summary.char_offset);
+                self.bridge
+                    .notify_caret_moved(terminal_node_id, summary.char_offset);
+            }
             if summary.selection_range_utf16 != self.last_selection_utf16 {
                 self.last_selection_utf16
                     .clone_from(&summary.selection_range_utf16);
@@ -192,6 +274,17 @@ impl A11yController {
                         range.end,
                     );
                 }
+            }
+            if let Some(index) = self.terminal.text_index() {
+                let cur_len = index.char_len();
+                if cur_len > self.last_terminal_text_len && !summary.current_line.is_empty() {
+                    self.bridge.notify_text_inserted(
+                        terminal_node_id,
+                        self.last_terminal_text_len,
+                        &summary.current_line,
+                    );
+                }
+                self.last_terminal_text_len = cur_len;
             }
             let _ = self.flush_announcements();
         }
@@ -266,6 +359,15 @@ mod tests {
         ) {
             self.0
                 .notify_text_selection_changed(node_id, start_utf16, end_utf16);
+        }
+        fn notify_caret_moved(&self, node_id: A11yNodeId, char_offset: usize) {
+            self.0.notify_caret_moved(node_id, char_offset);
+        }
+        fn notify_text_inserted(&self, node_id: A11yNodeId, offset: usize, text: &str) {
+            self.0.notify_text_inserted(node_id, offset, text);
+        }
+        fn notify_window_activated(&self, title: &str) {
+            self.0.notify_window_activated(title);
         }
         fn announce(&self, announcement: &A11yAnnouncement) {
             self.0.announce(announcement);

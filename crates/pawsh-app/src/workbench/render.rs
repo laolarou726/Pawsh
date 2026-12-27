@@ -542,6 +542,14 @@ impl Render for PawshWorkbench {
             &[]
         };
         let bundle_cb = Self::make_settings_bundle_callback(cx);
+        let keyboard_focused_a11y_node = window
+            .last_input_was_keyboard()
+            .then_some(self.a11y.focus_manager().focused())
+            .flatten();
+        self.state.settings_search_ui.focused_a11y_node = keyboard_focused_a11y_node;
+        if let Some(editor) = self.profile_editor.as_mut() {
+            editor.focused_a11y_node = keyboard_focused_a11y_node;
+        }
         let settings_modal = settings_phase.is_mounted().then(|| {
             let modal_motion = SettingsModalMotion {
                 presence_phase: settings_phase,

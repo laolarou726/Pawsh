@@ -250,8 +250,11 @@ impl RenderOnce for Modal {
             None => None,
         };
 
+        let modal_aria_label = self.a11y.label.clone().or_else(|| self.title.clone());
         let mut card = div()
             .id("modal-card")
+            .role(gpui_kit::Role::Dialog)
+            .when_some(modal_aria_label, StatefulInteractiveElement::aria_label)
             .debug_selector(|| "pawsh-modal-card".to_string())
             .relative()
             .w_full()

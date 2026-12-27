@@ -58,6 +58,10 @@ use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+#[cfg(test)]
+#[path = "a11y_p6/mod.rs"]
+mod a11y_p6;
+
 struct SharedTestBridge(Arc<TestA11yBridge>);
 
 impl PlatformA11yBridge for SharedTestBridge {
@@ -90,6 +94,15 @@ impl PlatformA11yBridge for SharedTestBridge {
     ) {
         self.0
             .notify_text_selection_changed(node_id, start_utf16, end_utf16);
+    }
+    fn notify_caret_moved(&self, node_id: A11yNodeId, char_offset: usize) {
+        self.0.notify_caret_moved(node_id, char_offset);
+    }
+    fn notify_text_inserted(&self, node_id: A11yNodeId, offset: usize, text: &str) {
+        self.0.notify_text_inserted(node_id, offset, text);
+    }
+    fn notify_window_activated(&self, title: &str) {
+        self.0.notify_window_activated(title);
     }
     fn announce(&self, announcement: &A11yAnnouncement) {
         self.0.announce(announcement);

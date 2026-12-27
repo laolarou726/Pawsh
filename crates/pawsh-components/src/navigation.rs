@@ -424,6 +424,7 @@ impl RenderOnce for TabPill {
             || focus_handle
                 .as_ref()
                 .is_some_and(|fh| fh.is_focused(window));
+        let a11y_label = self.a11y.label.unwrap_or_else(|| title.clone());
         let allow_detent = !policy.effective_reduced_motion();
         let animated_hover = hover_motion_is_animated(&policy);
         let colors = resolve_tab_pill_colors(&theme);
@@ -464,6 +465,9 @@ impl RenderOnce for TabPill {
 
                     let mut el = root
                         .id("tab-pill-body")
+                        .role(gpui_kit::Role::Tab)
+                        .aria_label(a11y_label)
+                        .aria_selected(active)
                         .relative()
                         .h(ui_rem(height))
                         .when_some(min_width, |d, w| d.min_w(ui_rem(w)))
@@ -808,6 +812,7 @@ impl RenderOnce for NavRailItem {
                 || focus_handle
                     .as_ref()
                     .is_some_and(|fh| fh.is_focused(window)));
+        let a11y_label = self.a11y.label.unwrap_or_else(|| label.clone());
         let allow_detent = !disabled && !policy.effective_reduced_motion();
         let animated_hover = hover_motion_is_animated(&policy);
         let colors = resolve_nav_rail_colors(&theme, disabled);
@@ -855,6 +860,9 @@ impl RenderOnce for NavRailItem {
 
                         let mut el = root
                             .id("nav-rail-body")
+                            .role(gpui_kit::Role::ListItem)
+                            .aria_label(a11y_label)
+                            .aria_selected(active)
                             .relative()
                             .w_full()
                             .min_w(ui_rem(0.0))
