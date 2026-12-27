@@ -831,4 +831,71 @@ mod tests {
             .validate()
             .expect("A11yTree valid after popping all history modals");
     }
+
+    #[cfg(feature = "plugin-ai")]
+    #[test]
+    fn a11y_wiring_supports_ai_streaming_overlay_modal_focus_trap_and_bilingual_labels() {
+        use pawsh_plugin_ai::i18n::AiKey;
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_ai::PLUGIN_ID),
+            pawsh_plugin_ai::i18n::BUNDLES,
+        );
+        assert_eq!(reg.msg(AiKey::ActionStop), "Stop");
+        assert_eq!(reg.msg(AiKey::ReasoningTitle), "Reasoning");
+        assert_eq!(reg.msg(AiKey::ReasoningThinkingTitle), "Thinking…");
+        assert_eq!(reg.msg(AiKey::StatusStopped), "Stopped");
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(AiKey::ActionStop), "停止");
+        assert_eq!(reg.msg(AiKey::ReasoningTitle), "思考过程");
+        assert_eq!(reg.msg(AiKey::ReasoningThinkingTitle), "正在思考…");
+        assert_eq!(reg.msg(AiKey::StatusStopped), "已停止");
+
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::En,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let term_node_id = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local — zsh"), Locale::En);
+
+        // AI Assistant overlay modal traps focus and restores back to active terminal pane cleanly.
+        assert_eq!(
+            push_plugin_overlay_modal_scope(&mut ctrl, "AI Terminal Assistant", Locale::En),
+            Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+        );
+        assert_eq!(
+            ctrl.focus_manager().active_scope(),
+            FOCUS_SCOPE_PLUGIN_OVERLAY
+        );
+        assert!(ctrl.focus_manager().is_trapped());
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_LIST)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_CLOSE)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with AI overlay mounted");
+
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_PLUGIN_OVERLAY,
+                A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+            ),
+            Some(term_node_id)
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid after closing AI overlay");
+    }
 }

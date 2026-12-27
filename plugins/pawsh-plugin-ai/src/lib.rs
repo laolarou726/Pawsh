@@ -18,11 +18,17 @@ pub mod config;
 pub mod credentials;
 pub mod i18n;
 pub mod overlay;
+pub mod overlay_stream;
 pub mod providers;
 pub mod safety;
 pub mod service;
 pub mod settings_tab;
 pub mod state;
+pub mod streaming;
+pub mod streaming_parsers;
+#[cfg(test)]
+mod tests;
+pub mod thinking;
 
 pub use config::{
     AiConfig, AiProviderKind, EnvironmentTier, ProviderProfileConfig, ShellKind, TargetOs,
@@ -30,9 +36,9 @@ pub use config::{
 pub use credentials::{AiCredentialVault, provider_credential_key};
 pub use providers::{
     AiError, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest, build_chat_request,
-    build_http_client, ensure_rustls_ring_provider, execute_chat_request, parse_chat_response,
-    parse_command_synthesis_reply, parse_explain_fix_reply, parse_output_summary_reply,
-    strip_reasoning_blocks, validate_base_url,
+    build_http_client, build_streaming_chat_request, ensure_rustls_ring_provider,
+    execute_chat_request, parse_chat_response, parse_command_synthesis_reply,
+    parse_explain_fix_reply, parse_output_summary_reply, strip_reasoning_blocks, validate_base_url,
 };
 pub use safety::{
     AiCommandProposal, ElevatedWarningBanner, PreparedCommandAction, SafetyViolation,
@@ -41,13 +47,19 @@ pub use safety::{
 };
 pub use service::{
     AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest, RedactedAiPayload,
-    build_redacted_http_request, prepare_explain_failed_payload, prepare_summarize_payload,
-    prepare_synthesis_payload,
+    build_redacted_http_request, build_redacted_streaming_http_request,
+    prepare_explain_failed_payload, prepare_summarize_payload, prepare_synthesis_payload,
 };
 pub use state::{
     ActiveSessionContext, AiCoordinator, AiFeedback, AiInputFocus, AiMessage, AiOutputObserver,
     AiOverlayMode, AiUiState, FailedCommandRecord,
 };
+pub use streaming::{
+    AiStreamPhase, AiStreamViewState, StreamCancelToken, StreamCompletion, StreamDelta,
+    StreamEvent, StreamExecOptions, StreamLimits, StreamTimeouts, StreamUsage, StreamingHandle,
+    execute_chat_stream, execute_chat_stream_with_options,
+};
+pub use thinking::{ThinkStreamParser, ThinkingSplit, split_reasoning_blocks};
 
 use gpui_kit::{
     AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, ParentElement,
@@ -244,6 +256,7 @@ impl PawshPlugin for AiPlugin {
 
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         *self.coordinator.active.write() = false;
+        let _ = self.coordinator.cancel_active_stream(false);
         self.coordinator.refresh_observer_interest();
         let mut ui = self.coordinator.ui.write();
         ui.drawer_open = false;
@@ -381,9 +394,41 @@ impl AiUiPlugin {
 
         self.wakeup_task = Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
             loop {
-                notify.notified().await;
                 if !*coordinator.active.read() {
                     break;
+                }
+
+                // Register the waiter BEFORE checking pending flags so no concurrent wakeup
+                // from a streaming producer can ever be lost between check and await.
+                let notified = notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+
+                if !coordinator.has_pending_actions() {
+                    if coordinator.has_pending_stream_flush() {
+                        tokio::select! {
+                            biased;
+                            () = notified.as_mut() => {}
+                            () = cx
+                                .background_executor()
+                                .timer(std::time::Duration::from_millis(33)) =>
+                            {
+                                if coordinator.take_pending_stream_flush() {
+                                    coordinator.enqueue_ui_notify();
+                                }
+                            }
+                        }
+                    } else {
+                        notified.await;
+                    }
+                }
+
+                if !*coordinator.active.read() {
+                    break;
+                }
+                if !coordinator.has_pending_actions() {
+                    // Woken solely to arm the 33ms trailing flush timer — skip spurious redraw.
+                    continue;
                 }
                 let res = cx.update(|window, app| {
                     let sink = sink_slot.borrow().clone();
@@ -466,6 +511,40 @@ impl AiUiPlugin {
                 ui.inputs.focused,
                 Some(AiInputFocus::Prompt | AiInputFocus::OutputText)
             )
+    }
+
+    fn is_drawer_streaming(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return false;
+        }
+        let ui = self.coordinator.ui.read();
+        ui.drawer_open && ui.busy
+    }
+
+    pub(crate) fn handle_escape_key(
+        &self,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        let overlay_open = Self::is_overlay_open(view);
+        let settings_open = Self::is_settings_active(view);
+        let drawer_active = self.is_drawer_input_active(view);
+        let drawer_streaming = self.is_drawer_streaming(view);
+        if !overlay_open && !settings_open && !drawer_active && !drawer_streaming {
+            return None;
+        }
+        if (overlay_open || drawer_active || drawer_streaming) && self.coordinator.ui.read().busy {
+            return Some(self.process_message(AiMessage::StopStreaming));
+        }
+        if overlay_open {
+            return Some(self.process_message(AiMessage::CloseOverlay));
+        }
+        if (settings_open || drawer_active) && self.coordinator.ui.read().inputs.focused.is_some() {
+            // Blur input so typing immediately returns to the terminal (or lets the next
+            // Escape close Preferences cleanly without blocking vim/shell users).
+            self.coordinator.ui.write().inputs.focused = None;
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+        None
     }
 
     fn flush_non_secret_settings(&self, focus: AiInputFocus) -> Vec<HostAction> {
@@ -568,6 +647,10 @@ impl AiUiPlugin {
                 HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
             AiMessage::ToggleDrawer => {
+                let will_close = self.coordinator.ui.read().drawer_open;
+                if will_close {
+                    let _ = self.coordinator.cancel_active_stream(true);
+                }
                 let open_now = {
                     let mut ui = self.coordinator.ui.write();
                     ui.drawer_open = !ui.drawer_open;
@@ -598,6 +681,9 @@ impl AiUiPlugin {
                 }
             }
             AiMessage::OpenDrawer(mode) | AiMessage::OpenOverlay(mode) => {
+                if self.coordinator.ui.read().mode != mode {
+                    let _ = self.coordinator.cancel_active_stream(true);
+                }
                 {
                     let mut ui = self.coordinator.ui.write();
                     ui.drawer_open = true;
@@ -620,6 +706,7 @@ impl AiUiPlugin {
                 ]
             }
             AiMessage::CloseDrawer => {
+                let _ = self.coordinator.cancel_active_stream(true);
                 let mut ui = self.coordinator.ui.write();
                 ui.drawer_open = false;
                 ui.inputs.focused = None;
@@ -627,6 +714,7 @@ impl AiUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             AiMessage::CloseOverlay => {
+                let _ = self.coordinator.cancel_active_stream(true);
                 let mut ui = self.coordinator.ui.write();
                 ui.drawer_open = false;
                 ui.inputs.focused = None;
@@ -646,6 +734,9 @@ impl AiUiPlugin {
                 ]
             }
             AiMessage::SetMode(mode) => {
+                if self.coordinator.ui.read().mode != mode {
+                    let _ = self.coordinator.cancel_active_stream(true);
+                }
                 let mut ui = self.coordinator.ui.write();
                 ui.mode = mode;
                 ui.last_sent_payload = None;
@@ -681,6 +772,15 @@ impl AiUiPlugin {
             AiMessage::SubmitGenerate => self.coordinator.submit_generate_async(),
             AiMessage::SubmitExplainFailed => self.coordinator.submit_explain_failed_async(),
             AiMessage::SubmitSummarize => self.coordinator.submit_summarize_async(),
+            AiMessage::StopStreaming => {
+                let _ = self.coordinator.cancel_active_stream(true);
+                vec![HostAction::NotifyPluginUi]
+            }
+            AiMessage::ToggleReasoningExpanded => {
+                let mut ui = self.coordinator.ui.write();
+                ui.stream.reasoning_expanded = !ui.stream.reasoning_expanded;
+                vec![HostAction::NotifyPluginUi]
+            }
             AiMessage::ToggleElevatedConfirmed => {
                 let mut ui = self.coordinator.ui.write();
                 ui.elevated_confirmed = !ui.elevated_confirmed;
@@ -747,6 +847,7 @@ impl UiPlugin for AiUiPlugin {
         *self.sink_slot.borrow_mut() = None;
         self.coordinator.pending_actions.lock().clear();
         *self.coordinator.active.write() = false;
+        let _ = self.coordinator.cancel_active_stream(false);
         self.coordinator.refresh_observer_interest();
         {
             let mut ui = self.coordinator.ui.write();
@@ -772,7 +873,7 @@ impl UiPlugin for AiUiPlugin {
         if Self::is_settings_active(view) && self.coordinator.ui.read().inputs.focused.is_some() {
             return true;
         }
-        self.is_drawer_input_active(view)
+        self.is_drawer_input_active(view) || self.is_drawer_streaming(view)
     }
 
     fn handle_message(
@@ -855,24 +956,19 @@ impl UiPlugin for AiUiPlugin {
         let overlay_open = Self::is_overlay_open(view);
         let settings_open = Self::is_settings_active(view);
         let drawer_active = self.is_drawer_input_active(view);
-        if !overlay_open && !settings_open && !drawer_active {
+        let drawer_streaming = self.is_drawer_streaming(view);
+        if !overlay_open && !settings_open && !drawer_active && !drawer_streaming {
             return None;
         }
-        if overlay_open || drawer_active {
+        if overlay_open || drawer_active || drawer_streaming {
             self.capture_session_context(view);
+        }
+        if keystroke.key == "escape" {
+            return self.handle_escape_key(view);
         }
 
         let focused = self.coordinator.ui.read().inputs.focused;
         if let Some(focus) = focused {
-            if keystroke.key == "escape" {
-                if overlay_open {
-                    return Some(self.process_message(AiMessage::CloseOverlay));
-                }
-                // Blur input so typing immediately returns to the terminal (or lets the next
-                // Escape close Preferences cleanly without blocking vim/shell users).
-                self.coordinator.ui.write().inputs.focused = None;
-                return Some(vec![HostAction::NotifyPluginUi]);
-            }
             if keystroke.key == "enter" && !keystroke.modifiers.shift {
                 return Some(match focus {
                     AiInputFocus::Prompt => self.coordinator.submit_generate_async(),
@@ -904,10 +1000,6 @@ impl UiPlugin for AiUiPlugin {
                     vec![HostAction::NotifyPluginUi]
                 });
             }
-        }
-
-        if overlay_open && keystroke.key == "escape" {
-            return Some(self.process_message(AiMessage::CloseOverlay));
         }
         None
     }
@@ -1168,329 +1260,5 @@ impl UiPlugin for AiUiPlugin {
             }
         }
         items
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pawsh_core::{Locale, PaneId, SessionId, TabId};
-    use pawsh_plugin_api::{PluginHost, PluginsConfig, TerminalLineEvent};
-    use pawsh_ssh::credentials::InMemoryCredentialStore;
-    use std::path::PathBuf;
-
-    #[test]
-    fn ai_plugin_is_disabled_by_default_with_zero_overhead_and_cleanly_activates_on_opt_in() {
-        let store = Arc::new(InMemoryCredentialStore::new());
-        let (domain, ui) =
-            create_plugin_with_credentials(Arc::clone(&store) as Arc<dyn CredentialStore>);
-        assert_eq!(ui.subscribed_events(), HookFlags::empty());
-        assert_eq!(ui.settings_tabs()[0].label, i18n::AiKey::TabLabel.key());
-
-        assert!(
-            !domain.manifest().enabled_by_default,
-            "pawsh.ai MUST be disabled by default"
-        );
-
-        let mut host = PluginHost::new();
-        let id = host.register(domain).expect("register ai plugin");
-        assert_eq!(id.as_str(), PLUGIN_ID);
-
-        // Default config MUST NOT activate pawsh.ai -> zero commands, hooks, services, observers!
-        let default_cfg = PluginsConfig::default();
-        host.activate_configured(&default_cfg, &PathBuf::from("/tmp"));
-        assert!(!host.is_active(&id));
-        assert_eq!(host.commands().all().len(), 0);
-        assert!(host.hook_mask().is_empty());
-        assert!(host.output_observers().is_empty());
-        assert!(!host.services().contains::<AiAssistantService>());
-
-        // Explicit user opt-in activates commands, service, observer, and bilingual i18n
-        let mut opt_in = PluginsConfig::default();
-        opt_in.set_enabled(PLUGIN_ID, true);
-        host.activate_configured(&opt_in, &PathBuf::from("/tmp"));
-        assert!(host.is_active(&id));
-        assert!(host.services().contains::<AiAssistantService>());
-        assert_eq!(host.output_observers().len(), 1);
-        assert_eq!(
-            host.output_observers().interest(),
-            pawsh_plugin_api::ObserverInterest::LINE
-        );
-        assert!(!host.output_observers().interest().wants_any_raw());
-        assert!(host.wants_line_output());
-        assert!(!host.hook_mask().is_active(HookFlags::ON_LINE_OUTPUT));
-        assert!(host.hook_mask().is_active(HookFlags::ON_COMMAND_FINISHED));
-
-        for cmd in [
-            CMD_GENERATE_COMMAND,
-            CMD_EXPLAIN_FAILED_COMMAND,
-            CMD_SUMMARIZE_OUTPUT,
-            CMD_OPEN_SETTINGS,
-        ] {
-            assert!(
-                host.commands().get(&CommandId::from(cmd)).is_some(),
-                "missing command {cmd}"
-            );
-        }
-
-        // Bilingual i18n check
-        assert_eq!(host.i18n().t("ai.tab.label"), "AI Assistant");
-        host.i18n().set_locale(Locale::ZhCn);
-        assert_eq!(host.i18n().t("ai.tab.label"), "AI 助手");
-
-        // OSC 133 failed command event dispatch works seamlessly
-        let sid = SessionId::new();
-        host.dispatch_line_output(&TerminalLineEvent::new_bounded(
-            sid,
-            None,
-            1,
-            "error: permission denied",
-            None,
-            1000,
-        ));
-        let emitted = host.dispatch_host_event(&HostEvent::CommandFinished {
-            window_id: 1,
-            tab_id: TabId::new(),
-            pane_id: PaneId::new(),
-            session_id: sid,
-            block_id: 7,
-            command: "systemctl restart nginx".to_string(),
-            exit_code: Some(1),
-            duration_ms: 120,
-            cwd: Some("/etc/nginx".to_string()),
-            session_title: "prod-web".to_string(),
-            window_focused: true,
-            pane_focused: true,
-        });
-        assert!(
-            emitted
-                .iter()
-                .any(|a| matches!(a, HostAction::NotifyPluginUi))
-        );
-
-        // Deactivation purges 100% of hooks, observers, commands, and services
-        host.deactivate_plugin(&id).expect("deactivate ai");
-        assert!(!host.is_active(&id));
-        assert!(!host.services().contains::<AiAssistantService>());
-        assert!(host.output_observers().is_empty());
-        assert_eq!(
-            host.output_observers().interest(),
-            pawsh_plugin_api::ObserverInterest::EMPTY
-        );
-        assert!(!host.wants_line_output());
-        assert!(host.hook_mask().is_empty());
-    }
-
-    #[tokio::test]
-    async fn loopback_service_calls_synthesize_explain_and_summarize_without_auto_executing() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind loopback");
-        let addr = listener.local_addr().unwrap();
-
-        let server = tokio::spawn(async move {
-            for reply_json in [
-                r#"{"message":{"role":"assistant","content":"{\"command\":\"find . -name '*.log' -mtime -1\",\"explanation\":\"Find recent logs\",\"warnings\":[]}"}}"#,
-                r#"{"message":{"role":"assistant","content":"{\"diagnosis\":\"Missing write permissions on /etc/nginx\",\"fix_command\":\"sudo nginx -t && sudo systemctl reload nginx\",\"explanation\":\"Test config then reload\",\"warnings\":[\"Uses sudo\"]}"}}"#,
-                r#"{"message":{"role":"assistant","content":"{\"summary\":\"Deployment healthy with 1 warning\",\"root_causes\":[\"Deprecated flag\"],\"key_metrics\":[\"Latency 12ms\"],\"next_steps\":[\"Update CLI flag\"]}"}}"#,
-            ] {
-                let (mut sock, _) = listener.accept().await.expect("accept");
-                let mut buf = vec![0u8; 4096];
-                let _ = sock.read(&mut buf).await;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    reply_json.len(),
-                    reply_json
-                );
-                sock.write_all(resp.as_bytes()).await.expect("write");
-            }
-        });
-
-        let mut cfg = AiConfig {
-            provider: AiProviderKind::Ollama,
-            ..AiConfig::default()
-        };
-        cfg.profile_mut(AiProviderKind::Ollama).base_url = format!("http://{addr}");
-
-        let mem = Arc::new(InMemoryCredentialStore::new());
-        let vault = AiCredentialVault::with_store(mem as Arc<dyn CredentialStore>);
-        let svc = AiAssistantService::standalone(cfg, vault);
-
-        // 1. NL-to-shell synthesis
-        let proposal = svc
-            .synthesize_command(CommandSynthesisRequest {
-                prompt: "find log files modified in last day".to_string(),
-                selection: None,
-                shell: ShellKind::Bash,
-                os: TargetOs::Linux,
-                cwd: Some("/var/log".to_string()),
-                env_tier: EnvironmentTier::Prod,
-            })
-            .await
-            .expect("synthesize");
-        assert_eq!(proposal.command, "find . -name '*.log' -mtime -1");
-        assert!(!proposal.auto_execute());
-        assert_eq!(
-            proposal.warning_banner(),
-            ElevatedWarningBanner::ProductionRed
-        );
-
-        // 2. Explain & Fix failed OSC 133 command
-        let diag = svc
-            .explain_failed_command(
-                "nginx -s reload",
-                1,
-                "nginx: [alert] open() failed (13: Permission denied)",
-                EnvironmentTier::Prod,
-            )
-            .await
-            .expect("explain");
-        assert!(diag.diagnosis.contains("Missing write permissions"));
-        let fix = diag.suggested_fix.expect("fix command");
-        assert!(!fix.auto_execute());
-        assert_eq!(fix.env_tier, EnvironmentTier::Prod);
-
-        // 3. Summarize output
-        let sum = svc
-            .summarize_output("WARN: deprecated flag\nINFO: latency=12ms", Some("deploy"))
-            .await
-            .expect("summarize");
-        assert_eq!(sum.summary, "Deployment healthy with 1 warning");
-        assert_eq!(sum.root_causes, vec!["Deprecated flag"]);
-        assert_eq!(sum.key_metrics, vec!["Latency 12ms"]);
-        assert_eq!(sum.next_steps, vec!["Update CLI flag"]);
-
-        server.await.expect("server join");
-    }
-
-    #[test]
-    fn drawer_lifecycle_insert_focus_handoff_and_missing_session_guard() {
-        let store = Arc::new(InMemoryCredentialStore::new());
-        let active = Arc::new(RwLock::new(true));
-        let config = Arc::new(RwLock::new(AiConfig::default()));
-        let service = Arc::new(AiAssistantService::new(
-            Arc::clone(&active),
-            Arc::clone(&config),
-            AiCredentialVault::with_store(store),
-        ));
-        let coordinator = Arc::new(AiCoordinator::new(service, active, config));
-        let ui_plugin = AiUiPlugin::new(Arc::clone(&coordinator));
-        let mut domain_plugin = AiPlugin {
-            coordinator: Arc::clone(&coordinator),
-            service: Arc::clone(&coordinator.service),
-        };
-
-        // 1. Opening drawer from Settings closes Preferences & overlays and focuses Prompt.
-        let open_actions =
-            ui_plugin.process_message(AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand));
-        assert!(
-            open_actions
-                .iter()
-                .any(|a| matches!(a, HostAction::CloseSettings))
-        );
-        assert!(
-            open_actions
-                .iter()
-                .any(|a| matches!(a, HostAction::CloseOverlay))
-        );
-        {
-            let ui = coordinator.ui.read();
-            assert!(ui.drawer_open);
-            assert_eq!(ui.inputs.focused, Some(AiInputFocus::Prompt));
-        }
-
-        // 2. Seed a proposal WITHOUT an active session_id -> Insert MUST fail cleanly (no false success!).
-        coordinator.ui.write().proposal = Some(AiCommandProposal::new(
-            "Get-Process",
-            "List running processes",
-            Vec::new(),
-            EnvironmentTier::Local,
-        ));
-        let no_session_actions =
-            coordinator.execute_user_intent(UserCommandIntent::InsertIntoPrompt {
-                elevated_confirmed: false,
-            });
-        assert!(
-            !no_session_actions
-                .iter()
-                .any(|a| matches!(a, HostAction::SendSessionInput { .. })),
-            "must not emit SendSessionInput without active session"
-        );
-        assert!(matches!(
-            coordinator.ui.read().feedback,
-            Some(AiFeedback::Error(_))
-        ));
-
-        // 3. With active session + pane, Insert emits SendSessionInput (no CR/LF) + FocusPane + unfocuses AI input!
-        let sid = SessionId::new();
-        let pid = PaneId::new();
-        {
-            let mut ui = coordinator.ui.write();
-            ui.active_context.session_id = Some(sid);
-            ui.active_context.pane_id = Some(pid);
-            ui.inputs.focused = Some(AiInputFocus::Prompt);
-        }
-        let insert_actions = coordinator.execute_user_intent(UserCommandIntent::InsertIntoPrompt {
-            elevated_confirmed: false,
-        });
-        assert!(insert_actions.iter().any(|a| matches!(
-            a,
-            HostAction::SendSessionInput { session_id, bytes }
-                if *session_id == sid && bytes == b"Get-Process"
-        )));
-        assert!(
-            insert_actions
-                .iter()
-                .any(|a| matches!(a, HostAction::FocusPane(p) if *p == pid)),
-            "Insert must return focus to the active terminal pane"
-        );
-        assert_eq!(coordinator.ui.read().inputs.focused, None);
-        assert!(matches!(
-            coordinator.ui.read().feedback,
-            Some(AiFeedback::Success(_))
-        ));
-
-        // 4. Confirmed Run emits trailing \r + FocusPane.
-        let run_actions =
-            coordinator.execute_user_intent(UserCommandIntent::RunWithExplicitConfirmation {
-                confirmed: true,
-                elevated_confirmed: false,
-            });
-        assert!(run_actions.iter().any(|a| matches!(
-            a,
-            HostAction::SendSessionInput { session_id, bytes }
-                if *session_id == sid && bytes == b"Get-Process\r"
-        )));
-        assert!(
-            run_actions
-                .iter()
-                .any(|a| matches!(a, HostAction::FocusPane(p) if *p == pid))
-        );
-
-        // 5. Clicking back into terminal pane (ActivePaneChanged) blurs AI drawer prompt focus.
-        coordinator.ui.write().inputs.focused = Some(AiInputFocus::Prompt);
-        let pane_actions = domain_plugin.on_host_event(&HostEvent::ActivePaneChanged(pid));
-        assert!(
-            pane_actions
-                .iter()
-                .any(|a| matches!(a, HostAction::NotifyPluginUi))
-        );
-        assert_eq!(coordinator.ui.read().inputs.focused, None);
-
-        // 6. UseExamplePrompt populates the prompt cleanly even before API key is configured.
-        let _ = ui_plugin.process_message(AiMessage::UseExamplePrompt(
-            "Find process on port 8080".to_string(),
-        ));
-        assert_eq!(
-            coordinator.ui.read().inputs.prompt.text(),
-            "Find process on port 8080"
-        );
-        assert_eq!(
-            coordinator.ui.read().inputs.focused,
-            Some(AiInputFocus::Prompt)
-        );
     }
 }

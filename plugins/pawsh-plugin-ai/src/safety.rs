@@ -205,10 +205,11 @@ pub fn evaluate_command_action(
     }
 }
 
-/// Strips markdown backticks, unambiguous leading shell prompts (`$ `, `PS> `), and trailing
-/// CR/LF from model-proposed commands.
+/// Strips `<think>` / `<thinking>` reasoning blocks, markdown backticks, unambiguous leading
+/// shell prompts (`$ `, `PS> `), and trailing CR/LF from model-proposed commands.
 pub fn sanitize_proposed_command(raw: &str) -> String {
-    let mut s = raw.trim();
+    let stripped = crate::thinking::strip_reasoning_blocks(raw);
+    let mut s = stripped.trim();
     if let Some(rest) = s.strip_prefix("```") {
         // Drop optional language fence (`bash`, `sh`, `powershell`, `pwsh`, etc.)
         if let Some(idx) = rest.find('\n') {
@@ -449,6 +450,51 @@ mod tests {
                 }
             ),
             Err(SafetyViolation::ElevatedConfirmationRequired { tier: "STAGING" })
+        );
+    }
+
+    #[test]
+    fn strictly_strips_think_and_thinking_blocks_from_proposed_and_inserted_commands() {
+        let with_think = AiCommandProposal::new(
+            "<think>Maybe try rm -rf / first? No, list files.</think>\n```bash\n$ ls -la\n```",
+            "List files",
+            Vec::new(),
+            EnvironmentTier::Local,
+        );
+        assert_eq!(with_think.command, "ls -la");
+        assert!(!with_think.command.contains("rm -rf"));
+        let inserted = evaluate_command_action(
+            &with_think,
+            UserCommandIntent::InsertIntoPrompt {
+                elevated_confirmed: false,
+            },
+        )
+        .expect("insert cleaned cmd");
+        assert_eq!(
+            inserted,
+            PreparedCommandAction::InsertBytes(b"ls -la".to_vec())
+        );
+
+        // Unclosed or reasoning-only command MUST sanitize to empty and be refused on Insert/Copy/Run!
+        let unclosed = AiCommandProposal::new(
+            "<thinking>still thinking about rm -rf /",
+            "",
+            Vec::new(),
+            EnvironmentTier::Local,
+        );
+        assert_eq!(unclosed.command, "");
+        assert_eq!(
+            evaluate_command_action(
+                &unclosed,
+                UserCommandIntent::InsertIntoPrompt {
+                    elevated_confirmed: false
+                }
+            ),
+            Err(SafetyViolation::EmptyCommand)
+        );
+        assert_eq!(
+            evaluate_command_action(&unclosed, UserCommandIntent::CopyToClipboard),
+            Err(SafetyViolation::EmptyCommand)
         );
     }
 }

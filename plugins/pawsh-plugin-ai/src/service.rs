@@ -13,10 +13,11 @@ use crate::config::{AiConfig, AiProviderKind, EnvironmentTier, ShellKind, Target
 use crate::credentials::AiCredentialVault;
 use crate::providers::{
     AiError, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest, build_chat_request,
-    execute_chat_request, parse_command_synthesis_reply, parse_explain_fix_reply,
-    parse_output_summary_reply,
+    build_streaming_chat_request, execute_chat_request, parse_command_synthesis_reply,
+    parse_explain_fix_reply, parse_output_summary_reply,
 };
 use crate::safety::AiCommandProposal;
+use crate::streaming::{StreamCancelToken, StreamCompletion, StreamEvent, execute_chat_stream};
 use parking_lot::RwLock;
 use pawsh_core::{RedactionCategory, RedactionResult};
 use pawsh_ssh::credentials::VaultStatus;
@@ -257,6 +258,25 @@ pub fn build_redacted_http_request(
     )
 }
 
+/// Builds the exact provider-specific streaming HTTP request (`"stream": true` / SSE) from an
+/// already-redacted [`RedactedAiPayload`].
+pub fn build_redacted_streaming_http_request(
+    cfg: &AiConfig,
+    api_key: Option<&Zeroizing<String>>,
+    payload: &RedactedAiPayload,
+) -> Result<PreparedHttpRequest, AiError> {
+    let profile = cfg.active_profile();
+    build_streaming_chat_request(
+        cfg.provider,
+        &profile.base_url,
+        &profile.model,
+        api_key,
+        cfg.allow_insecure_http,
+        &payload.system_prompt,
+        &payload.user_prompt,
+    )
+}
+
 /// Runtime service backing `pawsh.ai` commands, UI overlay, and cross-plugin integrations.
 #[derive(Clone)]
 pub struct AiAssistantService {
@@ -351,6 +371,32 @@ impl AiAssistantService {
         &self,
         req: CommandSynthesisRequest,
     ) -> Result<(AiCommandProposal, RedactedAiPayload), AiError> {
+        let cancel = StreamCancelToken::new();
+        let (proposal, _, payload) = self
+            .synthesize_command_streaming(req, &cancel, |_| {})
+            .await?;
+        let proposal = proposal.ok_or(AiError::Cancelled)?;
+        Ok((proposal, payload))
+    }
+
+    /// Capability 1 streaming variant delivering incremental [`StreamEvent`] chunks while
+    /// preserving strict P1.5 redaction, cancellation safety, and never-auto-execute parsing.
+    pub async fn synthesize_command_streaming<F>(
+        &self,
+        req: CommandSynthesisRequest,
+        cancel: &StreamCancelToken,
+        on_event: F,
+    ) -> Result<
+        (
+            Option<AiCommandProposal>,
+            StreamCompletion,
+            RedactedAiPayload,
+        ),
+        AiError,
+    >
+    where
+        F: FnMut(StreamEvent),
+    {
         self.ensure_active()?;
         let cfg = self.config_snapshot();
         let payload = prepare_synthesis_payload(&cfg, &req)?;
@@ -363,14 +409,17 @@ impl AiAssistantService {
             operation = "synthesize_command",
             provider,
             model = %model,
+            streaming = true,
             redacted_count = payload.redacted_count,
             "AI request started"
         );
-        let reply = execute_chat_request(
+        let completion = execute_chat_stream(
             &cfg,
             api_key.as_ref(),
             &payload.system_prompt,
             &payload.user_prompt,
+            cancel,
+            on_event,
         )
         .await
         .inspect_err(|err| {
@@ -379,12 +428,16 @@ impl AiAssistantService {
         tracing::info!(
             operation = "synthesize_command",
             provider,
+            cancelled = completion.cancelled,
             redacted_count = payload.redacted_count,
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "AI request completed"
         );
-        let proposal = parse_command_synthesis_reply(&reply, req.env_tier)?;
-        Ok((proposal, payload))
+        if completion.cancelled {
+            return Ok((None, completion, payload));
+        }
+        let proposal = parse_command_synthesis_reply(&completion.text, req.env_tier)?;
+        Ok((Some(proposal), completion, payload))
     }
 
     /// Capability 2: One-Click "Explain & Fix" on Failed `OSC 133` Command Blocks.
@@ -422,6 +475,31 @@ impl AiAssistantService {
         &self,
         req: ExplainFailedRequest,
     ) -> Result<(FailedCommandDiagnosis, RedactedAiPayload), AiError> {
+        let cancel = StreamCancelToken::new();
+        let (diag, _, payload) = self
+            .explain_failed_command_streaming(req, &cancel, |_| {})
+            .await?;
+        let diag = diag.ok_or(AiError::Cancelled)?;
+        Ok((diag, payload))
+    }
+
+    /// Capability 2 streaming variant delivering incremental [`StreamEvent`] chunks.
+    pub async fn explain_failed_command_streaming<F>(
+        &self,
+        req: ExplainFailedRequest,
+        cancel: &StreamCancelToken,
+        on_event: F,
+    ) -> Result<
+        (
+            Option<FailedCommandDiagnosis>,
+            StreamCompletion,
+            RedactedAiPayload,
+        ),
+        AiError,
+    >
+    where
+        F: FnMut(StreamEvent),
+    {
         self.ensure_active()?;
         let cfg = self.config_snapshot();
         let (payload, redacted_cmd) = prepare_explain_failed_payload(&cfg, &req)?;
@@ -434,15 +512,18 @@ impl AiAssistantService {
             operation = "explain_failed_command",
             provider,
             model = %model,
+            streaming = true,
             exit_code = req.exit_code,
             redacted_count = payload.redacted_count,
             "AI request started"
         );
-        let reply = execute_chat_request(
+        let completion = execute_chat_stream(
             &cfg,
             api_key.as_ref(),
             &payload.system_prompt,
             &payload.user_prompt,
+            cancel,
+            on_event,
         )
         .await
         .inspect_err(|err| {
@@ -451,12 +532,17 @@ impl AiAssistantService {
         tracing::info!(
             operation = "explain_failed_command",
             provider,
+            cancelled = completion.cancelled,
             redacted_count = payload.redacted_count,
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "AI request completed"
         );
-        let diag = parse_explain_fix_reply(&redacted_cmd, req.exit_code, &reply, req.env_tier)?;
-        Ok((diag, payload))
+        if completion.cancelled {
+            return Ok((None, completion, payload));
+        }
+        let diag =
+            parse_explain_fix_reply(&redacted_cmd, req.exit_code, &completion.text, req.env_tier)?;
+        Ok((Some(diag), completion, payload))
     }
 
     /// Capability 3: Output / Log Summarization.
@@ -476,6 +562,25 @@ impl AiAssistantService {
         output_text: &str,
         context_hint: Option<&str>,
     ) -> Result<(OutputSummary, RedactedAiPayload), AiError> {
+        let cancel = StreamCancelToken::new();
+        let (summary, _, payload) = self
+            .summarize_output_streaming(output_text, context_hint, &cancel, |_| {})
+            .await?;
+        let summary = summary.ok_or(AiError::Cancelled)?;
+        Ok((summary, payload))
+    }
+
+    /// Capability 3 streaming variant delivering incremental [`StreamEvent`] chunks.
+    pub async fn summarize_output_streaming<F>(
+        &self,
+        output_text: &str,
+        context_hint: Option<&str>,
+        cancel: &StreamCancelToken,
+        on_event: F,
+    ) -> Result<(Option<OutputSummary>, StreamCompletion, RedactedAiPayload), AiError>
+    where
+        F: FnMut(StreamEvent),
+    {
         self.ensure_active()?;
         let cfg = self.config_snapshot();
         let payload = prepare_summarize_payload(&cfg, output_text, context_hint)?;
@@ -488,15 +593,18 @@ impl AiAssistantService {
             operation = "summarize_output",
             provider,
             model = %model,
+            streaming = true,
             input_chars = payload.user_prompt.len(),
             redacted_count = payload.redacted_count,
             "AI request started"
         );
-        let reply = execute_chat_request(
+        let completion = execute_chat_stream(
             &cfg,
             api_key.as_ref(),
             &payload.system_prompt,
             &payload.user_prompt,
+            cancel,
+            on_event,
         )
         .await
         .inspect_err(|err| {
@@ -505,12 +613,16 @@ impl AiAssistantService {
         tracing::info!(
             operation = "summarize_output",
             provider,
+            cancelled = completion.cancelled,
             redacted_count = payload.redacted_count,
             elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "AI request completed"
         );
-        let summary = parse_output_summary_reply(&reply)?;
-        Ok((summary, payload))
+        if completion.cancelled {
+            return Ok((None, completion, payload));
+        }
+        let summary = parse_output_summary_reply(&completion.text)?;
+        Ok((Some(summary), completion, payload))
     }
 
     /// Runs an explicit connectivity & credential check against the active provider.
@@ -683,23 +795,27 @@ mod tests {
         assert!(synth.redacted_count >= 17);
         assert!(!synth.user_prompt.contains("CwdSecret77"));
 
-        // Verify the actual outgoing HTTP JSON body constructed for EVERY provider!
+        // Verify the actual outgoing HTTP JSON body (both non-streaming & streaming) for EVERY provider!
         let dummy_key = Zeroizing::new("sk-provider-auth-header-only".to_string());
         for provider in AiProviderKind::ALL {
             let mut p_cfg = cfg.clone();
             p_cfg.provider = provider;
             let key_opt = provider.supports_api_key().then_some(&dummy_key);
-            let http_req =
-                build_redacted_http_request(&p_cfg, key_opt, &synth).expect("build provider req");
-            let body_str = serde_json::to_string(&http_req.body).expect("serialize body");
-            for secret in forbidden_substrings {
-                assert!(
-                    !body_str.contains(secret),
-                    "provider {} outgoing body leaked secret `{secret}`",
-                    provider.slug()
-                );
+            for http_req in [
+                build_redacted_http_request(&p_cfg, key_opt, &synth).expect("build provider req"),
+                build_redacted_streaming_http_request(&p_cfg, key_opt, &synth)
+                    .expect("build streaming provider req"),
+            ] {
+                let body_str = serde_json::to_string(&http_req.body).expect("serialize body");
+                for secret in forbidden_substrings {
+                    assert!(
+                        !body_str.contains(secret),
+                        "provider {} outgoing body leaked secret `{secret}`",
+                        provider.slug()
+                    );
+                }
+                assert!(!body_str.contains("CwdSecret77"));
             }
-            assert!(!body_str.contains("CwdSecret77"));
         }
 
         // 2. Explain & Fix (failed command + output tail)

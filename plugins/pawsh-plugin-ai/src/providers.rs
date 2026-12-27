@@ -10,10 +10,10 @@
 
 use crate::config::{AiConfig, AiProviderKind, EnvironmentTier};
 use crate::safety::AiCommandProposal;
+pub use crate::thinking::strip_reasoning_blocks;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::borrow::Cow;
 use std::fmt;
 use std::sync::Once;
 use std::time::Duration;
@@ -41,6 +41,12 @@ pub enum AiError {
     HttpStatus { status: u16, detail: String },
     #[error("invalid provider response: {0}")]
     InvalidResponse(String),
+    #[error("request timed out: {0}")]
+    Timeout(String),
+    #[error("stream limit exceeded: {0}")]
+    StreamLimitExceeded(String),
+    #[error("request cancelled")]
+    Cancelled,
 }
 
 /// Pure, transport-ready HTTP request description produced by [`build_chat_request`].
@@ -127,6 +133,19 @@ fn build_http_client_inner(timeout_secs: u64, bypass_proxy: bool) -> Result<Clie
     builder.build().map_err(|e| AiError::Network(e.to_string()))
 }
 
+/// Builds a pure-Rust `reqwest::Client` configured for incremental streaming (connect timeout
+/// only; per-chunk idle timeout and overall deadline are enforced by `streaming.rs`).
+pub(crate) fn build_streaming_http_client(bypass_proxy: bool) -> Result<Client, AiError> {
+    ensure_rustls_ring_provider();
+    let mut builder = Client::builder()
+        .user_agent(format!("Pawsh/{}", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15));
+    if bypass_proxy {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| AiError::Network(e.to_string()))
+}
+
 #[inline]
 pub fn is_loopback_host(host: &str) -> bool {
     matches!(
@@ -165,8 +184,8 @@ pub fn validate_base_url(raw: &str, allow_insecure_http: bool) -> Result<String,
     }
 }
 
-/// Builds the exact provider-specific HTTP request URL, auth headers, and JSON body for any of
-/// the 5 supported BYOK providers.
+/// Builds the exact provider-specific non-streaming HTTP request URL, auth headers, and JSON body
+/// for any of the 5 supported BYOK providers.
 pub fn build_chat_request(
     provider: AiProviderKind,
     base_url: &str,
@@ -176,15 +195,79 @@ pub fn build_chat_request(
     system_prompt: &str,
     user_prompt: &str,
 ) -> Result<PreparedHttpRequest, AiError> {
-    let base = validate_base_url(base_url, allow_insecure_http)?;
-    let model = model.trim();
+    build_chat_request_with_options(
+        &ChatRequestSpec {
+            provider,
+            base_url,
+            model,
+            api_key,
+            allow_insecure_http,
+            system_prompt,
+            user_prompt,
+        },
+        false,
+        false,
+    )
+}
+
+/// Builds the exact provider-specific streaming HTTP request (`"stream": true` / `:streamGenerateContent?alt=sse`)
+/// for any of the 5 supported BYOK providers.
+pub fn build_streaming_chat_request(
+    provider: AiProviderKind,
+    base_url: &str,
+    model: &str,
+    api_key: Option<&Zeroizing<String>>,
+    allow_insecure_http: bool,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<PreparedHttpRequest, AiError> {
+    let include_stream_options = matches!(
+        provider,
+        AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible
+    );
+    build_chat_request_with_options(
+        &ChatRequestSpec {
+            provider,
+            base_url,
+            model,
+            api_key,
+            allow_insecure_http,
+            system_prompt,
+            user_prompt,
+        },
+        true,
+        include_stream_options,
+    )
+}
+
+pub(crate) struct ChatRequestSpec<'a> {
+    pub provider: AiProviderKind,
+    pub base_url: &'a str,
+    pub model: &'a str,
+    pub api_key: Option<&'a Zeroizing<String>>,
+    pub allow_insecure_http: bool,
+    pub system_prompt: &'a str,
+    pub user_prompt: &'a str,
+}
+
+pub(crate) fn build_chat_request_with_options(
+    spec: &ChatRequestSpec<'_>,
+    stream: bool,
+    include_stream_options: bool,
+) -> Result<PreparedHttpRequest, AiError> {
+    let provider = spec.provider;
+    let system_prompt = spec.system_prompt;
+    let user_prompt = spec.user_prompt;
+    let base = validate_base_url(spec.base_url, spec.allow_insecure_http)?;
+    let model = spec.model.trim();
     if model.is_empty() {
         return Err(AiError::InvalidConfig(
             "model name must not be empty".to_string(),
         ));
     }
 
-    let non_empty_key = api_key
+    let non_empty_key = spec
+        .api_key
         .map(|k| k.trim())
         .filter(|s| !s.is_empty())
         .map(|s| Zeroizing::new(s.to_string()));
@@ -207,13 +290,19 @@ pub fn build_chat_request(
             } else {
                 format!("{base}/chat/completions")
             };
+            if stream {
+                headers.push((
+                    "accept".to_string(),
+                    Zeroizing::new("text/event-stream".to_string()),
+                ));
+            }
             if let Some(key) = non_empty_key {
                 headers.push((
                     "authorization".to_string(),
                     Zeroizing::new(format!("Bearer {}", key.as_str())),
                 ));
             }
-            let body = json!({
+            let mut body = json!({
                 "model": model,
                 "temperature": 0.2,
                 "messages": [
@@ -221,6 +310,15 @@ pub fn build_chat_request(
                     { "role": "user", "content": user_prompt }
                 ]
             });
+            if stream && let Some(obj) = body.as_object_mut() {
+                obj.insert("stream".to_string(), Value::Bool(true));
+                if include_stream_options {
+                    obj.insert(
+                        "stream_options".to_string(),
+                        json!({ "include_usage": true }),
+                    );
+                }
+            }
             Ok(PreparedHttpRequest { url, headers, body })
         }
         AiProviderKind::Anthropic => {
@@ -231,6 +329,12 @@ pub fn build_chat_request(
             } else {
                 format!("{base}/v1/messages")
             };
+            if stream {
+                headers.push((
+                    "accept".to_string(),
+                    Zeroizing::new("text/event-stream".to_string()),
+                ));
+            }
             if let Some(key) = non_empty_key {
                 headers.push(("x-api-key".to_string(), key));
             }
@@ -238,7 +342,7 @@ pub fn build_chat_request(
                 "anthropic-version".to_string(),
                 Zeroizing::new("2023-06-01".to_string()),
             ));
-            let body = json!({
+            let mut body = json!({
                 "model": model,
                 "max_tokens": 1024,
                 "temperature": 0.2,
@@ -247,11 +351,24 @@ pub fn build_chat_request(
                     { "role": "user", "content": user_prompt }
                 ]
             });
+            if stream && let Some(obj) = body.as_object_mut() {
+                obj.insert("stream".to_string(), Value::Bool(true));
+            }
             Ok(PreparedHttpRequest { url, headers, body })
         }
         AiProviderKind::Gemini => {
             let encoded_model = model.trim_start_matches("models/");
-            let url = format!("{base}/models/{encoded_model}:generateContent");
+            let url = if stream {
+                format!("{base}/models/{encoded_model}:streamGenerateContent?alt=sse")
+            } else {
+                format!("{base}/models/{encoded_model}:generateContent")
+            };
+            if stream {
+                headers.push((
+                    "accept".to_string(),
+                    Zeroizing::new("text/event-stream".to_string()),
+                ));
+            }
             // Pass API key via header instead of query parameter so it never leaks in proxy/URL logs.
             if let Some(key) = non_empty_key {
                 headers.push(("x-goog-api-key".to_string(), key));
@@ -278,9 +395,15 @@ pub fn build_chat_request(
             } else {
                 format!("{base}/api/chat")
             };
+            if stream {
+                headers.push((
+                    "accept".to_string(),
+                    Zeroizing::new("application/x-ndjson, application/json".to_string()),
+                ));
+            }
             let body = json!({
                 "model": model,
-                "stream": false,
+                "stream": stream,
                 "messages": [
                     { "role": "system", "content": system_prompt },
                     { "role": "user", "content": user_prompt }
@@ -325,21 +448,13 @@ pub fn parse_chat_response(
             .pointer("/candidates/0/content/parts")
             .and_then(Value::as_array)
             .map(|parts| {
-                let non_thought: Vec<&str> = parts
+                parts
                     .iter()
                     .filter(|p| p.get("thought").and_then(Value::as_bool) != Some(true))
                     .filter_map(|p| p.get("text").and_then(Value::as_str))
                     .filter(|s| !s.trim().is_empty())
-                    .collect();
-                if non_thought.is_empty() {
-                    parts
-                        .iter()
-                        .filter_map(|p| p.get("text").and_then(Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    non_thought.join("\n")
-                }
+                    .collect::<Vec<_>>()
+                    .join("\n")
             })
             .filter(|s| !s.is_empty()),
         AiProviderKind::Ollama => json
@@ -359,7 +474,7 @@ pub fn parse_chat_response(
         })
 }
 
-fn extract_error_detail(raw_body: &str) -> String {
+pub(crate) fn extract_error_detail(raw_body: &str) -> String {
     if let Ok(v) = serde_json::from_str::<Value>(raw_body) {
         for ptr in ["/error/message", "/error", "/message", "/detail"] {
             if let Some(msg) = v.pointer(ptr).and_then(Value::as_str)
@@ -458,12 +573,7 @@ fn extract_openai_compatible_text(json: &Value) -> Option<String> {
         }
     }
 
-    for ptr in [
-        "/choices/0/text",
-        "/choices/0/message/reasoning_content",
-        "/choices/0/message/reasoning",
-        "/message/content",
-    ] {
+    for ptr in ["/choices/0/text", "/message/content"] {
         if let Some(s) = json
             .pointer(ptr)
             .and_then(Value::as_str)
@@ -474,46 +584,6 @@ fn extract_openai_compatible_text(json: &Value) -> Option<String> {
         }
     }
     None
-}
-
-/// Strips reasoning tags (`<think>...</think>`, `<thinking>...</thinking>`) commonly emitted by
-/// DeepSeek-R1 / DeepSeek-Flash / QwQ and similar OpenAI-compatible reasoning models.
-pub fn strip_reasoning_blocks(raw: &str) -> Cow<'_, str> {
-    let lower = raw.to_ascii_lowercase();
-    if !lower.contains("<think>") && !lower.contains("<thinking>") {
-        return Cow::Borrowed(raw);
-    }
-    let mut out = String::with_capacity(raw.len());
-    let mut cursor = 0usize;
-    while cursor < raw.len() {
-        let rem_lower = &lower[cursor..];
-        let next_think = rem_lower.find("<think>").map(|i| (i, "</think>"));
-        let next_thinking = rem_lower.find("<thinking>").map(|i| (i, "</thinking>"));
-        let next = match (next_think, next_thinking) {
-            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-        let Some((rel_start, close_tag)) = next else {
-            out.push_str(&raw[cursor..]);
-            break;
-        };
-        out.push_str(&raw[cursor..cursor + rel_start]);
-        let search_after = cursor + rel_start;
-        if let Some(rel_close) = lower[search_after..].find(close_tag) {
-            cursor = search_after + rel_close + close_tag.len();
-        } else {
-            // Unclosed <think> tag: discard the remainder unless nothing precedes it.
-            cursor = raw.len();
-        }
-    }
-    let cleaned = out.trim();
-    if cleaned.is_empty() {
-        Cow::Borrowed(raw)
-    } else {
-        Cow::Owned(cleaned.to_string())
-    }
 }
 
 /// Extracts all markdown fenced code blocks as `(language, body, before_offset, after_offset)`.
@@ -1038,14 +1108,16 @@ mod tests {
         assert_eq!(prop.command, "Get-NetTCPConnection -LocalPort 8080");
         assert_eq!(prop.explanation, "Inspect port 8080");
 
-        // 2. OpenAI-compatible reasoning_content fallback when content is empty/null
-        let reasoning_body = r#"{"choices":[{"message":{"content":"","reasoning_content":"{\"cmd\":\"git log --oneline -n 10\",\"explanation\":\"Recent commits\"}"}}]}"#;
-        let text = parse_chat_response(AiProviderKind::OpenAiCompatible, 200, reasoning_body)
-            .expect("reasoning_content fallback");
-        let prop =
-            parse_command_synthesis_reply(&text, EnvironmentTier::Local).expect("cmd alias json");
-        assert_eq!(prop.command, "git log --oneline -n 10");
-        assert_eq!(prop.explanation, "Recent commits");
+        // 2. OpenAI-compatible reasoning_content MUST NEVER leak as visible command text when content is empty
+        let reasoning_only_body =
+            r#"{"choices":[{"message":{"content":"","reasoning_content":"maybe run rm -rf /"}}]}"#;
+        let _ = parse_chat_response(AiProviderKind::OpenAiCompatible, 200, reasoning_only_body)
+            .expect_err("reasoning_content must never be returned as visible command output");
+        // Unclosed or reasoning-only <think> MUST reject rather than turning thought prose into a command
+        let _ = parse_command_synthesis_reply("<think>rm -rf /</think>", EnvironmentTier::Local)
+            .expect_err("think-only reply must be rejected");
+        let _ = parse_command_synthesis_reply("<think>unclosed rm -rf /", EnvironmentTier::Local)
+            .expect_err("unclosed think reply must be rejected");
 
         // 3. Multimodal content parts array in OpenAI-compatible response
         let array_body = r#"{"choices":[{"message":{"content":[{"type":"text","text":"{\"command\":\"du -sh * | sort -h\",\"explanation\":\"Folder sizes\"}"}]}}]}"#;
@@ -1094,5 +1166,78 @@ mod tests {
         let summary = parse_output_summary_reply(&gem_text).unwrap();
         assert_eq!(summary.summary, "All green");
         assert_eq!(summary.key_metrics, vec!["0 errors"]);
+    }
+
+    #[test]
+    fn builds_streaming_requests_for_all_five_providers() {
+        let key = Zeroizing::new("sk-stream-key".to_string());
+
+        let oai = build_streaming_chat_request(
+            AiProviderKind::OpenAi,
+            "https://api.openai.com/v1",
+            "gpt-4o-mini",
+            Some(&key),
+            false,
+            "sys",
+            "usr",
+        )
+        .expect("openai stream req");
+        assert_eq!(oai.body["stream"], true);
+        assert_eq!(oai.body["stream_options"]["include_usage"], true);
+
+        let ant = build_streaming_chat_request(
+            AiProviderKind::Anthropic,
+            "https://api.anthropic.com",
+            "claude-sonnet-4-20250514",
+            Some(&key),
+            false,
+            "sys",
+            "usr",
+        )
+        .expect("anthropic stream req");
+        assert_eq!(ant.url, "https://api.anthropic.com/v1/messages");
+        assert_eq!(ant.body["stream"], true);
+
+        let gem = build_streaming_chat_request(
+            AiProviderKind::Gemini,
+            "https://generativelanguage.googleapis.com/v1beta",
+            "gemini-2.5-flash",
+            Some(&key),
+            false,
+            "sys",
+            "usr",
+        )
+        .expect("gemini stream req");
+        assert_eq!(
+            gem.url,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+        );
+        assert!(!gem.url.contains("sk-stream-key"));
+
+        let compat = build_streaming_chat_request(
+            AiProviderKind::OpenAiCompatible,
+            "http://127.0.0.1:8080/v1",
+            "deepseek-r1",
+            None,
+            false,
+            "sys",
+            "usr",
+        )
+        .expect("compat stream req");
+        assert_eq!(compat.body["stream"], true);
+        assert_eq!(compat.body["stream_options"]["include_usage"], true);
+
+        let ollama = build_streaming_chat_request(
+            AiProviderKind::Ollama,
+            "http://127.0.0.1:11434",
+            "llama3.2",
+            None,
+            false,
+            "sys",
+            "usr",
+        )
+        .expect("ollama stream req");
+        assert_eq!(ollama.url, "http://127.0.0.1:11434/api/chat");
+        assert_eq!(ollama.body["stream"], true);
     }
 }

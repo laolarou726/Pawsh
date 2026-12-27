@@ -4635,4 +4635,350 @@ mod tests {
             }
         }
     }
+
+    #[cfg(feature = "plugin-ai")]
+    #[gpui_kit::test]
+    fn p3_1_ai_streaming_stop_button_and_collapsible_reasoning_audit_across_matrix(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_ai::{
+            AiCommandProposal, AiConfig, AiOverlayMode, AiProviderKind, AiStreamPhase,
+            AiStreamViewState, AiUiState, EnvironmentTier, PLUGIN_ID, StreamUsage,
+            overlay::{AiOverlaySnapshot, render_ai_drawer, render_ai_overlay},
+        };
+
+        struct AiStreamAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            render_modal: bool,
+            snap: AiOverlaySnapshot,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for AiStreamAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let db = Rc::clone(&self.drawer_bounds);
+                let target = if self.render_modal {
+                    render_ai_overlay(&self.snap, &view, &sink)
+                } else {
+                    render_ai_drawer(&self.snap, 1.0, &view, &sink)
+                };
+
+                if self.render_modal {
+                    div()
+                        .w(px(self.vp_w))
+                        .h(px(self.vp_h))
+                        .relative()
+                        .child(target)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| *db.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                } else {
+                    div()
+                        .w(px(self.vp_w))
+                        .h(px(self.vp_h))
+                        .relative()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            div().relative().h(px(self.vp_h)).child(target).child(
+                                canvas(
+                                    move |bounds, _, _| *db.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                        )
+                }
+            }
+        }
+
+        global_i18n().register_bundles(&PluginId::from(PLUGIN_ID), pawsh_plugin_ai::i18n::BUNDLES);
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let mut cfg = AiConfig {
+            provider: AiProviderKind::Anthropic,
+            ..AiConfig::default()
+        };
+        cfg.sanitize();
+
+        let make_snapshot = |phase: AiStreamPhase, expanded: bool| -> AiOverlaySnapshot {
+            let mut ui = AiUiState {
+                drawer_open: true,
+                mode: AiOverlayMode::GenerateCommand,
+                busy: phase == AiStreamPhase::Streaming,
+                stream: AiStreamViewState {
+                    phase,
+                    mode: Some(AiOverlayMode::GenerateCommand),
+                    visible_text: "lsof -nP -iTCP:8080 -sTCP:LISTEN".to_string(),
+                    reasoning_text: "Inspecting active OS (macOS) and shell (zsh) to pick non-destructive listening socket lookup.".to_string(),
+                    is_thinking_active: phase == AiStreamPhase::Streaming && !expanded,
+                    reasoning_expanded: expanded,
+                    usage: Some(StreamUsage {
+                        input: Some(48),
+                        output: Some(21),
+                        reasoning: Some(15),
+                        total: Some(84),
+                    }),
+                    finish_reason: (phase == AiStreamPhase::Completed)
+                        .then(|| "end_turn".to_string()),
+                },
+                proposal: (phase == AiStreamPhase::Completed).then(|| {
+                    AiCommandProposal::new(
+                        "lsof -nP -iTCP:8080 -sTCP:LISTEN",
+                        "List processes listening on TCP port 8080",
+                        Vec::new(),
+                        EnvironmentTier::Prod,
+                    )
+                }),
+                ..AiUiState::default()
+            };
+            ui.keychain_has_key.insert(AiProviderKind::Anthropic, true);
+            ui.inputs.prompt =
+                TextEditState::new("find process listening on port 8080".to_string());
+            AiOverlaySnapshot::capture(&cfg, &ui)
+        };
+
+        let scenarios = [
+            (
+                "streaming-collapsed",
+                AiStreamPhase::Streaming,
+                false,
+                false,
+            ),
+            ("streaming-expanded", AiStreamPhase::Streaming, true, false),
+            ("stopped-partial", AiStreamPhase::Stopped, true, false),
+            (
+                "completed-with-reasoning",
+                AiStreamPhase::Completed,
+                true,
+                false,
+            ),
+            (
+                "overlay-modal-streaming",
+                AiStreamPhase::Streaming,
+                true,
+                true,
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for &(scenario_name, phase, expanded, render_modal) in &scenarios {
+                            let (vp_w, vp_h) = (1100.0_f32, 760.0_f32);
+                            let drawer_bounds = Rc::new(RefCell::new(None));
+                            let snap = make_snapshot(phase, expanded);
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let db = Rc::clone(&drawer_bounds);
+                                move |_, _| AiStreamAuditHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    render_modal,
+                                    snap,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    drawer_bounds: db,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw ai streaming audit");
+
+                            let b = drawer_bounds
+                                .borrow()
+                                .expect("ai streaming surface should prepaint");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 280.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                "[ai-stream {scenario_name} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                            if render_modal {
+                                let mut vcx =
+                                    gpui_kit::VisualTestContext::from_window(win.into(), cx);
+                                let card = vcx
+                                    .debug_bounds("pawsh-modal-card")
+                                    .expect("ai modal card debug bounds");
+                                let card_w = f32::from(card.size.width);
+                                let card_h = f32::from(card.size.height);
+                                assert!(
+                                    card_w >= 320.0
+                                        && card_w <= vp_w + 1.0
+                                        && card_h >= 200.0
+                                        && card_h <= vp_h + 1.0,
+                                    "[ai-stream-modal {theme_name} scale={ui_scale} compact={compact} {locale:?}] card bounds out of range: {card_w:.1}x{card_h:.1}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

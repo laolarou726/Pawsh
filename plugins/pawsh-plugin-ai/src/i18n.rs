@@ -249,6 +249,10 @@ pawsh_core::define_catalog! {
             en: "Summarize",
             zh_cn: "总结",
         },
+        ActionStop => "action.stop" {
+            en: "Stop",
+            zh_cn: "停止",
+        },
         ActionInsertPrompt => "action.insert_prompt" {
             en: "Insert",
             zh_cn: "填入命令",
@@ -296,6 +300,10 @@ pawsh_core::define_catalog! {
         TooltipRunCommand => "tooltip.run_command" {
             en: "Requires a second confirmation click before running",
             zh_cn: "需要二次确认后才会发送到终端执行",
+        },
+        TooltipStopStreaming => "tooltip.stop_streaming" {
+            en: "Stop streaming response (Esc)",
+            zh_cn: "停止流式生成 (Esc)",
         },
         ToggleAllowHttp => "toggle.allow_http" {
             en: "Allow insecure HTTP",
@@ -420,6 +428,42 @@ pawsh_core::define_catalog! {
         StatusTesting => "status.testing" {
             en: "Testing…",
             zh_cn: "测试中…",
+        },
+        StatusStreaming => "status.streaming" {
+            en: "Streaming…",
+            zh_cn: "流式生成中…",
+        },
+        StatusStopped => "status.stopped" {
+            en: "Stopped",
+            zh_cn: "已停止",
+        },
+        StatusWaitingTokens => "status.waiting_tokens" {
+            en: "Waiting for response…",
+            zh_cn: "等待模型响应…",
+        },
+        StatusStoppedEmpty => "status.stopped_empty" {
+            en: "Generation stopped before any output arrived.",
+            zh_cn: "已在收到输出前停止生成。",
+        },
+        StreamLiveHeading => "stream.live_heading" {
+            en: "Live Response",
+            zh_cn: "实时响应",
+        },
+        StreamPartialHeading => "stream.partial_heading" {
+            en: "Partial Response",
+            zh_cn: "部分响应",
+        },
+        ReasoningTitle => "reasoning.title" {
+            en: "Reasoning",
+            zh_cn: "思考过程",
+        },
+        ReasoningThinkingTitle => "reasoning.thinking_title" {
+            en: "Thinking…",
+            zh_cn: "正在思考…",
+        },
+        ReasoningChars => "reasoning.chars" (fn reasoning_chars(count)) {
+            en: "{count} chars",
+            zh_cn: "{count} 字符",
         },
         PreviewHeading => "preview.heading" {
             en: "Proposed Command",

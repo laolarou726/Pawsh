@@ -15,6 +15,9 @@
 use crate::PLUGIN_ID;
 use crate::config::{AiConfig, AiProviderKind};
 use crate::i18n::AiKey;
+use crate::overlay_stream::{
+    render_reasoning_disclosure, render_stop_button, render_streaming_response_card,
+};
 use crate::providers::{FailedCommandDiagnosis, OutputSummary};
 use crate::safety::{AiCommandProposal, ElevatedWarningBanner, UserCommandIntent};
 use crate::service::RedactedAiPayload;
@@ -22,6 +25,7 @@ use crate::state::{
     ActiveSessionContext, AiFeedback, AiInputFocus, AiMessage, AiOverlayMode, AiUiState,
     FailedCommandRecord,
 };
+use crate::streaming::{AiStreamPhase, AiStreamViewState};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, px,
@@ -59,6 +63,7 @@ pub struct AiOverlaySnapshot {
     pub model: String,
     pub mode: AiOverlayMode,
     pub busy: bool,
+    pub stream: AiStreamViewState,
     pub drawer_width_px: f32,
     pub needs_key_setup: bool,
     pub recent_output_lines: usize,
@@ -100,6 +105,7 @@ impl AiOverlaySnapshot {
             model: config.active_profile().model,
             mode: ui.mode,
             busy: ui.busy,
+            stream: ui.stream.clone(),
             drawer_width_px: ui.drawer_width_px,
             needs_key_setup: ui.needs_api_key_setup(config),
             recent_output_lines,
@@ -444,6 +450,14 @@ fn render_ai_panel_body(
         );
     }
 
+    let stream_matches_mode = snap.stream.mode.is_none() || snap.stream.mode == Some(snap.mode);
+    let show_live_stream = stream_matches_mode
+        && matches!(
+            snap.stream.phase,
+            AiStreamPhase::Streaming | AiStreamPhase::Stopped
+        );
+    let show_reasoning = stream_matches_mode && snap.stream.has_reasoning();
+
     match snap.mode {
         AiOverlayMode::GenerateCommand => {
             body = body.child(render_generate_section(snap, view, ct, motion, sink));
@@ -457,7 +471,23 @@ fn render_ai_panel_body(
                     sink,
                 ));
             }
-            if let Some(proposal) = &snap.proposal {
+            if show_reasoning {
+                body = body.child(render_reasoning_disclosure(
+                    &snap.stream,
+                    view,
+                    ct,
+                    motion,
+                    sink,
+                ));
+            }
+            if show_live_stream {
+                body = body.child(render_streaming_response_card(
+                    &snap.stream,
+                    view,
+                    ct,
+                    motion,
+                ));
+            } else if let Some(proposal) = &snap.proposal {
                 body = body.child(render_command_preview_card(
                     proposal,
                     snap.elevated_confirmed,
@@ -483,7 +513,23 @@ fn render_ai_panel_body(
                     sink,
                 ));
             }
-            if let Some(diag) = &snap.diagnosis {
+            if show_reasoning {
+                body = body.child(render_reasoning_disclosure(
+                    &snap.stream,
+                    view,
+                    ct,
+                    motion,
+                    sink,
+                ));
+            }
+            if show_live_stream {
+                body = body.child(render_streaming_response_card(
+                    &snap.stream,
+                    view,
+                    ct,
+                    motion,
+                ));
+            } else if let Some(diag) = &snap.diagnosis {
                 body = body.child(
                     Card::new(ct)
                         .gap(6.0)
@@ -527,7 +573,23 @@ fn render_ai_panel_body(
                     sink,
                 ));
             }
-            if let Some(summary) = &snap.summary {
+            if show_reasoning {
+                body = body.child(render_reasoning_disclosure(
+                    &snap.stream,
+                    view,
+                    ct,
+                    motion,
+                    sink,
+                ));
+            }
+            if show_live_stream {
+                body = body.child(render_streaming_response_card(
+                    &snap.stream,
+                    view,
+                    ct,
+                    motion,
+                ));
+            } else if let Some(summary) = &snap.summary {
                 body = body.child(render_summary_card(summary, view, ct, motion));
             } else {
                 body = body.child(render_summarize_onboarding(view, ct, motion));
@@ -709,10 +771,16 @@ fn render_generate_section(
     sink: &HostActionSink,
 ) -> AnyElement {
     let sink_sel = Rc::clone(sink);
-    let btn_label = if snap.busy {
-        view.msg(AiKey::StatusBusy)
+    let action_btn: AnyElement = if snap.busy {
+        render_stop_button(view, ct, motion, sink)
     } else {
-        view.msg(AiKey::ActionGenerate)
+        Button::new("ai-btn-generate", view.msg(AiKey::ActionGenerate), ct)
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Sm)
+            .icon(IconName::Sparkles)
+            .motion(motion)
+            .on_click(dispatch(sink, AiMessage::SubmitGenerate))
+            .into_any_element()
     };
     div()
         .w_full()
@@ -745,15 +813,7 @@ fn render_generate_section(
                     }),
             ),
         )
-        .child(
-            Button::new("ai-btn-generate", btn_label, ct)
-                .variant(ButtonVariant::Primary)
-                .size(ControlSize::Sm)
-                .icon(IconName::Sparkles)
-                .disabled(snap.busy)
-                .motion(motion)
-                .on_click(dispatch(sink, AiMessage::SubmitGenerate)),
-        )
+        .child(action_btn)
         .into_any_element()
 }
 
@@ -817,10 +877,20 @@ fn render_explain_failed_section(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let btn_label = if snap.busy {
-        view.msg(AiKey::StatusBusy)
+    let action_btn: AnyElement = if snap.busy {
+        render_stop_button(view, ct, motion, sink)
     } else {
-        view.msg(AiKey::ActionExplainFix)
+        Button::new(
+            "ai-btn-explain-failed",
+            view.msg(AiKey::ActionExplainFix),
+            ct,
+        )
+        .variant(ButtonVariant::Primary)
+        .size(ControlSize::Sm)
+        .icon(IconName::Bug)
+        .motion(motion)
+        .on_click(dispatch(sink, AiMessage::SubmitExplainFailed))
+        .into_any_element()
     };
 
     if let Some(rec) = &snap.last_failed {
@@ -846,17 +916,7 @@ fn render_explain_failed_section(
                                 view.fmt(AiKey::failed_last_command(rec.exit_code, &rec.command)),
                             ),
                     )
-                    .child(
-                        div().w_full().flex().justify_end().child(
-                            Button::new("ai-btn-explain-failed", btn_label, ct)
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Bug)
-                                .disabled(snap.busy)
-                                .motion(motion)
-                                .on_click(dispatch(sink, AiMessage::SubmitExplainFailed)),
-                        ),
-                    ),
+                    .child(div().w_full().flex().justify_end().child(action_btn)),
             )
             .into_any_element()
     } else {
@@ -885,10 +945,16 @@ fn render_summarize_section(
     sink: &HostActionSink,
 ) -> AnyElement {
     let sink_sel = Rc::clone(sink);
-    let btn_label = if snap.busy {
-        view.msg(AiKey::StatusBusy)
+    let action_btn: AnyElement = if snap.busy {
+        render_stop_button(view, ct, motion, sink)
     } else {
-        view.msg(AiKey::ActionSummarize)
+        Button::new("ai-btn-summarize", view.msg(AiKey::ActionSummarize), ct)
+            .variant(ButtonVariant::Primary)
+            .size(ControlSize::Sm)
+            .icon(IconName::FileText)
+            .motion(motion)
+            .on_click(dispatch(sink, AiMessage::SubmitSummarize))
+            .into_any_element()
     };
     let mut wrap = div()
         .w_full()
@@ -928,15 +994,7 @@ fn render_summarize_section(
                             }),
                     ),
                 )
-                .child(
-                    Button::new("ai-btn-summarize", btn_label, ct)
-                        .variant(ButtonVariant::Primary)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::FileText)
-                        .disabled(snap.busy)
-                        .motion(motion)
-                        .on_click(dispatch(sink, AiMessage::SubmitSummarize)),
-                ),
+                .child(action_btn),
         );
 
     if snap.recent_output_lines > 0 {
