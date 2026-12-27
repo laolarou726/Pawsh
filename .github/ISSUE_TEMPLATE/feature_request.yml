@@ -1,0 +1,55 @@
+name: Feature Request
+description: Propose a new capability or enhancement to Pawsh Core or an existing built-in plugin.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea for Pawsh? Let us know what problem it solves!
+        If you are proposing a brand-new standalone plugin, consider using the **Plugin Request** template instead.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow friction or missing capability are you running into?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this feature working (UI, CLI, config keys, shortcuts, etc.).
+    validations:
+      required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Suggested Scope
+      description: Pawsh keeps Core minimal and delegates optional features to toggleable plugins.
+      options:
+        - Core terminal engine / workbench
+        - Existing built-in plugin (specify below)
+        - New optional plugin
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds, existing plugins, or external tools you've tried.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Links, mockups, protocol specs, or examples from other terminals.
+    validations:
+      required: false

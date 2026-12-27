@@ -433,3 +433,16 @@ jobs:
         run: |
           python3 scripts/check-i18n-keys.py
           python3 -m unittest discover -s scripts/tests -p 'test_check_i18n_keys.py' -v
+
+  docs-counts:
+    name: Docs Counts & Plugin Coverage
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Verify docs crate/plugin counts and script unit tests
+        shell: bash
+        run: |
+          python3 scripts/check-docs-counts.py
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v

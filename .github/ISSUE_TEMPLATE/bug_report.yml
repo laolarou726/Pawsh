@@ -1,0 +1,93 @@
+name: Bug Report
+description: Report a crash, rendering glitch, protocol issue, or unexpected behavior in Pawsh.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please **do not** report security vulnerabilities here — use [GitHub Security Advisories](https://github.com/laolarou726/Pawsh/security/advisories/new) instead.
+        Remember to scrub any passwords, private keys, tokens, or internal hostnames before attaching logs.
+
+  - type: input
+    id: version
+    attributes:
+      label: Pawsh Version
+      description: Found in Preferences -> About or via `pawsh --version`.
+      placeholder: "e.g., 2.0.0 (commit abc1234)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System & Architecture
+      options:
+        - macOS (Apple Silicon / arm64)
+        - macOS (Intel / x86_64)
+        - Windows 11/10 (x86_64)
+        - Windows 11 (arm64)
+        - Linux (x86_64)
+        - Linux (arm64)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os_details
+    attributes:
+      label: OS Version, Install Method & GPU / Display Server
+      description: Include OS release, install method (Homebrew, Winget, AppImage, Flatpak, .deb, .rpm, Nix, source), GPU/driver, and Wayland vs X11 on Linux.
+      placeholder: "e.g., Ubuntu 24.04 (Wayland, NVIDIA 560, AppImage) or macOS 15.2 (Homebrew)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: no_plugins
+    attributes:
+      label: Does this reproduce with `--no-plugins`?
+      description: Launch Pawsh with `pawsh --no-plugins` to help isolate Core vs. Plugin issues.
+      options:
+        - Yes, reproduces with --no-plugins
+        - No, only reproduces when plugins are enabled
+        - Not applicable (bug is inside a specific plugin)
+        - Not tested yet
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: A clear, concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps to trigger the issue.
+      placeholder: |
+        1. Open Pawsh ...
+        2. Run / click ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs, Config Snippet, or Screenshots
+      description: Logs live under `<config_dir>/logs/` (open via Preferences -> About or `Open Logs Directory`). Please redact any sensitive values.
+      render: text
+    validations:
+      required: false

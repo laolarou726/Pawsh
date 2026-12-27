@@ -1,0 +1,63 @@
+name: Plugin Request
+description: Suggest a new built-in or external (WASM / Lua) plugin for Pawsh.
+title: "[Plugin]: "
+labels: ["plugin", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Pawsh supports both toggleable built-in plugins and sandboxed third-party **WebAssembly (`.wasm`)** / **Lua (`.lua`)** plugins (see [`docs/plugin-dev-guide.md`](https://github.com/laolarou726/Pawsh/blob/main/docs/plugin-dev-guide.md)).
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Plugin Idea & Use Case
+      description: What does the plugin do, and who benefits from it?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: plugin_kind
+    attributes:
+      label: Target Plugin Runtime
+      options:
+        - External WASM / Lua plugin (recommended for community integrations)
+        - Built-in Rust workspace plugin (requires deep transport or GPUI canvas hooks)
+        - Either / Not sure
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: capabilities
+    attributes:
+      label: Capabilities Needed
+      description: Select any capabilities this plugin would need to request.
+      options:
+        - label: "`COMMAND_PALETTE` — Register commands & actions"
+        - label: "`STATUS_BAR` — Display status bar pills"
+        - label: "`DECLARATIVE_UI` — Render a side panel or drawer"
+        - label: "`SESSION_EVENTS` — React to session open/close/CWD/command finished"
+        - label: "`TERMINAL_READ` — Read recent redacted scrollback lines"
+        - label: "`TERMINAL_WRITE` — Write text to non-PROD terminal sessions"
+        - label: "`NETWORK_IO` — Outbound HTTPS to allow-listed domains"
+        - label: "`FILESYSTEM_READ` — Read files inside user-approved directories"
+        - label: "`TRANSPORT` — New remote session protocol (built-in Rust plugin)"
+
+  - type: textarea
+    id: details
+    attributes:
+      label: API / UX Details & Missing Host Hooks
+      description: Describe desired commands, UI, or any missing ABI v2 / `ServiceRegistry` hooks needed to build this cleanly.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you like to help build this plugin?
+      options:
+        - Yes, I'd like to build it (guidance welcome)
+        - Maybe, depending on API complexity
+        - No, just proposing the idea
+    validations:
+      required: false
