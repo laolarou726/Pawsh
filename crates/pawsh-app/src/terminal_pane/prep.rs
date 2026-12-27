@@ -1650,10 +1650,23 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             }
 
             // Wide-char trailing spacers occupy the 2nd column of a wide glyph; do not emit text.
+            // Defensively flush any open Narrow segment so an orphaned spacer can never skip a cell.
             if cell
                 .flags
                 .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
             {
+                if matches!(active_seg, Some((_, SegmentStride::Narrow))) {
+                    flush_active_segment(
+                        &mut active_seg,
+                        &mut self.scratch_text,
+                        &mut self.scratch_run_plans,
+                        &mut self.scratch_text_runs,
+                        &mut self.scratch_segments,
+                        fonts,
+                        shaper,
+                        stats,
+                    );
+                }
                 continue;
             }
 

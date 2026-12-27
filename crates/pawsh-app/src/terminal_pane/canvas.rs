@@ -31,10 +31,10 @@ use crate::terminal_pane::prep::{
 use crate::terminal_pane::prompt_ticks::{paint_scrollbar_prompt_ticks, prompt_tick_dimensions};
 use crate::terminal_pane::vector_glyphs::{VectorPrimitive, paint_vector_glyph_row};
 use gpui_kit::{
-    App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, FontWeight,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseUpEvent, PaintQuad,
-    Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, outline, point, px, relative, size,
+    App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, FontId,
+    FontWeight, GlobalElementId, GlyphId, Hsla, InspectorElementId, LayoutId, MouseButton,
+    MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, Style,
+    TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point, px, relative, size,
 };
 use pawsh_core::{
     CellFlags, CursorShape, RowHighlighter, SearchMatchSnapshot, TerminalModeFlags, TerminalRow,
@@ -56,26 +56,374 @@ fn perf_log_enabled() -> bool {
     })
 }
 
-/// Text shaper delegating Tier 2 segments to GPUI's live `WindowTextSystem`.
+/// Matches GPUI `text_system::UNDERLINE_DESCENT_OFFSET_FACTOR` for 0px parity with `ShapedLine::paint`.
+const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
+
+/// Computed cell-locked X offsets for a shaped Tier 2 segment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridPositionPlan {
+    /// `true` when at least one glyph or the segment's total width drifted off the cell grid.
+    pub needs_grid_lock: bool,
+    /// `false` when glyph byte indices decrease (e.g. native RTL shaping); caller must keep `Native`.
+    pub is_monotonic: bool,
+    /// Adjusted X offsets (in logical pixels relative to segment origin), 1-to-1 with input glyphs.
+    pub x_offsets: Vec<f32>,
+}
+
+#[inline]
+fn cell_ordinal_for_byte(byte_to_cell: Option<&[usize]>, text_len: usize, byte_idx: usize) -> usize {
+    let clamped = byte_idx.min(text_len);
+    byte_to_cell.map_or(clamped, |map| map[clamped])
+}
+
+/// Maps every shaped glyph `(byte_index, shaped_x)` to its exact terminal grid column X position
+/// (`cell_ordinal * stride_px`), preserving relative offsets for multi-glyph same-index clusters
+/// (combining marks, decomposed glyphs, multi-glyph single-cluster ligatures).
+///
+/// Unlike GPUI's `apply_force_width_to_layout`, this uses each glyph's source UTF-8 `index` instead
+/// of incrementing a glyph counter by `+1`, so 2-to-1 / 3-to-1 ligatures never shift subsequent
+/// glyphs off their terminal cell columns.
+#[must_use]
+pub fn compute_grid_locked_glyph_positions(
+    text: &str,
+    stride: SegmentStride,
+    cell_width: f32,
+    shaped_width: f32,
+    glyphs: &[(usize, f32)],
+) -> GridPositionPlan {
+    let stride_px = match stride {
+        SegmentStride::Narrow => cell_width,
+        SegmentStride::Wide => cell_width * 2.0,
+        SegmentStride::Natural => {
+            return GridPositionPlan {
+                needs_grid_lock: false,
+                is_monotonic: true,
+                x_offsets: glyphs.iter().map(|&(_, x)| x).collect(),
+            };
+        }
+    };
+
+    if text.is_empty() || !stride_px.is_finite() || stride_px <= 0.0 {
+        return GridPositionPlan {
+            needs_grid_lock: false,
+            is_monotonic: true,
+            x_offsets: glyphs.iter().map(|&(_, x)| x).collect(),
+        };
+    }
+
+    let byte_to_cell: Option<Vec<usize>> = if text.is_ascii() {
+        None
+    } else {
+        let mut map = vec![0usize; text.len() + 1];
+        let mut char_ord = 0usize;
+        for (byte_idx, ch) in text.char_indices() {
+            let end = (byte_idx + ch.len_utf8()).min(text.len());
+            map[byte_idx..end].fill(char_ord);
+            char_ord += 1;
+        }
+        map[text.len()] = char_ord;
+        Some(map)
+    };
+    let total_cells = byte_to_cell
+        .as_ref()
+        .and_then(|m| m.last().copied())
+        .unwrap_or(text.len());
+
+    let mut x_offsets = Vec::with_capacity(glyphs.len());
+    let mut prev_byte_idx: Option<usize> = None;
+    let mut anchor_byte_idx: Option<usize> = None;
+    let mut anchor_shaped_x = 0.0f32;
+    let mut anchor_actual_x = 0.0f32;
+    let mut needs_grid_lock = false;
+
+    for &(byte_idx, shaped_x) in glyphs {
+        if prev_byte_idx.is_some_and(|prev| byte_idx < prev) {
+            return GridPositionPlan {
+                needs_grid_lock: false,
+                is_monotonic: false,
+                x_offsets: glyphs.iter().map(|&(_, x)| x).collect(),
+            };
+        }
+        prev_byte_idx = Some(byte_idx);
+
+        let actual_x = if anchor_byte_idx == Some(byte_idx) {
+            anchor_actual_x + (shaped_x - anchor_shaped_x)
+        } else {
+            let cell_ord = cell_ordinal_for_byte(byte_to_cell.as_deref(), text.len(), byte_idx);
+            let col_x = cell_ord as f32 * stride_px;
+            anchor_byte_idx = Some(byte_idx);
+            anchor_shaped_x = shaped_x;
+            anchor_actual_x = col_x;
+            col_x
+        };
+
+        if (shaped_x - actual_x).abs() > 0.35 {
+            needs_grid_lock = true;
+        }
+        x_offsets.push(actual_x);
+    }
+
+    let expected_total_width = total_cells as f32 * stride_px;
+    if (shaped_width - expected_total_width).abs() > 0.5 {
+        needs_grid_lock = true;
+    }
+
+    GridPositionPlan {
+        needs_grid_lock,
+        is_monotonic: true,
+        x_offsets,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GridGlyphDraw {
+    font_id: FontId,
+    glyph_id: GlyphId,
+    x_offset: f32,
+    y_offset: Pixels,
+    color: Hsla,
+    is_emoji: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GridDecorationDraw {
+    x_offset: f32,
+    width: Pixels,
+    underline: Option<UnderlineStyle>,
+    strikethrough: Option<StrikethroughStyle>,
+}
+
+/// Shaped Tier 2 / ghost-text segment that keeps exact grid column alignment even when ligatures,
+/// fallbacks, or CJK widths differ from the monospace cell stride.
+#[derive(Clone, Debug)]
+pub struct GridShapedSegment(GridShapedSegmentInner);
+
+#[derive(Clone, Debug)]
+enum GridShapedSegmentInner {
+    /// Zero-drift segment painted via GPUI's native `ShapedLine::paint`.
+    Native(Box<ShapedLine>),
+    /// Segment whose glyph positions and decoration spans are locked to `cell_ord * stride_px`.
+    GridLocked {
+        ascent: Pixels,
+        descent: Pixels,
+        font_size: Pixels,
+        glyphs: Box<[GridGlyphDraw]>,
+        decorations: Box<[GridDecorationDraw]>,
+    },
+}
+
+impl GridShapedSegment {
+    #[inline]
+    fn native(line: ShapedLine) -> Self {
+        Self(GridShapedSegmentInner::Native(Box::new(line)))
+    }
+
+    #[inline]
+    fn width_px(&self) -> f32 {
+        match &self.0 {
+            GridShapedSegmentInner::Native(shaped) => f32::from(shaped.width),
+            GridShapedSegmentInner::GridLocked { .. } => 0.0,
+        }
+    }
+
+    #[inline]
+    fn paint(&self, origin: Point<Pixels>, line_height: Pixels, window: &mut Window, cx: &mut App) {
+        match &self.0 {
+            GridShapedSegmentInner::Native(line) => {
+                let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
+            }
+            GridShapedSegmentInner::GridLocked {
+                ascent,
+                descent,
+                font_size,
+                glyphs,
+                decorations,
+            } => {
+                let padding_top = (line_height - *ascent - *descent) / 2.0;
+                let baseline_y = origin.y + padding_top + *ascent;
+                let underline_y =
+                    origin.y + padding_top + *ascent + *descent * UNDERLINE_DESCENT_OFFSET_FACTOR;
+                let strikethrough_y = origin.y + ((*ascent * 0.5) + (padding_top + *ascent)) * 0.5;
+
+                for draw in glyphs {
+                    let glyph_origin =
+                        point(origin.x + px(draw.x_offset), baseline_y + draw.y_offset);
+                    if draw.is_emoji {
+                        let _ = window.paint_emoji(
+                            glyph_origin,
+                            draw.font_id,
+                            draw.glyph_id,
+                            *font_size,
+                        );
+                    } else {
+                        let _ = window.paint_glyph(
+                            glyph_origin,
+                            draw.font_id,
+                            draw.glyph_id,
+                            *font_size,
+                            draw.color,
+                        );
+                    }
+                }
+
+                for dec in decorations {
+                    if let Some(ul) = dec.underline.as_ref() {
+                        window.paint_underline(
+                            point(origin.x + px(dec.x_offset), underline_y),
+                            dec.width,
+                            ul,
+                        );
+                    }
+                    if let Some(st) = dec.strikethrough.as_ref() {
+                        window.paint_strikethrough(
+                            point(origin.x + px(dec.x_offset), strikethrough_y),
+                            dec.width,
+                            st,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Shapes `text` with `force_width = None` and locks glyph/decoration X coordinates to the
+/// terminal cell grid when shaping drifts from `cell_ord * stride_px`.
+fn shape_grid_segment(
+    window: &Window,
+    text: &str,
+    runs: &[TextRun],
+    stride: SegmentStride,
+    font_size: Pixels,
+    cell_width: f32,
+) -> GridShapedSegment {
+    let shaped =
+        window
+            .text_system()
+            .shape_line(SharedString::from(text.to_string()), font_size, runs, None);
+
+    if stride == SegmentStride::Natural || text.is_empty() {
+        return GridShapedSegment::native(shaped);
+    }
+
+    let stride_px = match stride {
+        SegmentStride::Narrow | SegmentStride::Natural => cell_width,
+        SegmentStride::Wide => cell_width * 2.0,
+    };
+
+    let mut glyph_inputs: Vec<(usize, f32)> = Vec::new();
+    for run in &shaped.runs {
+        for glyph in &run.glyphs {
+            glyph_inputs.push((glyph.index, f32::from(glyph.position.x)));
+        }
+    }
+
+    let plan = compute_grid_locked_glyph_positions(
+        text,
+        stride,
+        cell_width,
+        f32::from(shaped.width),
+        &glyph_inputs,
+    );
+    if !plan.is_monotonic || !plan.needs_grid_lock {
+        return GridShapedSegment::native(shaped);
+    }
+
+    let mut glyphs = Vec::with_capacity(plan.x_offsets.len());
+    let mut plan_idx = 0usize;
+    let mut run_idx = 0usize;
+    let mut run_end = runs.first().map_or(0, |r| r.len);
+    let fallback_color = runs.first().map_or_else(gpui_kit::white, |r| r.color);
+
+    for shaped_run in &shaped.runs {
+        let font_id = shaped_run.font_id;
+        for glyph in &shaped_run.glyphs {
+            while run_idx + 1 < runs.len() && glyph.index >= run_end {
+                run_idx += 1;
+                run_end += runs[run_idx].len;
+            }
+            let color = runs.get(run_idx).map_or(fallback_color, |r| r.color);
+            let x_offset = plan
+                .x_offsets
+                .get(plan_idx)
+                .copied()
+                .unwrap_or_else(|| f32::from(glyph.position.x));
+            plan_idx += 1;
+
+            glyphs.push(GridGlyphDraw {
+                font_id,
+                glyph_id: glyph.id,
+                x_offset,
+                y_offset: glyph.position.y,
+                color,
+                is_emoji: glyph.is_emoji,
+            });
+        }
+    }
+
+    let mut decorations = Vec::new();
+    let mut byte_cursor = 0usize;
+    let mut cell_cursor = 0usize;
+    for run in runs {
+        let run_end_byte = (byte_cursor + run.len).min(text.len());
+        let run_cells = if text.is_ascii() {
+            run_end_byte.saturating_sub(byte_cursor)
+        } else {
+            text.get(byte_cursor..run_end_byte)
+                .map_or(0, |s| s.chars().count())
+        };
+        if run_cells > 0 && (run.underline.is_some() || run.strikethrough.is_some()) {
+            let underline = run.underline.map(|ul| UnderlineStyle {
+                color: Some(ul.color.unwrap_or(run.color)),
+                thickness: ul.thickness,
+                wavy: ul.wavy,
+            });
+            let strikethrough = run.strikethrough.map(|st| StrikethroughStyle {
+                color: Some(st.color.unwrap_or(run.color)),
+                thickness: st.thickness,
+            });
+            decorations.push(GridDecorationDraw {
+                x_offset: cell_cursor as f32 * stride_px,
+                width: px(run_cells as f32 * stride_px),
+                underline,
+                strikethrough,
+            });
+        }
+        byte_cursor = run_end_byte;
+        cell_cursor += run_cells;
+    }
+
+    GridShapedSegment(GridShapedSegmentInner::GridLocked {
+        ascent: shaped.ascent,
+        descent: shaped.descent,
+        font_size: shaped.font_size,
+        glyphs: glyphs.into_boxed_slice(),
+        decorations: decorations.into_boxed_slice(),
+    })
+}
+
+/// Text shaper delegating Tier 2 segments to GPUI's live `WindowTextSystem` with cell-column lock.
 struct GpuiWindowShaper<'a> {
     window: &'a Window,
     font_size: Pixels,
-    cell_width: Pixels,
+    cell_width: f32,
 }
 
-impl RowTextShaper<ShapedLine> for GpuiWindowShaper<'_> {
+impl RowTextShaper<GridShapedSegment> for GpuiWindowShaper<'_> {
     #[inline]
-    fn shape_segment(&mut self, text: &str, runs: &[TextRun], stride: SegmentStride) -> ShapedLine {
-        let force_width = match stride {
-            SegmentStride::Narrow => Some(self.cell_width),
-            SegmentStride::Wide => Some(self.cell_width * 2.0),
-            SegmentStride::Natural => None,
-        };
-        self.window.text_system().shape_line(
-            SharedString::from(text.to_string()),
-            self.font_size,
+    fn shape_segment(
+        &mut self,
+        text: &str,
+        runs: &[TextRun],
+        stride: SegmentStride,
+    ) -> GridShapedSegment {
+        shape_grid_segment(
+            self.window,
+            text,
             runs,
-            force_width,
+            stride,
+            self.font_size,
+            self.cell_width,
         )
     }
 }
@@ -109,7 +457,7 @@ pub struct TerminalCanvas {
     experimental_bidi: bool,
     focused: bool,
     cursor_opacity: f32,
-    cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
+    cache: Rc<RefCell<TerminalCanvasCache<GridShapedSegment>>>,
     bounds_cell: Rc<Cell<Bounds<Pixels>>>,
     cursor_rect_cell: Option<Rc<Cell<Bounds<Pixels>>>>,
     highlighter: Option<Arc<dyn RowHighlighter>>,
@@ -150,7 +498,7 @@ impl TerminalCanvas {
         cursor_style: CursorShape,
         cursor_blink: bool,
         bold_as_bright: bool,
-        cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
+        cache: Rc<RefCell<TerminalCanvasCache<GridShapedSegment>>>,
         bounds_cell: Rc<Cell<Bounds<Pixels>>>,
     ) -> Self {
         Self {
@@ -347,12 +695,12 @@ impl TerminalCanvas {
 struct WatermarkPaint {
     origin: Point<Pixels>,
     line_height: Pixels,
-    line: Arc<ShapedLine>,
+    line: Arc<GridShapedSegment>,
 }
 
 struct GhostTextPaint {
     origin: Point<Pixels>,
-    line: Box<ShapedLine>,
+    line: Box<GridShapedSegment>,
 }
 
 #[doc(hidden)]
@@ -360,7 +708,7 @@ pub struct TerminalCanvasPrepaint {
     grid_left: f32,
     grid_top: f32,
     effective_grid_top: f32,
-    overscan_top_visual: Option<Arc<CachedRowVisual<ShapedLine>>>,
+    overscan_top_visual: Option<Arc<CachedRowVisual<GridShapedSegment>>>,
     inline_images: Vec<PreparedInlineImage>,
     watermark: Option<WatermarkPaint>,
     ghost_text: Option<GhostTextPaint>,
@@ -461,7 +809,7 @@ impl Element for TerminalCanvas {
             let mut shaper = GpuiWindowShaper {
                 window,
                 font_size: px(metrics.font_size),
-                cell_width: px(metrics.cell_width),
+                cell_width: metrics.cell_width,
             };
             let mut cache = self.cache.borrow_mut();
             cache.set_minimum_contrast(self.minimum_contrast);
@@ -559,12 +907,14 @@ impl Element for TerminalCanvas {
                             underline: None,
                             strikethrough: None,
                         };
-                        window
-                            .text_system()
-                            .shape_line(text.clone(), px(wm_px), &[run], None)
+                        GridShapedSegment::native(
+                            window
+                                .text_system()
+                                .shape_line(text.clone(), px(wm_px), &[run], None),
+                        )
                     });
                 let line_h = px(wm_px * 1.15);
-                let line_w = f32::from(line.width);
+                let line_w = line.width_px();
                 let wm_x = origin_x + ((bounds_w - line_w) * 0.5).max(8.0);
                 let wm_y = origin_y + ((bounds_h - f32::from(line_h)) * 0.5).max(4.0);
                 Some(WatermarkPaint {
@@ -709,12 +1059,18 @@ impl Element for TerminalCanvas {
                         underline: None,
                         strikethrough: None,
                     };
-                    let force_w = render_slice.is_ascii().then_some(px(metrics.cell_width));
-                    let shaped = window.text_system().shape_line(
-                        SharedString::from(render_slice.to_string()),
-                        px(metrics.font_size),
+                    let stride = if render_slice.is_ascii() {
+                        SegmentStride::Narrow
+                    } else {
+                        SegmentStride::Natural
+                    };
+                    let shaped = shape_grid_segment(
+                        window,
+                        render_slice,
                         &[run],
-                        force_w,
+                        stride,
+                        px(metrics.font_size),
+                        metrics.cell_width,
                     );
                     let gx = grid_left + render_col as f32 * metrics.cell_width;
                     Some(GhostTextPaint {
@@ -842,9 +1198,7 @@ impl Element for TerminalCanvas {
                 window.paint_quad(fill(bounds, term_bg));
             }
             if let Some(wm) = prepaint.watermark.take() {
-                let _ = wm
-                    .line
-                    .paint(wm.origin, wm.line_height, TextAlign::Left, None, window, cx);
+                wm.line.paint(wm.origin, wm.line_height, window, cx);
             }
 
             window.with_content_mask(scroll_mask, |window| {
@@ -964,14 +1318,7 @@ impl Element for TerminalCanvas {
 
                 // 2.8) Fish-style inline dimmed ghost text suffix (0 ns when None; zero row-cache invalidation)
                 if let Some(ghost) = prepaint.ghost_text.take() {
-                    let _ = ghost.line.paint(
-                        ghost.origin,
-                        line_height_px,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
+                    ghost.line.paint(ghost.origin, line_height_px, window, cx);
                 }
 
                 // 2.9) Optional decaying cursor trail layer (strictly behind live cursor; 0 ns when empty)
@@ -1079,7 +1426,7 @@ impl Element for TerminalCanvas {
 
 #[inline]
 fn paint_row_bg(
-    visual: &CachedRowVisual<ShapedLine>,
+    visual: &CachedRowVisual<GridShapedSegment>,
     grid_left: f32,
     row_y: f32,
     cell_width: f32,
@@ -1110,7 +1457,7 @@ fn paint_row_bg(
 )]
 #[inline]
 fn paint_row_foreground(
-    visual: &CachedRowVisual<ShapedLine>,
+    visual: &CachedRowVisual<GridShapedSegment>,
     grid_left: f32,
     row_y: f32,
     cell_width: f32,
@@ -1202,14 +1549,8 @@ fn paint_row_foreground(
         } => {
             for seg in segments {
                 let sx = grid_left + f32::from(seg.start_col) * cell_width;
-                let _ = seg.line.paint(
-                    point(px(sx), px(row_y)),
-                    line_height_px,
-                    TextAlign::Left,
-                    None,
-                    window,
-                    cx,
-                );
+                seg.line
+                    .paint(point(px(sx), px(row_y)), line_height_px, window, cx);
             }
             if !vector_glyphs.is_empty() {
                 let cell_h = f32::from(line_height_px);
@@ -1682,5 +2023,63 @@ fn paint_scrollbar_search_ticks(
             ),
             active_color,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_lock_fixes_menlo_fi_ligature_shift_and_preserves_spec_ligatures() {
+        let w = 8.43f32;
+        // "ifconfig | gre" with Menlo 1-cell `fi` ligature at byte 5.
+        let text = "ifconfig | gre";
+        let glyphs = vec![
+            (0, 0.0 * w),
+            (1, 1.0 * w),
+            (2, 2.0 * w),
+            (3, 3.0 * w),
+            (4, 4.0 * w),
+            (5, 5.0 * w), // `fi` ligature
+            (7, 6.0 * w), // drifted 1 cell left!
+            (8, 7.0 * w),
+            (9, 8.0 * w),
+            (10, 9.0 * w),
+            (11, 10.0 * w),
+            (12, 11.0 * w),
+            (13, 12.0 * w),
+        ];
+        let plan =
+            compute_grid_locked_glyph_positions(text, SegmentStride::Narrow, w, 13.0 * w, &glyphs);
+        assert!(plan.is_monotonic);
+        assert!(plan.needs_grid_lock);
+        assert!((plan.x_offsets[6] - 7.0 * w).abs() < 1e-4); // `g` at col 7
+        assert!((plan.x_offsets[8] - 9.0 * w).abs() < 1e-4); // `|` at col 9
+        assert!((plan.x_offsets[10] - 11.0 * w).abs() < 1e-4); // `g` of `gre` at col 11
+        assert!((plan.x_offsets[12] - 13.0 * w).abs() < 1e-4); // `e` of `gre` at col 13
+
+        // Spec-compliant 2-cell `->` and 3-cell `===` stay on Native fast path!
+        let arrow_text = "a -> b === c";
+        let arrow_glyphs = vec![
+            (0, 0.0 * w),
+            (1, 1.0 * w),
+            (2, 2.0 * w), // `->` (2 cells wide)
+            (4, 4.0 * w),
+            (5, 5.0 * w),
+            (6, 6.0 * w),
+            (7, 7.0 * w), // `===` (3 cells wide)
+            (10, 10.0 * w),
+            (11, 11.0 * w),
+        ];
+        let arrow_plan = compute_grid_locked_glyph_positions(
+            arrow_text,
+            SegmentStride::Narrow,
+            w,
+            12.0 * w,
+            &arrow_glyphs,
+        );
+        assert!(arrow_plan.is_monotonic);
+        assert!(!arrow_plan.needs_grid_lock);
     }
 }

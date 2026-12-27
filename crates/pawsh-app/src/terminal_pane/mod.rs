@@ -30,13 +30,13 @@ pub use scroll::compute_scrollbar_target;
 use a11y_sync::{
     CursorSignature, MinimapSignature, compute_cursor_signature, snapshot_minimap_signature,
 };
-use canvas::{SelectionEndCallback, TerminalCanvas};
+use canvas::{GridShapedSegment, SelectionEndCallback, TerminalCanvas};
 use context_menu::PaneContextMenuState;
 use effects::{CursorTrailTracker, TerminalVisualEffects, render_wallpaper_layer};
 use font_plan::{CellMetrics, FontConfigKey, ResolvedFontBundle, pixel_to_cell};
 use gpui_kit::{
     Bounds, Context, ElementId, ExternalPaths, InteractiveElement, IntoElement, KeyDownEvent,
-    KeyUpEvent, MouseButton, ParentElement, Pixels, Point, Render, ShapedLine, SharedString,
+    KeyUpEvent, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, div, point, px,
 };
 use hyperlinks::HoveredLink;
@@ -200,7 +200,7 @@ pub struct TerminalPaneView {
     resolved_watermark_scale: f32,
 
     // Per-pane two-tier render cache, GPU inline graphics texture cache, viewport bounds & cursor anchor geometry
-    cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
+    cache: Rc<RefCell<TerminalCanvasCache<GridShapedSegment>>>,
     graphics_cache: Rc<RefCell<graphics::InlineGraphicsTextureCache>>,
     bounds_cell: Rc<Cell<Bounds<Pixels>>>,
     cursor_rect_cell: Rc<Cell<Bounds<Pixels>>>,

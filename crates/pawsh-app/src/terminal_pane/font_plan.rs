@@ -94,6 +94,54 @@ pub fn parse_font_features_list(raw: &str) -> Vec<String> {
     out
 }
 
+/// Probe string used to detect legacy monospace fonts (e.g. Menlo, Monaco) whose OpenType
+/// `liga`/`clig` tables replace two ASCII columns (`fi`, `fl`, `ff`) with a single 1-cell glyph.
+const LIGATURE_GRID_PROBE: &str = "fi fl ff";
+
+/// Returns `true` when shaping `probe` collapsed multiple columns into fewer glyphs **and**
+/// shrank the total advance width below the monospace cell grid (`(chars - 0.5) * cell_width`).
+///
+/// Spec-compliant programming-font ligatures (e.g. 2-cell `->` or JetBrains Mono spacer `calt`)
+/// keep full advance width and return `false`.
+#[must_use]
+pub fn has_grid_compressing_ligature(
+    glyph_count: usize,
+    probe_char_count: usize,
+    shaped_width: f32,
+    cell_width: f32,
+) -> bool {
+    if probe_char_count == 0
+        || !cell_width.is_finite()
+        || cell_width <= 0.0
+        || !shaped_width.is_finite()
+        || shaped_width <= 0.0
+    {
+        return false;
+    }
+    glyph_count < probe_char_count && shaped_width < (probe_char_count as f32 - 0.5) * cell_width
+}
+
+/// Returns `true` when OpenType `tag` is explicitly enabled (non-zero value) in `features`.
+#[must_use]
+pub fn feature_tag_enabled(features: &FontFeatures, tag: &str) -> bool {
+    features
+        .tag_value_list()
+        .iter()
+        .any(|(t, v)| t == tag && *v != 0)
+}
+
+/// Returns a copy of `features` with OpenType `tag` explicitly forced to `0`.
+#[must_use]
+pub fn with_feature_disabled(features: &FontFeatures, tag: &str) -> FontFeatures {
+    let mut entries: Vec<(String, u32)> = features.tag_value_list().to_vec();
+    if let Some(existing) = entries.iter_mut().find(|(t, _)| t == tag) {
+        existing.1 = 0;
+    } else {
+        entries.push((tag.to_string(), 0));
+    }
+    FontFeatures(Arc::new(entries))
+}
+
 /// Builds GPUI [`FontFeatures`] from `TerminalSettings.font_ligatures` and `font_features`.
 ///
 /// - When `ligatures_enabled == false`, explicitly disables standard/contextual ligatures
@@ -618,15 +666,15 @@ impl ResolvedFontBundle {
         let line_height = (clamped_size * line_height_mult.clamp(1.0, 1.8)).ceil();
         let text_system = window.text_system();
         let plan = resolve_window_font_plan(user_chain, text_system);
-        let resolved_features = build_font_features(ligatures_enabled, font_features);
+        let mut resolved_features = build_font_features(ligatures_enabled, font_features);
 
-        let fonts = [
+        let mut fonts = [
             font_from_plan_with_features(&plan, false, false, resolved_features.clone()),
             font_from_plan_with_features(&plan, true, false, resolved_features.clone()),
             font_from_plan_with_features(&plan, false, true, resolved_features.clone()),
-            font_from_plan_with_features(&plan, true, true, resolved_features),
+            font_from_plan_with_features(&plan, true, true, resolved_features.clone()),
         ];
-        let font_ids = [
+        let mut font_ids = [
             text_system.resolve_font(&fonts[0]),
             text_system.resolve_font(&fonts[1]),
             text_system.resolve_font(&fonts[2]),
@@ -639,6 +687,75 @@ impl ResolvedFontBundle {
                 let w: f32 = adv.width.into();
                 if w > 1.0 { w } else { clamped_size * 0.6 }
             });
+
+        // Guard against legacy monospace fonts (e.g. Menlo, Monaco) where `liga=1` (or `clig=1`)
+        // substitutes 1-cell-wide `fi`/`fl`/`ff` typographic ligatures and shifts every following
+        // character on the line one cell left of the true cursor column.
+        if ligatures_enabled && feature_tag_enabled(&resolved_features, "liga") {
+            let probe_char_count = LIGATURE_GRID_PROBE.len();
+            let probe_compresses_grid = |candidate_fonts: &[Font; 4]| -> bool {
+                candidate_fonts.iter().any(|font| {
+                    let run = TextRun {
+                        len: LIGATURE_GRID_PROBE.len(),
+                        font: font.clone(),
+                        color: gpui_kit::white(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = text_system.shape_line(
+                        SharedString::from(LIGATURE_GRID_PROBE),
+                        px(clamped_size),
+                        &[run],
+                        None,
+                    );
+                    let glyph_count: usize = shaped.runs.iter().map(|r| r.glyphs.len()).sum();
+                    has_grid_compressing_ligature(
+                        glyph_count,
+                        probe_char_count,
+                        f32::from(shaped.width),
+                        cell_width,
+                    )
+                })
+            };
+
+            if probe_compresses_grid(&fonts) {
+                resolved_features = with_feature_disabled(&resolved_features, "liga");
+                fonts = [
+                    font_from_plan_with_features(&plan, false, false, resolved_features.clone()),
+                    font_from_plan_with_features(&plan, true, false, resolved_features.clone()),
+                    font_from_plan_with_features(&plan, false, true, resolved_features.clone()),
+                    font_from_plan_with_features(&plan, true, true, resolved_features.clone()),
+                ];
+                font_ids = [
+                    text_system.resolve_font(&fonts[0]),
+                    text_system.resolve_font(&fonts[1]),
+                    text_system.resolve_font(&fonts[2]),
+                    text_system.resolve_font(&fonts[3]),
+                ];
+
+                if probe_compresses_grid(&fonts) {
+                    resolved_features = with_feature_disabled(&resolved_features, "clig");
+                    fonts = [
+                        font_from_plan_with_features(
+                            &plan,
+                            false,
+                            false,
+                            resolved_features.clone(),
+                        ),
+                        font_from_plan_with_features(&plan, true, false, resolved_features.clone()),
+                        font_from_plan_with_features(&plan, false, true, resolved_features.clone()),
+                        font_from_plan_with_features(&plan, true, true, resolved_features),
+                    ];
+                    font_ids = [
+                        text_system.resolve_font(&fonts[0]),
+                        text_system.resolve_font(&fonts[1]),
+                        text_system.resolve_font(&fonts[2]),
+                        text_system.resolve_font(&fonts[3]),
+                    ];
+                }
+            }
+        }
 
         let metrics = CellMetrics {
             cell_width,
@@ -956,5 +1073,38 @@ mod tests {
         );
         assert_ne!(k1, k2);
         assert_ne!(k2, k3);
+    }
+
+    #[test]
+    fn grid_compressing_ligature_guard_and_feature_helpers() {
+        let cell_w = 8.43;
+        // Menlo/Monaco 1-cell fi/fl compression: 6 glyphs occupying 6 cells instead of 8.
+        assert!(has_grid_compressing_ligature(6, 8, 6.0 * cell_w, cell_w));
+        // JetBrains Mono: 8/8 glyphs, full 8-cell width.
+        assert!(!has_grid_compressing_ligature(8, 8, 8.0 * cell_w, cell_w));
+        // Spec-compliant 2-cell ligature: fewer glyphs, full 8-cell advance width.
+        assert!(!has_grid_compressing_ligature(6, 8, 8.0 * cell_w, cell_w));
+        // Degenerate inputs return false safely.
+        assert!(!has_grid_compressing_ligature(0, 0, 0.0, cell_w));
+        assert!(!has_grid_compressing_ligature(6, 8, 6.0 * cell_w, 0.0));
+        assert!(!has_grid_compressing_ligature(6, 8, 0.0, cell_w));
+        assert!(!has_grid_compressing_ligature(6, 8, -10.0, cell_w));
+        assert!(!has_grid_compressing_ligature(6, 8, f32::NAN, cell_w));
+
+        let features = build_font_features(true, &["ss01".to_string()]);
+        assert!(feature_tag_enabled(&features, "calt"));
+        assert!(feature_tag_enabled(&features, "liga"));
+        assert!(feature_tag_enabled(&features, "ss01"));
+        assert!(!feature_tag_enabled(&features, "clig"));
+
+        let no_liga = with_feature_disabled(&features, "liga");
+        assert!(!feature_tag_enabled(&no_liga, "liga"));
+        assert!(feature_tag_enabled(&no_liga, "calt"));
+        assert!(feature_tag_enabled(&no_liga, "ss01"));
+
+        let no_clig = with_feature_disabled(&no_liga, "clig");
+        assert!(!feature_tag_enabled(&no_clig, "clig"));
+        assert!(!feature_tag_enabled(&no_clig, "liga"));
+        assert!(feature_tag_enabled(&no_clig, "calt"));
     }
 }
