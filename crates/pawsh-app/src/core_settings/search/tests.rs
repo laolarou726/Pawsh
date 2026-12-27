@@ -1,0 +1,792 @@
+use super::*;
+use crate::core_settings::{TAB_KEYBINDINGS, TAB_PLUGINS, TAB_TERMINAL, TAB_WORKSPACE};
+use crate::i18n::test_snapshot_for_locale;
+use crate::updater::{
+    DEFAULT_GITHUB_REPO, InstallKind, RuntimePlatform, UpdateSnapshot, UpdateStatus,
+};
+use gpui_kit::{IntoElement, div, px, size};
+use pawsh_config::{
+    KeybindingsConfig, LogConfig, TerminalSettings, UiSettings, UpdateSettings, WindowSettings,
+    WorkspaceSettings,
+};
+use pawsh_core::{
+    Locale, PluginId, SurfaceStyle, TabId, ThemePalette, ThemeTone, WindowId, global_i18n,
+};
+use pawsh_motion::MotionPolicy;
+use pawsh_plugin_api::{
+    CommandRegistry, CommandSpec, PluginCapabilities, PluginCategory, PluginDescriptor,
+    PluginManifest, ServiceRegistry,
+};
+use pawsh_plugin_api::{PluginState, SettingsTabDescriptor};
+use pawsh_term::LocalProfileCatalog;
+use pawsh_ui::theme_runtime::ResolvedTheme;
+use pawsh_ui::{UiExtensionRegistry, WorkspaceRenderView};
+use pawsh_ui::{UiPlugin, host_action_sink};
+use std::path::Path;
+use std::sync::Arc;
+
+struct EmptyView;
+impl gpui_kit::Render for EmptyView {
+    fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+fn make_update_snap() -> UpdateSnapshot {
+    UpdateSnapshot {
+        current_version: "1.7.10".to_string(),
+        platform: RuntimePlatform {
+            os: "windows",
+            arch: "x86_64",
+            target: "x86_64-pc-windows-msvc",
+        },
+        install_kind: InstallKind::WindowsInstaller,
+        repo: DEFAULT_GITHUB_REPO.to_string(),
+        releases_url: format!("https://github.com/{DEFAULT_GITHUB_REPO}/releases"),
+        status: UpdateStatus::Idle,
+        banner_dismissed_version: None,
+        rollback_notice: None,
+    }
+}
+
+#[test]
+fn highlight_ranges_are_always_utf8_char_boundary_safe() {
+    let cases = [
+        ("Font Ligatures (calt, liga)", &["font", "calt"][..]),
+        ("亚克力模糊与字体连字", &["亚克力", "连字"][..]),
+        ("İstanbul — Overlapped", &["ist", "stan", "over"][..]),
+        ("Emoji 🚀 Terminal Bell", &["emoji", "bell"][..]),
+        ("aabbcc", &["aab", "abc"][..]),
+    ];
+    for (text, toks) in cases {
+        let owned: Vec<String> = toks.iter().map(|s| (*s).to_string()).collect();
+        let ranges = compute_highlight_ranges(text, &owned);
+        for r in &ranges {
+            assert!(r.start < r.end, "empty range for {text}");
+            assert!(r.end <= text.len(), "out of bounds for {text}");
+            assert!(text.is_char_boundary(r.start), "bad start in {text}: {r:?}");
+            assert!(text.is_char_boundary(r.end), "bad end in {text}: {r:?}");
+        }
+        for w in ranges.windows(2) {
+            assert!(
+                w[0].end < w[1].start,
+                "unmerged ranges in {text}: {ranges:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn search_covers_core_tabs_bilingual_fuzzy_external_fallback_and_cache() {
+    struct FallbackPlugin;
+    impl UiPlugin for FallbackPlugin {
+        fn id(&self) -> PluginId {
+            PluginId::from("ext.custom_fallback")
+        }
+        fn capabilities(&self) -> PluginCapabilities {
+            PluginCapabilities::SETTINGS_UI
+        }
+        fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+            vec![SettingsTabDescriptor {
+                id: "ext_fallback".to_string(),
+                owner: PluginId::from("ext.custom_fallback"),
+                label: "ext_fb.tab".to_string(),
+                icon_path: None,
+                priority: 90,
+            }]
+        }
+    }
+
+    const EXT_EN: pawsh_core::TranslationBundle = pawsh_core::TranslationBundle::new(
+        "ext_fb",
+        Locale::En,
+        &[
+            ("tab", "External Demo"),
+            ("secret_opt", "Quantum Flux Capacitor"),
+        ],
+    );
+    const EXT_ZH: pawsh_core::TranslationBundle = pawsh_core::TranslationBundle::new(
+        "ext_fb",
+        Locale::ZhCn,
+        &[("tab", "外部示例"), ("secret_opt", "量子通量电容器")],
+    );
+
+    let reg = global_i18n();
+    let owner = PluginId::from("ext.custom_fallback");
+    reg.register_bundles(&owner, &[EXT_EN, EXT_ZH]);
+    let i18n_en = test_snapshot_for_locale(Locale::En);
+
+    let theme = Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::core_opaque(),
+    ));
+    let motion = MotionPolicy::instant();
+    let term = TerminalSettings {
+        font_features: vec!["calt".to_string()],
+        ..Default::default()
+    };
+    let mut commands = CommandRegistry::new();
+    commands.register(
+        CommandSpec::new("palette.toggle", "pawsh.command_palette", "Command Palette")
+            .with_description("Open command palette")
+            .with_category("Navigation"),
+    );
+    let plugins = vec![PluginDescriptor {
+        manifest: PluginManifest {
+            id: PluginId::from("pawsh.sftp"),
+            name: "SFTP Browser",
+            version: "1.0.0",
+            description: "Browse remote files over SFTP",
+            author: "Pawsh",
+            category: PluginCategory::Transport,
+            capabilities: PluginCapabilities::empty(),
+            optional_dependencies: &[],
+            enabled_by_default: true,
+        },
+        state: PluginState::Inactive,
+        enabled: false,
+        fault_reason: None,
+    }];
+    let services = ServiceRegistry::new();
+    let mut ui_ext = UiExtensionRegistry::new();
+    ui_ext.register(Box::new(FallbackPlugin));
+    let view = WorkspaceRenderView {
+        window_id: WindowId::new(),
+        theme: &theme,
+        motion: &motion,
+        i18n: &i18n_en,
+        system_tone: ThemeTone::Dark,
+        system_accent: None,
+        terminal_settings: &term,
+        active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+        chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+        tabs: &[],
+        active_tab: TabId::new(),
+        active_pane: None,
+        active_session: None,
+        active_cursor: None,
+        active_env_style: None,
+        all_sessions: &[],
+        zoomed_pane: None,
+        font_zoom_percent: None,
+        window_focused: true,
+        viewport_size: size(px(1200.0), px(800.0)),
+        active_overlay: None,
+        active_popover: None,
+        settings_open: true,
+        active_settings_tab: Some(TAB_TERMINAL),
+        reduce_motion: false,
+        commands: &commands,
+        quick_connect: &[],
+        plugin_descriptors: &plugins,
+        services: &services,
+    };
+
+    let kb_cfg = KeybindingsConfig::default();
+    let ws_cfg = WorkspaceSettings::default();
+    let win_cfg = WindowSettings::default();
+    let ui_cfg = UiSettings::default();
+    let log_cfg = LogConfig::default();
+    let profiles = LocalProfileCatalog::default();
+    let upd_snap = make_update_snap();
+    let upd_cfg = UpdateSettings::default();
+    let log_dir = Path::new(".");
+
+    let ctx = make_search_context(
+        &view,
+        &ui_ext,
+        &kb_cfg,
+        &[],
+        &ws_cfg,
+        &win_cfg,
+        &ui_cfg,
+        &log_cfg,
+        log_dir,
+        &profiles,
+        &upd_snap,
+        &upd_cfg,
+    );
+
+    let mut search_ui = CoreSettingsSearchUiState::default();
+
+    // Core setting match (with anchor + snippet)
+    search_ui.search_input.set_text("bracketed");
+    let r1 = search_ui.evaluate(&ctx);
+    assert!(
+        r1.displayed
+            .iter()
+            .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("paste_safety")),
+        "expected paste_safety match for 'bracketed', got {:?}",
+        r1.displayed
+    );
+
+    // Cache hit: identical Arc pointer returned on repeat call
+    let r1_again = search_ui.evaluate(&ctx);
+    assert!(Arc::ptr_eq(&r1, &r1_again));
+
+    // Bilingual search: Chinese query inside English locale
+    search_ui.search_input.set_text("连字");
+    let r_zh = search_ui.evaluate(&ctx);
+    assert!(
+        r_zh.displayed
+            .iter()
+            .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("typography")),
+        "expected Chinese query '连字' to hit typography in EN locale"
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        search_ui.search_input.set_text("option as alt");
+        let r_opt = search_ui.evaluate(&ctx);
+        assert!(
+            r_opt
+                .displayed
+                .iter()
+                .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("keyboard")),
+            "expected 'option as alt' to match Terminal -> keyboard on macOS, got {:?}",
+            r_opt.displayed
+        );
+
+        search_ui.search_input.set_text("键盘");
+        let r_opt_zh = search_ui.evaluate(&ctx);
+        assert!(
+            r_opt_zh
+                .displayed
+                .iter()
+                .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("keyboard")),
+            "expected Chinese query '键盘' to match Terminal -> keyboard on macOS"
+        );
+    }
+
+    // Bilingual ranking parity: English query "scrollback" must rank Terminal -> Scrollback
+    // #1 over the "Clear Scrollback" keybinding in BOTH English and Chinese locales.
+    let mut sb_commands = CommandRegistry::new();
+    sb_commands.register(
+        CommandSpec::new(
+            "terminal.clear_scrollback",
+            "pawsh.core",
+            "Clear Scrollback",
+        )
+        .with_description("Clear scrollback buffer")
+        .with_category("Terminal"),
+    );
+    for locale in [Locale::En, Locale::ZhCn] {
+        let i18n_loc = test_snapshot_for_locale(locale);
+        let loc_view = WorkspaceRenderView {
+            i18n: &i18n_loc,
+            commands: &sb_commands,
+            ..view
+        };
+        let loc_ctx = make_search_context(
+            &loc_view,
+            &ui_ext,
+            &kb_cfg,
+            &[],
+            &ws_cfg,
+            &win_cfg,
+            &ui_cfg,
+            &log_cfg,
+            log_dir,
+            &profiles,
+            &upd_snap,
+            &upd_cfg,
+        );
+        let mut loc_search = CoreSettingsSearchUiState::default();
+        loc_search.search_input.set_text("scrollback");
+        let r_sb = loc_search.evaluate(&loc_ctx);
+        let top = r_sb
+            .displayed
+            .first()
+            .expect("scrollback search should return hits");
+        assert_eq!(
+            top.tab_id,
+            TAB_TERMINAL,
+            "expected 'scrollback' top hit to be terminal tab in {locale:?}, got {:?}",
+            r_sb.displayed.iter().take(3).collect::<Vec<_>>()
+        );
+        assert_eq!(top.anchor_id.as_deref(), Some("scrollback"));
+    }
+
+    // Inactive plugin match
+    search_ui.search_input.set_text("sftp");
+    let r_pl = search_ui.evaluate(&ctx);
+    assert!(
+        r_pl.displayed
+            .iter()
+            .any(|m| m.kind == SettingsSearchKind::Plugin && m.tab_id == TAB_PLUGINS),
+        "expected inactive SFTP plugin to be searchable"
+    );
+
+    // Keybinding match
+    search_ui.search_input.set_text("command palette");
+    let r_kb = search_ui.evaluate(&ctx);
+    assert!(
+        r_kb.displayed
+            .iter()
+            .any(|m| m.kind == SettingsSearchKind::Keybinding && m.tab_id == TAB_KEYBINDINGS)
+    );
+
+    // Fuzzy fallback
+    search_ui.search_input.set_text("scrbk");
+    let r_fz = search_ui.evaluate(&ctx);
+    assert!(
+        r_fz.displayed
+            .iter()
+            .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("scrollback")),
+        "expected fuzzy 'scrbk' to hit scrollback"
+    );
+
+    // Automatic owner-scoped i18n fallback for plugin with empty settings_search_items()
+    let _ = host_action_sink(|_, _, _| {});
+    search_ui.search_input.set_text("flux capacitor");
+    // Note: FallbackPlugin was registered but not activated in ui_ext; verify via direct index check
+    // by asserting the owner keys are exposed on the snapshot.
+    assert!(
+        i18n_en
+            .keys_for_owner(&owner)
+            .any(|k| k == "ext_fb.secret_opt")
+    );
+    let _ = r_fz;
+
+    reg.unregister_owner(&owner);
+}
+
+#[gpui_kit::test]
+fn owner_i18n_fallback_indexes_unannotated_active_plugin_tab(cx: &mut gpui_kit::TestAppContext) {
+    struct UnannotatedPlugin;
+    impl UiPlugin for UnannotatedPlugin {
+        fn id(&self) -> PluginId {
+            PluginId::from("ext.unannotated")
+        }
+        fn capabilities(&self) -> PluginCapabilities {
+            PluginCapabilities::SETTINGS_UI
+        }
+        fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
+            vec![SettingsTabDescriptor {
+                id: "ext_unann".to_string(),
+                owner: PluginId::from("ext.unannotated"),
+                label: "ext_u.tab".to_string(),
+                icon_path: None,
+                priority: 95,
+            }]
+        }
+    }
+
+    const BUNDLE_EN: pawsh_core::TranslationBundle = pawsh_core::TranslationBundle::new(
+        "ext_u",
+        Locale::En,
+        &[("tab", "Ext Tab"), ("opt", "Hyperdrive Calibration")],
+    );
+    const BUNDLE_ZH: pawsh_core::TranslationBundle = pawsh_core::TranslationBundle::new(
+        "ext_u",
+        Locale::ZhCn,
+        &[("tab", "扩展页"), ("opt", "超空间校准")],
+    );
+
+    let reg = global_i18n();
+    let owner = PluginId::from("ext.unannotated");
+    reg.register_bundles(&owner, &[BUNDLE_EN, BUNDLE_ZH]);
+    let i18n = test_snapshot_for_locale(Locale::En);
+
+    let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
+    ui_ext.borrow_mut().register(Box::new(UnannotatedPlugin));
+    let win = cx.open_window(size(px(800.0), px(600.0)), {
+        let ui_ext = Rc::clone(&ui_ext);
+        let owner = owner.clone();
+        move |window, cx| {
+            let _ = ui_ext
+                .borrow_mut()
+                .activate(&owner, None, Path::new("."), window, cx);
+            EmptyView
+        }
+    });
+    let _ = win;
+
+    let theme = Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::core_opaque(),
+    ));
+    let motion = MotionPolicy::instant();
+    let term = TerminalSettings::default();
+    let commands = CommandRegistry::new();
+    let services = ServiceRegistry::new();
+    let ui_ref = ui_ext.borrow();
+    let view = WorkspaceRenderView {
+        window_id: WindowId::new(),
+        theme: &theme,
+        motion: &motion,
+        i18n: &i18n,
+        system_tone: ThemeTone::Dark,
+        system_accent: None,
+        terminal_settings: &term,
+        active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+        chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+        tabs: &[],
+        active_tab: TabId::new(),
+        active_pane: None,
+        active_session: None,
+        active_cursor: None,
+        active_env_style: None,
+        all_sessions: &[],
+        zoomed_pane: None,
+        font_zoom_percent: None,
+        window_focused: true,
+        viewport_size: size(px(800.0), px(600.0)),
+        active_overlay: None,
+        active_popover: None,
+        settings_open: true,
+        active_settings_tab: Some(TAB_TERMINAL),
+        reduce_motion: false,
+        commands: &commands,
+        quick_connect: &[],
+        plugin_descriptors: &[],
+        services: &services,
+    };
+    let kb_cfg = KeybindingsConfig::default();
+    let ws_cfg = WorkspaceSettings::default();
+    let win_cfg = WindowSettings::default();
+    let ui_cfg = UiSettings::default();
+    let log_cfg = LogConfig::default();
+    let profiles = LocalProfileCatalog::default();
+    let upd_snap = make_update_snap();
+    let upd_cfg = UpdateSettings::default();
+    let ctx = make_search_context(
+        &view,
+        &ui_ref,
+        &kb_cfg,
+        &[],
+        &ws_cfg,
+        &win_cfg,
+        &ui_cfg,
+        &log_cfg,
+        Path::new("."),
+        &profiles,
+        &upd_snap,
+        &upd_cfg,
+    );
+
+    let mut search_ui = CoreSettingsSearchUiState::default();
+    search_ui.search_input.set_text("hyperdrive");
+    let res = search_ui.evaluate(&ctx);
+    assert!(res.displayed.iter().any(|m| m.tab_id == "ext_unann"));
+
+    // Chinese fallback query works in English locale too!
+    search_ui.search_input.set_text("超空间校准");
+    let res_zh = search_ui.evaluate(&ctx);
+    assert!(res_zh.displayed.iter().any(|m| m.tab_id == "ext_unann"));
+
+    reg.unregister_owner(&owner);
+}
+
+#[cfg(feature = "plugin-themes")]
+#[gpui_kit::test]
+fn full_builtin_plugin_search_is_fast_and_finds_arbitrary_settings(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let cfg_dir = std::env::temp_dir().join(format!(
+        "pawsh-settings-search-bench-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cfg_dir);
+    let _ = std::fs::create_dir_all(&cfg_dir);
+    let (domain_plugins, ui_plugins) = crate::bootstrap::create_builtin_plugins(&cfg_dir);
+    let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
+    let mut host = pawsh_plugin_api::PluginHost::with_i18n(pawsh_core::global_i18n_arc());
+    for p in domain_plugins {
+        let _ = host.register(p);
+    }
+    let cfg = pawsh_plugin_api::PluginsConfig::default();
+    host.activate_configured(&cfg, &cfg_dir);
+
+    let i18n = test_snapshot_for_locale(Locale::En);
+
+    let ui_ext = Rc::new(RefCell::new(UiExtensionRegistry::new()));
+    for p in ui_plugins {
+        ui_ext.borrow_mut().register(p);
+    }
+    let _win = cx.open_window(size(px(1100.0), px(760.0)), {
+        let ui_ext = Rc::clone(&ui_ext);
+        let cfg_dir = cfg_dir.clone();
+        move |window, cx| {
+            let mut ui = ui_ext.borrow_mut();
+            for pid in &plugin_ids {
+                let _ = ui.activate(pid, None, &cfg_dir, window, cx);
+            }
+            drop(ui);
+            EmptyView
+        }
+    });
+
+    let theme = Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::core_opaque(),
+    ));
+    let motion = MotionPolicy::instant();
+    let term = TerminalSettings::default();
+    let services = ServiceRegistry::new();
+    let ui_ref = ui_ext.borrow();
+    let descs = host.descriptors(&cfg);
+    let view = WorkspaceRenderView {
+        window_id: WindowId::new(),
+        theme: &theme,
+        motion: &motion,
+        i18n: &i18n,
+        system_tone: ThemeTone::Dark,
+        system_accent: None,
+        terminal_settings: &term,
+        active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+        chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+        tabs: &[],
+        active_tab: TabId::new(),
+        active_pane: None,
+        active_session: None,
+        active_cursor: None,
+        active_env_style: None,
+        all_sessions: &[],
+        zoomed_pane: None,
+        font_zoom_percent: None,
+        window_focused: true,
+        viewport_size: size(px(1100.0), px(760.0)),
+        active_overlay: None,
+        active_popover: None,
+        settings_open: true,
+        active_settings_tab: Some(TAB_TERMINAL),
+        reduce_motion: false,
+        commands: host.commands(),
+        quick_connect: &[],
+        plugin_descriptors: &descs,
+        services: &services,
+    };
+    let kb_cfg = KeybindingsConfig::default();
+    let ws_cfg = WorkspaceSettings::default();
+    let win_cfg = WindowSettings::default();
+    let ui_cfg = UiSettings::default();
+    let log_cfg = LogConfig::default();
+    let profiles = LocalProfileCatalog::default();
+    let upd_snap = make_update_snap();
+    let upd_cfg = UpdateSettings::default();
+    let ctx = make_search_context(
+        &view,
+        &ui_ref,
+        &kb_cfg,
+        &[],
+        &ws_cfg,
+        &win_cfg,
+        &ui_cfg,
+        &log_cfg,
+        &cfg_dir,
+        &profiles,
+        &upd_snap,
+        &upd_cfg,
+    );
+
+    let mut search_ui = CoreSettingsSearchUiState::default();
+    let queries = [
+        "subtle crt",
+        "calt",
+        "115200",
+        "xterm-256color",
+        "deepseek",
+        "dracula",
+        "1password",
+        "~/.ssh/config",
+        "quake top",
+        "亚克力",
+        "水印",
+        "下拉",
+        "回滚",
+        "opacity",
+        "osc 99",
+        "asciinema",
+        "rdp",
+        "tight",
+        "argon2",
+        "regex",
+    ];
+
+    let t0 = std::time::Instant::now();
+    for q in queries {
+        search_ui.search_input.set_text(q);
+        let res = search_ui.evaluate(&ctx);
+        assert!(
+            !res.displayed.is_empty(),
+            "expected at least 1 match for '{q}'"
+        );
+    }
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed.as_millis() < 500,
+        "20 queries including initial index build took {elapsed:?}"
+    );
+    let _ = std::fs::remove_dir_all(&cfg_dir);
+}
+
+#[test]
+fn settings_search_finds_visual_bell_in_en_and_zh_cn() {
+    for (locale, queries) in [
+        (Locale::En, &["visual bell", "flash"][..]),
+        (Locale::ZhCn, &["视觉响铃", "闪烁"][..]),
+    ] {
+        let i18n = test_snapshot_for_locale(locale);
+        let theme = Arc::new(ResolvedTheme::resolve(
+            &ThemePalette::core_default(),
+            &SurfaceStyle::core_opaque(),
+        ));
+        let motion = MotionPolicy::instant();
+        let term = TerminalSettings::default();
+        let ui_ext = UiExtensionRegistry::default();
+        let services = ServiceRegistry::new();
+        let cmds = CommandRegistry::default();
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term,
+            active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1100.0), px(760.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_TERMINAL),
+            reduce_motion: false,
+            commands: &cmds,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let kb_cfg = KeybindingsConfig::default();
+        let ws_cfg = WorkspaceSettings::default();
+        let win_cfg = WindowSettings::default();
+        let ui_cfg = UiSettings::default();
+        let log_cfg = LogConfig::default();
+        let profiles = LocalProfileCatalog::default();
+        let upd_snap = make_update_snap();
+        let upd_cfg = UpdateSettings::default();
+        let cfg_dir = std::path::PathBuf::from("/tmp/pawsh-visual-bell-search");
+        let ctx = make_search_context(
+            &view,
+            &ui_ext,
+            &kb_cfg,
+            &[],
+            &ws_cfg,
+            &win_cfg,
+            &ui_cfg,
+            &log_cfg,
+            &cfg_dir,
+            &profiles,
+            &upd_snap,
+            &upd_cfg,
+        );
+
+        let mut search_ui = CoreSettingsSearchUiState::default();
+        for query in queries {
+            search_ui.search_input.set_text(*query);
+            let res = search_ui.evaluate(&ctx);
+            assert!(
+                res.displayed.iter().any(|m| {
+                    m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("audio_bell")
+                }),
+                "expected Visual Bell match in TAB_TERMINAL for ({locale:?}, '{query}')"
+            );
+        }
+    }
+}
+
+#[test]
+fn settings_search_finds_titlebar_buttons_in_en_and_zh_cn() {
+    for (locale, queries) in [
+        (Locale::En, &["titlebar buttons", "hide"][..]),
+        (Locale::ZhCn, &["标题栏按钮", "隐藏"][..]),
+    ] {
+        let i18n = test_snapshot_for_locale(locale);
+        let theme = Arc::new(ResolvedTheme::resolve(
+            &ThemePalette::core_default(),
+            &SurfaceStyle::core_opaque(),
+        ));
+        let motion = MotionPolicy::instant();
+        let term = TerminalSettings::default();
+        let ui_ext = UiExtensionRegistry::default();
+        let services = ServiceRegistry::new();
+        let cmds = CommandRegistry::default();
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term,
+            active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1100.0), px(760.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_WORKSPACE),
+            reduce_motion: false,
+            commands: &cmds,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let kb_cfg = KeybindingsConfig::default();
+        let ws_cfg = WorkspaceSettings::default();
+        let win_cfg = WindowSettings::default();
+        let ui_cfg = UiSettings::default();
+        let log_cfg = LogConfig::default();
+        let profiles = LocalProfileCatalog::default();
+        let upd_snap = make_update_snap();
+        let upd_cfg = UpdateSettings::default();
+        let cfg_dir = std::path::PathBuf::from("/tmp/pawsh-titlebar-buttons-search");
+        let ctx = make_search_context(
+            &view,
+            &ui_ext,
+            &kb_cfg,
+            &[],
+            &ws_cfg,
+            &win_cfg,
+            &ui_cfg,
+            &log_cfg,
+            &cfg_dir,
+            &profiles,
+            &upd_snap,
+            &upd_cfg,
+        );
+
+        let mut search_ui = CoreSettingsSearchUiState::default();
+        for query in queries {
+            search_ui.search_input.set_text(*query);
+            let res = search_ui.evaluate(&ctx);
+            assert!(
+                res.displayed.iter().any(|m| {
+                    m.tab_id == TAB_WORKSPACE && m.anchor_id.as_deref() == Some("titlebar_buttons")
+                }),
+                "expected titlebar_buttons match in TAB_WORKSPACE for ({locale:?}, '{query}')"
+            );
+        }
+    }
+}

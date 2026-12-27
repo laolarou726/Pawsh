@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Core Large-File Modularization (`pawsh-term`, `pawsh-ssh`, `pawsh-app`)**: Refactored six large core modules (`pawsh-term` OSC 133 engine, `pawsh-ssh` SFTP client, and `pawsh-app` OOBE view, Terminal settings tab, Preferences global search, and cross-platform window modes) into 45 cohesive submodules strictly under 1,500 lines each with zero behavior changes.
 - **Plugin Large-File Modularization (`pawsh.sftp`, `pawsh.cloud_sync`, `pawsh.ssh`, `pawsh.intellisense`)**: Refactored six large plugin modules (`pawsh-plugin-sftp` state, `pawsh-plugin-cloud-sync` state, `pawsh-plugin-ssh` sidebar & UI plugin, and `pawsh-plugin-intellisense` engine & dynamic path providers) into 42 cohesive submodules strictly under 1,500 lines each with zero behavior changes.
 
 ## [1.12.0] - 2026-12-28

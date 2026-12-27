@@ -22,6 +22,7 @@
 
 ### 变更
 
+- **核心大文件模块化重构（`pawsh-term`、`pawsh-ssh`、`pawsh-app`）**：重构六个超过 3,000 行的核心模块文件（`pawsh-term` OSC 133 引擎、`pawsh-ssh` SFTP 客户端，以及 `pawsh-app` OOBE 向导视图、终端设置页、偏好设置全局搜索与跨平台窗口模式），拆分为 45 个职责内聚且均少于 1,500 行的子模块，零行为变更。
 - **插件大文件模块化重构（`pawsh.sftp`、`pawsh.cloud_sync`、`pawsh.ssh`、`pawsh.intellisense`）**：重构六个超过 3,000 行的插件大文件（`pawsh-plugin-sftp` 状态模块、`pawsh-plugin-cloud-sync` 状态模块、`pawsh-plugin-ssh` 侧边栏与 UI 插件模块、`pawsh-plugin-intellisense` 补全引擎与动态路径提供者模块），拆分为 42 个职责内聚且均少于 1,500 行的子模块，零行为变更。
 
 ## [1.12.0] - 2026-12-28
