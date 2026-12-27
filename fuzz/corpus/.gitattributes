@@ -1,0 +1,3 @@
+# Preserve exact raw byte sequences (including CRLF wire headers and binary frames)
+# across macOS, Linux, and Windows checkouts for all deterministic libFuzzer seeds.
+* -text

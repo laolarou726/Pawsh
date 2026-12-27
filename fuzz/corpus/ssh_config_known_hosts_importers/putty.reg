@@ -1,0 +1,6 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\SimonTatham\PuTTY\Sessions\prod%20db]
+"HostName"="db.internal"
+"PortNumber"=dword:000008ae
+"UserName"="postgres"

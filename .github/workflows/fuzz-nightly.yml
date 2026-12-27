@@ -1,0 +1,119 @@
+name: Nightly Fuzzing
+
+on:
+  schedule:
+    # Run daily at 03:00 UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: 'Maximum fuzzing seconds per target'
+        required: false
+        default: '180'
+      target:
+        description: 'Optional single fuzz target name (leave blank for all targets)'
+        required: false
+        default: ''
+
+concurrency:
+  group: fuzz-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - vt_osc_dcs_apc
+          - osc133_parser
+          - graphics_decoders
+          - plugin_loaders
+          - ssh_config_known_hosts_importers
+          - rfb_pdu_parser
+          - rdp_pdu_parser
+          - zmodem_trzsz_decoders
+
+    steps:
+      - name: Check optional manual target filter
+        id: filter
+        shell: bash
+        run: |
+          requested="${{ github.event.inputs.target }}"
+          if [[ -z "$requested" || "$requested" == "${{ matrix.target }}" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.filter.outputs.run == 'true'
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        if: steps.filter.outputs.run == 'true'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            libx11-dev \
+            libx11-xcb-dev
+
+      - name: Install nightly Rust toolchain
+        if: steps.filter.outputs.run == 'true'
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        if: steps.filter.outputs.run == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+
+      - name: Cache Cargo artifacts
+        if: steps.filter.outputs.run == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            fuzz -> fuzz/target
+          key: fuzz-nightly-${{ matrix.target }}
+
+      - name: Run libFuzzer target
+        if: steps.filter.outputs.run == 'true'
+        shell: bash
+        run: |
+          MAX_TIME="${{ github.event.inputs.max_total_time || '180' }}"
+          cargo +nightly fuzz run "${{ matrix.target }}" "fuzz/corpus/${{ matrix.target }}" -- \
+            -max_total_time="$MAX_TIME" \
+            -rss_limit_mb=4096 \
+            -print_final_stats=1
+
+      - name: Upload crash artifacts on failure
+        if: failure() && steps.filter.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: warn
+          retention-days: 30

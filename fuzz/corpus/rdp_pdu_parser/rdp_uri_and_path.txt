@@ -1,0 +1,1 @@
+rdp://CORP\alice@win-host.local:3390/?fullscreen=1

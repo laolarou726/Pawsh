@@ -1,0 +1,6 @@
+[CONNECTION]
+Protocol=SSH
+Host=10.2.3.4
+Port=2200
+[CONNECTION:AUTHENTICATION]
+UserName=ops

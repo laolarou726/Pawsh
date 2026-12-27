@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["fuzz"]
 members = [
     "crates/pawsh-core",
     "crates/pawsh-config",
@@ -207,8 +208,9 @@ ironrdp-svc = { version = "0.11.0", features = ["std"] }
 ironrdp-tls = { version = "0.3.2", default-features = false, features = ["rustls-ring"] }
 ironrdp-tokio = { version = "0.14.0", default-features = false }
 
-# Benchmarks
+# Benchmarks & Property-Based Testing (dev-dependencies ONLY)
 criterion = { version = "0.8", features = ["html_reports"] }
+proptest = { version = "1.12", default-features = false, features = ["std", "bit-set"] }
 
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"

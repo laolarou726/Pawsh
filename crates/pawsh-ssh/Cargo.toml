@@ -53,5 +53,13 @@ windows-future = "0.101.0"
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 oo7 = { version = "0.7.3", default-features = false, features = ["async-std", "native_crypto"] }
 
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "ssh_config_bench"
+harness = false
+
 [lints]
 workspace = true

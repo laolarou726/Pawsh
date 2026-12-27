@@ -1,0 +1,9 @@
+Host prod-api
+  HostName 10.0.1.10
+  User deploy
+  Port 2222
+  ProxyJump bastion:22
+  ForwardAgent yes
+
+Match host prod-* !user root
+  StrictHostKeyChecking yes

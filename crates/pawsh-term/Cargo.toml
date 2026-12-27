@@ -36,9 +36,14 @@ libc = "0.2"
 
 [dev-dependencies]
 criterion.workspace = true
+proptest.workspace = true
 
 [[bench]]
 name = "engine_bench"
+harness = false
+
+[[bench]]
+name = "hot_paths_bench"
 harness = false
 
 [lints]

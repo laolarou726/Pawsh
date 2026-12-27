@@ -1,0 +1,77 @@
+# Supply-chain security, license compliance, Pure-Rust ban policy, and source restrictions
+# enforced by `cargo deny check --all-features` (cargo-deny v2 schema).
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "warn"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+# Permissive OSS licenses audited across Pawsh's Cargo.lock (all workspace + transitive crates).
+# Weak copyleft `MPL-2.0` is explicitly scoped to desktop platform crates (`option-ext`, `dwrote`,
+# `cbindgen`); `NCSA` applies to `libfuzzer-sys` via `rav1e`'s optional dependency graph.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "NCSA",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+
+# Mechanically enforce Pawsh's Pure-Rust / No-OpenSSL / No-libssh2 / No-C-crypto policy.
+# Note: `openssl-probe` is a pure-Rust filesystem path locator used by `rustls-native-certs`
+# (zero OpenSSL linkage) and is intentionally NOT banned. `aws-lc-rs` / `aws-lc-sys` currently
+# appear transiently via upstream `gpui-kit-assets` (`reqwest 0.12`) and `sspi` default features
+# in workspace feature unification and will be added here once those upstream crates drop them.
+deny = [
+    { crate = "openssl", reason = "Pawsh enforces Pure-Rust TLS/crypto (rustls + ring); OpenSSL is forbidden" },
+    { crate = "openssl-sys", reason = "Pawsh enforces Pure-Rust TLS/crypto (rustls + ring); OpenSSL C bindings are forbidden" },
+    { crate = "native-tls", reason = "Pawsh enforces rustls + ring; native-tls/OpenSSL is forbidden" },
+    { crate = "libssh2-sys", reason = "Pawsh uses pure-Rust russh instead of C libssh2" },
+    { crate = "ssh2", reason = "Pawsh uses pure-Rust russh instead of C libssh2" },
+    { crate = "curl-sys", reason = "Pawsh uses reqwest + rustls instead of C libcurl" },
+    { crate = "libdbus-sys", reason = "Pawsh forbids C libdbus bindings; use pure-Rust D-Bus/oo7" },
+    { crate = "dbus", reason = "Pawsh forbids C libdbus bindings; use pure-Rust D-Bus/oo7" },
+    { crate = "openh264-sys2", reason = "Pawsh forbids C/CMake OpenH264 codecs in RDP" },
+    { crate = "boring", reason = "Pawsh enforces rustls + ring; BoringSSL C/CMake bindings are forbidden" },
+    { crate = "boring-sys", reason = "Pawsh enforces rustls + ring; BoringSSL C/CMake bindings are forbidden" },
+    { crate = "libz-ng-sys", reason = "Use pure-Rust flate2 (miniz_oxide) instead of C zlib-ng" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -50,6 +50,7 @@ zeroize.workspace = true
 criterion.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
 pawsh-config.workspace = true
+proptest.workspace = true
 
 [[bench]]
 name = "rdp_decode_bench"

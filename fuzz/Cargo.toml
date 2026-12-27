@@ -1,0 +1,79 @@
+[package]
+name = "pawsh-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+ironrdp-svc = "0.11.0"
+libfuzzer-sys = "0.4"
+pawsh-core = { path = "../crates/pawsh-core" }
+pawsh-plugin-api = { path = "../crates/pawsh-plugin-api" }
+pawsh-plugin-rdp = { path = "../plugins/pawsh-plugin-rdp" }
+pawsh-plugin-runtime = { path = "../crates/pawsh-plugin-runtime" }
+pawsh-plugin-vnc = { path = "../plugins/pawsh-plugin-vnc" }
+pawsh-ssh = { path = "../crates/pawsh-ssh" }
+pawsh-term = { path = "../crates/pawsh-term" }
+ssh-key = { version = "0.7.1", features = ["alloc", "std", "ed25519", "rsa", "ecdsa", "encryption", "sha2"] }
+tokio = { version = "1.55", features = ["rt", "io-util", "sync"] }
+
+[[bin]]
+name = "vt_osc_dcs_apc"
+path = "fuzz_targets/vt_osc_dcs_apc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osc133_parser"
+path = "fuzz_targets/osc133_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "graphics_decoders"
+path = "fuzz_targets/graphics_decoders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "plugin_loaders"
+path = "fuzz_targets/plugin_loaders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ssh_config_known_hosts_importers"
+path = "fuzz_targets/ssh_config_known_hosts_importers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rfb_pdu_parser"
+path = "fuzz_targets/rfb_pdu_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_pdu_parser"
+path = "fuzz_targets/rdp_pdu_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zmodem_trzsz_decoders"
+path = "fuzz_targets/zmodem_trzsz_decoders.rs"
+test = false
+doc = false
+bench = false

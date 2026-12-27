@@ -1,0 +1,5 @@
+id = "com.example.seed"
+name = "Seed"
+version = "1.0.0"
+entry = "init.lua"
+capabilities = ["COMMANDS"]

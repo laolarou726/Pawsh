@@ -42,6 +42,7 @@ zune-jpeg.workspace = true
 [dev-dependencies]
 criterion.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }
+proptest.workspace = true
 
 [[bench]]
 name = "vnc_decode_bench"

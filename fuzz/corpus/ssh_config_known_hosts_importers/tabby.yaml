@@ -1,0 +1,7 @@
+profiles:
+  - type: ssh
+    name: edge-1
+    options:
+      host: edge.example.com
+      port: 2222
+      user: ops

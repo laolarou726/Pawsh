@@ -203,3 +203,220 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --doc --workspace --target "${{ matrix.target }}"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  cargo-deny:
+    name: Supply Chain (cargo-deny)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check advisories, licenses, bans, and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --all-features
+
+  coverage:
+    name: Code Coverage (llvm-cov)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            libx11-dev \
+            libx11-xcb-dev
+
+      - name: Read Rust toolchain channel
+        id: toolchain
+        shell: bash
+        run: |
+          channel="$(python3 -c "import tomllib; print(tomllib.load(open('rust-toolchain.toml', 'rb'))['toolchain']['channel'])")"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain with llvm-tools-preview
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: llvm-tools-preview
+
+      - name: Install cargo-nextest & cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-llvm-cov
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-coverage-linux-x86_64
+
+      - name: Collect workspace coverage (LCOV + HTML + JSON summary)
+        shell: bash
+        run: |
+          cargo llvm-cov nextest --workspace --lcov --output-path lcov.info
+          cargo llvm-cov report --html --output-dir target/llvm-cov/html
+          cargo llvm-cov report --summary-only --json --output-path coverage-summary.json
+
+      - name: Enforce baseline coverage threshold
+        shell: bash
+        env:
+          # Baseline workspace line-coverage floor (includes GUI render modules tested via unit/headless harnesses).
+          # Ratchet upward as test density grows.
+          MIN_LINE_COVERAGE: "35.0"
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          data = json.load(open("coverage-summary.json", encoding="utf-8"))
+          totals = data["data"][0]["totals"]
+          lines_pct = float(totals["lines"]["percent"])
+          funcs_pct = float(totals["functions"]["percent"])
+          regions_pct = float(totals["regions"]["percent"])
+          threshold = float(os.environ["MIN_LINE_COVERAGE"])
+          summary = (
+              f"### Workspace Code Coverage (`cargo-llvm-cov`)\n\n"
+              f"| Metric | Coverage |\n"
+              f"| :--- | ---: |\n"
+              f"| Lines | `{lines_pct:.2f}%` (floor `{threshold:.1f}%`) |\n"
+              f"| Functions | `{funcs_pct:.2f}%` |\n"
+              f"| Regions | `{regions_pct:.2f}%` |\n"
+          )
+          print(summary)
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if gh_summary:
+              with open(gh_summary, "a", encoding="utf-8") as fh:
+                  fh.write(summary + "\n")
+          if lines_pct < threshold:
+              print(f"ERROR: workspace line coverage {lines_pct:.2f}% < baseline floor {threshold:.1f}%", file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Upload coverage artifacts (LCOV + HTML + JSON)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            lcov.info
+            coverage-summary.json
+            target/llvm-cov/html/
+          retention-days: 14
+
+  bench-regression:
+    name: Benchmark Regression (>10% guard)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            libx11-dev \
+            libx11-xcb-dev
+
+      - name: Read Rust toolchain channel
+        id: toolchain
+        shell: bash
+        run: |
+          channel="$(python3 -c "import tomllib; print(tomllib.load(open('rust-toolchain.toml', 'rb'))['toolchain']['channel'])")"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-bench-linux-x86_64
+
+      - name: Restore main branch Criterion baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: bench-baseline
+          key: bench-baseline-main-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: |
+            bench-baseline-main-
+
+      - name: Run hot-path Criterion benchmarks
+        shell: bash
+        run: |
+          BASELINE_NAME="pr"
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/main" ]]; then
+            BASELINE_NAME="main"
+          fi
+          cargo bench -p pawsh-term --bench hot_paths_bench -- --save-baseline "$BASELINE_NAME"
+          cargo bench -p pawsh-ssh --bench ssh_config_bench -- --save-baseline "$BASELINE_NAME"
+          if [[ "$BASELINE_NAME" == "main" ]]; then
+            rm -rf bench-baseline
+            mkdir -p bench-baseline
+            cp -R target/criterion/. bench-baseline/
+          fi
+
+      - name: Save main branch Criterion baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: bench-baseline
+          key: bench-baseline-main-${{ github.sha }}-${{ github.run_id }}
+
+      - name: Check for >10% benchmark regressions
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          python3 scripts/check-bench-regression.py \
+            --baseline-dir bench-baseline \
+            --candidate-dir target/criterion \
+            --baseline-name main \
+            --candidate-name pr \
+            --threshold 10.0 \
+            --min-baseline-ns 100.0 \
+            --allow-missing-baseline \
+            --markdown-out bench-report.md \
+            --json-out bench-report.json
+          cat bench-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark report artifacts
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-regression-report
+          path: |
+            bench-report.md
+            bench-report.json
+          if-no-files-found: ignore
+          retention-days: 14

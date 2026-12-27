@@ -34,6 +34,7 @@ zip.workspace = true
 
 [dev-dependencies]
 pawsh-plugin-sdk.workspace = true
+proptest.workspace = true
 wasmi = { workspace = true, features = ["wat"] }
 
 [lints]
