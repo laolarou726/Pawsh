@@ -5,6 +5,10 @@
 //! fault status, toggle individual plugins live without restarting, or switch between
 //! Full and Core-Only modes with one click.
 
+use crate::core_settings::plugin_browser::{
+    ExternalPluginBrowserState, PluginBrowserAction, PluginsManagerTabMode,
+    render_external_plugins_browser, render_plugins_mode_switch,
+};
 use crate::i18n::{
     AppSettingsKey, PluginDisplayCategory, classify_plugin_category, localized_plugin_desc,
     localized_plugin_name, plugin_meta,
@@ -32,23 +36,28 @@ pub struct CorePluginsUiState {
     pub search_focused: bool,
     /// `None` shows all categories; `Some(cat)` filters to a single category.
     pub selected_category: Option<PluginDisplayCategory>,
+    /// External Plugins & Plugin Browser state (`P6.1`).
+    pub browser: ExternalPluginBrowserState,
 }
 
 impl CorePluginsUiState {
-    /// Clears search input focus and collapses selection; returns `true` if previously focused.
+    /// Clears search and plugin browser input focus and collapses selection; returns `true` if previously focused.
     pub fn clear_input_focus(&mut self) -> bool {
+        let mut cleared = false;
         if self.search_focused {
             self.search_focused = false;
             self.search_input.collapse_selection();
-            true
-        } else {
-            false
+            cleared = true;
         }
+        if self.browser.clear_input_focus() {
+            cleared = true;
+        }
+        cleared
     }
 }
 
 /// Actions emitted by Core's `Plugins` preferences tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CorePluginsAction {
     FocusSearch,
     BlurSearch,
@@ -59,6 +68,7 @@ pub enum CorePluginsAction {
     ClearSearch,
     SelectCategory(Option<PluginDisplayCategory>),
     ResetFilters,
+    Browser(PluginBrowserAction),
 }
 
 /// Callback invoked for interactive search/filter actions inside the `Plugins` tab.
@@ -156,6 +166,33 @@ pub fn render_plugins_tab(
     on_action: &CorePluginsCallback,
 ) -> AnyElement {
     let comp = &theme.components;
+    let mode_switch = render_plugins_mode_switch(
+        ui_state.browser.mode,
+        ui_state.browser.installed.len(),
+        i18n,
+        comp,
+        *motion,
+        on_action,
+    );
+
+    if ui_state.browser.mode == PluginsManagerTabMode::External {
+        return div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(10.0))
+            .child(mode_switch)
+            .child(render_external_plugins_browser(
+                &ui_state.browser,
+                cfg!(feature = "external-plugins"),
+                i18n,
+                theme,
+                *motion,
+                on_action,
+            ))
+            .into_any_element();
+    }
+
     let total = descriptors.len();
     let active_count = descriptors
         .iter()
@@ -163,14 +200,19 @@ pub fn render_plugins_tab(
         .count();
 
     if total == 0 {
-        return Card::new(comp)
-            .padding(14.0)
-            .motion(*motion)
+        return div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(10.0))
+            .child(mode_switch)
             .child(
-                EmptyState::new(i18n.msg_shared(AppSettingsKey::PluginsPureCoreTitle), comp)
-                    .description(i18n.msg_shared(AppSettingsKey::PluginsPureCoreDesc))
-                    .icon(IconName::Puzzle)
-                    .motion(*motion),
+                Card::new(comp).padding(14.0).motion(*motion).child(
+                    EmptyState::new(i18n.msg_shared(AppSettingsKey::PluginsPureCoreTitle), comp)
+                        .description(i18n.msg_shared(AppSettingsKey::PluginsPureCoreDesc))
+                        .icon(IconName::Puzzle)
+                        .motion(*motion),
+                ),
             )
             .into_any_element();
     }
@@ -256,6 +298,7 @@ pub fn render_plugins_tab(
         .flex()
         .flex_col()
         .gap(ui_rem(10.0))
+        .child(mode_switch)
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::PluginsSection), comp)
                 .trailing(summary_text),
@@ -869,11 +912,13 @@ mod tests {
                 search_input: TextEditState::new("ssh"),
                 search_focused: true,
                 selected_category: None,
+                ..CorePluginsUiState::default()
             },
             CorePluginsUiState {
                 search_input: TextEditState::new("no_such_plugin_match"),
                 search_focused: false,
                 selected_category: None,
+                ..CorePluginsUiState::default()
             },
         ];
 

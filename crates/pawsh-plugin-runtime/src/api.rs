@@ -1,6 +1,14 @@
 //! Sandboxed host API contributions, capability enforcement bridge, and error types shared
-//! by both the pure-Rust WASM and Lua plugin runtimes.
+//! by both the pure-Rust `wasmi` WASM and Lua plugin runtimes.
 
+use crate::capabilities_io::{
+    ExternalFsReadResponse, ExternalHttpRequest, ExternalHttpResponse, ExternalScrollbackRequest,
+    ExternalScrollbackResponse, ExternalTerminalWriteRequest, MAX_TERMINAL_READ_LINES,
+    MAX_TERMINAL_WRITE_BYTES, TerminalBridge, execute_sandboxed_fs_read,
+    execute_sandboxed_http_blocking,
+};
+use crate::declarative_ui::{DeclarativePanel, validate_declarative_panel};
+use crate::permissions::ExternalCapabilities;
 use pawsh_core::{I18nRegistry, I18nScopeId, Locale, PluginId, RgbColor, parse_hex_color};
 use pawsh_plugin_api::{PluginCapabilities, StatusAlign};
 use serde::{Deserialize, Serialize};
@@ -11,9 +19,13 @@ use thiserror::Error;
 
 /// Maximum number of dynamic translation entries accepted in a single `i18n_register` call.
 const MAX_DYNAMIC_I18N_ENTRIES_PER_CALL: usize = 1024;
+/// Maximum entries permitted in a plugin's ephemeral key-value store.
+const MAX_PLUGIN_KV_ENTRIES: usize = 512;
+/// Maximum UTF-8 byte size for a single key-value entry (`64 KiB`).
+const MAX_PLUGIN_KV_VALUE_BYTES: usize = 64 * 1024;
 
-/// Unified runtime error covering manifest validation, capability enforcement, VM traps,
-/// resource exhaustion, and lifecycle isolation.
+/// Unified runtime error covering manifest validation, compatibility, Ed25519 signing,
+/// capability enforcement, sandboxed I/O, VM traps, resource exhaustion, and isolation.
 #[derive(Debug, Error)]
 pub enum RuntimeError {
     #[error("I/O error at {path}: {source}")]
@@ -27,6 +39,22 @@ pub enum RuntimeError {
     #[error("invalid plugin manifest: {0}")]
     ManifestValidation(String),
     #[error(
+        "plugin '{plugin_id}' requires incompatible plugin API v{found} (this Pawsh supports API v{supported})"
+    )]
+    IncompatibleApiVersion {
+        plugin_id: PluginId,
+        found: u32,
+        supported: u32,
+    },
+    #[error("plugin '{plugin_id}' requires Pawsh >= {required}, but running Pawsh {current}")]
+    IncompatiblePawshVersion {
+        plugin_id: PluginId,
+        required: String,
+        current: String,
+    },
+    #[error("invalid plugin Ed25519 signature: {0}")]
+    InvalidSignature(String),
+    #[error(
         "plugin '{plugin_id}' denied calling '{api}': missing required capability '{capability}'"
     )]
     CapabilityDenied {
@@ -34,6 +62,22 @@ pub enum RuntimeError {
         capability: &'static str,
         api: &'static str,
     },
+    #[error("plugin '{plugin_id}' network request denied for '{url}': {reason}")]
+    NetworkDenied {
+        plugin_id: PluginId,
+        url: String,
+        reason: String,
+    },
+    #[error("plugin network I/O error: {0}")]
+    NetworkError(String),
+    #[error("plugin '{plugin_id}' filesystem read denied for '{path}': {reason}")]
+    FilesystemDenied {
+        plugin_id: PluginId,
+        path: String,
+        reason: String,
+    },
+    #[error("plugin '{plugin_id}' terminal access denied: {reason}")]
+    TerminalDenied { plugin_id: PluginId, reason: String },
     #[error("plugin '{plugin_id}' exceeded sandbox fuel limit ({limit} instructions)")]
     FuelExhausted { plugin_id: PluginId, limit: u64 },
     #[error(
@@ -57,6 +101,8 @@ pub enum RuntimeError {
     LuaRuntime(String),
     #[error("invalid host API argument: {0}")]
     InvalidArgument(String),
+    #[error("invalid plugin archive: {0}")]
+    ArchiveInvalid(String),
     #[error("external plugin '{0}' not found")]
     PluginNotFound(PluginId),
     #[error("external plugin '{plugin_id}' is faulted: {reason}")]
@@ -68,7 +114,7 @@ pub enum RuntimeError {
     },
 }
 
-/// Visual tone hint for status segments and toasts emitted by external plugins.
+/// Visual tone hint for status segments, declarative UI badges/buttons, and toasts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalTone {
@@ -124,7 +170,19 @@ pub struct ExternalKeybindingRegistration {
     pub context: Option<String>,
 }
 
-/// Status bar segment contributed by an external plugin.
+/// Input parameters for creating or updating a status bar segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusSegmentInput {
+    pub id: String,
+    pub text: String,
+    pub align: ExternalStatusAlign,
+    pub tone: ExternalTone,
+    pub icon: Option<String>,
+    pub tooltip: Option<String>,
+    pub click_command: Option<String>,
+}
+
+/// Status bar segment contributed by an external plugin (`STATUS_BAR` capability).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalStatusSegment {
     pub id: String,
@@ -133,7 +191,11 @@ pub struct ExternalStatusSegment {
     pub align: ExternalStatusAlign,
     pub tone: ExternalTone,
     #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
     pub tooltip: Option<String>,
+    #[serde(default)]
+    pub click_command: Option<String>,
 }
 
 /// Serializable mirror of [`StatusAlign`] for external plugin payloads.
@@ -160,6 +222,21 @@ impl ExternalStatusAlign {
             Self::Right => StatusAlign::Right,
         }
     }
+}
+
+/// Input parameters for registering a custom terminal output highlight rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HighlightRuleInput {
+    pub id: String,
+    pub pattern: String,
+    pub is_regex: bool,
+    pub case_insensitive: bool,
+    pub fg_hex: Option<String>,
+    pub bg_hex: Option<String>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub priority: u16,
 }
 
 /// Custom terminal output highlight rule contributed by an external plugin.
@@ -283,14 +360,21 @@ pub struct ExternalPluginContributions {
     pub quick_connect: Vec<ExternalQuickConnectItem>,
     pub session_hooks: Vec<ExternalSessionHook>,
     pub settings: Vec<ExternalSettingDef>,
+    pub declarative_panels: Vec<DeclarativePanel>,
     pub toasts: Vec<ExternalToast>,
     pub logs: Vec<ExternalLogEntry>,
+    pub kv_store: BTreeMap<String, String>,
 }
 
-/// Capability-enforcing host bridge exposed to WASM imports and the Lua `pawsh.*` global table.
+/// Capability-enforcing host bridge exposed to `wasmi` imports and the Lua `pawsh.*` global table.
 pub struct PluginHostBridge {
     plugin_id: PluginId,
     capabilities: PluginCapabilities,
+    external_capabilities: ExternalCapabilities,
+    approved_domains: Vec<String>,
+    approved_paths: Vec<PathBuf>,
+    allow_loopback_http: bool,
+    terminal_bridge: Option<Arc<dyn TerminalBridge>>,
     contributions: ExternalPluginContributions,
     event_json: String,
     result_json: Option<String>,
@@ -306,6 +390,32 @@ impl PluginHostBridge {
         Self::with_i18n(plugin_id, capabilities, i18n, i18n_scope)
     }
 
+    /// Creates a host bridge wired to an explicit [`ExternalCapabilities`] policy.
+    pub fn with_external_capabilities(
+        plugin_id: PluginId,
+        external_capabilities: ExternalCapabilities,
+        approved_domains: Vec<String>,
+        approved_paths: Vec<PathBuf>,
+        i18n: Arc<I18nRegistry>,
+        i18n_scope: I18nScopeId,
+    ) -> Self {
+        Self {
+            plugin_id,
+            capabilities: external_capabilities.to_core_capabilities(),
+            external_capabilities,
+            approved_domains,
+            approved_paths,
+            allow_loopback_http: false,
+            terminal_bridge: None,
+            contributions: ExternalPluginContributions::default(),
+            event_json: String::new(),
+            result_json: None,
+            i18n,
+            i18n_scope,
+            has_registered_i18n: false,
+        }
+    }
+
     /// Creates a host bridge wired to a shared [`I18nRegistry`] and isolated [`I18nScopeId`].
     pub fn with_i18n(
         plugin_id: PluginId,
@@ -316,6 +426,11 @@ impl PluginHostBridge {
         Self {
             plugin_id,
             capabilities,
+            external_capabilities: ExternalCapabilities::from_core_capabilities(capabilities),
+            approved_domains: Vec::new(),
+            approved_paths: Vec::new(),
+            allow_loopback_http: false,
+            terminal_bridge: None,
             contributions: ExternalPluginContributions::default(),
             event_json: String::new(),
             result_json: None,
@@ -325,12 +440,45 @@ impl PluginHostBridge {
         }
     }
 
+    pub fn set_terminal_bridge(&mut self, bridge: Option<Arc<dyn TerminalBridge>>) {
+        self.terminal_bridge = bridge;
+    }
+
+    pub fn set_allow_loopback_http(&mut self, allow: bool) {
+        self.allow_loopback_http = allow;
+    }
+
+    pub fn set_external_capabilities(&mut self, caps: ExternalCapabilities) {
+        self.external_capabilities = caps;
+        self.capabilities = caps.to_core_capabilities();
+    }
+
+    pub fn set_approved_domains(&mut self, domains: Vec<String>) {
+        self.approved_domains = domains;
+    }
+
+    pub fn set_approved_paths(&mut self, paths: Vec<PathBuf>) {
+        self.approved_paths = paths;
+    }
+
     pub fn plugin_id(&self) -> &PluginId {
         &self.plugin_id
     }
 
     pub fn capabilities(&self) -> PluginCapabilities {
         self.capabilities
+    }
+
+    pub fn external_capabilities(&self) -> ExternalCapabilities {
+        self.external_capabilities
+    }
+
+    pub fn approved_domains(&self) -> &[String] {
+        &self.approved_domains
+    }
+
+    pub fn approved_paths(&self) -> &[PathBuf] {
+        &self.approved_paths
     }
 
     pub fn contributions(&self) -> &ExternalPluginContributions {
@@ -349,23 +497,18 @@ impl PluginHostBridge {
         self.has_registered_i18n
     }
 
-    /// Returns the active UI locale BCP-47 tag (`"en"` or `"zh-CN"`).
     pub fn i18n_locale(&self) -> &'static str {
         self.i18n.locale().code()
     }
 
-    /// Looks up `key` in the host [`I18nRegistry`] using `active_locale -> Locale::En -> key` fallback.
     pub fn i18n_t(&self, key: &str) -> String {
         self.i18n.t(key).into_owned()
     }
 
-    /// Looks up `key` and interpolates `{name}` / `{count, plural, ...}` arguments.
     pub fn i18n_t_args(&self, key: &str, args: &[(&str, &str)]) -> String {
         self.i18n.t_args(key, args)
     }
 
-    /// Registers dynamic owned translations for `locale_str` and `namespace` under this plugin's
-    /// scoped owner ID (automatically purged on unload, fault, or reload).
     pub fn i18n_register(
         &mut self,
         locale_str: &str,
@@ -396,10 +539,6 @@ impl PluginHostBridge {
         Ok(())
     }
 
-    /// Parses a JSON payload for `i18n_register` (used by the WASM host import ABI).
-    ///
-    /// Expected format: `{"locale":"en","namespace":"myplugin","entries":{"k":"v"}}` (also accepts
-    /// `"ns"` as an alias for `"namespace"`).
     pub fn i18n_register_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         #[derive(Deserialize)]
         struct Payload {
@@ -430,13 +569,41 @@ impl PluginHostBridge {
         self.result_json = Some(json);
     }
 
-    fn require(
+    /// Reads a key from this plugin's ephemeral KV store.
+    pub fn kv_get(&self, key: &str) -> Option<&str> {
+        self.contributions.kv_store.get(key).map(String::as_str)
+    }
+
+    /// Stores or updates a bounded key-value pair in this plugin's ephemeral KV store.
+    pub fn kv_set(&mut self, key: String, value: String) -> Result<(), RuntimeError> {
+        if key.is_empty() || key.len() > 256 {
+            return Err(RuntimeError::InvalidArgument(
+                "kv_set key must be 1..=256 bytes".to_string(),
+            ));
+        }
+        if value.len() > MAX_PLUGIN_KV_VALUE_BYTES {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "kv_set value exceeds {MAX_PLUGIN_KV_VALUE_BYTES} bytes"
+            )));
+        }
+        if !self.contributions.kv_store.contains_key(&key)
+            && self.contributions.kv_store.len() >= MAX_PLUGIN_KV_ENTRIES
+        {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "kv_set exceeded maximum of {MAX_PLUGIN_KV_ENTRIES} keys"
+            )));
+        }
+        self.contributions.kv_store.insert(key, value);
+        Ok(())
+    }
+
+    fn require_ext(
         &self,
-        cap: PluginCapabilities,
+        cap: ExternalCapabilities,
         cap_name: &'static str,
         api: &'static str,
     ) -> Result<(), RuntimeError> {
-        if self.capabilities.contains(cap) {
+        if self.external_capabilities.contains(cap) {
             Ok(())
         } else {
             Err(RuntimeError::CapabilityDenied {
@@ -467,12 +634,16 @@ impl PluginHostBridge {
         });
     }
 
-    /// Registers a command (requires `COMMANDS`).
+    /// Registers a Command Palette entry (requires `COMMAND_PALETTE` / `COMMANDS`).
     pub fn register_command(
         &mut self,
         reg: ExternalCommandRegistration,
     ) -> Result<(), RuntimeError> {
-        self.require(PluginCapabilities::COMMANDS, "COMMANDS", "register_command")?;
+        self.require_ext(
+            ExternalCapabilities::COMMAND_PALETTE,
+            "COMMAND_PALETTE",
+            "register_command",
+        )?;
         if reg.id.trim().is_empty() || reg.title.trim().is_empty() {
             return Err(RuntimeError::InvalidArgument(
                 "register_command requires non-empty `id` and `title`".to_string(),
@@ -496,8 +667,8 @@ impl PluginHostBridge {
         &mut self,
         reg: ExternalKeybindingRegistration,
     ) -> Result<(), RuntimeError> {
-        self.require(
-            PluginCapabilities::KEYBINDINGS,
+        self.require_ext(
+            ExternalCapabilities::KEYBINDINGS,
             "KEYBINDINGS",
             "register_keybinding",
         )?;
@@ -515,38 +686,36 @@ impl PluginHostBridge {
         Ok(())
     }
 
-    /// Creates or updates a status bar segment (requires `STATUS_BAR_UI`).
-    pub fn set_status_segment(
+    /// Creates or updates a status bar segment (requires `STATUS_BAR` / `STATUS_BAR_UI`).
+    pub fn set_status_segment_full(
         &mut self,
-        id: &str,
-        text: String,
-        align: ExternalStatusAlign,
-        tone: ExternalTone,
-        tooltip: Option<String>,
+        input: StatusSegmentInput,
     ) -> Result<(), RuntimeError> {
-        self.require(
-            PluginCapabilities::STATUS_BAR_UI,
+        self.require_ext(
+            ExternalCapabilities::STATUS_BAR,
             "STATUS_BAR_UI",
             "set_status_segment",
         )?;
-        if id.trim().is_empty() {
+        if input.id.trim().is_empty() {
             return Err(RuntimeError::InvalidArgument(
                 "set_status_segment requires non-empty `id`".to_string(),
             ));
         }
         let seg = ExternalStatusSegment {
-            id: id.to_string(),
+            id: input.id,
             owner: self.plugin_id.clone(),
-            text,
-            align,
-            tone,
-            tooltip,
+            text: input.text,
+            align: input.align,
+            tone: input.tone,
+            icon: input.icon,
+            tooltip: input.tooltip,
+            click_command: input.click_command,
         };
         if let Some(existing) = self
             .contributions
             .status_segments
             .iter_mut()
-            .find(|s| s.id == id)
+            .find(|s| s.id == seg.id)
         {
             *existing = seg;
         } else {
@@ -555,69 +724,76 @@ impl PluginHostBridge {
         Ok(())
     }
 
-    /// Adds a custom terminal output highlight rule (requires `ROW_HIGHLIGHTER`).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "host API mirrors flat Lua/WASM highlight rule parameters"
-    )]
-    pub fn add_highlight_rule(
+    /// Backward-compatible status bar segment helper.
+    pub fn set_status_segment(
         &mut self,
         id: &str,
-        pattern: String,
-        is_regex: bool,
-        case_insensitive: bool,
-        fg_hex: Option<&str>,
-        bg_hex: Option<&str>,
-        bold: bool,
-        italic: bool,
-        underline: bool,
-        priority: u16,
+        text: String,
+        align: ExternalStatusAlign,
+        tone: ExternalTone,
+        tooltip: Option<String>,
     ) -> Result<(), RuntimeError> {
-        self.require(
-            PluginCapabilities::ROW_HIGHLIGHTER,
+        self.set_status_segment_full(StatusSegmentInput {
+            id: id.to_string(),
+            text,
+            align,
+            tone,
+            icon: None,
+            tooltip,
+            click_command: None,
+        })
+    }
+
+    /// Adds a custom terminal output highlight rule (requires `ROW_HIGHLIGHTER`).
+    pub fn add_highlight_rule(&mut self, input: HighlightRuleInput) -> Result<(), RuntimeError> {
+        self.require_ext(
+            ExternalCapabilities::ROW_HIGHLIGHTER,
             "ROW_HIGHLIGHTER",
             "add_highlight_rule",
         )?;
-        if id.trim().is_empty() || pattern.is_empty() {
+        if input.id.trim().is_empty() || input.pattern.is_empty() {
             return Err(RuntimeError::InvalidArgument(
                 "add_highlight_rule requires non-empty `id` and `pattern`".to_string(),
             ));
         }
-        if is_regex {
-            regex::Regex::new(&pattern).map_err(|err| {
-                RuntimeError::InvalidArgument(format!("invalid highlight regex '{pattern}': {err}"))
+        if input.is_regex {
+            regex::Regex::new(&input.pattern).map_err(|err| {
+                RuntimeError::InvalidArgument(format!(
+                    "invalid highlight regex '{}': {err}",
+                    input.pattern
+                ))
             })?;
         }
-        let fg = match fg_hex {
+        let fg = match input.fg_hex.as_deref() {
             Some(hex) if !hex.trim().is_empty() => Some(parse_hex_color(hex).map_err(|err| {
                 RuntimeError::InvalidArgument(format!("invalid fg hex '{hex}': {err}"))
             })?),
             _ => None,
         };
-        let bg = match bg_hex {
+        let bg = match input.bg_hex.as_deref() {
             Some(hex) if !hex.trim().is_empty() => Some(parse_hex_color(hex).map_err(|err| {
                 RuntimeError::InvalidArgument(format!("invalid bg hex '{hex}': {err}"))
             })?),
             _ => None,
         };
         let rule = ExternalHighlightRule {
-            id: id.to_string(),
+            id: input.id,
             owner: self.plugin_id.clone(),
-            pattern,
-            is_regex,
-            case_insensitive,
+            pattern: input.pattern,
+            is_regex: input.is_regex,
+            case_insensitive: input.case_insensitive,
             fg,
             bg,
-            bold,
-            italic,
-            underline,
-            priority,
+            bold: input.bold,
+            italic: input.italic,
+            underline: input.underline,
+            priority: input.priority,
         };
         if let Some(existing) = self
             .contributions
             .highlight_rules
             .iter_mut()
-            .find(|r| r.id == id)
+            .find(|r| r.id == rule.id)
         {
             *existing = rule;
         } else {
@@ -636,8 +812,8 @@ impl PluginHostBridge {
         badge: Option<String>,
         payload: serde_json::Value,
     ) -> Result<(), RuntimeError> {
-        self.require(
-            PluginCapabilities::QUICK_CONNECT,
+        self.require_ext(
+            ExternalCapabilities::QUICK_CONNECT,
             "QUICK_CONNECT",
             "register_quick_connect",
         )?;
@@ -672,15 +848,15 @@ impl PluginHostBridge {
         Ok(())
     }
 
-    /// Subscribes to a session lifecycle event (requires `SESSION_HOOKS`).
+    /// Subscribes to a session lifecycle event (requires `SESSION_EVENTS` / `SESSION_HOOKS`).
     pub fn on_session_event(
         &mut self,
         event_name: &str,
         handler: String,
     ) -> Result<(), RuntimeError> {
-        self.require(
-            PluginCapabilities::SESSION_HOOKS,
-            "SESSION_HOOKS",
+        self.require_ext(
+            ExternalCapabilities::SESSION_EVENTS,
+            "SESSION_EVENTS",
             "on_session_event",
         )?;
         if event_name.trim().is_empty() || handler.trim().is_empty() {
@@ -695,7 +871,7 @@ impl PluginHostBridge {
         Ok(())
     }
 
-    /// Defines a typed plugin setting schema (requires `SETTINGS_UI` or `CONFIG_STORAGE`).
+    /// Defines a typed plugin setting schema (requires `SETTINGS_UI`).
     pub fn define_setting(
         &mut self,
         key: &str,
@@ -705,17 +881,11 @@ impl PluginHostBridge {
         default_value: serde_json::Value,
         options: Vec<String>,
     ) -> Result<(), RuntimeError> {
-        if !self.capabilities.contains(PluginCapabilities::SETTINGS_UI)
-            && !self
-                .capabilities
-                .contains(PluginCapabilities::CONFIG_STORAGE)
-        {
-            return Err(RuntimeError::CapabilityDenied {
-                plugin_id: self.plugin_id.clone(),
-                capability: "SETTINGS_UI",
-                api: "define_setting",
-            });
-        }
+        self.require_ext(
+            ExternalCapabilities::SETTINGS_UI,
+            "SETTINGS_UI",
+            "define_setting",
+        )?;
         if key.trim().is_empty() || label.trim().is_empty() {
             return Err(RuntimeError::InvalidArgument(
                 "define_setting requires non-empty `key` and `label`".to_string(),
@@ -750,7 +920,7 @@ impl PluginHostBridge {
         title: Option<String>,
         message: String,
     ) -> Result<(), RuntimeError> {
-        self.require(PluginCapabilities::OVERLAY_UI, "OVERLAY_UI", "emit_toast")?;
+        self.require_ext(ExternalCapabilities::OVERLAY_UI, "OVERLAY_UI", "emit_toast")?;
         if message.trim().is_empty() {
             return Err(RuntimeError::InvalidArgument(
                 "emit_toast requires non-empty `message`".to_string(),
@@ -768,21 +938,121 @@ impl PluginHostBridge {
         Ok(())
     }
 
-    /// Parses a JSON string for `register_command` (used by WASM host import ABI).
+    /// Publishes or updates a validated declarative UI panel (requires `DECLARATIVE_UI`).
+    pub fn set_declarative_panel(
+        &mut self,
+        mut panel: DeclarativePanel,
+    ) -> Result<(), RuntimeError> {
+        self.require_ext(
+            ExternalCapabilities::DECLARATIVE_UI,
+            "DECLARATIVE_UI",
+            "set_declarative_panel",
+        )?;
+        panel.owner = self.plugin_id.clone();
+        validate_declarative_panel(&panel)?;
+        if let Some(existing) = self
+            .contributions
+            .declarative_panels
+            .iter_mut()
+            .find(|p| p.id == panel.id)
+        {
+            *existing = panel;
+        } else {
+            if self.contributions.declarative_panels.len() >= 8 {
+                return Err(RuntimeError::InvalidArgument(
+                    "plugin exceeded maximum of 8 declarative panels".to_string(),
+                ));
+            }
+            self.contributions.declarative_panels.push(panel);
+        }
+        Ok(())
+    }
+
+    /// Reads bounded, redacted terminal scrollback lines (requires `TERMINAL_READ`).
+    pub fn terminal_read_scrollback(
+        &self,
+        req: &ExternalScrollbackRequest,
+    ) -> Result<ExternalScrollbackResponse, RuntimeError> {
+        self.require_ext(
+            ExternalCapabilities::TERMINAL_READ,
+            "TERMINAL_READ",
+            "terminal_read_scrollback",
+        )?;
+        let Some(ref term) = self.terminal_bridge else {
+            return Err(RuntimeError::TerminalDenied {
+                plugin_id: self.plugin_id.clone(),
+                reason: "no active terminal bridge attached".to_string(),
+            });
+        };
+        let lines = usize::try_from(req.max_lines)
+            .unwrap_or(MAX_TERMINAL_READ_LINES)
+            .clamp(1, MAX_TERMINAL_READ_LINES);
+        term.read_scrollback(req.session_id.as_deref(), lines)
+    }
+
+    /// Sends text to a terminal session (requires `TERMINAL_WRITE`; respects env-isolation!).
+    pub fn terminal_write(&self, req: &ExternalTerminalWriteRequest) -> Result<(), RuntimeError> {
+        self.require_ext(
+            ExternalCapabilities::TERMINAL_WRITE,
+            "TERMINAL_WRITE",
+            "terminal_write",
+        )?;
+        if req.text.len() > MAX_TERMINAL_WRITE_BYTES {
+            return Err(RuntimeError::InvalidArgument(format!(
+                "terminal_write payload exceeds {MAX_TERMINAL_WRITE_BYTES} bytes"
+            )));
+        }
+        let Some(ref term) = self.terminal_bridge else {
+            return Err(RuntimeError::TerminalDenied {
+                plugin_id: self.plugin_id.clone(),
+                reason: "no active terminal bridge attached".to_string(),
+            });
+        };
+        term.write_text(req.session_id.as_deref(), &req.text)
+    }
+
+    /// Executes a real, domain-allow-listed HTTPS request (requires `NETWORK_IO`).
+    pub fn http_request(
+        &self,
+        req: &ExternalHttpRequest,
+    ) -> Result<ExternalHttpResponse, RuntimeError> {
+        self.require_ext(
+            ExternalCapabilities::NETWORK_IO,
+            "NETWORK_IO",
+            "http_request",
+        )?;
+        execute_sandboxed_http_blocking(
+            &self.plugin_id,
+            req,
+            &self.approved_domains,
+            self.allow_loopback_http,
+        )
+    }
+
+    /// Reads a local file inside canonicalized approved directories (requires `FILESYSTEM_READ`).
+    pub fn fs_read_file(&self, path: &str) -> Result<ExternalFsReadResponse, RuntimeError> {
+        self.require_ext(
+            ExternalCapabilities::FILESYSTEM_READ,
+            "FILESYSTEM_READ",
+            "fs_read_file",
+        )?;
+        execute_sandboxed_fs_read(&self.plugin_id, path, &self.approved_paths)
+    }
+
+    // --- JSON host import adapters used by `wasmi` host imports ---
+
     pub fn register_command_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         let reg: ExternalCommandRegistration = serde_json::from_str(json)
             .map_err(|err| RuntimeError::InvalidArgument(format!("command JSON: {err}")))?;
         self.register_command(reg)
     }
 
-    /// Parses a JSON string for `register_keybinding` (used by WASM host import ABI).
     pub fn register_keybinding_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         let reg: ExternalKeybindingRegistration = serde_json::from_str(json)
             .map_err(|err| RuntimeError::InvalidArgument(format!("keybinding JSON: {err}")))?;
         self.register_keybinding(reg)
     }
 
-    /// Parses a JSON string for `set_status_segment` (used by WASM host import ABI).
     pub fn set_status_segment_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         #[derive(Deserialize)]
         struct Payload {
@@ -793,7 +1063,11 @@ impl PluginHostBridge {
             #[serde(default)]
             tone: Option<String>,
             #[serde(default)]
+            icon: Option<String>,
+            #[serde(default)]
             tooltip: Option<String>,
+            #[serde(default)]
+            click_command: Option<String>,
         }
         let p: Payload = serde_json::from_str(json)
             .map_err(|err| RuntimeError::InvalidArgument(format!("status_segment JSON: {err}")))?;
@@ -805,13 +1079,20 @@ impl PluginHostBridge {
             .tone
             .as_deref()
             .map_or(ExternalTone::Neutral, ExternalTone::parse);
-        self.set_status_segment(&p.id, p.text, align, tone, p.tooltip)
+        self.set_status_segment_full(StatusSegmentInput {
+            id: p.id,
+            text: p.text,
+            align,
+            tone,
+            icon: p.icon,
+            tooltip: p.tooltip,
+            click_command: p.click_command,
+        })
     }
 
-    /// Parses a JSON string for `add_highlight_rule` (used by WASM host import ABI).
     pub fn add_highlight_rule_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         #[derive(Deserialize)]
-        struct HighlightInput {
+        struct HighlightJson {
             id: String,
             pattern: String,
             #[serde(default)]
@@ -831,23 +1112,22 @@ impl PluginHostBridge {
             #[serde(default = "default_highlight_priority")]
             priority: u16,
         }
-        let p: HighlightInput = serde_json::from_str(json)
+        let p: HighlightJson = serde_json::from_str(json)
             .map_err(|err| RuntimeError::InvalidArgument(format!("highlight_rule JSON: {err}")))?;
-        self.add_highlight_rule(
-            &p.id,
-            p.pattern,
-            p.is_regex,
-            p.case_insensitive,
-            p.fg.as_deref(),
-            p.bg.as_deref(),
-            p.bold,
-            p.italic,
-            p.underline,
-            p.priority,
-        )
+        self.add_highlight_rule(HighlightRuleInput {
+            id: p.id,
+            pattern: p.pattern,
+            is_regex: p.is_regex,
+            case_insensitive: p.case_insensitive,
+            fg_hex: p.fg,
+            bg_hex: p.bg,
+            bold: p.bold,
+            italic: p.italic,
+            underline: p.underline,
+            priority: p.priority,
+        })
     }
 
-    /// Parses a JSON string for `register_quick_connect` (used by WASM host import ABI).
     pub fn register_quick_connect_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         #[derive(Deserialize)]
         struct QuickConnectInput {
@@ -874,7 +1154,6 @@ impl PluginHostBridge {
         )
     }
 
-    /// Parses a JSON string for `on_session_event` (used by WASM host import ABI).
     pub fn on_session_event_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         #[derive(Deserialize)]
         struct SessionEventInput {
@@ -886,7 +1165,6 @@ impl PluginHostBridge {
         self.on_session_event(&p.event_name, p.handler)
     }
 
-    /// Parses a JSON string for `define_setting` (used by WASM host import ABI).
     pub fn define_setting_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         #[derive(Deserialize)]
         struct SettingInput {
@@ -917,7 +1195,6 @@ impl PluginHostBridge {
         )
     }
 
-    /// Parses a JSON string for `emit_toast` (used by WASM host import ABI).
     pub fn emit_toast_json(&mut self, json: &str) -> Result<(), RuntimeError> {
         #[derive(Deserialize)]
         struct Payload {
@@ -937,5 +1214,47 @@ impl PluginHostBridge {
             .or(p.level.as_deref())
             .map_or(ExternalTone::Neutral, ExternalTone::parse);
         self.emit_toast(tone, p.title, p.message)
+    }
+
+    pub fn set_declarative_panel_json(&mut self, json: &str) -> Result<(), RuntimeError> {
+        let panel: DeclarativePanel = serde_json::from_str(json).map_err(|err| {
+            RuntimeError::InvalidArgument(format!("declarative_panel JSON: {err}"))
+        })?;
+        self.set_declarative_panel(panel)
+    }
+
+    pub fn terminal_read_scrollback_json(&self, json: &str) -> Result<String, RuntimeError> {
+        let req: ExternalScrollbackRequest = serde_json::from_str(json).map_err(|err| {
+            RuntimeError::InvalidArgument(format!("terminal_read_scrollback JSON: {err}"))
+        })?;
+        let resp = self.terminal_read_scrollback(&req)?;
+        serde_json::to_string(&resp)
+            .map_err(|err| RuntimeError::InvalidArgument(format!("scrollback JSON: {err}")))
+    }
+
+    pub fn terminal_write_json(&self, json: &str) -> Result<(), RuntimeError> {
+        let req: ExternalTerminalWriteRequest = serde_json::from_str(json)
+            .map_err(|err| RuntimeError::InvalidArgument(format!("terminal_write JSON: {err}")))?;
+        self.terminal_write(&req)
+    }
+
+    pub fn http_request_json(&self, json: &str) -> Result<String, RuntimeError> {
+        let req: ExternalHttpRequest = serde_json::from_str(json)
+            .map_err(|err| RuntimeError::InvalidArgument(format!("http_request JSON: {err}")))?;
+        let resp = self.http_request(&req)?;
+        serde_json::to_string(&resp)
+            .map_err(|err| RuntimeError::InvalidArgument(format!("http_response JSON: {err}")))
+    }
+
+    pub fn fs_read_file_json(&self, json: &str) -> Result<String, RuntimeError> {
+        #[derive(Deserialize)]
+        struct Req {
+            path: String,
+        }
+        let req: Req = serde_json::from_str(json)
+            .map_err(|err| RuntimeError::InvalidArgument(format!("fs_read_file JSON: {err}")))?;
+        let resp = self.fs_read_file(&req.path)?;
+        serde_json::to_string(&resp)
+            .map_err(|err| RuntimeError::InvalidArgument(format!("fs_read_file JSON: {err}")))
     }
 }

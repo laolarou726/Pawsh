@@ -1,0 +1,22 @@
+id = "com.pawsh.example.rust_wasm_uptime"
+name = "Session Uptime & Stats (Rust WASM)"
+version = "0.1.0"
+api_version = 2
+min_pawsh_version = "1.10.0"
+description = "Tracks active terminal sessions, completed commands, and renders a live status bar pill and right drawer panel."
+author = "Pawsh Examples"
+category = "utility"
+runtime = "wasm"
+entry = "plugin.wasm"
+capabilities = [
+    "COMMAND_PALETTE",
+    "STATUS_BAR",
+    "SESSION_EVENTS",
+    "DECLARATIVE_UI",
+]
+max_fuel = 500000
+max_memory_pages = 16
+
+[permissions]
+allowed_domains = []
+allowed_paths = []

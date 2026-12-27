@@ -1,0 +1,22 @@
+id = "com.pawsh.example.tinygo_env_badge"
+name = "Environment Badge (TinyGo WASM)"
+version = "0.1.0"
+api_version = 2
+min_pawsh_version = "1.10.0"
+description = "Detects PROD / STAGING / DEV environments from session events and updates a color-coded status bar badge and panel."
+author = "Pawsh Examples"
+category = "chrome"
+runtime = "wasm"
+entry = "plugin.wasm"
+capabilities = [
+    "COMMAND_PALETTE",
+    "STATUS_BAR",
+    "SESSION_EVENTS",
+    "DECLARATIVE_UI",
+]
+max_fuel = 500000
+max_memory_pages = 16
+
+[permissions]
+allowed_domains = []
+allowed_paths = []

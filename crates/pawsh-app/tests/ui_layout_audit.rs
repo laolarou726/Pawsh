@@ -14164,3 +14164,703 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dst_dir);
     }
 }
+
+#[cfg(test)]
+mod p61_audit {
+    use super::*;
+
+    /// P6.1 headless GPUI layout audit covering the External Plugin Browser (Installed w/ live
+    /// capability toggles, Catalog Index, Local/URL Installer), Z5 Permission Approval Modal
+    /// (Verified + Unsigned/Incompatible states), and Native Declarative UI Drawer + Status Strip
+    /// across Dark, Light, ALL 4 High-Contrast themes, 1.0x/1.5x scale, Comfortable/Compact density,
+    /// `en` + `zh-CN`, and both default features and `--no-default-features`!
+    #[gpui_kit::test]
+    fn p61_plugin_browser_permission_modal_and_declarative_drawer_layout_audit(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::core_settings::{
+            CapabilityRiskUi, CatalogPluginUi, ExternalBrowserSubTab, ExternalCapabilityUiItem,
+            ExternalPluginBrowserState, InstalledExternalPluginUi, PendingPluginPermissionModal,
+            PluginPermissionModalProps, PluginRuntimeBadgeKind, PluginSignatureBadge,
+            PluginsManagerTabMode, render_external_plugins_browser, render_plugin_permission_modal,
+        };
+        use pawsh_app::workbench::external_ui::{
+            ActiveExternalDrawerState, ExternalFormFieldKindUi, ExternalFormFieldUi,
+            ExternalListItemUi, ExternalPanelCallback, ExternalPanelNodeUi, ExternalPanelUi,
+            ExternalStatusItemUi, ExternalTextStyleUi, ExternalToneUi,
+            render_external_declarative_drawer, render_external_status_strip,
+        };
+        use pawsh_core::ThemeColors;
+
+        #[derive(Clone, Copy)]
+        enum P61Surface {
+            BrowserInstalled,
+            BrowserCatalog,
+            BrowserLocalOrUrl,
+            PermModalVerified,
+            PermModalBlocked,
+            DeclarativeDrawerAndStatus,
+        }
+
+        struct P61AuditHarness {
+            surface: P61Surface,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            browser: ExternalPluginBrowserState,
+            verified_pending: PendingPluginPermissionModal,
+            blocked_pending: PendingPluginPermissionModal,
+            drawer: ActiveExternalDrawerState,
+            status_items: Vec<ExternalStatusItemUi>,
+            captured_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            captured_drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            captured_status_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P61AuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                init_app_i18n(Some(self.locale));
+                let i18n = global_i18n().snapshot();
+                let motion = MotionPolicy::instant();
+                let plugins_cb: CorePluginsCallback = Rc::new(|_, _, _| {});
+                let panel_cb: ExternalPanelCallback = Rc::new(|_, _, _| {});
+                let sink = host_action_sink(|_, _, _| {});
+
+                let cb = Rc::clone(&self.captured_bounds);
+                let d_cb = Rc::clone(&self.captured_drawer_bounds);
+                let s_cb = Rc::clone(&self.captured_status_bounds);
+
+                let content = match self.surface {
+                    P61Surface::BrowserInstalled
+                    | P61Surface::BrowserCatalog
+                    | P61Surface::BrowserLocalOrUrl => div()
+                        .relative()
+                        .w(px((self.vp_w * 0.65).clamp(420.0, 620.0)))
+                        .h(px(self.vp_h - 40.0))
+                        .p(px(14.0))
+                        .bg(self.theme.surface)
+                        .child(render_external_plugins_browser(
+                            &self.browser,
+                            true,
+                            &i18n,
+                            &self.theme,
+                            motion,
+                            &plugins_cb,
+                        ))
+                        .child(
+                            canvas(
+                                move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element(),
+                    P61Surface::PermModalVerified => {
+                        let props = PluginPermissionModalProps {
+                            pending: &self.verified_pending,
+                            focused_a11y_node: None,
+                            presence: (PresencePhase::Entered, 1.0),
+                            i18n: &i18n,
+                            theme: &self.theme,
+                            motion,
+                        };
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(render_plugin_permission_modal(&props, &plugins_cb))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .into_any_element()
+                    }
+                    P61Surface::PermModalBlocked => {
+                        let props = PluginPermissionModalProps {
+                            pending: &self.blocked_pending,
+                            focused_a11y_node: None,
+                            presence: (PresencePhase::Entered, 1.0),
+                            i18n: &i18n,
+                            theme: &self.theme,
+                            motion,
+                        };
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(render_plugin_permission_modal(&props, &plugins_cb))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .into_any_element()
+                    }
+                    P61Surface::DeclarativeDrawerAndStatus => {
+                        let mut col = div()
+                            .relative()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .w_full()
+                                    .flex()
+                                    .flex_row()
+                                    .justify_end()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .h_full()
+                                            .child(render_external_declarative_drawer(
+                                                &self.drawer,
+                                                340.0,
+                                                &i18n,
+                                                &self.theme,
+                                                motion,
+                                                &panel_cb,
+                                            ))
+                                            .child(
+                                                canvas(
+                                                    move |bounds, _, _| {
+                                                        *d_cb.borrow_mut() = Some(bounds);
+                                                    },
+                                                    |_, (), _, _| {},
+                                                )
+                                                .absolute()
+                                                .inset_0(),
+                                            ),
+                                    ),
+                            );
+                        if let Some(strip) = render_external_status_strip(
+                            &self.status_items,
+                            &self.theme,
+                            motion,
+                            &sink,
+                        ) {
+                            col = col.child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .flex_shrink_0()
+                                    .child(strip)
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| *s_cb.borrow_mut() = Some(bounds),
+                                            |_, (), _, _| {},
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    ),
+                            );
+                        }
+                        col.child(
+                            canvas(
+                                move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element()
+                    }
+                };
+
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .bg(self.theme.window_bg)
+                    .child(content)
+            }
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let sample_caps = vec![
+            ExternalCapabilityUiItem {
+                bit: 1 << 0,
+                canonical_key: "TERMINAL_READ".to_string(),
+                risk: CapabilityRiskUi::Medium,
+                granted: true,
+            },
+            ExternalCapabilityUiItem {
+                bit: 1 << 3,
+                canonical_key: "DECLARATIVE_UI".to_string(),
+                risk: CapabilityRiskUi::Low,
+                granted: true,
+            },
+            ExternalCapabilityUiItem {
+                bit: 1 << 6,
+                canonical_key: "NETWORK_IO".to_string(),
+                risk: CapabilityRiskUi::High,
+                granted: false,
+            },
+        ];
+
+        let mut base_browser = ExternalPluginBrowserState {
+            mode: PluginsManagerTabMode::External,
+            sub_tab: ExternalBrowserSubTab::Installed,
+            install_source_input: TextEditState::new("/tmp/rust-wasm-uptime.zip"),
+            installed: vec![
+                InstalledExternalPluginUi {
+                    id: "com.pawsh.example.rust_wasm_uptime".to_string(),
+                    name: "Session Uptime & Stats".to_string(),
+                    version: "0.1.0".to_string(),
+                    author: "Pawsh Examples".to_string(),
+                    description: "Tracks active sessions and completed commands via wasmi."
+                        .to_string(),
+                    runtime: PluginRuntimeBadgeKind::Wasm,
+                    api_version: 2,
+                    min_pawsh_version: Some("1.10.0".to_string()),
+                    active: true,
+                    fault_reason: None,
+                    signature: PluginSignatureBadge::Verified {
+                        key_id: "pawsh-official-2026".to_string(),
+                    },
+                    capabilities: sample_caps.clone(),
+                    allowed_domains: vec!["api.github.com".to_string()],
+                    allowed_paths: vec!["~/.config/pawsh".to_string()],
+                    panel_id: Some("uptime_stats".to_string()),
+                },
+                InstalledExternalPluginUi {
+                    id: "com.pawsh.example.lua_quick_notes".to_string(),
+                    name: "Quick Session Notes".to_string(),
+                    version: "0.1.0".to_string(),
+                    author: "Pawsh Examples".to_string(),
+                    description: "Zero-build Lua scratchpad drawer with command palette."
+                        .to_string(),
+                    runtime: PluginRuntimeBadgeKind::Lua,
+                    api_version: 2,
+                    min_pawsh_version: None,
+                    active: true,
+                    fault_reason: None,
+                    signature: PluginSignatureBadge::Unsigned,
+                    capabilities: sample_caps.clone(),
+                    allowed_domains: Vec::new(),
+                    allowed_paths: Vec::new(),
+                    panel_id: Some("quick_notes_drawer".to_string()),
+                },
+            ],
+            catalog: vec![
+                CatalogPluginUi {
+                    id: "com.pawsh.example.rust_wasm_uptime".to_string(),
+                    name: "Session Uptime & Stats".to_string(),
+                    version: "0.2.0".to_string(),
+                    author: "Pawsh Examples".to_string(),
+                    description: "Real-time session uptime dashboard.".to_string(),
+                    runtime: PluginRuntimeBadgeKind::Wasm,
+                    api_version: 2,
+                    min_pawsh_version: Some("1.10.0".to_string()),
+                    download_url: "https://example.com/uptime.zip".to_string(),
+                    sha256: "abcdef0123456789abcdef0123456789".to_string(),
+                    has_signature: true,
+                    index_signature: None,
+                    requested_caps: vec!["STATUS_BAR".to_string(), "DECLARATIVE_UI".to_string()],
+                    allowed_domains: Vec::new(),
+                    allowed_paths: Vec::new(),
+                    installed_version: Some("0.1.0".to_string()),
+                    compatible: true,
+                    incompatibility_reason: None,
+                },
+                CatalogPluginUi {
+                    id: "com.example.future_plugin".to_string(),
+                    name: "Future API Plugin".to_string(),
+                    version: "3.0.0".to_string(),
+                    author: "Community".to_string(),
+                    description: "Requires API v99.".to_string(),
+                    runtime: PluginRuntimeBadgeKind::Wasm,
+                    api_version: 99,
+                    min_pawsh_version: Some("99.0.0".to_string()),
+                    download_url: "https://example.com/future.zip".to_string(),
+                    sha256: "001122334455".to_string(),
+                    has_signature: false,
+                    index_signature: None,
+                    requested_caps: Vec::new(),
+                    allowed_domains: Vec::new(),
+                    allowed_paths: Vec::new(),
+                    installed_version: None,
+                    compatible: false,
+                    incompatibility_reason: Some("API v99 unsupported".to_string()),
+                },
+            ],
+            ..ExternalPluginBrowserState::default()
+        };
+
+        let verified_pending = PendingPluginPermissionModal {
+            plugin_id: "com.pawsh.example.rust_wasm_uptime".to_string(),
+            name: "Session Uptime & Stats".to_string(),
+            version: "0.2.0".to_string(),
+            author: "Pawsh Examples".to_string(),
+            description: "Real-time session uptime dashboard.".to_string(),
+            runtime: PluginRuntimeBadgeKind::Wasm,
+            api_version: 2,
+            min_pawsh_version: Some("1.10.0".to_string()),
+            source_label: "https://example.com/uptime.zip".to_string(),
+            sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".to_string(),
+            is_update: true,
+            compatible: true,
+            incompatibility_reason: None,
+            signature: PluginSignatureBadge::Verified {
+                key_id: "pawsh-official-2026".to_string(),
+            },
+            capabilities: sample_caps,
+            allowed_domains: vec!["api.github.com".to_string()],
+            allowed_paths: vec!["~/.config/pawsh".to_string()],
+            staging_dir: PathBuf::new(),
+        };
+        let blocked_pending = PendingPluginPermissionModal {
+            is_update: false,
+            compatible: false,
+            incompatibility_reason: Some("Requires Pawsh >= 99.0.0".to_string()),
+            signature: PluginSignatureBadge::Invalid {
+                reason: "signature mismatch".to_string(),
+            },
+            ..verified_pending.clone()
+        };
+
+        let drawer = ActiveExternalDrawerState::open(ExternalPanelUi {
+            plugin_id: "com.pawsh.example.lua_quick_notes".to_string(),
+            id: "quick_notes_drawer".to_string(),
+            title: "Quick Notes".to_string(),
+            subtitle: Some("Context: ~/workspace/pawsh".to_string()),
+            children: vec![
+                ExternalPanelNodeUi::Row {
+                    children: vec![
+                        ExternalPanelNodeUi::Badge {
+                            label: "2 saved".to_string(),
+                            tone: ExternalToneUi::Accent,
+                        },
+                        ExternalPanelNodeUi::Button {
+                            id: "btn_clear".to_string(),
+                            label: "Clear All".to_string(),
+                            command: "ext.notes.clear".to_string(),
+                            payload: None,
+                            tone: ExternalToneUi::Danger,
+                            disabled: false,
+                        },
+                        ExternalPanelNodeUi::Button {
+                            id: "btn_locked".to_string(),
+                            label: "Locked".to_string(),
+                            command: "ext.notes.locked".to_string(),
+                            payload: None,
+                            tone: ExternalToneUi::Neutral,
+                            disabled: true,
+                        },
+                    ],
+                },
+                ExternalPanelNodeUi::Divider,
+                ExternalPanelNodeUi::Text {
+                    text: "Workspace Scratchpad".to_string(),
+                    style: ExternalTextStyleUi::Headline,
+                    tone: ExternalToneUi::Success,
+                },
+                ExternalPanelNodeUi::Form {
+                    id: "add_note_form".to_string(),
+                    submit_label: "Add Note".to_string(),
+                    command: "ext.notes.add".to_string(),
+                    fields: vec![
+                        ExternalFormFieldUi {
+                            name: "text".to_string(),
+                            label: "New Note".to_string(),
+                            placeholder: Some("Jot down a reminder...".to_string()),
+                            value: "Check deployment rollout".to_string(),
+                            kind: ExternalFormFieldKindUi::Text,
+                            options: Vec::new(),
+                        },
+                        ExternalFormFieldUi {
+                            name: "priority".to_string(),
+                            label: "Priority".to_string(),
+                            placeholder: None,
+                            value: "Normal".to_string(),
+                            kind: ExternalFormFieldKindUi::Select,
+                            options: vec![
+                                "Low".to_string(),
+                                "Normal".to_string(),
+                                "High".to_string(),
+                            ],
+                        },
+                        ExternalFormFieldUi {
+                            name: "pin".to_string(),
+                            label: "Pin to top".to_string(),
+                            placeholder: None,
+                            value: "true".to_string(),
+                            kind: ExternalFormFieldKindUi::Checkbox,
+                            options: Vec::new(),
+                        },
+                    ],
+                },
+                ExternalPanelNodeUi::List {
+                    id: "notes_list".to_string(),
+                    items: vec![ExternalListItemUi {
+                        id: "note-1".to_string(),
+                        title: "Deploy v2.0.0 staging".to_string(),
+                        subtitle: Some("~/workspace/pawsh".to_string()),
+                        badge: Some("#1".to_string()),
+                        badge_tone: ExternalToneUi::Warning,
+                        command: Some("ext.notes.delete".to_string()),
+                        payload: Some(r#"{"id":1}"#.to_string()),
+                    }],
+                    empty_text: Some("No notes yet.".to_string()),
+                },
+                ExternalPanelNodeUi::List {
+                    id: "empty_list".to_string(),
+                    items: Vec::new(),
+                    empty_text: Some("Nothing archived.".to_string()),
+                },
+            ],
+        });
+        let status_items = vec![
+            ExternalStatusItemUi {
+                plugin_id: "com.pawsh.example.rust_wasm_uptime".to_string(),
+                id: "uptime".to_string(),
+                text: "S:2 · Cmd:14".to_string(),
+                icon: Some("activity".to_string()),
+                tooltip: Some("Session Uptime".to_string()),
+                tone: ExternalToneUi::Success,
+                click_command: Some("ext.uptime.summary".to_string()),
+            },
+            ExternalStatusItemUi {
+                plugin_id: "com.pawsh.example.lua_quick_notes".to_string(),
+                id: "notes".to_string(),
+                text: "Notes: 2".to_string(),
+                icon: Some("notes".to_string()),
+                tooltip: None,
+                tone: ExternalToneUi::Accent,
+                click_command: None,
+            },
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for (tag, surface, sub_tab) in [
+                            (
+                                "browser-installed",
+                                P61Surface::BrowserInstalled,
+                                ExternalBrowserSubTab::Installed,
+                            ),
+                            (
+                                "browser-catalog",
+                                P61Surface::BrowserCatalog,
+                                ExternalBrowserSubTab::Catalog,
+                            ),
+                            (
+                                "browser-local",
+                                P61Surface::BrowserLocalOrUrl,
+                                ExternalBrowserSubTab::LocalOrUrl,
+                            ),
+                            (
+                                "perm-modal-verified",
+                                P61Surface::PermModalVerified,
+                                ExternalBrowserSubTab::Installed,
+                            ),
+                            (
+                                "perm-modal-blocked",
+                                P61Surface::PermModalBlocked,
+                                ExternalBrowserSubTab::Installed,
+                            ),
+                            (
+                                "declarative-drawer",
+                                P61Surface::DeclarativeDrawerAndStatus,
+                                ExternalBrowserSubTab::Installed,
+                            ),
+                        ] {
+                            let (vp_w, vp_h) = (1100.0_f32, 760.0_f32);
+                            base_browser.sub_tab = sub_tab;
+                            let captured = Rc::new(RefCell::new(None));
+                            let captured_drawer = Rc::new(RefCell::new(None));
+                            let captured_status = Rc::new(RefCell::new(None));
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let browser = base_browser.clone();
+                                let vp = verified_pending.clone();
+                                let bp = blocked_pending.clone();
+                                let dr = drawer.clone();
+                                let st = status_items.clone();
+                                let cb = Rc::clone(&captured);
+                                let dcb = Rc::clone(&captured_drawer);
+                                let scb = Rc::clone(&captured_status);
+                                move |_, _| P61AuditHarness {
+                                    surface,
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    browser,
+                                    verified_pending: vp,
+                                    blocked_pending: bp,
+                                    drawer: dr,
+                                    status_items: st,
+                                    captured_bounds: cb,
+                                    captured_drawer_bounds: dcb,
+                                    captured_status_bounds: scb,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p6.1 layout audit");
+
+                            let b = captured
+                                .borrow()
+                                .expect("p6.1 surface should prepaint cleanly");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 320.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                "[p6.1 {tag} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                            if matches!(surface, P61Surface::DeclarativeDrawerAndStatus) {
+                                let db = captured_drawer
+                                    .borrow()
+                                    .expect("drawer should prepaint cleanly");
+                                let sb = captured_status
+                                    .borrow()
+                                    .expect("status strip should prepaint cleanly");
+                                let dw = f32::from(db.size.width);
+                                let dh = f32::from(db.size.height);
+                                let sw = f32::from(sb.size.width);
+                                let sh = f32::from(sb.size.height);
+                                assert!(
+                                    dw >= 260.0
+                                        && dw <= vp_w + 1.0
+                                        && dh >= 200.0
+                                        && dh <= vp_h + 1.0,
+                                    "[p6.1 {tag} {theme_name} scale={ui_scale}] invalid drawer bounds: {dw:.1}x{dh:.1}"
+                                );
+                                assert!(
+                                    sw >= 320.0 && sw <= vp_w + 1.0 && (18.0..=120.0).contains(&sh),
+                                    "[p6.1 {tag} {theme_name} scale={ui_scale}] invalid status strip bounds: {sw:.1}x{sh:.1}"
+                                );
+                                assert!(
+                                    f32::from(db.bottom()) <= f32::from(sb.top()) + 1.0,
+                                    "[p6.1 {tag} {theme_name} scale={ui_scale}] drawer bottom {:.1} overlaps status strip top {:.1}",
+                                    f32::from(db.bottom()),
+                                    f32::from(sb.top())
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

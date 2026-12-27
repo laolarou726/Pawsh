@@ -1,0 +1,206 @@
+/// Pawsh External Plugin WIT Contract (API v2)
+///
+/// Mirrors the stable linear-memory C/Rust/TinyGo WebAssembly ABI exposed by
+/// `pawsh-plugin-runtime` (`wasmi` 2.0):
+///
+/// Guest exports (linear-memory ABI):
+///   - `pawsh_plugin_abi_version() -> i32`        (must return 2)
+///   - `pawsh_alloc(size: i32) -> i32`            (guest linear-memory bump/heap allocator)
+///   - `pawsh_dealloc(ptr: i32, size: i32)`       (guest deallocator)
+///   - `pawsh_init() -> i32`                      (0 = ok, non-zero = error)
+///   - `pawsh_handle_event(ptr: i32, len: i32) -> i32`
+///   - `pawsh_command(cmd_ptr: i32, cmd_len: i32, args_ptr: i32, args_len: i32) -> i32`
+///   - `pawsh_render_panel(panel_ptr: i32, panel_len: i32) -> i32`
+///
+/// Host imports (module `"pawsh"`):
+///   - `log(level: i32, ptr: i32, len: i32) -> i32`
+///   - `register_command(ptr: i32, len: i32) -> i32`
+///   - `register_keybinding(ptr: i32, len: i32) -> i32`
+///   - `set_status_segment(ptr: i32, len: i32) -> i32`
+///   - `add_highlight_rule(ptr: i32, len: i32) -> i32`
+///   - `register_quick_connect(ptr: i32, len: i32) -> i32`
+///   - `on_session_event(ptr: i32, len: i32) -> i32`
+///   - `define_setting(ptr: i32, len: i32) -> i32`
+///   - `emit_toast(ptr: i32, len: i32) -> i32`
+///   - `set_declarative_panel(ptr: i32, len: i32) -> i32`
+///   - `terminal_read_scrollback(req_ptr: i32, req_len: i32, dst_ptr: i32, max_len: i32) -> i32`
+///   - `terminal_write(req_ptr: i32, req_len: i32) -> i32`
+///   - `http_request(req_ptr: i32, req_len: i32, dst_ptr: i32, max_len: i32) -> i32`
+///   - `fs_read_file(req_ptr: i32, req_len: i32, dst_ptr: i32, max_len: i32) -> i32`
+///   - `read_event_json(dst_ptr: i32, max_len: i32) -> i32`
+///   - `write_result_json(ptr: i32, len: i32) -> i32`
+///   - `i18n_locale(dst_ptr: i32, max_len: i32) -> i32`
+///   - `i18n_t(key_ptr: i32, key_len: i32, dst_ptr: i32, max_len: i32) -> i32`
+///   - `i18n_register(ptr: i32, len: i32) -> i32`
+///   - `kv_get(key_ptr: i32, key_len: i32, dst_ptr: i32, max_len: i32) -> i32`
+///   - `kv_set(key_ptr: i32, key_len: i32, val_ptr: i32, val_len: i32) -> i32`
+
+package pawsh:plugin@2.0.0;
+
+interface types {
+    enum tone {
+        neutral,
+        accent,
+        success,
+        warning,
+        danger,
+    }
+
+    enum status-align {
+        left,
+        right,
+    }
+
+    enum log-level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    enum panel-placement {
+        right-drawer,
+        bottom-panel,
+        modal,
+    }
+
+    enum capability {
+        terminal-read,
+        terminal-write,
+        session-events,
+        declarative-ui,
+        status-bar,
+        command-palette,
+        network-io,
+        filesystem-read,
+    }
+
+    record command-spec {
+        id: string,
+        title: string,
+        description: string,
+        category: string,
+        icon-path: option<string>,
+        handler: option<string>,
+    }
+
+    record status-segment {
+        id: string,
+        text: string,
+        align: status-align,
+        tone: tone,
+        icon: option<string>,
+        tooltip: option<string>,
+        click-command: option<string>,
+    }
+
+    record http-header {
+        name: string,
+        value: string,
+    }
+
+    record http-request {
+        method: string,
+        url: string,
+        headers: list<http-header>,
+        body: option<string>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<http-header>,
+        body: string,
+    }
+
+    record scrollback-request {
+        session-id: option<string>,
+        max-lines: u32,
+    }
+
+    record scrollback-response {
+        session-id: option<string>,
+        lines: list<string>,
+    }
+
+    record terminal-write-request {
+        session-id: option<string>,
+        text: string,
+    }
+
+    record fs-read-request {
+        path: string,
+    }
+
+    record fs-read-response {
+        path: string,
+        content: string,
+        bytes: u64,
+    }
+}
+
+interface host {
+    use types.{
+        command-spec, fs-read-request, fs-read-response, http-request, http-response,
+        log-level, scrollback-request, scrollback-response, status-segment,
+        terminal-write-request, tone,
+    };
+
+    log: func(level: log-level, message: string);
+
+    /// Requires COMMAND_PALETTE capability.
+    register-command: func(spec: command-spec) -> result<_, string>;
+
+    /// Requires STATUS_BAR capability.
+    set-status-segment: func(segment: status-segment) -> result<_, string>;
+
+    /// Requires SESSION_EVENTS capability.
+    on-session-event: func(event-name: string, handler: string) -> result<_, string>;
+
+    /// Requires DECLARATIVE_UI capability. Payload is a validated DeclarativePanel JSON document.
+    set-declarative-panel-json: func(panel-json: string) -> result<_, string>;
+
+    /// Requires TERMINAL_READ capability.
+    terminal-read-scrollback: func(req: scrollback-request) -> result<scrollback-response, string>;
+
+    /// Requires TERMINAL_WRITE capability (respects env-isolation safety guards).
+    terminal-write: func(req: terminal-write-request) -> result<_, string>;
+
+    /// Requires NETWORK_IO capability and approved domain allow-list match.
+    http-request: func(req: http-request) -> result<http-response, string>;
+
+    /// Requires FILESYSTEM_READ capability and canonicalized approved path match.
+    fs-read-file: func(req: fs-read-request) -> result<fs-read-response, string>;
+
+    /// Requires OVERLAY_UI capability.
+    emit-toast: func(tone: tone, title: option<string>, message: string) -> result<_, string>;
+
+    /// Active Pawsh UI locale tag ("en" or "zh-CN").
+    i18n-locale: func() -> string;
+
+    /// Translates a key via Pawsh's I18nRegistry.
+    i18n-t: func(key: string) -> string;
+
+    /// Plugin-scoped ephemeral key-value store.
+    kv-get: func(key: string) -> option<string>;
+    kv-set: func(key: string, value: string);
+}
+
+world pawsh-plugin {
+    import host;
+
+    /// Returns the plugin ABI version implemented by this guest (currently 2).
+    export abi-version: func() -> u32;
+
+    /// Invoked once when the plugin is activated.
+    export init: func() -> result<_, string>;
+
+    /// Invoked when a subscribed session lifecycle event fires (JSON payload).
+    export handle-event: func(event-json: string) -> result<_, string>;
+
+    /// Invoked when a Command Palette command or declarative UI action runs.
+    export command: func(command-id: string, args-json: string) -> result<option<string>, string>;
+
+    /// Invoked when Pawsh refreshes a declarative panel owned by this plugin.
+    export render-panel: func(panel-id: string) -> result<option<string>, string>;
+}

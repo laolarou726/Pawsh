@@ -9,6 +9,7 @@ use super::actions::{
 use super::close_confirm::render_close_confirm_modal;
 use super::command_guard::render_command_guard_modal;
 use super::config_recovery_banner::{ConfigRecoveryBannerProps, render_config_recovery_banner};
+use super::external_ui::{render_external_declarative_drawer, render_external_status_strip};
 use super::history_overlay::{
     HistoryOverlayRenderProps, render_clear_history_confirm_modal, render_history_search_overlay,
 };
@@ -28,8 +29,9 @@ use super::update_rollback_banner::{
 };
 use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
-    SettingsImportPreviewModalProps, SettingsModalMotion, SettingsResetConfirmModalProps,
-    TAB_ABOUT, render_core_settings_modal, render_settings_import_preview_modal,
+    PluginPermissionModalProps, SettingsImportPreviewModalProps, SettingsModalMotion,
+    SettingsResetConfirmModalProps, TAB_ABOUT, render_core_settings_modal,
+    render_plugin_permission_modal, render_settings_import_preview_modal,
     render_settings_reset_confirm_modal, resolve_active_settings_tab,
 };
 use crate::desktop_pane::toolbar::{DesktopToolbarProps, render_live_settings_drawer};
@@ -101,6 +103,10 @@ impl Render for PawshWorkbench {
             self.mcp_approval_motion
                 .tick_with_cx(window, cx, &self.motion, true);
         let mcp_approval_phase = self.mcp_approval_motion.phase();
+        let plugin_permission_progress =
+            self.plugin_permission_motion
+                .tick_with_cx(window, cx, &self.motion, true);
+        let plugin_permission_phase = self.plugin_permission_motion.phase();
         let transfer_modal_progress =
             self.transfer_modal_motion
                 .tick_with_cx(window, cx, &self.motion, true);
@@ -161,6 +167,7 @@ impl Render for PawshWorkbench {
         self.refresh_i18n_snapshot();
         self.ensure_active_session_cached();
         self.ensure_workspace_summaries_cached();
+        self.sync_external_terminal_bridge_snapshot();
         let active_cursor = self.build_active_cursor_context(cx);
         let active_env_style = self.resolve_active_env_style();
         let active_settings_tab =
@@ -240,13 +247,32 @@ impl Render for PawshWorkbench {
         };
 
         // 2. Active Plugin Left & Right Docked Side Panels (routed via per-plugin Left/Right dock config;
-        //    0 work when none active or hidden in Quake mode)
+        //    0 work when none active or hidden in Quake mode) + External Declarative Drawer
         let (sidebars, right_drawers) = if chrome_layout.hide_sidebars {
             (Vec::new(), Vec::new())
         } else {
             self.ui_extensions
                 .render_docked_side_panels_detailed(&view, window, &sink)
         };
+        let external_drawer_el = (!chrome_layout.hide_sidebars)
+            .then(|| {
+                self.external_drawer.as_ref().map(|ext_drawer| {
+                    let ext_cb = Self::make_external_panel_callback(cx);
+                    let drawer_w = view
+                        .viewport_metrics()
+                        .clamp_width_px(340.0, 240.0, 420.0, 24.0);
+                    render_external_declarative_drawer(
+                        ext_drawer,
+                        f32::from(drawer_w),
+                        i18n,
+                        &self.theme,
+                        self.motion,
+                        &ext_cb,
+                    )
+                })
+            })
+            .flatten();
+        let has_right_drawer = !right_drawers.is_empty() || external_drawer_el.is_some();
         let drawer_animating = sidebars.iter().any(|s| s.output.is_animating)
             || right_drawers.iter().any(|d| d.output.is_animating);
         if drawer_animating != self.last_drawer_animating {
@@ -256,8 +282,8 @@ impl Render for PawshWorkbench {
             }
         }
 
-        // 3. Top & Bottom Terminal Accessory Bars (e.g. Telemetry, Multi-Window Broadcast)
-        let (top_terminal_bars, bottom_terminal_bars) = if chrome_layout.hide_accessory_bars {
+        // 3. Top & Bottom Terminal Accessory Bars (e.g. Telemetry, Multi-Window Broadcast, External Status)
+        let (top_terminal_bars, mut bottom_terminal_bars) = if chrome_layout.hide_accessory_bars {
             (Vec::new(), Vec::new())
         } else {
             (
@@ -267,6 +293,14 @@ impl Render for PawshWorkbench {
                     .render_terminal_bar(TerminalBarDock::Bottom, &view, &sink),
             )
         };
+        if !chrome_layout.hide_accessory_bars {
+            let ext_status = self.collect_external_status_items_for_render();
+            if let Some(strip) =
+                render_external_status_strip(&ext_status, &self.theme, self.motion, &sink)
+            {
+                bottom_terminal_bars.push(strip);
+            }
+        }
 
         // 4. Workspace Content Area: Plugin View Tab OR Terminal Layout with Per-Pane Overlays & Minimap
         let padding = self.theme.surface_style.terminal_padding;
@@ -608,6 +642,8 @@ impl Render for PawshWorkbench {
             || close_confirm_phase.is_mounted()
             || (command_guard_phase.is_mounted() && self.command_guard_pending.is_some())
             || (mcp_approval_phase.is_mounted() && self.mcp_approval_pending.is_some())
+            || (plugin_permission_phase.is_mounted()
+                && self.state.plugins_ui.browser.pending_approval.is_some())
             || (transfer_modal_phase.is_mounted() && self.active_transfer.is_some())
             || (history_overlay_phase.is_mounted() && self.history_overlay.is_some())
             || clear_history_phase.is_mounted()
@@ -630,7 +666,7 @@ impl Render for PawshWorkbench {
             self.state.active_tab_ref(),
             &self.pane_views,
             !sidebars.is_empty(),
-            !right_drawers.is_empty(),
+            has_right_drawer,
             bottom_bar.is_some(),
             chrome_layout,
             backdrop_tier,
@@ -650,6 +686,9 @@ impl Render for PawshWorkbench {
             || (mcp_approval_phase.is_mounted()
                 && !mcp_approval_phase.is_exiting()
                 && self.mcp_approval_pending.is_some())
+            || (plugin_permission_phase.is_mounted()
+                && !plugin_permission_phase.is_exiting()
+                && self.state.plugins_ui.browser.pending_approval.is_some())
             || (transfer_modal_phase.is_mounted()
                 && !transfer_modal_phase.is_exiting()
                 && self.active_transfer.is_some())
@@ -904,6 +943,25 @@ impl Render for PawshWorkbench {
                 render_mcp_approval_modal(&props, &cb)
             });
 
+        let plugin_permission_modal = self
+            .state
+            .plugins_ui
+            .browser
+            .pending_approval
+            .as_ref()
+            .filter(|_| plugin_permission_phase.is_mounted())
+            .map(|pending| {
+                let props = PluginPermissionModalProps {
+                    pending,
+                    focused_a11y_node: close_confirm_focused_node,
+                    presence: (plugin_permission_phase, plugin_permission_progress),
+                    i18n,
+                    theme: &self.theme,
+                    motion: self.motion,
+                };
+                render_plugin_permission_modal(&props, &plugins_cb)
+            });
+
         let transfer_progress_modal = self
             .active_transfer
             .as_ref()
@@ -1017,19 +1075,18 @@ impl Render for PawshWorkbench {
         let left_dual_max_px = vp_metrics.scale.to_px_f32(320.0).max(left_min_px);
         let left_solo_max_px = vp_metrics.scale.to_px_f32(360.0);
         let right_solo_max_px = vp_metrics.scale.to_px_f32(540.0);
-        let (max_left_panel_w, max_right_panel_w) =
-            match (!sidebars.is_empty(), !right_drawers.is_empty()) {
-                (true, true) => {
-                    let left_cap = (panel_budget * 0.38)
-                        .clamp(left_min_px, left_dual_max_px)
-                        .min(panel_budget);
-                    let right_cap = (panel_budget - left_cap).max(0.0);
-                    (left_cap, right_cap)
-                }
-                (true, false) => (panel_budget.min(left_solo_max_px), 0.0),
-                (false, true) => (0.0, panel_budget.min(right_solo_max_px)),
-                (false, false) => (0.0, 0.0),
-            };
+        let (max_left_panel_w, max_right_panel_w) = match (!sidebars.is_empty(), has_right_drawer) {
+            (true, true) => {
+                let left_cap = (panel_budget * 0.38)
+                    .clamp(left_min_px, left_dual_max_px)
+                    .min(panel_budget);
+                let right_cap = (panel_budget - left_cap).max(0.0);
+                (left_cap, right_cap)
+            }
+            (true, false) => (panel_budget.min(left_solo_max_px), 0.0),
+            (false, true) => (0.0, panel_budget.min(right_solo_max_px)),
+            (false, false) => (0.0, 0.0),
+        };
 
         // 9. Center column: bounded top bars + workspace viewport (+ top-right toast) + bounded bottom bars
         let mut center_col = div()
@@ -1185,6 +1242,9 @@ impl Render for PawshWorkbench {
         for rd in right_drawers {
             workspace_row =
                 workspace_row.child(frame_docked_side_panel(rd, max_right_panel_w, &view, &sink));
+        }
+        if let Some(ext_el) = external_drawer_el {
+            workspace_row = workspace_row.child(ext_el);
         }
 
         // Root window container with Core + dynamic plugin GPUI action bindings
@@ -1522,6 +1582,10 @@ impl Render for PawshWorkbench {
         }
 
         if let Some(modal) = mcp_approval_modal {
+            root = root.child(modal);
+        }
+
+        if let Some(modal) = plugin_permission_modal {
             root = root.child(modal);
         }
 

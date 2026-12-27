@@ -120,6 +120,7 @@ impl PawshWorkbench {
             }
             HostAction::SelectTab(tab_id) => {
                 self.select_tab_by_id(tab_id, window, cx);
+                self.on_terminal_focus_changed_for_external(cx);
             }
             HostAction::ReorderTabs(order) => {
                 self.apply_tab_reorder(&order, cx);
@@ -207,10 +208,12 @@ impl PawshWorkbench {
             }
             HostAction::FocusPane(pane_id) => {
                 self.focus_pane_by_id(pane_id, window, cx);
+                self.on_terminal_focus_changed_for_external(cx);
             }
             HostAction::FocusSession { tab_id, pane_id } => {
                 self.select_tab_by_id(tab_id, window, cx);
                 self.focus_pane_by_id(pane_id, window, cx);
+                self.on_terminal_focus_changed_for_external(cx);
             }
             HostAction::TogglePaneZoom(pane_id) => {
                 self.state.zoomed_pane = if self.state.zoomed_pane == Some(pane_id) {
@@ -246,6 +249,9 @@ impl PawshWorkbench {
                 self.state.settings_search_ui.clear_input_focus();
                 self.state.terminal_ui.clear_input_focus();
                 self.state.plugins_ui.clear_input_focus();
+                if let Some(drawer) = self.external_drawer.as_mut() {
+                    drawer.clear_input_focus();
+                }
                 self.ensure_workbench_focus(window, cx);
                 cx.notify();
             }
@@ -265,6 +271,9 @@ impl PawshWorkbench {
                     self.state.settings_search_ui.clear_input_focus();
                     self.state.terminal_ui.clear_input_focus();
                     self.state.plugins_ui.clear_input_focus();
+                    if let Some(drawer) = self.external_drawer.as_mut() {
+                        drawer.clear_input_focus();
+                    }
                 }
                 self.ensure_workbench_focus(window, cx);
                 cx.notify();
@@ -714,6 +723,13 @@ impl PawshWorkbench {
         tracing::info!(plugin = %plugin_id, enabled, "plugin toggled live");
         let root_dir = self.state.config_store.root_dir().to_path_buf();
 
+        #[cfg(feature = "external-plugins")]
+        let prev_ext_host = (plugin_id.as_str() == "pawsh.external_runtime").then(|| {
+            self.plugin_host
+                .services()
+                .get::<pawsh_plugin_runtime::ExternalPluginHost>()
+        });
+
         if enabled {
             match self.plugin_host.activate_plugin(
                 &plugin_id,
@@ -726,6 +742,10 @@ impl PawshWorkbench {
                         .ui_extensions
                         .activate(&plugin_id, raw_cfg, &root_dir, window, cx);
                     queue.extend(ui_actions);
+                    #[cfg(feature = "external-plugins")]
+                    if plugin_id.as_str() == "pawsh.external_runtime" {
+                        self.on_external_runtime_toggled_live(true, None, cx);
+                    }
                     self.broadcast_host_event(
                         &HostEvent::PluginEnabled(plugin_id),
                         queue,
@@ -766,6 +786,10 @@ impl PawshWorkbench {
             queue.extend(ui_actions);
             if let Err(err) = self.plugin_host.deactivate_plugin(&plugin_id) {
                 tracing::warn!(plugin = %plugin_id, %err, "failed to deactivate plugin cleanly");
+            }
+            #[cfg(feature = "external-plugins")]
+            if plugin_id.as_str() == "pawsh.external_runtime" {
+                self.on_external_runtime_toggled_live(false, prev_ext_host.flatten(), cx);
             }
             if self
                 .state
@@ -1513,11 +1537,7 @@ impl PawshWorkbench {
             .get::<pawsh_plugin_runtime::ExternalPluginHost>()
             && ext_host.command_specs().iter().any(|c| c.id == *cmd_id)
         {
-            if let Err(err) = ext_host.invoke_command(cmd_id, "{}") {
-                tracing::warn!(command = %cmd_id, %err, "external plugin command failed");
-            }
-            self.refresh_highlighter(cx);
-            cx.notify();
+            self.invoke_external_palette_command_async(cmd_id.clone(), cx);
             return;
         }
 

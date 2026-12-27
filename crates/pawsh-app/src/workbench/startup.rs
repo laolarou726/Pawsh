@@ -647,6 +647,7 @@ impl PawshWorkbench {
         let close_confirm_motion = PresenceController::for_overlay(false, &motion);
         let command_guard_motion = PresenceController::for_overlay(false, &motion);
         let mcp_approval_motion = PresenceController::for_overlay(false, &motion);
+        let plugin_permission_motion = PresenceController::for_overlay(false, &motion);
         let transfer_modal_motion = PresenceController::for_overlay(false, &motion);
         let history_overlay_motion = PresenceController::for_overlay(false, &motion);
         let clear_history_confirm_motion = PresenceController::for_overlay(false, &motion);
@@ -1011,9 +1012,23 @@ impl PawshWorkbench {
                     if ext_rev != this.last_seen_external_plugins_rev {
                         this.last_seen_external_plugins_rev = ext_rev;
                         if let Some(host) = ext_host {
-                            host.sync_into_command_registry(this.plugin_host.commands_mut());
+                            if this
+                                .plugin_host
+                                .is_active(&PluginId::from("pawsh.external_runtime"))
+                            {
+                                host.sync_into_command_registry(this.plugin_host.commands_mut());
+                            } else {
+                                host.unregister_all_from_command_registry(
+                                    this.plugin_host.commands_mut(),
+                                );
+                                this.external_drawer = None;
+                                if this.state.plugins_ui.browser.pending_approval.is_some() {
+                                    this.close_plugin_permission_modal(true, cx);
+                                }
+                            }
                             this.resync_keybindings(cx);
                             this.refresh_highlighter(cx);
+                            this.sync_external_plugins_ui();
                         }
                         should_notify = true;
                     }
@@ -1474,6 +1489,14 @@ impl PawshWorkbench {
             mcp_approval_motion,
             mcp_approval_timer_task: None,
             mcp_approval_seq: 0,
+            plugin_permission_motion,
+            #[cfg(feature = "external-plugins")]
+            pending_staged_plugin: None,
+            external_drawer: None,
+            #[cfg(feature = "external-plugins")]
+            external_terminal_snapshot: Arc::new(RwLock::new(
+                super::external_ui::ExternalTerminalSessionSnapshot::default(),
+            )),
             active_transfer: None,
             transfer_modal_motion,
             pending_drop_upload: HashMap::new(),
@@ -1609,6 +1632,7 @@ impl PawshWorkbench {
             .terminal_ui
             .sync_inputs_from_logging(&wb.state.config.logging);
         wb.state.terminal_ui.log_dir_error = wb.format_log_dir_fallback_warning();
+        wb.init_external_plugins_bridge();
 
         if let Some(ref cli_dir) = resolved_cli_cwd {
             wb.record_recent_workspace_folder(cli_dir, cx);

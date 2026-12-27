@@ -1,0 +1,24 @@
+[package]
+name = "{{crate_name}}"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["{{author}}"]
+description = "{{description}}"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# When developing outside the Pawsh repository, switch to a git or crates.io dependency:
+# pawsh-plugin-sdk = { git = "https://github.com/laolarou726/Pawsh.git", tag = "v2.0.0" }
+pawsh-plugin-sdk = { path = "../../crates/pawsh-plugin-sdk" }
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

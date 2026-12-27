@@ -10,6 +10,8 @@ pub mod about_tab;
 pub mod history_section;
 pub mod keybindings_tab;
 pub mod panel_positions_section;
+pub mod plugin_browser;
+pub mod plugin_permission_modal;
 pub mod plugins_tab;
 pub mod profile_editor;
 pub mod search;
@@ -52,6 +54,13 @@ use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, UiExtensionRegistry,
     ViewportScaleMetrics, WhenExt, WorkspaceRenderView,
 };
+pub use plugin_browser::{
+    CapabilityRiskUi, CatalogPluginUi, ExternalBrowserSubTab, ExternalCapabilityUiItem,
+    ExternalPluginBrowserState, InstalledExternalPluginUi, PendingPluginPermissionModal,
+    PluginBrowserAction, PluginRuntimeBadgeKind, PluginSignatureBadge, PluginsManagerTabMode,
+    render_external_plugins_browser,
+};
+pub use plugin_permission_modal::{PluginPermissionModalProps, render_plugin_permission_modal};
 pub use plugins_tab::{CorePluginsAction, CorePluginsCallback, CorePluginsUiState};
 pub use profile_editor::{
     CoreProfileEditorAction, CoreProfileEditorCallback, CoreProfileEditorState,
@@ -992,7 +1001,8 @@ pub fn render_core_settings_modal(
         let blur_word_separators = terminal_ui.word_separators_focused;
         let blur_log_dir = terminal_ui.log_dir_focused;
         let blur_working_dir = terminal_ui.working_dir_focused;
-        let blur_plugins_search = plugins_ui.search_focused;
+        let blur_plugins_search =
+            plugins_ui.search_focused || plugins_ui.browser.has_focused_input();
         let cb_search_blur = on_search_action.clone();
         let cb_blur = on_terminal_action.clone();
         let cb_plugins_blur = on_plugins_action.clone();

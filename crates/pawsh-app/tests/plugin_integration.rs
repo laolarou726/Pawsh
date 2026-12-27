@@ -2911,4 +2911,172 @@ chrome_opacity = 0.65
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[cfg(feature = "external-plugins")]
+    #[test]
+    fn external_plugin_runtime_wasmi_lua_permissions_and_declarative_ui_bridge_end_to_end() {
+        use pawsh_app::bootstrap::{create_external_plugin_host, register_external_plugin_host};
+        use pawsh_app::workbench::external_ui::{
+            collect_external_status_items, map_declarative_panel,
+        };
+        use pawsh_config::PluginsConfig;
+        use pawsh_plugin_api::CommandId;
+        use pawsh_plugin_runtime::{ExternalCapabilities, PluginPermissionGrant, SignatureStatus};
+
+        let root = temp_config_dir("p61-external-e2e");
+        let ext_dir = root.join("plugins").join("external");
+        let notes_dst = ext_dir.join("lua-quick-notes");
+        std::fs::create_dir_all(&notes_dst).expect("create external plugin dir");
+
+        // Copy real example Lua plugin from `examples/plugins/lua-quick-notes/` into temp config dir.
+        let example_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("examples")
+            .join("plugins")
+            .join("lua-quick-notes");
+        std::fs::copy(
+            example_dir.join("plugin.toml"),
+            notes_dst.join("plugin.toml"),
+        )
+        .expect("copy example plugin.toml");
+        std::fs::copy(example_dir.join("init.lua"), notes_dst.join("init.lua"))
+            .expect("copy example init.lua");
+
+        let ext_host = create_external_plugin_host(&root);
+        let mut host = PluginHost::new();
+        register_external_plugin_host(&mut host, &ext_host)
+            .expect("register external plugin runtime bridge");
+        host.activate_configured(&PluginsConfig::default(), &root);
+
+        let pid = PluginId::from("com.pawsh.example.lua_quick_notes");
+        let grant = PluginPermissionGrant::allow_all(
+            &pid,
+            ExternalCapabilities::COMMAND_PALETTE
+                | ExternalCapabilities::STATUS_BAR
+                | ExternalCapabilities::SESSION_EVENTS
+                | ExternalCapabilities::DECLARATIVE_UI
+                | ExternalCapabilities::OVERLAY_UI,
+            Vec::new(),
+            Vec::new(),
+            SignatureStatus::Unsigned,
+        );
+        ext_host
+            .approve_and_load_plugin(&notes_dst, grant)
+            .expect("approve and load example Lua plugin");
+        ext_host.sync_into_command_registry(host.commands_mut());
+
+        assert!(
+            host.commands()
+                .get(&CommandId::from("ext.notes.add"))
+                .is_some(),
+            "external plugin command should register into CommandRegistry"
+        );
+        let panels = ext_host.declarative_panels();
+        assert_eq!(panels.len(), 1);
+        let ui_panel = map_declarative_panel(&panels[0]);
+        assert_eq!(ui_panel.id, "quick_notes_drawer");
+        assert!(ui_panel.children.len() >= 3);
+
+        let status_items = collect_external_status_items(&ext_host);
+        assert_eq!(status_items.len(), 1);
+        assert_eq!(status_items[0].text, "Notes: 0");
+
+        // Invoke command -> status pill & declarative panel update live!
+        let _ = ext_host
+            .invoke_command(
+                &CommandId::from("ext.notes.add"),
+                r#"{"text":"Ship v2.0.0"}"#,
+            )
+            .expect("invoke ext.notes.add");
+        let status_after = collect_external_status_items(&ext_host);
+        assert_eq!(status_after[0].text, "Notes: 1");
+
+        // Live permission toggle: revoke STATUS_BAR -> status pill cleared; re-grant -> restored.
+        ext_host
+            .set_plugin_capability(&pid, ExternalCapabilities::STATUS_BAR, false)
+            .expect("revoke STATUS_BAR live");
+        assert_eq!(collect_external_status_items(&ext_host).len(), 0);
+        ext_host
+            .set_plugin_capability(&pid, ExternalCapabilities::STATUS_BAR, true)
+            .expect("re-grant STATUS_BAR live");
+        assert_eq!(collect_external_status_items(&ext_host).len(), 1);
+
+        host.deactivate_all();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "external-plugins")]
+    #[test]
+    fn external_terminal_bridge_refuses_write_on_env_isolation_guarded_sessions() {
+        use parking_lot::RwLock;
+        use pawsh_app::workbench::external_ui::{
+            ExternalSessionBridgeMeta, ExternalTerminalSessionSnapshot,
+            WorkbenchExternalTerminalBridge,
+        };
+        use pawsh_core::SessionId;
+        use pawsh_plugin_runtime::{RuntimeError, TerminalBridge};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        let sid_guarded_no_tag = SessionId::new();
+        let sid_prod_tag = SessionId::new();
+        let sid_staging_tag = SessionId::new();
+
+        let mut sessions = HashMap::new();
+        sessions.insert(
+            sid_guarded_no_tag,
+            ExternalSessionBridgeMeta {
+                title: "ssh prod-api-01".to_string(),
+                transport_id: "ssh".to_string(),
+                cwd: None,
+                // Simulates a session matched by `pawsh.env_isolation` rules with `target.env_tag == None`
+                env_tag: None,
+                protected_env_guard: true,
+            },
+        );
+        sessions.insert(
+            sid_prod_tag,
+            ExternalSessionBridgeMeta {
+                title: "prod".to_string(),
+                transport_id: "ssh".to_string(),
+                cwd: None,
+                env_tag: Some("prod".to_string()),
+                protected_env_guard: false,
+            },
+        );
+        sessions.insert(
+            sid_staging_tag,
+            ExternalSessionBridgeMeta {
+                title: "staging".to_string(),
+                transport_id: "ssh".to_string(),
+                cwd: None,
+                env_tag: Some("staging".to_string()),
+                protected_env_guard: false,
+            },
+        );
+
+        let bridge = WorkbenchExternalTerminalBridge {
+            workers: Arc::new(RwLock::new(HashMap::new())),
+            snapshot: Arc::new(RwLock::new(ExternalTerminalSessionSnapshot {
+                active_session_id: Some(sid_guarded_no_tag),
+                sessions,
+            })),
+        };
+
+        // Active session guarded via env-isolation rule (even with env_tag == None) MUST be denied!
+        let err_active = bridge.write_text(None, "echo hi\n").unwrap_err();
+        assert!(matches!(err_active, RuntimeError::TerminalDenied { .. }));
+
+        // Explicit PROD and STAGING sessions MUST be denied!
+        let err_prod = bridge
+            .write_text(Some(&sid_prod_tag.to_string()), "echo hi\n")
+            .unwrap_err();
+        assert!(matches!(err_prod, RuntimeError::TerminalDenied { .. }));
+
+        let err_stg = bridge
+            .write_text(Some(&sid_staging_tag.to_string()), "echo hi\n")
+            .unwrap_err();
+        assert!(matches!(err_stg, RuntimeError::TerminalDenied { .. }));
+    }
 }

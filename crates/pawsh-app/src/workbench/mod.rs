@@ -12,6 +12,9 @@ pub mod backdrop_blur;
 pub mod close_confirm;
 pub mod command_guard;
 pub mod config_recovery_banner;
+pub mod external_plugins;
+mod external_plugins_input;
+pub mod external_ui;
 pub mod history_overlay;
 pub mod input;
 pub mod ipc_handler;
@@ -235,6 +238,12 @@ pub struct PawshWorkbench {
     mcp_approval_motion: PresenceController,
     mcp_approval_timer_task: Option<Task<()>>,
     mcp_approval_seq: u64,
+    plugin_permission_motion: PresenceController,
+    #[cfg(feature = "external-plugins")]
+    pending_staged_plugin: Option<pawsh_plugin_runtime::StagedPluginPackage>,
+    pub(crate) external_drawer: Option<external_ui::ActiveExternalDrawerState>,
+    #[cfg(feature = "external-plugins")]
+    external_terminal_snapshot: Arc<RwLock<external_ui::ExternalTerminalSessionSnapshot>>,
     pub(super) active_transfer: Option<transfer_modal::ActiveTerminalTransferUi>,
     transfer_modal_motion: PresenceController,
     pub(super) pending_drop_upload: HashMap<SessionId, (Vec<PathBuf>, Instant)>,
@@ -510,6 +519,18 @@ impl PawshWorkbench {
             window.defer(cx, move |window, cx| {
                 let _ = weak.update(cx, |wb, cx| {
                     wb.handle_mcp_approval_action(action, window, cx);
+                });
+            });
+        })
+    }
+
+    fn make_external_panel_callback(cx: &Context<Self>) -> external_ui::ExternalPanelCallback {
+        let weak = cx.weak_entity();
+        Rc::new(move |action, window, cx| {
+            let weak = weak.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |wb, cx| {
+                    wb.handle_external_panel_action(action, window, cx);
                 });
             });
         })
@@ -1741,6 +1762,7 @@ impl PawshWorkbench {
             self.state.active_window_title(),
             self.state.tabs.len(),
         );
+        self.sync_external_terminal_bridge_snapshot();
     }
 
     /// Refreshes the zero-allocation per-frame snapshot of registered plugin descriptors

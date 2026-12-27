@@ -13,12 +13,14 @@
 
 pub mod commands;
 pub mod desktop;
+pub mod external_plugins;
 pub mod plugins_meta;
 pub mod settings;
 pub mod workbench;
 
 pub use commands::AppCmdKey;
 pub use desktop::DesktopKey;
+pub use external_plugins::ExternalPluginKey;
 pub use plugins_meta::{
     BUILTIN_PLUGINS_META, PLUGINS_META_CORE_BUNDLES, PLUGINS_META_CORE_EN, PLUGINS_META_CORE_ZH_CN,
     PLUGINS_META_OOBE_BUNDLES, PLUGINS_META_OOBE_EN, PLUGINS_META_OOBE_ZH_CN,
@@ -57,6 +59,8 @@ pub const APP_BUNDLES: &[TranslationBundle] = &[
     AppCmdKey::BUNDLE_ZH_CN,
     DesktopKey::BUNDLE_EN,
     DesktopKey::BUNDLE_ZH_CN,
+    ExternalPluginKey::BUNDLE_EN,
+    ExternalPluginKey::BUNDLE_ZH_CN,
     PLUGINS_META_CORE_EN,
     PLUGINS_META_CORE_ZH_CN,
 ];

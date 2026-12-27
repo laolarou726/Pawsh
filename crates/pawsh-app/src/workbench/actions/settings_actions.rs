@@ -1027,12 +1027,13 @@ impl PawshWorkbench {
     pub fn handle_core_plugins_action(
         &mut self,
         action: CorePluginsAction,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action {
             CorePluginsAction::FocusSearch => {
                 self.state.settings_search_ui.clear_input_focus();
+                self.state.plugins_ui.browser.clear_input_focus();
                 self.state.plugins_ui.search_focused = true;
                 self.state.terminal_ui.clear_input_focus();
                 self.state.keybindings_ui.search_focused = false;
@@ -1055,6 +1056,10 @@ impl PawshWorkbench {
             CorePluginsAction::ResetFilters => {
                 self.state.plugins_ui.search_input.clear();
                 self.state.plugins_ui.selected_category = None;
+            }
+            CorePluginsAction::Browser(browser_action) => {
+                self.handle_plugin_browser_action(browser_action, window, cx);
+                return;
             }
         }
         cx.notify();

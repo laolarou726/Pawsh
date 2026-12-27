@@ -342,6 +342,33 @@ impl PawshWorkbench {
             }
             return;
         }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_PLUGINS
+            && self.state.plugins_ui.browser.has_focused_input()
+        {
+            let input = if self.state.plugins_ui.browser.index_url_focused {
+                &self.state.plugins_ui.browser.index_url_input
+            } else {
+                &self.state.plugins_ui.browser.install_source_input
+            };
+            if let Some(selected) = input.copy_text(false)
+                && !selected.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            }
+            return;
+        }
+        if let Some(drawer) = self.external_drawer.as_ref()
+            && let Some(field_key) = drawer.focused_field.as_ref()
+            && let Some(input) = drawer.text_fields.get(field_key)
+        {
+            if let Some(selected) = input.copy_text(false)
+                && !selected.is_empty()
+            {
+                cx.write_to_clipboard(ClipboardItem::new_string(selected));
+            }
+            return;
+        }
 
         // 2. Active plugin UI text input (returns Some("") to consume focus with empty selection)
         let plugin_copy = self.with_render_view(window, cx, |ui_ext, view, _window, _cx| {
@@ -504,6 +531,15 @@ impl PawshWorkbench {
             if self.state.plugins_ui.search_input.insert_single_line(&text) {
                 cx.notify();
             }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_PLUGINS
+            && self.handle_plugin_browser_committed_text(&text, cx)
+        {
+            return;
+        }
+        if !self.state.settings_open && self.handle_external_drawer_committed_text(&text, cx) {
             return;
         }
 

@@ -1,0 +1,23 @@
+[template]
+cargo_generate_version = ">=0.19.0"
+
+[placeholders.plugin_id]
+type = "string"
+prompt = "Reverse-DNS plugin ID (e.g. com.example.my_plugin)"
+default = "com.example.hello_pawsh"
+regex = "^[a-zA-Z0-9._-]+$"
+
+[placeholders.plugin_name]
+type = "string"
+prompt = "Human-readable plugin display name"
+default = "Hello Pawsh"
+
+[placeholders.author]
+type = "string"
+prompt = "Author name or organization"
+default = "Community"
+
+[placeholders.description]
+type = "string"
+prompt = "Short one-line description"
+default = "A sandboxed WebAssembly plugin for Pawsh"

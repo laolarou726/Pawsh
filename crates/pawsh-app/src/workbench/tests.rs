@@ -517,6 +517,14 @@ impl PawshWorkbench {
             mcp_approval_motion: PresenceController::for_overlay(false, &motion),
             mcp_approval_timer_task: None,
             mcp_approval_seq: 0,
+            plugin_permission_motion: PresenceController::for_overlay(false, &motion),
+            #[cfg(feature = "external-plugins")]
+            pending_staged_plugin: None,
+            external_drawer: None,
+            #[cfg(feature = "external-plugins")]
+            external_terminal_snapshot: Arc::new(RwLock::new(
+                external_ui::ExternalTerminalSessionSnapshot::default(),
+            )),
             active_transfer: None,
             transfer_modal_motion: PresenceController::for_overlay(false, &motion),
             pending_drop_upload: HashMap::new(),
@@ -1322,6 +1330,14 @@ impl PawshWorkbench {
             mcp_approval_motion: PresenceController::for_overlay(false, &motion),
             mcp_approval_timer_task: None,
             mcp_approval_seq: 0,
+            plugin_permission_motion: PresenceController::for_overlay(false, &motion),
+            #[cfg(feature = "external-plugins")]
+            pending_staged_plugin: None,
+            external_drawer: None,
+            #[cfg(feature = "external-plugins")]
+            external_terminal_snapshot: Arc::new(RwLock::new(
+                external_ui::ExternalTerminalSessionSnapshot::default(),
+            )),
             active_transfer: None,
             transfer_modal_motion: PresenceController::for_overlay(false, &motion),
             pending_drop_upload: HashMap::new(),
@@ -5006,4 +5022,212 @@ fn workbench_settings_bundle_import_preview_and_reset_all_settings_flow(
     .expect("verify reset and backups");
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[cfg(all(feature = "external-plugins", feature = "plugin-env-isolation"))]
+#[gpui_kit::test]
+fn external_terminal_write_blocks_env_isolation_matched_session_without_target_env_tag(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::workbench::external_ui::WorkbenchExternalTerminalBridge;
+    use pawsh_plugin_runtime::{RuntimeError, TerminalBridge};
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (mut wb, tabs, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        // Activate built-in env-isolation plugin (whose default rules match `*prod*` hosts).
+        let (domain, ui) = pawsh_plugin_env_isolation::create_plugin();
+        let env_plugin_id = wb
+            .plugin_host
+            .register(domain)
+            .expect("register env_isolation");
+        wb.plugin_host
+            .activate_plugin(&env_plugin_id, &wb.state.config.plugins, &dir)
+            .expect("activate env_isolation");
+        wb.ui_extensions.register(ui);
+        let _ = wb
+            .ui_extensions
+            .activate(&env_plugin_id, None, &dir, window, cx);
+
+        // Configure active session with a `prod` SSH host label while `target.env_tag` is `None`!
+        let sid = tabs[0].2;
+        if let Some(meta) = wb.state.sessions.get_mut(&sid) {
+            meta.target.transport_id = "ssh".to_string();
+            meta.target.label = "deploy@prod-db-01.internal".to_string();
+            meta.target.env_tag = None;
+            meta.target.payload = serde_json::json!({ "host": "prod-db-01.internal" });
+        }
+        wb.sync_external_terminal_bridge_snapshot();
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _, _| {
+        let sid = wb
+            .state
+            .active_pane_and_session()
+            .expect("active session")
+            .1;
+        let snap = wb.external_terminal_snapshot.read().clone();
+        let meta = snap
+            .sessions
+            .get(&sid)
+            .expect("snapshot contains active session");
+        assert_eq!(
+            meta.env_tag.as_deref(),
+            Some("prod"),
+            "env-isolation rule should populate effective env_tag even when target.env_tag is None"
+        );
+        assert!(
+            meta.protected_env_guard,
+            "prod env-isolation style should set protected_env_guard"
+        );
+
+        let bridge = WorkbenchExternalTerminalBridge {
+            workers: Arc::clone(&wb.session_workers_map),
+            snapshot: Arc::clone(&wb.external_terminal_snapshot),
+        };
+        let err = bridge.write_text(None, "rm -rf /\n").unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::TerminalDenied { .. }),
+            "TERMINAL_WRITE must be refused on env-isolation protected session without explicit env_tag"
+        );
+        wb.sessions.close_all();
+    })
+    .expect("env-isolation terminal write guard assertion");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "external-plugins")]
+#[gpui_kit::test]
+fn hot_disabling_external_runtime_clears_drawer_modal_and_command_registry(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::plugin_browser::{
+        PendingPluginPermissionModal, PluginRuntimeBadgeKind, PluginSignatureBadge,
+    };
+    use crate::workbench::external_ui::{ActiveExternalDrawerState, ExternalPanelUi};
+    use pawsh_plugin_api::{CommandId, CommandSpec};
+    use pawsh_plugin_runtime::ExternalPluginHost;
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let ext_dir = dir
+        .join("plugins")
+        .join("external")
+        .join("demo_hot_disable");
+    std::fs::create_dir_all(&ext_dir).expect("create demo external plugin dir");
+    std::fs::write(
+        ext_dir.join("plugin.toml"),
+        r#"
+id = "com.test.hot_disable"
+name = "Hot Disable Demo"
+version = "1.0.0"
+api_version = 2
+entry = "init.lua"
+capabilities = ["COMMAND_PALETTE"]
+"#,
+    )
+    .expect("write plugin.toml");
+    std::fs::write(
+        ext_dir.join("init.lua"),
+        r#"pawsh.register_command({ id = "ext.hot.ping", title = "Hot Ping" })"#,
+    )
+    .expect("write init.lua");
+
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (mut wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        let ext_host = ExternalPluginHost::for_config_dir(&dir);
+        let _ = wb.plugin_host.register(ext_host.as_pawsh_plugin());
+        let _ = wb.plugin_host.activate_plugin(
+            &PluginId::from("pawsh.external_runtime"),
+            &wb.state.config.plugins,
+            &dir,
+        );
+        wb.init_external_plugins_bridge();
+        wb.sync_external_commands_now(cx);
+        // Also seed an open drawer and pending approval modal to verify full cleanup.
+        wb.external_drawer = Some(ActiveExternalDrawerState::open(ExternalPanelUi {
+            plugin_id: "com.test.hot_disable".to_string(),
+            id: "demo_panel".to_string(),
+            title: "Demo".to_string(),
+            subtitle: None,
+            children: Vec::new(),
+        }));
+        wb.open_plugin_permission_modal(
+            PendingPluginPermissionModal {
+                plugin_id: "com.test.pending".to_string(),
+                name: "Pending".to_string(),
+                version: "1.0.0".to_string(),
+                author: "Test".to_string(),
+                description: String::new(),
+                runtime: PluginRuntimeBadgeKind::Lua,
+                api_version: 2,
+                min_pawsh_version: None,
+                source_label: "/tmp/pending.zip".to_string(),
+                sha256: "00".to_string(),
+                is_update: false,
+                compatible: true,
+                incompatibility_reason: None,
+                signature: PluginSignatureBadge::Unsigned,
+                capabilities: Vec::new(),
+                allowed_domains: Vec::new(),
+                allowed_paths: Vec::new(),
+                staging_dir: PathBuf::new(),
+            },
+            cx,
+        );
+        let _: Option<&CommandSpec> = wb
+            .plugin_host
+            .commands()
+            .get(&CommandId::from("ext.hot.ping"));
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        assert!(
+            wb.plugin_host
+                .commands()
+                .get(&CommandId::from("ext.hot.ping"))
+                .is_some(),
+            "external command must be registered before hot-disable"
+        );
+        assert!(wb.external_drawer.is_some());
+        assert!(wb.state.plugins_ui.browser.pending_approval.is_some());
+
+        // Hot-disable `"pawsh.external_runtime"` via the live settings action!
+        let mut queue = VecDeque::new();
+        wb.set_plugin_enabled_live(
+            PluginId::from("pawsh.external_runtime"),
+            false,
+            &mut queue,
+            window,
+            cx,
+        );
+
+        assert!(
+            wb.external_drawer.is_none(),
+            "external declarative drawer must close on hot-disable"
+        );
+        assert!(
+            wb.state.plugins_ui.browser.pending_approval.is_none(),
+            "pending permission modal must close on hot-disable"
+        );
+        assert!(
+            wb.state.plugins_ui.browser.installed.is_empty(),
+            "browser installed list must clear on hot-disable"
+        );
+        assert!(
+            wb.plugin_host
+                .commands()
+                .get(&CommandId::from("ext.hot.ping"))
+                .is_none(),
+            "all external plugin commands must be unregistered from CommandRegistry on hot-disable"
+        );
+        wb.sessions.close_all();
+    })
+    .expect("hot-disable external runtime cleanup assertions");
+    let _ = std::fs::remove_dir_all(&dir);
 }

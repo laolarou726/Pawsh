@@ -1,0 +1,22 @@
+id = "{{plugin_id}}"
+name = "{{plugin_name}}"
+version = "0.1.0"
+api_version = 2
+min_pawsh_version = "1.10.0"
+description = "{{description}}"
+author = "{{author}}"
+category = "utility"
+runtime = "wasm"
+entry = "plugin.wasm"
+capabilities = [
+    "COMMAND_PALETTE",
+    "STATUS_BAR",
+    "SESSION_EVENTS",
+    "DECLARATIVE_UI",
+]
+max_fuel = 500000
+max_memory_pages = 16
+
+[permissions]
+allowed_domains = []
+allowed_paths = []

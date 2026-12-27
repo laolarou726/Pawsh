@@ -1,0 +1,18 @@
+id = "com.pawsh.example.lua_quick_notes"
+name = "Quick Session Notes (Lua)"
+version = "0.1.0"
+api_version = 2
+min_pawsh_version = "1.10.0"
+description = "Per-workspace scratchpad drawer with Command Palette commands, status bar note counter, and CWD tracking."
+author = "Pawsh Examples"
+category = "utility"
+runtime = "lua"
+entry = "init.lua"
+capabilities = [
+    "COMMAND_PALETTE",
+    "STATUS_BAR",
+    "SESSION_EVENTS",
+    "DECLARATIVE_UI",
+    "OVERLAY_UI",
+]
+max_fuel = 500000

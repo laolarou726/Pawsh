@@ -368,6 +368,12 @@ impl PawshWorkbench {
             return;
         }
 
+        // -1.12 Blocking External Plugin Install & Permission Approval modal (`P6.1`)
+        if self.state.plugins_ui.browser.pending_approval.is_some() {
+            self.handle_plugin_permission_modal_key_down(event, window, cx);
+            return;
+        }
+
         // -1.1 Blocking Pawsh MCP Server tool approval modal (`P3.4`) intercepts ALL keystrokes
         //      and NEVER approves on accidental unfocused Enter/Space (must explicitly focus Approve).
         if self.mcp_approval_pending.is_some() {
@@ -880,6 +886,18 @@ impl PawshWorkbench {
             && self.state.plugins_ui.search_focused
             && self.handle_core_plugins_search_key(ks, cx)
         {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_PLUGINS
+            && self.state.plugins_ui.browser.has_focused_input()
+            && self.handle_plugin_browser_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if !self.state.settings_open && self.handle_external_drawer_input_key(ks, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1572,6 +1590,15 @@ impl PawshWorkbench {
             if self.state.plugins_ui.search_input.insert_single_line(text) {
                 cx.notify();
             }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_PLUGINS
+            && self.handle_plugin_browser_committed_text(text, cx)
+        {
+            return;
+        }
+        if !self.state.settings_open && self.handle_external_drawer_committed_text(text, cx) {
             return;
         }
         if self.state.settings_open

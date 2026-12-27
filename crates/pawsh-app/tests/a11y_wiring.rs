@@ -20,28 +20,30 @@ use pawsh_app::workbench::a11y::{
     A11Y_NODE_MCP_APPROVAL_DENY, A11Y_NODE_MCP_APPROVAL_DIALOG, A11Y_NODE_PASTE_CONFIRM_CANCEL,
     A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE, A11Y_NODE_PASTE_CONFIRM_SINGLE,
     A11Y_NODE_PLUGIN_OVERLAY_CLOSE, A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
-    A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST, A11Y_NODE_PROFILE_EDITOR_CANCEL,
-    A11Y_NODE_PROFILE_EDITOR_CONTENT, A11Y_NODE_PROFILE_EDITOR_DIALOG,
-    A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SAVE_LAUNCH_CANCEL, A11Y_NODE_SAVE_LAUNCH_DESC,
-    A11Y_NODE_SAVE_LAUNCH_DIALOG, A11Y_NODE_SAVE_LAUNCH_NAME, A11Y_NODE_SAVE_LAUNCH_SUBMIT,
-    A11Y_NODE_SETTINGS_CLOSE, A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG,
-    A11Y_NODE_SETTINGS_NAV, A11Y_NODE_WORKSPACE_TRUST_APPROVE, A11Y_NODE_WORKSPACE_TRUST_CANCEL,
-    A11Y_NODE_WORKSPACE_TRUST_DIALOG, A11Y_NODE_WORKSPACE_TRUST_RESTRICTED,
-    ConfigRecoveryA11yLabels, FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM, FOCUS_SCOPE_CLOSE_CONFIRM,
-    FOCUS_SCOPE_COMMAND_GUARD, FOCUS_SCOPE_HISTORY_SEARCH, FOCUS_SCOPE_MANAGE_LAUNCH_CONFIGS,
-    FOCUS_SCOPE_MCP_APPROVAL, FOCUS_SCOPE_PASTE_CONFIRM, FOCUS_SCOPE_PLUGIN_OVERLAY,
+    A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST, A11Y_NODE_PLUGIN_PERM_APPROVE,
+    A11Y_NODE_PLUGIN_PERM_CANCEL, A11Y_NODE_PLUGIN_PERM_DIALOG, A11Y_NODE_PLUGIN_PERM_LIST,
+    A11Y_NODE_PROFILE_EDITOR_CANCEL, A11Y_NODE_PROFILE_EDITOR_CONTENT,
+    A11Y_NODE_PROFILE_EDITOR_DIALOG, A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SAVE_LAUNCH_CANCEL,
+    A11Y_NODE_SAVE_LAUNCH_DESC, A11Y_NODE_SAVE_LAUNCH_DIALOG, A11Y_NODE_SAVE_LAUNCH_NAME,
+    A11Y_NODE_SAVE_LAUNCH_SUBMIT, A11Y_NODE_SETTINGS_CLOSE, A11Y_NODE_SETTINGS_CONTENT,
+    A11Y_NODE_SETTINGS_DIALOG, A11Y_NODE_SETTINGS_NAV, A11Y_NODE_WORKSPACE_TRUST_APPROVE,
+    A11Y_NODE_WORKSPACE_TRUST_CANCEL, A11Y_NODE_WORKSPACE_TRUST_DIALOG,
+    A11Y_NODE_WORKSPACE_TRUST_RESTRICTED, ConfigRecoveryA11yLabels,
+    FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM, FOCUS_SCOPE_CLOSE_CONFIRM, FOCUS_SCOPE_COMMAND_GUARD,
+    FOCUS_SCOPE_HISTORY_SEARCH, FOCUS_SCOPE_MANAGE_LAUNCH_CONFIGS, FOCUS_SCOPE_MCP_APPROVAL,
+    FOCUS_SCOPE_PASTE_CONFIRM, FOCUS_SCOPE_PLUGIN_OVERLAY, FOCUS_SCOPE_PLUGIN_PERMISSION,
     FOCUS_SCOPE_PROFILE_EDITOR, FOCUS_SCOPE_SAVE_LAUNCH_CONFIG, FOCUS_SCOPE_SETTINGS,
     FOCUS_SCOPE_WORKSPACE_TRUST, HistorySearchA11yLabels, McpApprovalA11yLabels,
-    SaveLaunchConfigA11yLabels, WorkspaceTrustA11yLabels, announce_config_recovery,
-    ensure_a11y_i18n_registered, format_danger_guard_summary, pane_a11y_node_id,
-    pop_modal_scope_with_nodes, push_clear_history_confirm_modal_scope,
+    PluginPermissionA11yLabels, SaveLaunchConfigA11yLabels, WorkspaceTrustA11yLabels,
+    announce_config_recovery, ensure_a11y_i18n_registered, format_danger_guard_summary,
+    pane_a11y_node_id, pop_modal_scope_with_nodes, push_clear_history_confirm_modal_scope,
     push_close_confirm_modal_scope, push_command_guard_modal_scope,
     push_history_search_modal_scope, push_manage_launch_configs_modal_scope,
     push_mcp_approval_modal_scope, push_paste_confirm_modal_scope, push_plugin_overlay_modal_scope,
-    push_profile_editor_modal_scope, push_save_launch_config_modal_scope,
-    push_settings_modal_scope, push_workspace_trust_modal_scope, sync_config_recovery_a11y,
-    sync_root_focus_scope, sync_window_root_title, update_command_guard_modal_entries,
-    update_mcp_approval_modal_entries,
+    push_plugin_permission_modal_scope, push_profile_editor_modal_scope,
+    push_save_launch_config_modal_scope, push_settings_modal_scope,
+    push_workspace_trust_modal_scope, sync_config_recovery_a11y, sync_root_focus_scope,
+    sync_window_root_title, update_command_guard_modal_entries, update_mcp_approval_modal_entries,
 };
 use pawsh_core::{
     CompactCell, CursorState, HyperlinkSpec, I18nRegistry, Locale, NotificationProtocol, PaneId,
@@ -2851,5 +2853,168 @@ mod tests {
             zh.msg(WorkbenchKey::ConfigUnknownKeysOpenConfig),
             "打开 config.toml"
         );
+    }
+}
+
+#[cfg(test)]
+mod p61_tests {
+    use super::*;
+
+    #[test]
+    fn a11y_wiring_supports_p61_plugin_permission_modal_focus_trap_and_bilingual_labels() {
+        use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER, ExternalPluginKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+
+        // Verify EN + zh-CN bilingual strings for signature badges, compatibility, and modal buttons.
+        assert_eq!(
+            reg.msg(ExternalPluginKey::ExtPluginsSigVerified),
+            "Verified Signature"
+        );
+        assert_eq!(
+            reg.msg(ExternalPluginKey::ExtPluginsSigSignedUnverified),
+            "Signed (Unverified)"
+        );
+        assert_eq!(
+            reg.msg(ExternalPluginKey::ExtPluginsSigUnsigned),
+            "Unsigned"
+        );
+        assert_eq!(
+            reg.msg(ExternalPluginKey::ExtPluginsSigInvalid),
+            "Invalid Signature"
+        );
+        assert_eq!(reg.msg(ExternalPluginKey::ExtCapKeybindings), "Keybindings");
+        assert_eq!(
+            reg.msg(ExternalPluginKey::ExtPermModalApproveInstall),
+            "Approve & Install"
+        );
+
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(
+            reg.msg(ExternalPluginKey::ExtPluginsSigVerified),
+            "已验证签名"
+        );
+        assert_eq!(
+            reg.msg(ExternalPluginKey::ExtPluginsSigSignedUnverified),
+            "已签名（待校验）"
+        );
+        assert_eq!(reg.msg(ExternalPluginKey::ExtPluginsSigUnsigned), "未签名");
+        assert_eq!(reg.msg(ExternalPluginKey::ExtPluginsSigInvalid), "签名无效");
+        assert_eq!(reg.msg(ExternalPluginKey::ExtCapKeybindings), "快捷键");
+        assert_eq!(
+            reg.msg(ExternalPluginKey::ExtPermModalApproveInstall),
+            "批准并安装"
+        );
+
+        for locale in [Locale::En, Locale::ZhCn] {
+            reg.set_locale(locale);
+            let probe = Arc::new(TestA11yBridge::new());
+            let mut ctrl = A11yController::with_bridge(
+                "Pawsh",
+                locale,
+                Box::new(SharedTestBridge(Arc::clone(&probe))),
+            );
+            let pane_id = PaneId::new();
+            let term_node_id = pane_a11y_node_id(pane_id);
+            sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local — zsh"), locale);
+
+            let title = reg.msg(ExternalPluginKey::ExtPermModalTitleInstall);
+            let list_label = reg.msg(ExternalPluginKey::ExtPermModalRequestedCaps);
+            let cancel_label = reg.msg(ExternalPluginKey::ExtPermModalCancel);
+            let approve_label = reg.msg(ExternalPluginKey::ExtPermModalApproveInstall);
+
+            // 1. Compatible + verified/unsigned package -> Approve button enabled in Tab cycle.
+            assert_eq!(
+                push_plugin_permission_modal_scope(
+                    &mut ctrl,
+                    &PluginPermissionA11yLabels {
+                        title: &title,
+                        permissions_list_label: &list_label,
+                        cancel_label: &cancel_label,
+                        approve_label: &approve_label,
+                    },
+                    true,
+                ),
+                Some(A11Y_NODE_PLUGIN_PERM_LIST)
+            );
+            assert_eq!(
+                ctrl.focus_manager().active_scope(),
+                FOCUS_SCOPE_PLUGIN_PERMISSION
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_PERM_CANCEL)
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_PERM_APPROVE)
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_PERM_LIST)
+            );
+            assert!(
+                !ctrl
+                    .tree()
+                    .node(A11Y_NODE_PLUGIN_PERM_APPROVE)
+                    .expect("approve node")
+                    .state
+                    .disabled
+            );
+            ctrl.tree()
+                .validate()
+                .expect("tree valid with permission modal mounted");
+            assert_eq!(
+                pop_modal_scope_with_nodes(
+                    &mut ctrl,
+                    FOCUS_SCOPE_PLUGIN_PERMISSION,
+                    A11Y_NODE_PLUGIN_PERM_DIALOG,
+                ),
+                Some(term_node_id)
+            );
+            assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+
+            // 2. Incompatible or invalid-signature package -> Approve button disabled & skipped by Tab!
+            assert_eq!(
+                push_plugin_permission_modal_scope(
+                    &mut ctrl,
+                    &PluginPermissionA11yLabels {
+                        title: &title,
+                        permissions_list_label: &list_label,
+                        cancel_label: &cancel_label,
+                        approve_label: &approve_label,
+                    },
+                    false,
+                ),
+                Some(A11Y_NODE_PLUGIN_PERM_LIST)
+            );
+            assert!(
+                ctrl.tree()
+                    .node(A11Y_NODE_PLUGIN_PERM_APPROVE)
+                    .expect("disabled approve node")
+                    .state
+                    .disabled
+            );
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_PERM_CANCEL)
+            );
+            // Next Tab skips disabled Approve and wraps straight back to LIST.
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_PERM_LIST)
+            );
+            assert_eq!(
+                pop_modal_scope_with_nodes(
+                    &mut ctrl,
+                    FOCUS_SCOPE_PLUGIN_PERMISSION,
+                    A11Y_NODE_PLUGIN_PERM_DIALOG,
+                ),
+                Some(term_node_id)
+            );
+            assert!(!ctrl.focus_manager().is_trapped());
+            assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        }
     }
 }

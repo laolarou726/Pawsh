@@ -1,0 +1,23 @@
+[package]
+name = "pawsh-example-wasm-uptime"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Example Rust WASM external plugin for Pawsh tracking active session counts and command stats"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pawsh-plugin-sdk = { path = "../../../crates/pawsh-plugin-sdk" }
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

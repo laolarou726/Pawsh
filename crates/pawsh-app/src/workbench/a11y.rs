@@ -139,6 +139,12 @@ pub const A11Y_NODE_SETTINGS_RESET_DIALOG: A11yNodeId = A11yNodeId(1500);
 pub const A11Y_NODE_SETTINGS_RESET_CANCEL: A11yNodeId = A11yNodeId(1501);
 pub const A11Y_NODE_SETTINGS_RESET_CONFIRM: A11yNodeId = A11yNodeId(1502);
 
+pub const FOCUS_SCOPE_PLUGIN_PERMISSION: FocusScopeId = FocusScopeId::new(1600);
+pub const A11Y_NODE_PLUGIN_PERM_DIALOG: A11yNodeId = A11yNodeId(1600);
+pub const A11Y_NODE_PLUGIN_PERM_LIST: A11yNodeId = A11yNodeId(1601);
+pub const A11Y_NODE_PLUGIN_PERM_CANCEL: A11yNodeId = A11yNodeId(1602);
+pub const A11Y_NODE_PLUGIN_PERM_APPROVE: A11yNodeId = A11yNodeId(1603);
+
 /// High-bit namespace separating dynamically allocated [`PaneId`] accessibility nodes from static
 /// chrome/modal IDs (`0x1000_0000_0000_0000 | (pane_id & 0x0FFF_FFFF_FFFF_FFFF)`).
 ///
@@ -1048,6 +1054,63 @@ pub fn push_transfer_modal_scope(
     ));
     let entries = transfer_modal_focus_entries(show_choose_files);
     push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_TRANSFER_MODAL, dialog, children, entries)
+}
+
+/// Accessible label bundle for the External Plugin Install & Permission Approval modal (`P6.1`).
+#[derive(Clone, Copy, Debug)]
+pub struct PluginPermissionA11yLabels<'a> {
+    pub title: &'a str,
+    pub permissions_list_label: &'a str,
+    pub cancel_label: &'a str,
+    pub approve_label: &'a str,
+}
+
+/// Builds focus-ring entries for the External Plugin Install & Permission Approval modal.
+#[must_use]
+pub fn plugin_permission_focus_entries(can_approve: bool) -> Vec<FocusEntry> {
+    let mut approve = FocusEntry::new(A11Y_NODE_PLUGIN_PERM_APPROVE, 2, A11yRole::Button);
+    approve.enabled = can_approve;
+    vec![
+        FocusEntry::new(A11Y_NODE_PLUGIN_PERM_LIST, 0, A11yRole::Region),
+        FocusEntry::new(A11Y_NODE_PLUGIN_PERM_CANCEL, 1, A11yRole::Button),
+        approve,
+    ]
+}
+
+/// Pushes a blocking External Plugin Install & Permission Approval modal focus trap onto `ctrl`.
+pub fn push_plugin_permission_modal_scope(
+    ctrl: &mut A11yController,
+    labels: &PluginPermissionA11yLabels<'_>,
+    can_approve: bool,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(A11Y_NODE_PLUGIN_PERM_DIALOG, A11yRole::Dialog, labels.title)
+        .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(
+            A11Y_NODE_PLUGIN_PERM_LIST,
+            A11yRole::Region,
+            labels.permissions_list_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_PLUGIN_PERM_CANCEL,
+            A11yRole::Button,
+            labels.cancel_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_PLUGIN_PERM_APPROVE,
+            A11yRole::Button,
+            labels.approve_label,
+        )
+        .with_state(A11yState::new().with_disabled(!can_approve)),
+    ];
+    let entries = plugin_permission_focus_entries(can_approve);
+    push_modal_scope_with_nodes(
+        ctrl,
+        FOCUS_SCOPE_PLUGIN_PERMISSION,
+        dialog,
+        children,
+        entries,
+    )
 }
 
 /// Updates the transfer modal's focus-trap entries when transitioning from file selection into

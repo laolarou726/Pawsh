@@ -5,6 +5,7 @@ members = [
     "crates/pawsh-config",
     "crates/pawsh-plugin-api",
     "crates/pawsh-plugin-runtime",
+    "crates/pawsh-plugin-sdk",
     "crates/pawsh-term",
     "crates/pawsh-ssh",
     "crates/pawsh-motion",
@@ -61,6 +62,7 @@ pawsh-core = { path = "crates/pawsh-core" }
 pawsh-config = { path = "crates/pawsh-config" }
 pawsh-plugin-api = { path = "crates/pawsh-plugin-api" }
 pawsh-plugin-runtime = { path = "crates/pawsh-plugin-runtime" }
+pawsh-plugin-sdk = { path = "crates/pawsh-plugin-sdk" }
 pawsh-term = { path = "crates/pawsh-term" }
 pawsh-ssh = { path = "crates/pawsh-ssh" }
 pawsh-motion = { path = "crates/pawsh-motion" }
@@ -184,6 +186,8 @@ semver = "1.0"
 sha2 = "0.11"
 tar = "0.4"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+# Pure-Rust WebAssembly interpreter (zero C/C++/CMake/OpenSSL, fuel metering & StoreLimits)
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 zune-core = "0.5"
 zune-jpeg = "0.5"
