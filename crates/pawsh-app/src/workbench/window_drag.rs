@@ -165,7 +165,7 @@ pub fn resolve_tab_drop_slot_for_bar(
 /// Returns `true` when dragging from `origin_pos` to `current_pos` should tear the tab out into
 /// a standalone Pawsh window, aware of swapped bottom tab bars and scaled/compact heights.
 ///
-/// Crucially, drags that begin inside a left sidebar (`origin_pos.y > titlebar_height + 12.0`)
+/// Crucially, drags that begin inside a docked left or right sidebar (`origin_pos.y > titlebar_height + 12.0`)
 /// only tear off when dragged **outside** the window bounds — never when reordered vertically
 /// inside the sidebar list.
 #[must_use]

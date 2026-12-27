@@ -947,6 +947,8 @@ fn main() {
             shared_ui_density: config.ui.ui_density,
             titlebar_buttons_revision: 1,
             shared_hidden_titlebar_buttons: config.ui.hidden_titlebar_buttons.clone(),
+            panel_docks_revision: 1,
+            shared_plugin_panel_docks: config.ui.plugin_panel_docks.clone(),
             shared_system_accent: None,
             shared_system_high_contrast: pawsh_ui::detect_system_high_contrast_cached(),
             shared_plugin_configs: HashMap::new(),

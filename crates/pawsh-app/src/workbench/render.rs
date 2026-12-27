@@ -19,6 +19,7 @@ use super::launch_configs_modal::{
 };
 use super::mcp_approval::{McpApprovalRenderProps, render_mcp_approval_modal};
 use super::services::resolve_titlebar_update_badge;
+use super::side_panel_frame::frame_docked_side_panel;
 use super::transfer_modal::{TransferModalRenderProps, render_transfer_progress_modal};
 use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
@@ -43,6 +44,7 @@ use pawsh_ui::{
     I18nUiExt, ModifierCancelReason, PaneOverlayContext, WhenExt, WorkspaceRenderView, rgb_to_hsla,
 };
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 impl Focusable for PawshWorkbench {
@@ -230,18 +232,16 @@ impl Render for PawshWorkbench {
             None
         };
 
-        // 2. Active Plugin Left Sidebars & Right Drawers (0 work when none active or hidden in Quake mode)
+        // 2. Active Plugin Left & Right Docked Side Panels (routed via per-plugin Left/Right dock config;
+        //    0 work when none active or hidden in Quake mode)
         let (sidebars, right_drawers) = if chrome_layout.hide_sidebars {
             (Vec::new(), Vec::new())
         } else {
-            (
-                self.ui_extensions.render_sidebars(&view, window, &sink),
-                self.ui_extensions
-                    .render_right_drawers(&view, window, &sink),
-            )
+            self.ui_extensions
+                .render_docked_side_panels_detailed(&view, window, &sink)
         };
-        let drawer_animating =
-            sidebars.iter().any(|s| s.is_animating) || right_drawers.iter().any(|d| d.is_animating);
+        let drawer_animating = sidebars.iter().any(|s| s.output.is_animating)
+            || right_drawers.iter().any(|d| d.output.is_animating);
         if drawer_animating != self.last_drawer_animating {
             self.last_drawer_animating = drawer_animating;
             for pane in self.pane_views.values() {
@@ -768,7 +768,7 @@ impl Render for PawshWorkbench {
         let profile_editor_modal = self.profile_editor.as_ref().map(|editor| {
             let weak_pe = cx.weak_entity();
             let cb: crate::core_settings::CoreProfileEditorCallback =
-                std::rc::Rc::new(move |action, window, cx| {
+                Rc::new(move |action, window, cx| {
                     let _ = weak_pe.update(cx, |wb, cx| {
                         wb.handle_profile_editor_action(action, window, cx);
                     });
@@ -1090,31 +1090,15 @@ impl Render for PawshWorkbench {
             .relative();
 
         for sb in sidebars {
-            workspace_row = workspace_row.child(
-                div()
-                    .h_full()
-                    .max_w(px(max_left_panel_w))
-                    .flex_shrink(1.0)
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(sb.element),
-            );
+            workspace_row =
+                workspace_row.child(frame_docked_side_panel(sb, max_left_panel_w, &view, &sink));
         }
 
         workspace_row = workspace_row.child(center_col);
 
         for rd in right_drawers {
-            workspace_row = workspace_row.child(
-                div()
-                    .h_full()
-                    .max_w(px(max_right_panel_w))
-                    .flex_shrink(1.0)
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .child(rd.element),
-            );
+            workspace_row =
+                workspace_row.child(frame_docked_side_panel(rd, max_right_panel_w, &view, &sink));
         }
 
         // Root window container with Core + dynamic plugin GPUI action bindings

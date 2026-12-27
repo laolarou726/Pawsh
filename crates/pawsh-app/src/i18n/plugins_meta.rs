@@ -305,6 +305,13 @@ define_builtin_plugins_meta! {
         desc_en: "Recent and pinned sessions in taskbar or dock menu",
         desc_zh: "任务栏或程序坞右键打开最近与固定会话",
     },
+    "pawsh.history" => "history" {
+        category: PluginDisplayCategory::Productivity,
+        name_en: "History Side Panel",
+        name_zh: "命令历史侧边栏",
+        desc_en: "Dockable local & remote command history side panel with SSH history import",
+        desc_zh: "可左右停靠的本地与远程命令历史侧边栏，支持 SSH 远程历史导入",
+    },
     "pawsh.shortcuts_hud" => "shortcuts_hud" {
         category: PluginDisplayCategory::Productivity,
         name_en: "Shortcuts Cheat Sheet HUD",
@@ -536,8 +543,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn builtin_plugins_meta_has_36_unique_non_empty_entries() {
-        assert_eq!(BUILTIN_PLUGINS_META.len(), 36);
+    fn builtin_plugins_meta_has_37_unique_non_empty_entries() {
+        assert_eq!(BUILTIN_PLUGINS_META.len(), 37);
         let mut ids = BTreeSet::new();
         let mut slugs = BTreeSet::new();
         for entry in BUILTIN_PLUGINS_META {

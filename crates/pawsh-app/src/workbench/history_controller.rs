@@ -583,12 +583,13 @@ impl PawshWorkbench {
         prompt_has_existing_input(snap_input.as_deref(), tracked)
     }
 
-    /// Inserts `command` into the target pane's active prompt WITHOUT executing (`Enter` in Ctrl+R).
+    /// Inserts `command` into the target pane's active prompt WITHOUT executing (`Enter` in Ctrl+R
+    /// or History Side Panel).
     ///
     /// Clears stale partial prompt input before pasting, and sends via `TerminalInputEvent::Paste`
     /// (collapsing internal `\r`/`\n` when bracketed paste `?2004h` is not active so multiline
     /// history commands never prematurely execute).
-    fn insert_history_command_into_prompt(
+    pub(super) fn insert_history_command_into_prompt(
         &mut self,
         command: &str,
         pane_opt: Option<PaneId>,
@@ -598,6 +599,12 @@ impl PawshWorkbench {
     ) {
         let target = pane_opt
             .zip(session_opt)
+            .or_else(|| {
+                session_opt.and_then(|sid| {
+                    self.tab_and_pane_for_session(sid)
+                        .map(|(_, pid)| (pid, sid))
+                })
+            })
             .or_else(|| self.state.active_pane_and_session());
         let Some((pane_id, session_id)) = target else {
             return;
@@ -624,10 +631,10 @@ impl PawshWorkbench {
         self.notify_intellisense_input(session_id, pane_id, TerminalInputKind::Text, window, cx);
     }
 
-    /// Executes `command` immediately (`Alt+Enter` in Ctrl+R), clearing any partial prompt input
-    /// first and routing strictly through active env-isolation / command-intercept plugins so
-    /// PROD/STAGING confirmations and blocks are NEVER bypassed!
-    fn execute_history_command_with_guard(
+    /// Executes `command` immediately (`Alt+Enter` in Ctrl+R or History Side Panel), clearing any
+    /// partial prompt input first and routing strictly through active env-isolation /
+    /// command-intercept plugins so PROD/STAGING confirmations and blocks are NEVER bypassed!
+    pub(super) fn execute_history_command_with_guard(
         &mut self,
         command: &str,
         pane_opt: Option<PaneId>,
@@ -641,6 +648,12 @@ impl PawshWorkbench {
         }
         let target = pane_opt
             .zip(session_opt)
+            .or_else(|| {
+                session_opt.and_then(|sid| {
+                    self.tab_and_pane_for_session(sid)
+                        .map(|(_, pid)| (pid, sid))
+                })
+            })
             .or_else(|| self.state.active_pane_and_session());
         let Some((pane_id, session_id)) = target else {
             return;

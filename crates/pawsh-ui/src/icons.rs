@@ -79,6 +79,7 @@ pub enum IconName {
     PanelTop,
     PanelTopOpen,
     PanelBottom,
+    PanelLeft,
     PanelRight,
     ListTree,
     LayoutGrid,
@@ -153,11 +154,12 @@ pub enum IconName {
     Unlock,
     Monitor,
     ScreenShare,
+    Clock,
 }
 
 impl IconName {
-    /// Complete ordered list of all 126 embedded icons.
-    pub const ALL: [Self; 126] = [
+    /// Complete ordered list of all 128 embedded icons.
+    pub const ALL: [Self; 128] = [
         Self::Pawsh,
         Self::Terminal,
         Self::Server,
@@ -210,6 +212,7 @@ impl IconName {
         Self::PanelTop,
         Self::PanelTopOpen,
         Self::PanelBottom,
+        Self::PanelLeft,
         Self::PanelRight,
         Self::ListTree,
         Self::LayoutGrid,
@@ -284,6 +287,7 @@ impl IconName {
         Self::Unlock,
         Self::Monitor,
         Self::ScreenShare,
+        Self::Clock,
     ];
 
     /// Asset path registered in [`crate::assets::PawshAssets`].
@@ -341,6 +345,7 @@ impl IconName {
             Self::PanelTop => "icons/panel-top.svg",
             Self::PanelTopOpen => "icons/panel-top-open.svg",
             Self::PanelBottom => "icons/panel-bottom.svg",
+            Self::PanelLeft => "icons/panel-left.svg",
             Self::PanelRight => "icons/panel-right.svg",
             Self::ListTree => "icons/list-tree.svg",
             Self::LayoutGrid => "icons/layout-grid.svg",
@@ -415,6 +420,7 @@ impl IconName {
             Self::Unlock => "icons/unlock.svg",
             Self::Monitor => "icons/monitor.svg",
             Self::ScreenShare => "icons/screen-share.svg",
+            Self::Clock => "icons/clock.svg",
         }
     }
 
@@ -474,6 +480,7 @@ impl IconName {
             "icons/panel-top.svg" => Some(Self::PanelTop),
             "icons/panel-top-open.svg" => Some(Self::PanelTopOpen),
             "icons/panel-bottom.svg" => Some(Self::PanelBottom),
+            "icons/panel-left.svg" => Some(Self::PanelLeft),
             "icons/panel-right.svg" => Some(Self::PanelRight),
             "icons/list-tree.svg" => Some(Self::ListTree),
             "icons/layout-grid.svg" => Some(Self::LayoutGrid),
@@ -548,11 +555,12 @@ impl IconName {
             "icons/unlock.svg" => Some(Self::Unlock),
             "icons/monitor.svg" => Some(Self::Monitor),
             "icons/screen-share.svg" => Some(Self::ScreenShare),
+            "icons/clock.svg" => Some(Self::Clock),
             _ => None,
         }
     }
 
-    /// Canonical unique semantic icon for every built-in Pawsh plugin (35 unique icons).
+    /// Canonical unique semantic icon for every built-in Pawsh plugin (36 unique icons).
     pub fn for_plugin(plugin_id: &str) -> Option<Self> {
         match plugin_id {
             "pawsh.ssh" => Some(Self::Server),
@@ -576,6 +584,7 @@ impl IconName {
             "pawsh.minimap" => Some(Self::Map),
             "pawsh.notifications" => Some(Self::Bell),
             "pawsh.quick_launch" => Some(Self::History),
+            "pawsh.history" => Some(Self::Clock),
             "pawsh.cloud_sync" => Some(Self::CloudSync),
             "pawsh.shortcuts_hud" => Some(Self::Keyboard),
             "pawsh.snippets" => Some(Self::Code),
@@ -621,7 +630,7 @@ impl IconName {
             Self::Plus => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>"##,
             Self::Close => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>"##,
             Self::Search => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>"##,
-            Self::Sidebar => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"##,
+            Self::Sidebar | Self::PanelLeft => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"##,
             Self::SplitHorizontal => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></svg>"##,
             Self::SplitVertical => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 12h18"/></svg>"##,
             Self::Settings => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>"##,
@@ -740,6 +749,7 @@ impl IconName {
             Self::Unlock => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>"##,
             Self::Monitor => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>"##,
             Self::ScreenShare => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m17 8 5-5"/><path d="M17 3h5v5"/></svg>"##,
+            Self::Clock => br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>"##,
         }
     }
 }
@@ -813,7 +823,7 @@ mod tests {
 
     #[test]
     fn all_builtin_plugins_map_to_unique_icons() {
-        const BUILTIN_IDS: [&str; 35] = [
+        const BUILTIN_IDS: [&str; 36] = [
             "pawsh.ssh",
             "pawsh.split_panes",
             "pawsh.status_bar",
@@ -835,6 +845,7 @@ mod tests {
             "pawsh.minimap",
             "pawsh.notifications",
             "pawsh.quick_launch",
+            "pawsh.history",
             "pawsh.cloud_sync",
             "pawsh.shortcuts_hud",
             "pawsh.snippets",

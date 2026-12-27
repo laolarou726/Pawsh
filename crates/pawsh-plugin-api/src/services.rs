@@ -13,7 +13,7 @@ use crate::events::{
 use arc_swap::ArcSwap;
 use bitflags::bitflags;
 use parking_lot::{Mutex, RwLock};
-use pawsh_config::{KeybindingConflict, KeybindingsConfig};
+use pawsh_config::{KeybindingConflict, KeybindingsConfig, SidePanelDock};
 use pawsh_core::{
     EnvironmentVisualStyle, MinimapSnapshot, PaneId, PluginId, RgbColor, SearchMatchSnapshot,
     SearchQuery, SessionId, SessionScrollMetrics, SessionTarget, SessionTransport,
@@ -21,7 +21,7 @@ use pawsh_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -490,6 +490,96 @@ pub trait SettingsSnapshotProvider: Send + Sync {
 
     /// Returns the active Pawsh configuration root directory (`<config_root>`).
     fn config_root(&self) -> PathBuf;
+}
+
+/// Lock-free core service storing active per-plugin [`SidePanelDock`] preferences (`Left` /
+/// `Right`) registered in [`ServiceRegistry`] so `WorkspaceRenderView::effective_panel_dock`
+/// and `UiExtensionRegistry::render_docked_side_panels` resolve side-panel placement without
+/// invasive edits to individual plugins.
+pub struct PanelDockRegistry {
+    docks: ArcSwap<BTreeMap<String, SidePanelDock>>,
+    write_lock: Mutex<()>,
+}
+
+impl Default for PanelDockRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Debug for PanelDockRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PanelDockRegistry")
+            .field("overrides", &self.docks.load().len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PanelDockRegistry {
+    pub fn new() -> Self {
+        Self {
+            docks: ArcSwap::from_pointee(BTreeMap::new()),
+            write_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn from_map(docks: BTreeMap<String, SidePanelDock>) -> Self {
+        Self {
+            docks: ArcSwap::from_pointee(docks),
+            write_lock: Mutex::new(()),
+        }
+    }
+
+    /// Resolves the effective [`SidePanelDock`] for `plugin_id`, falling back to `default_dock`.
+    #[inline]
+    pub fn effective(&self, plugin_id: &str, default_dock: SidePanelDock) -> SidePanelDock {
+        let trimmed = plugin_id.trim();
+        if trimmed.is_empty() {
+            return default_dock;
+        }
+        self.docks
+            .load()
+            .get(trimmed)
+            .copied()
+            .unwrap_or(default_dock)
+    }
+
+    /// Returns any explicit override configured for `plugin_id`.
+    #[inline]
+    pub fn get(&self, plugin_id: &str) -> Option<SidePanelDock> {
+        self.docks.load().get(plugin_id.trim()).copied()
+    }
+
+    /// Sets the dock edge override for `plugin_id`.
+    pub fn set(&self, plugin_id: impl Into<String>, dock: SidePanelDock) {
+        let key = plugin_id.into();
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let _guard = self.write_lock.lock();
+        let mut next = (**self.docks.load()).clone();
+        next.insert(trimmed.to_string(), dock);
+        self.docks.store(Arc::new(next));
+    }
+
+    /// Replaces the full override map atomically from `docks`.
+    pub fn sync_from(&self, docks: &BTreeMap<String, SidePanelDock>) {
+        let _guard = self.write_lock.lock();
+        let mut clean = BTreeMap::new();
+        for (k, &v) in docks {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                clean.insert(trimmed.to_string(), v);
+            }
+        }
+        self.docks.store(Arc::new(clean));
+    }
+
+    /// Returns a cloned snapshot of all explicit dock overrides.
+    pub fn snapshot(&self) -> BTreeMap<String, SidePanelDock> {
+        (**self.docks.load()).clone()
+    }
 }
 
 /// Thread-safe per-session search highlight snapshot store registered in [`ServiceRegistry`]

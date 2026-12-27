@@ -520,6 +520,10 @@ fn compute_index_fingerprint(
         btn.label.hash(&mut tabs_h);
         std::mem::discriminant(&btn.slot).hash(&mut tabs_h);
     }
+    for panel in ctx.ui_extensions.dockable_side_panels() {
+        panel.plugin_id.hash(&mut tabs_h);
+        panel.default_dock.hash(&mut tabs_h);
+    }
 
     let mut kb_h = FxHasher::default();
     ctx.view.commands.all().len().hash(&mut kb_h);
@@ -1395,6 +1399,49 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         Some(AppSettingsKey::WorkspaceTitlebarButtonsDesc),
         &tb_keywords,
     );
+    let dockable_panels = ctx.ui_extensions.dockable_side_panels();
+    if !dockable_panels.is_empty() {
+        let mut dock_keywords: Vec<String> = vec![
+            AppSettingsKey::WorkspacePanelDockLeft.key().to_string(),
+            AppSettingsKey::WorkspacePanelDockRight.key().to_string(),
+            AppSettingsKey::WorkspacePanelPositionsReset
+                .key()
+                .to_string(),
+            "side panel".to_string(),
+            "sidebar".to_string(),
+            "drawer".to_string(),
+            "dock".to_string(),
+            "left".to_string(),
+            "right".to_string(),
+            "position".to_string(),
+            "侧边栏".to_string(),
+            "停靠".to_string(),
+            "左侧".to_string(),
+            "右侧".to_string(),
+            "位置".to_string(),
+        ];
+        for panel in dockable_panels {
+            let pid = panel.plugin_id.as_str();
+            dock_keywords.push(pid.to_string());
+            if let Some(meta) = plugin_meta(pid) {
+                dock_keywords.push(meta.name_en.to_string());
+                dock_keywords.push(meta.name_zh_cn.to_string());
+            }
+        }
+        out.push(make_record(
+            SettingsSearchKind::Setting,
+            TAB_WORKSPACE,
+            &ws_tab_label,
+            ws_icon.clone(),
+            Some("panel_positions"),
+            Some(AppSettingsKey::WorkspaceSectionPanelPositions.key()),
+            AppSettingsKey::WorkspacePanelPositionsSearchTitle.key(),
+            Some(AppSettingsKey::WorkspacePanelPositionsDesc.key()),
+            &dock_keywords,
+            &ws_tab_bi,
+            i18n,
+        ));
+    }
     push_ws(
         &mut out,
         "workspace_restore",

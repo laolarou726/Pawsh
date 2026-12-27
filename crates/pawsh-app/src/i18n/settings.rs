@@ -1842,6 +1842,36 @@ pawsh_core::define_catalog! {
             en: "Encrypt saved scrollback with AES-256-GCM using an OS keychain key",
             zh_cn: "使用系统钥匙串密钥通过 AES-256-GCM 加密本地滚动历史",
         },
+
+        // Workspace Side Panel Positions (Left / Right) (P5.7)
+        WorkspaceSectionPanelPositions => "workspace.section.panel_positions" {
+            en: "PANEL POSITIONS (LEFT / RIGHT)",
+            zh_cn: "侧边栏位置（左侧 / 右侧）",
+        },
+        WorkspacePanelPositionsSearchTitle => "workspace.panel_positions.search_title" {
+            en: "Plugin Side-Panel Dock Positions",
+            zh_cn: "插件侧边栏停靠位置",
+        },
+        WorkspacePanelPositionsDesc => "workspace.panel_positions.desc" {
+            en: "Choose whether each active side-panel plugin docks on the left or right edge of the workspace",
+            zh_cn: "为每个已启用的侧边栏插件选择停靠在工作区左侧或右侧",
+        },
+        WorkspacePanelPositionsReset => "workspace.panel_positions.reset" {
+            en: "Reset Defaults",
+            zh_cn: "恢复默认",
+        },
+        WorkspacePanelPositionsEmpty => "workspace.panel_positions.empty" {
+            en: "No side-panel plugins are currently active",
+            zh_cn: "当前没有已启用的侧边栏插件",
+        },
+        WorkspacePanelDockLeft => "workspace.panel_positions.left" {
+            en: "Left",
+            zh_cn: "左侧",
+        },
+        WorkspacePanelDockRight => "workspace.panel_positions.right" {
+            en: "Right",
+            zh_cn: "右侧",
+        },
     }
 }
 

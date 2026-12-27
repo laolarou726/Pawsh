@@ -13,7 +13,7 @@ use gpui_kit::Global;
 use parking_lot::RwLock;
 use pawsh_config::{
     AppConfig, ConfigRecoveryState, ConfigStore, ConfigWatchEvent, ConfigWatcherHandle,
-    PersistedWindowState, RecentWorkspacesState, UiDensity, WORKSPACE_STATE_VERSION,
+    PersistedWindowState, RecentWorkspacesState, SidePanelDock, UiDensity, WORKSPACE_STATE_VERSION,
     WorkspaceState,
 };
 use pawsh_core::{
@@ -25,7 +25,7 @@ use pawsh_plugin_api::{
     TerminalProgressUpdate, WorkspaceHub, WorkspaceWindowInfo,
 };
 use pawsh_term::worker::SessionWorkerHandle;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -619,6 +619,8 @@ pub struct AppSharedContext {
     pub shared_ui_density: UiDensity,
     pub titlebar_buttons_revision: u64,
     pub shared_hidden_titlebar_buttons: Vec<String>,
+    pub panel_docks_revision: u64,
+    pub shared_plugin_panel_docks: BTreeMap<String, SidePanelDock>,
     pub shared_system_accent: Option<RgbColor>,
     pub shared_system_high_contrast: SystemHighContrast,
     pub shared_plugin_configs: HashMap<String, toml::Value>,
@@ -717,6 +719,13 @@ impl AppSharedContext {
         self.shared_hidden_titlebar_buttons =
             pawsh_config::UiSettings::normalize_hidden_titlebar_buttons(hidden);
         self.titlebar_buttons_revision = self.titlebar_buttons_revision.saturating_add(1);
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub fn publish_plugin_panel_docks(&mut self, docks: &BTreeMap<String, SidePanelDock>) {
+        self.shared_plugin_panel_docks =
+            pawsh_config::UiSettings::normalize_plugin_panel_docks(docks);
+        self.panel_docks_revision = self.panel_docks_revision.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
     }
 }
@@ -1091,6 +1100,8 @@ mod tests {
             shared_ui_density: UiDensity::Comfortable,
             titlebar_buttons_revision: 0,
             shared_hidden_titlebar_buttons: Vec::new(),
+            panel_docks_revision: 0,
+            shared_plugin_panel_docks: BTreeMap::new(),
             shared_system_accent: None,
             shared_system_high_contrast: SystemHighContrast::inactive(),
             shared_plugin_configs: HashMap::new(),

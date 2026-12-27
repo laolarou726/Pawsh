@@ -1052,6 +1052,11 @@ impl UiPlugin for SshTunnelsUiPlugin {
             .collect()
     }
 
+    fn default_panel_dock(&self) -> Option<pawsh_ui::SidePanelDock> {
+        // SSH Tunnels opens as a full workspace tab or standalone window, not a side drawer.
+        None
+    }
+
     fn render_workspace_view(
         &self,
         view_id: &str,

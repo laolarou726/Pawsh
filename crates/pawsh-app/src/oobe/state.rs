@@ -921,6 +921,15 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
         )
         .with_feature_tags(["oobe.tag.quick_launch"]),
         OobePluginOption::new(
+            "pawsh.history",
+            "oobe.plugin.history.name",
+            "oobe.plugin.history.desc",
+            OobePluginCategory::Productivity,
+            true,
+            true,
+        )
+        .with_feature_tags(["oobe.tag.history_panel"]),
+        OobePluginOption::new(
             "pawsh.shortcuts_hud",
             "oobe.plugin.shortcuts_hud.name",
             "oobe.plugin.shortcuts_hud.desc",
@@ -1183,6 +1192,7 @@ fn is_plugin_compiled(plugin_id: &str) -> bool {
         "pawsh.minimap" => cfg!(feature = "plugin-minimap"),
         "pawsh.notifications" => cfg!(feature = "plugin-notifications"),
         "pawsh.quick_launch" => cfg!(feature = "plugin-quick-launch"),
+        "pawsh.history" => cfg!(feature = "plugin-history"),
         "pawsh.cloud_sync" => cfg!(feature = "plugin-cloud-sync"),
         "pawsh.shortcuts_hud" => cfg!(feature = "plugin-shortcuts-hud"),
         "pawsh.snippets" => cfg!(feature = "plugin-snippets"),
@@ -1872,11 +1882,11 @@ mod tests {
     #[test]
     fn plugin_presets_recommended_minimal_and_full_suite_behave_accurately() {
         let mut state = sample_state();
-        assert_eq!(state.plugins.len(), 36);
+        assert_eq!(state.plugins.len(), 37);
 
-        // Initialized to Recommended (18 core-polish & productivity plugins, not cluttered)
+        // Initialized to Recommended (19 core-polish & productivity plugins, not cluttered)
         assert_eq!(state.active_preset(), Some(OobePresetBundle::Recommended));
-        assert_eq!(state.enabled_plugin_count(), 18);
+        assert_eq!(state.enabled_plugin_count(), 19);
         assert!(state.is_plugin_enabled("pawsh.themes"));
         assert!(state.is_plugin_enabled("pawsh.command_palette"));
         assert!(state.is_plugin_enabled("pawsh.ssh"));
@@ -1885,6 +1895,7 @@ mod tests {
         assert!(state.is_plugin_enabled("pawsh.minimap"));
         assert!(state.is_plugin_enabled("pawsh.notifications"));
         assert!(state.is_plugin_enabled("pawsh.quick_launch"));
+        assert!(state.is_plugin_enabled("pawsh.history"));
         assert!(state.is_plugin_enabled("pawsh.shortcuts_hud"));
         assert!(state.is_plugin_enabled("pawsh.cloud_sync"));
         assert!(state.is_plugin_enabled("pawsh.snippets"));
@@ -1909,10 +1920,10 @@ mod tests {
             .expect("pawsh.ai in catalog");
         assert!(!ai_opt.default_enabled);
 
-        // FullSuite enables all 36
+        // FullSuite enables all 37
         state.apply_preset(OobePresetBundle::FullSuite);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
-        assert_eq!(state.enabled_plugin_count(), 36);
+        assert_eq!(state.enabled_plugin_count(), 37);
 
         // Minimal keeps terminal ultra-clean (only pawsh.themes so Step 2 palette applies)
         state.apply_preset(OobePresetBundle::Minimal);
@@ -1928,7 +1939,7 @@ mod tests {
 
         // enable_all_plugins restores FullSuite
         state.enable_all_plugins();
-        assert_eq!(state.enabled_plugin_count(), 36);
+        assert_eq!(state.enabled_plugin_count(), 37);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
     }
 
@@ -2077,6 +2088,7 @@ mod tests {
                 ui_scale: 1.0,
                 ui_density: pawsh_config::UiDensity::default(),
                 hidden_titlebar_buttons: Vec::new(),
+                plugin_panel_docks: std::collections::BTreeMap::new(),
             },
             ..AppConfig::default()
         };

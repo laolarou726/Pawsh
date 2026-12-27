@@ -270,6 +270,13 @@ pub fn create_builtin_plugins(config_root: &Path) -> BuiltinPluginBundle {
         ui.push(u);
     }
 
+    #[cfg(feature = "plugin-history")]
+    {
+        let (p, u) = pawsh_plugin_history::create_plugin();
+        domain.push(p);
+        ui.push(u);
+    }
+
     #[cfg(feature = "plugin-vnc")]
     {
         let (p, u) = pawsh_plugin_vnc::create_plugin();

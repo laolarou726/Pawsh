@@ -64,7 +64,7 @@ pub use terminal::{
     ShellIntegrationMode, TerminalSettings, default_font_fallbacks, default_font_family,
     default_minimum_contrast, default_term, default_word_separators,
 };
-pub use ui::{ActiveSessionsDisplay, UiDensity, UiSettings, WindowCloseBehavior};
+pub use ui::{ActiveSessionsDisplay, SidePanelDock, UiDensity, UiSettings, WindowCloseBehavior};
 pub use update::{UpdateChannel, UpdateSettings};
 pub use window::{
     QuakeEdge, QuakeLayoutPreset, QuakeLayoutSettings, QuakeMonitor, QuakeSettings,

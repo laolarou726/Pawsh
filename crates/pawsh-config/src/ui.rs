@@ -3,6 +3,69 @@
 use crate::app_config::AppConfig;
 use pawsh_core::Locale;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Horizontal workspace edge where a collapsible plugin side panel is docked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidePanelDock {
+    #[default]
+    Left,
+    Right,
+}
+
+impl SidePanelDock {
+    pub const ALL: [Self; 2] = [Self::Left, Self::Right];
+
+    /// Returns `true` when docked on the left workspace edge.
+    #[inline]
+    pub const fn is_left(self) -> bool {
+        matches!(self, Self::Left)
+    }
+
+    /// Returns `true` when docked on the right workspace edge.
+    #[inline]
+    pub const fn is_right(self) -> bool {
+        matches!(self, Self::Right)
+    }
+
+    /// Returns the opposite dock edge (`Left <-> Right`).
+    #[inline]
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+
+    /// Maps this dock edge to a stable 0-based segmented-control index (`0 = Left`, `1 = Right`).
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::Left => 0,
+            Self::Right => 1,
+        }
+    }
+
+    /// Maps a segmented-control index back to [`SidePanelDock`].
+    #[inline]
+    pub const fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Right,
+            _ => Self::Left,
+        }
+    }
+
+    /// Canonical lowercase identifier used in config files and Core commands.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
 
 /// Behavior when closing a Pawsh window that still has active terminal sessions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -170,6 +233,10 @@ pub struct UiSettings {
     /// (e.g. `"core.new_window"`, `"core.always_on_top"`, `"pawsh.ai.toggle"`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_titlebar_buttons: Vec<String>,
+    /// Per-plugin horizontal side-panel docking edge overrides (`"left"` or `"right"`),
+    /// keyed by plugin ID (e.g. `"pawsh.ssh"`, `"pawsh.history"`, `"pawsh.sftp"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_panel_docks: BTreeMap<String, SidePanelDock>,
 }
 
 impl Default for UiSettings {
@@ -183,6 +250,7 @@ impl Default for UiSettings {
             ui_scale: Self::DEFAULT_UI_SCALE,
             ui_density: UiDensity::default(),
             hidden_titlebar_buttons: Vec::new(),
+            plugin_panel_docks: BTreeMap::new(),
         }
     }
 }
@@ -297,7 +365,65 @@ impl UiSettings {
         true
     }
 
-    /// Returns a copy with `ui_scale` clamped to safe bounds and `hidden_titlebar_buttons` normalized.
+    /// Normalizes `plugin_panel_docks` by trimming plugin ID keys and dropping blank entries.
+    pub fn normalize_plugin_panel_docks(
+        docks: &BTreeMap<String, SidePanelDock>,
+    ) -> BTreeMap<String, SidePanelDock> {
+        let mut out = BTreeMap::new();
+        for (k, &v) in docks {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                out.insert(trimmed.to_string(), v);
+            }
+        }
+        out
+    }
+
+    /// Resolves the effective [`SidePanelDock`] for `plugin_id`, falling back to `default_dock`.
+    #[inline]
+    pub fn effective_panel_dock(
+        &self,
+        plugin_id: &str,
+        default_dock: SidePanelDock,
+    ) -> SidePanelDock {
+        let trimmed = plugin_id.trim();
+        if trimmed.is_empty() {
+            return default_dock;
+        }
+        self.plugin_panel_docks
+            .get(trimmed)
+            .copied()
+            .unwrap_or(default_dock)
+    }
+
+    /// Sets the horizontal dock edge override for `plugin_id`.
+    ///
+    /// Returns `false` when `plugin_id` is blank or no state change occurred.
+    pub fn set_plugin_panel_dock(&mut self, plugin_id: &str, dock: SidePanelDock) -> bool {
+        let trimmed = plugin_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if self.plugin_panel_docks.get(trimmed).copied() == Some(dock) {
+            return false;
+        }
+        self.plugin_panel_docks.insert(trimmed.to_string(), dock);
+        true
+    }
+
+    /// Resets all custom per-plugin side-panel dock overrides back to plugin defaults.
+    ///
+    /// Returns `true` when at least one override was cleared.
+    pub fn reset_plugin_panel_docks(&mut self) -> bool {
+        if self.plugin_panel_docks.is_empty() {
+            return false;
+        }
+        self.plugin_panel_docks.clear();
+        true
+    }
+
+    /// Returns a copy with `ui_scale` clamped to safe bounds and `hidden_titlebar_buttons` /
+    /// `plugin_panel_docks` normalized.
     #[inline]
     #[must_use]
     pub fn clamped(&self) -> Self {
@@ -312,6 +438,7 @@ impl UiSettings {
             hidden_titlebar_buttons: Self::normalize_hidden_titlebar_buttons(
                 &self.hidden_titlebar_buttons,
             ),
+            plugin_panel_docks: Self::normalize_plugin_panel_docks(&self.plugin_panel_docks),
         }
     }
 
@@ -353,8 +480,12 @@ mod tests {
         assert_eq!(def.active_sessions_display, ActiveSessionsDisplay::TopTab);
         assert_eq!(def.ui_density, UiDensity::Comfortable);
         assert_eq!(def.hidden_titlebar_buttons, Vec::<String>::new());
+        assert!(def.plugin_panel_docks.is_empty());
         assert!(def.is_first_run());
 
+        let mut docks = BTreeMap::new();
+        docks.insert("pawsh.ssh".to_string(), SidePanelDock::Right);
+        docks.insert("pawsh.history".to_string(), SidePanelDock::Left);
         let zh = UiSettings {
             locale: Some(Locale::ZhCn),
             oobe_completed: true,
@@ -367,6 +498,7 @@ mod tests {
                 "core.always_on_top".to_string(),
                 "pawsh.ai.toggle".to_string(),
             ],
+            plugin_panel_docks: docks,
         };
         let toml_str = toml::to_string(&zh).unwrap();
         assert!(toml_str.contains("zh-CN"));
@@ -377,8 +509,21 @@ mod tests {
         assert!(toml_str.contains("ui_scale = 1.25"));
         assert!(toml_str.contains("ui_density = \"compact\""));
         assert!(toml_str.contains("hidden_titlebar_buttons"));
+        assert!(toml_str.contains("plugin_panel_docks"));
         let parsed: UiSettings = toml::from_str(&toml_str).unwrap();
         assert_eq!(parsed, zh);
+        assert_eq!(
+            parsed.effective_panel_dock("pawsh.ssh", SidePanelDock::Left),
+            SidePanelDock::Right
+        );
+        assert_eq!(
+            parsed.effective_panel_dock("pawsh.history", SidePanelDock::Right),
+            SidePanelDock::Left
+        );
+        assert_eq!(
+            parsed.effective_panel_dock("pawsh.sftp", SidePanelDock::Right),
+            SidePanelDock::Right
+        );
         assert_eq!(parsed.resolved_locale(), Locale::ZhCn);
         assert!(!parsed.is_first_run());
         assert_eq!(parsed.reduce_motion, Some(true));
@@ -583,5 +728,72 @@ locale = "en"
         let decoded: AppConfig = toml::from_str(&encoded).unwrap();
         assert!(decoded.ui.oobe_completed);
         assert!(!decoded.is_first_run());
+    }
+
+    #[test]
+    fn side_panel_dock_roundtrips_normalizes_and_is_backward_compatible() {
+        // Legacy config without `plugin_panel_docks` loads cleanly and omits the empty table on save.
+        let legacy: AppConfig = toml::from_str("[ui]\nlocale = \"en\"\n").unwrap();
+        assert!(legacy.ui.plugin_panel_docks.is_empty());
+        let encoded_empty = toml::to_string(&legacy.ui).unwrap();
+        assert!(!encoded_empty.contains("plugin_panel_docks"));
+
+        // Enum helpers & serde lowercase format.
+        assert!(SidePanelDock::Left.is_left());
+        assert!(!SidePanelDock::Left.is_right());
+        assert!(SidePanelDock::Right.is_right());
+        assert_eq!(SidePanelDock::Left.toggled(), SidePanelDock::Right);
+        assert_eq!(SidePanelDock::Right.toggled(), SidePanelDock::Left);
+        assert_eq!(SidePanelDock::from_index(0), SidePanelDock::Left);
+        assert_eq!(SidePanelDock::from_index(1), SidePanelDock::Right);
+        assert_eq!(SidePanelDock::Left.to_index(), 0);
+        assert_eq!(SidePanelDock::Right.to_index(), 1);
+        assert_eq!(SidePanelDock::Left.as_str(), "left");
+        assert_eq!(SidePanelDock::Right.as_str(), "right");
+
+        // Mutators, normalization, and roundtrip.
+        let mut ui = UiSettings::default();
+        assert!(!ui.set_plugin_panel_dock("   ", SidePanelDock::Right));
+        assert!(ui.set_plugin_panel_dock(" pawsh.ssh ", SidePanelDock::Right));
+        assert!(!ui.set_plugin_panel_dock("pawsh.ssh", SidePanelDock::Right));
+        assert!(ui.set_plugin_panel_dock("pawsh.history", SidePanelDock::Left));
+        assert_eq!(
+            ui.effective_panel_dock("pawsh.ssh", SidePanelDock::Left),
+            SidePanelDock::Right
+        );
+        assert_eq!(
+            ui.effective_panel_dock("pawsh.history", SidePanelDock::Right),
+            SidePanelDock::Left
+        );
+        assert_eq!(
+            ui.effective_panel_dock("pawsh.containers", SidePanelDock::Left),
+            SidePanelDock::Left
+        );
+
+        let mut cfg = legacy;
+        cfg.ui = ui.clone();
+        let encoded = toml::to_string(&cfg).unwrap();
+        assert!(encoded.contains("\"pawsh.ssh\" = \"right\""));
+        assert!(encoded.contains("\"pawsh.history\" = \"left\""));
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.ui.plugin_panel_docks, ui.plugin_panel_docks);
+
+        let mut dirty = UiSettings::default();
+        dirty
+            .plugin_panel_docks
+            .insert("  ".to_string(), SidePanelDock::Right);
+        dirty
+            .plugin_panel_docks
+            .insert(" pawsh.sftp ".to_string(), SidePanelDock::Left);
+        let cleaned = dirty.clamped();
+        assert_eq!(cleaned.plugin_panel_docks.len(), 1);
+        assert_eq!(
+            cleaned.plugin_panel_docks.get("pawsh.sftp"),
+            Some(&SidePanelDock::Left)
+        );
+
+        assert!(ui.reset_plugin_panel_docks());
+        assert!(!ui.reset_plugin_panel_docks());
+        assert!(ui.plugin_panel_docks.is_empty());
     }
 }

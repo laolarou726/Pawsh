@@ -132,10 +132,10 @@ pub use appearance_editor::{
 };
 pub use assets::PawshAssets;
 pub use extension::{
-    ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, HostActionSink,
-    ModifierCancelReason, PaneOverlayContext, SessionSummary, SidebarRenderOutput,
-    SystemAppearance, TabSummary, UiExtensionRegistry, UiPlugin, WorkspaceRenderView,
-    host_action_sink, spawn_notify_refresh_task, spawn_notify_window_refresh,
+    ActiveCursorContext, ActiveSessionSummary, DispatchPluginCommand, DockableSidePanelDescriptor,
+    DockedSidePanel, HostActionSink, ModifierCancelReason, PaneOverlayContext, SessionSummary,
+    SidebarRenderOutput, SystemAppearance, TabSummary, UiExtensionRegistry, UiPlugin,
+    WorkspaceRenderView, host_action_sink, spawn_notify_refresh_task, spawn_notify_window_refresh,
 };
 pub use i18n::{I18nUiExt, LocalizedTextExt, looks_like_i18n_key};
 pub use icons::{
@@ -167,7 +167,7 @@ pub use pawsh_components::{
 };
 pub use pawsh_config::{
     ActiveSessionsDisplay, QuakeLayoutPreset, QuakeLayoutSettings, QuakeStatusBarMode,
-    QuakeTabBarMode, TerminalSettings, UiDensity,
+    QuakeTabBarMode, SidePanelDock, TerminalSettings, UiDensity,
 };
 pub use system_accent::{
     MACOS_DEFAULT_ACCENT, SystemAccentWatcher, cached_system_accent, detect_system_accent,

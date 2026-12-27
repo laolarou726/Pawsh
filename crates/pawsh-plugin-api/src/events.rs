@@ -1,8 +1,9 @@
 use crate::commands::CommandId;
+use pawsh_config::SidePanelDock;
 use pawsh_core::{
     CommandBlockId, ConnectionState, DesktopLiveSettings, Locale, LogLevel, Osc133Marker, PaneId,
-    PluginId, RgbColor, SessionId, SessionTarget, SplitDirection, SystemHighContrast, TabId,
-    TerminalSize, ThemeTone, TransportControl, TransportPluginEvent,
+    PluginId, RgbColor, SessionId, SessionNotice, SessionTarget, SplitDirection,
+    SystemHighContrast, TabId, TerminalSize, ThemeTone, TransportControl, TransportPluginEvent,
 };
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -849,14 +850,33 @@ pub enum HostAction {
         session_id: SessionId,
         block_id: CommandBlockId,
     },
-    /// Requests guarded execution of `command` in `session_id` (e.g. from a Runbook step).
-    /// Core ALWAYS routes this through the active `ON_COMMAND_INTERCEPT` command guard
-    /// (e.g. `pawsh.env_isolation`) and refuses alternate-screen injection before writing
-    /// a single byte to the PTY/SSH transport.
+    /// Safely inserts `command` into `session_id`'s active prompt WITHOUT executing
+    /// (clears stale partial prompt input and respects bracketed paste / multiline safety).
+    InsertTerminalCommand {
+        session_id: SessionId,
+        command: String,
+    },
+    /// Requests guarded execution of `command` in `session_id` (e.g. from a Runbook step or
+    /// the History side panel). Core ALWAYS routes this through the active
+    /// `ON_COMMAND_INTERCEPT` command guard (e.g. `pawsh.env_isolation`) and refuses
+    /// alternate-screen injection before writing a single byte to the PTY/SSH transport.
     ExecuteGuardedCommand {
         session_id: SessionId,
         command: String,
     },
+    /// Displays a non-blocking toast notice inside the workspace viewport.
+    ShowNotice {
+        session_id: Option<SessionId>,
+        notice: SessionNotice,
+    },
+    /// Sets the horizontal workspace dock edge (`Left` or `Right`) for `plugin_id`'s side panel,
+    /// persisting to `config.toml` off the UI thread and refreshing all windows immediately.
+    SetPluginPanelDock {
+        plugin_id: PluginId,
+        dock: SidePanelDock,
+    },
+    /// Toggles `plugin_id`'s side panel between the `Left` and `Right` workspace edges.
+    TogglePluginPanelDock(PluginId),
     ExternalFilesDropped {
         pane_id: PaneId,
         session_id: SessionId,
@@ -1193,6 +1213,14 @@ impl fmt::Debug for HostAction {
                 .field("session_id", session_id)
                 .field("block_id", block_id)
                 .finish(),
+            Self::InsertTerminalCommand {
+                session_id,
+                command,
+            } => f
+                .debug_struct("InsertTerminalCommand")
+                .field("session_id", session_id)
+                .field("command_len", &command.len())
+                .finish(),
             Self::ExecuteGuardedCommand {
                 session_id,
                 command,
@@ -1200,6 +1228,20 @@ impl fmt::Debug for HostAction {
                 .debug_struct("ExecuteGuardedCommand")
                 .field("session_id", session_id)
                 .field("command_len", &command.len())
+                .finish(),
+            Self::ShowNotice { session_id, notice } => f
+                .debug_struct("ShowNotice")
+                .field("session_id", session_id)
+                .field("level", &notice.level)
+                .finish(),
+            Self::SetPluginPanelDock { plugin_id, dock } => f
+                .debug_struct("SetPluginPanelDock")
+                .field("plugin_id", plugin_id)
+                .field("dock", dock)
+                .finish(),
+            Self::TogglePluginPanelDock(plugin_id) => f
+                .debug_tuple("TogglePluginPanelDock")
+                .field(plugin_id)
                 .finish(),
             Self::ExternalFilesDropped {
                 pane_id,

@@ -2346,4 +2346,118 @@ mod tests {
                 .expect("A11yTree valid after closing Preferences modal");
         }
     }
+
+    #[test]
+    fn a11y_wiring_supports_p57_side_panel_docking_and_history_panel_bilingual_labels() {
+        use pawsh_app::i18n::{APP_BUNDLES, APP_I18N_OWNER, AppSettingsKey, WorkbenchKey};
+
+        // Isolate onto a local I18nRegistry so parallel a11y tests never race on global_i18n().
+        let core_reg = I18nRegistry::with_core_bundles(Locale::En);
+        core_reg.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
+
+        // Core Left/Right side-panel docking labels work even under `--no-default-features`.
+        let en = core_reg.snapshot();
+        assert_eq!(
+            en.msg(AppSettingsKey::WorkspaceSectionPanelPositions),
+            "PANEL POSITIONS (LEFT / RIGHT)"
+        );
+        assert_eq!(en.msg(AppSettingsKey::WorkspacePanelDockLeft), "Left");
+        assert_eq!(en.msg(AppSettingsKey::WorkspacePanelDockRight), "Right");
+        assert_eq!(
+            en.msg(WorkbenchKey::PanelDockMoveLeft),
+            "Move panel to Left"
+        );
+        assert_eq!(
+            en.msg(WorkbenchKey::PanelDockMoveRight),
+            "Move panel to Right"
+        );
+        assert_eq!(
+            en.fmt(WorkbenchKey::panel_dock_move_named_left("SSH Client")),
+            "Move SSH Client to Left Side Panel"
+        );
+        assert_eq!(
+            en.fmt(WorkbenchKey::panel_dock_toggle_named("SSH Client")),
+            "Toggle SSH Client Side Panel Position"
+        );
+
+        core_reg.set_locale(Locale::ZhCn);
+        let zh = core_reg.snapshot();
+        assert_eq!(
+            zh.msg(AppSettingsKey::WorkspaceSectionPanelPositions),
+            "侧边栏位置（左侧 / 右侧）"
+        );
+        assert_eq!(zh.msg(AppSettingsKey::WorkspacePanelDockLeft), "左侧");
+        assert_eq!(zh.msg(AppSettingsKey::WorkspacePanelDockRight), "右侧");
+        assert_eq!(zh.msg(WorkbenchKey::PanelDockMoveLeft), "移至左侧边栏");
+        assert_eq!(zh.msg(WorkbenchKey::PanelDockMoveRight), "移至右侧边栏");
+        assert!(
+            zh.fmt(WorkbenchKey::panel_dock_move_named_right("SSH 客户端"))
+                .contains("SSH 客户端")
+        );
+
+        #[cfg(feature = "plugin-history")]
+        {
+            use pawsh_plugin_api::{CommandId, PluginHost, PluginsConfig};
+            use pawsh_plugin_history::i18n::{
+                HISTORY_PANEL_BUNDLES, HistoryPanelCmdKey, HistoryPanelKey,
+            };
+            use std::path::PathBuf;
+
+            let reg = I18nRegistry::with_core_bundles(Locale::En);
+            reg.register_bundles(
+                &PluginId::new(pawsh_plugin_history::PLUGIN_ID),
+                HISTORY_PANEL_BUNDLES,
+            );
+            assert_eq!(reg.msg(HistoryPanelKey::PanelTitle), "History");
+            assert_eq!(
+                reg.msg(HistoryPanelKey::TooltipMoveLeft),
+                "Move panel to Left"
+            );
+            assert_eq!(
+                reg.msg(HistoryPanelKey::TooltipMoveRight),
+                "Move panel to Right"
+            );
+            assert_eq!(
+                reg.msg(HistoryPanelKey::TooltipFetchRemote),
+                "Fetch Remote Shell History"
+            );
+            assert_eq!(
+                reg.msg(HistoryPanelCmdKey::TogglePanelTitle),
+                "Toggle History Side Panel"
+            );
+
+            reg.set_locale(Locale::ZhCn);
+            assert_eq!(reg.msg(HistoryPanelKey::PanelTitle), "命令历史");
+            assert_eq!(reg.msg(HistoryPanelKey::TooltipMoveLeft), "移至左侧边栏");
+            assert_eq!(reg.msg(HistoryPanelKey::TooltipMoveRight), "移至右侧边栏");
+            assert_eq!(
+                reg.msg(HistoryPanelKey::TooltipFetchRemote),
+                "拉取远程 Shell 历史"
+            );
+            assert_eq!(
+                reg.msg(HistoryPanelCmdKey::TogglePanelTitle),
+                "切换命令历史侧边栏"
+            );
+
+            // Verify clean hot-disable purges commands immediately.
+            let mut host = PluginHost::new();
+            let (domain, _ui) = pawsh_plugin_history::create_plugin();
+            let pid = host.register(domain).expect("register pawsh.history");
+            let cfg = PluginsConfig::default();
+            host.activate_plugin(&pid, &cfg, &PathBuf::from("/tmp"))
+                .expect("activate pawsh.history");
+            assert!(
+                host.commands()
+                    .get(&CommandId::from(pawsh_plugin_history::CMD_TOGGLE_PANEL))
+                    .is_some()
+            );
+            host.deactivate_plugin(&pid)
+                .expect("deactivate pawsh.history");
+            assert!(
+                host.commands()
+                    .get(&CommandId::from(pawsh_plugin_history::CMD_TOGGLE_PANEL))
+                    .is_none()
+            );
+        }
+    }
 }

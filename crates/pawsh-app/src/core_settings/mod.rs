@@ -9,6 +9,7 @@ use pawsh_ui::ui_rem;
 pub mod about_tab;
 pub mod history_section;
 pub mod keybindings_tab;
+pub mod panel_positions_section;
 pub mod plugins_tab;
 pub mod profile_editor;
 pub mod search;
@@ -132,8 +133,8 @@ pub fn classify_settings_tab_group(tab: &SettingsTabDescriptor) -> SettingsNavGr
     match tab.id.as_str() {
         "themes" | "colors" | "acrylic" | "motion" | "minimap" => SettingsNavGroup::Appearance,
         "highlighter" | "intellisense" | "command_blocks" | "telemetry" | "tabs" | "search"
-        | "notifications" | "quick_launch" | "cloud_sync" | "shortcuts_hud" | "triggers"
-        | "recorder" | "ai" => SettingsNavGroup::Tools,
+        | "notifications" | "quick_launch" | "history_panel" | "cloud_sync" | "shortcuts_hud"
+        | "triggers" | "recorder" | "ai" => SettingsNavGroup::Tools,
         "ssh" | "env_isolation" | "ssh_tunnels" | "scp" | "sftp" | "serial" | "telnet"
         | "containers" | "mosh" | "mux" | "vnc" | "rdp" => SettingsNavGroup::Remote,
         _ => {
@@ -691,6 +692,8 @@ pub fn render_core_settings_modal(
                     ui_settings.ui_density,
                     &all_tb_buttons,
                     &ui_settings.hidden_titlebar_buttons,
+                    ui_extensions.dockable_side_panels(),
+                    &ui_settings.plugin_panel_docks,
                     &view.terminal_settings.audio_bell,
                     i18n,
                     theme,

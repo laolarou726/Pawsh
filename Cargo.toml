@@ -46,6 +46,7 @@ members = [
     "plugins/pawsh-plugin-vnc",
     "plugins/pawsh-plugin-rdp",
     "plugins/pawsh-plugin-quick-launch",
+    "plugins/pawsh-plugin-history",
 ]
 
 [workspace.package]
@@ -102,6 +103,7 @@ pawsh-plugin-mux = { path = "plugins/pawsh-plugin-mux" }
 pawsh-plugin-vnc = { path = "plugins/pawsh-plugin-vnc" }
 pawsh-plugin-rdp = { path = "plugins/pawsh-plugin-rdp" }
 pawsh-plugin-quick-launch = { path = "plugins/pawsh-plugin-quick-launch" }
+pawsh-plugin-history = { path = "plugins/pawsh-plugin-history" }
 
 # UI framework & styled component kit (GPUI Kit 1.1.0 on official GPUI 0.3.0 `gpui-pre` backend;
 # default features enable `gpui-pre`, `component`, `assets`, `x11`, `web-threads`, plus

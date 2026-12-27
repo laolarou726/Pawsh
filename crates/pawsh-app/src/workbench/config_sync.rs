@@ -281,6 +281,8 @@ impl PawshWorkbench {
 
         self.suppress_config_saved_event = true;
         self.state.config = next_cfg;
+        self.panel_dock_registry
+            .sync_from(&self.state.config.ui.plugin_panel_docks);
         self.sync_local_profile_appearances();
         self.state.base_font_size = self.state.config.terminal.font_size;
         self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
@@ -417,6 +419,7 @@ impl PawshWorkbench {
         self.sessions
             .set_ambiguous_width_all(self.state.config.terminal.ambiguous_width);
         self.resync_keybindings(cx);
+        self.sync_panel_dock_commands();
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);
@@ -1074,6 +1077,9 @@ impl PawshWorkbench {
 
         self.suppress_config_saved_event = true;
         self.state.config = next_cfg;
+        self.panel_dock_registry
+            .sync_from(&self.state.config.ui.plugin_panel_docks);
+        self.publish_panel_docks_to_siblings(cx);
         self.sync_local_profile_appearances();
         self.state.base_font_size = self.state.config.terminal.font_size;
         self.state.terminal_ui.bold_as_bright = self.state.config.terminal.bold_as_bright;
@@ -1167,6 +1173,7 @@ impl PawshWorkbench {
             .set_word_separators_all(self.state.config.terminal.word_separators.clone());
         self.sessions
             .set_ambiguous_width_all(self.state.config.terminal.ambiguous_width);
+        self.sync_panel_dock_commands();
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);

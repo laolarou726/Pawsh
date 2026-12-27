@@ -496,6 +496,20 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
                 chrome_rgb.lerp(c.accent, 0.04),
             );
         }
+        if has_right_drawer {
+            let rd_w =
+                f32_to_usize_clamped((scale.to_px_f32(cm.sidebar_default_w) * sx).round(), 0, bw);
+            fill_rect(
+                rgb,
+                bw,
+                bh,
+                bw.saturating_sub(rd_w),
+                tb_y1,
+                bw,
+                sb_y0,
+                chrome_rgb.lerp(c.accent, 0.04),
+            );
+        }
     } else {
         let padding = style.terminal_padding;
         let term_bg = c.term_bg;

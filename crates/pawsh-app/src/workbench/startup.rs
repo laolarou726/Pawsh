@@ -2,7 +2,7 @@
 
 use super::actions::{
     core_default_keybinding_entries, register_core_commands, sync_keybindings,
-    sync_local_profile_commands,
+    sync_local_profile_commands, sync_panel_dock_commands,
 };
 use super::close_confirm::CloseConfirmIntent;
 use super::command_guard::SessionCommandLineTracker;
@@ -46,7 +46,7 @@ use pawsh_motion::system::{detect_os_reduce_motion_cached, refresh_os_reduce_mot
 use pawsh_motion::{PageTransitionController, PresenceController, PresenceSlot};
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandId, HostAction, HostEvent, KeybindingsSnapshotProvider,
-    LaunchConfigService, ObserverInterest, PluginHost, SearchOverlayStore,
+    LaunchConfigService, ObserverInterest, PanelDockRegistry, PluginHost, SearchOverlayStore,
     SettingsSnapshotProvider, TabOrganizationProvider, TerminalProgressState,
     TerminalProgressUpdate, TerminalSessionInspector, WorkspaceHub,
 };
@@ -180,6 +180,7 @@ impl PawshWorkbench {
             initial_locale_rev,
             initial_appearance_rev,
             initial_titlebar_buttons_rev,
+            initial_panel_docks_rev,
             initial_plugin_config_rev,
             initial_config_watch_rev,
             initial_tab_transfer_rev,
@@ -201,6 +202,7 @@ impl PawshWorkbench {
                 shared.locale_revision,
                 shared.appearance_revision,
                 shared.titlebar_buttons_revision,
+                shared.panel_docks_revision,
                 shared.plugin_config_revision,
                 shared.config_watch_revision,
                 shared.tab_transfer_revision,
@@ -241,6 +243,7 @@ impl PawshWorkbench {
                 0,
                 0,
                 0,
+                0,
             )
         };
         sessions.set_auto_shell_integration(config.terminal.shell_integration.is_auto());
@@ -264,6 +267,9 @@ impl PawshWorkbench {
         // `Arc<dyn SettingsSnapshotProvider>`, `Arc<dyn KeybindingsSnapshotProvider>`)
         // are registered BEFORE activating plugins.
         let search_overlay_store = Arc::new(SearchOverlayStore::new());
+        let panel_dock_registry = Arc::new(PanelDockRegistry::from_map(
+            config.ui.plugin_panel_docks.clone(),
+        ));
         let session_workers_map: Arc<RwLock<HashMap<SessionId, SessionWorkerHandle>>> =
             Arc::new(RwLock::new(HashMap::new()));
         let highlighter_mirror: Arc<RwLock<Option<Arc<dyn RowHighlighter>>>> =
@@ -295,6 +301,7 @@ impl PawshWorkbench {
                 services.register_core(Arc::new(trait_arc));
             }
             services.register_core(Arc::clone(&search_overlay_store));
+            services.register_core(Arc::clone(&panel_dock_registry));
             let inspector: Arc<dyn TerminalSessionInspector> =
                 Arc::new(WorkbenchSessionInspector {
                     workers: Arc::clone(&session_workers_map),
@@ -345,6 +352,11 @@ impl PawshWorkbench {
             });
         let mut startup_actions: Vec<HostAction> =
             ui_extensions.activate_batch(ui_entries, &root_dir, window, cx);
+        sync_panel_dock_commands(
+            plugin_host.commands_mut(),
+            ui_extensions.dockable_side_panels(),
+            &global_i18n().snapshot(),
+        );
 
         // Dispatch plugin CLI flags to active plugins before computing initial appearance.
         for (flag, value) in &cli_opts.plugin_flags {
@@ -837,6 +849,8 @@ impl PawshWorkbench {
                     shared_ui_density,
                     titlebar_buttons_rev,
                     shared_hidden_titlebar_buttons,
+                    panel_docks_rev,
+                    shared_plugin_panel_docks,
                     shared_system_accent,
                     shared_system_high_contrast,
                     shared_configs,
@@ -846,6 +860,8 @@ impl PawshWorkbench {
                         shared.appearance_revision != this.last_seen_appearance_rev;
                     let tb_changed =
                         shared.titlebar_buttons_revision != this.last_seen_titlebar_buttons_rev;
+                    let docks_changed =
+                        shared.panel_docks_revision != this.last_seen_panel_docks_rev;
                     let plugin_cfg_changed =
                         shared.plugin_config_revision != this.last_seen_plugin_config_rev;
                     let configs = if appearance_changed || plugin_cfg_changed {
@@ -866,6 +882,11 @@ impl PawshWorkbench {
                     } else {
                         Vec::new()
                     };
+                    let panel_docks = if docks_changed {
+                        Some(shared.shared_plugin_panel_docks.clone())
+                    } else {
+                        None
+                    };
                     (
                         shared.revision,
                         shared.locale_revision,
@@ -881,6 +902,8 @@ impl PawshWorkbench {
                         shared.shared_ui_density,
                         shared.titlebar_buttons_revision,
                         hidden_tb,
+                        shared.panel_docks_revision,
+                        panel_docks,
                         shared.shared_system_accent,
                         shared.shared_system_high_contrast,
                         configs,
@@ -895,6 +918,7 @@ impl PawshWorkbench {
                     this.last_seen_locale_rev = locale_rev;
                     this.refresh_i18n_snapshot();
                     this.ui_extensions.refresh_settings_tabs();
+                    this.sync_panel_dock_commands();
                     let active_locale = this.cached_i18n.locale();
                     this.a11y.set_locale(active_locale);
                     this.sync_root_a11y_focus_scope();
@@ -929,6 +953,15 @@ impl PawshWorkbench {
                 if titlebar_buttons_rev != this.last_seen_titlebar_buttons_rev {
                     this.last_seen_titlebar_buttons_rev = titlebar_buttons_rev;
                     this.state.config.ui.hidden_titlebar_buttons = shared_hidden_titlebar_buttons;
+                    should_notify = true;
+                }
+                if panel_docks_rev != this.last_seen_panel_docks_rev {
+                    this.last_seen_panel_docks_rev = panel_docks_rev;
+                    if let Some(docks) = shared_plugin_panel_docks {
+                        this.state.config.ui.plugin_panel_docks = docks;
+                        this.panel_dock_registry
+                            .sync_from(&this.state.config.ui.plugin_panel_docks);
+                    }
                     should_notify = true;
                 }
                 if config_watch_rev != this.last_seen_config_watch_rev {
@@ -1484,6 +1517,7 @@ impl PawshWorkbench {
             log_runtime,
             updater,
             search_overlay_store,
+            panel_dock_registry,
             session_workers_map,
             settings_snapshot_mirror,
             keybindings_snapshot_mirror,
@@ -1511,6 +1545,7 @@ impl PawshWorkbench {
             last_seen_locale_rev: initial_locale_rev,
             last_seen_appearance_rev: initial_appearance_rev,
             last_seen_titlebar_buttons_rev: initial_titlebar_buttons_rev,
+            last_seen_panel_docks_rev: initial_panel_docks_rev,
             last_seen_plugin_config_rev: initial_plugin_config_rev,
             last_seen_config_watch_rev: initial_config_watch_rev,
             last_seen_tab_transfer_rev: initial_tab_transfer_rev,

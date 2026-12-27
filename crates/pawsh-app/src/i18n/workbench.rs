@@ -1074,6 +1074,40 @@ pawsh_core::define_catalog! {
             en: "{panes}p",
             zh_cn: "{panes} 窗格",
         },
+
+        // Configurable Left / Right side-panel docking chrome & Command Palette labels (P5.7)
+        PanelDockMoveLeft => "panel_dock.move_left" {
+            en: "Move panel to Left",
+            zh_cn: "移至左侧边栏",
+        },
+        PanelDockMoveRight => "panel_dock.move_right" {
+            en: "Move panel to Right",
+            zh_cn: "移至右侧边栏",
+        },
+        PanelDockMoveNamedLeft => "panel_dock.move_named_left" (fn panel_dock_move_named_left(panel)) {
+            en: "Move {panel} to Left Side Panel",
+            zh_cn: "将“{panel}”移至左侧边栏",
+        },
+        PanelDockMoveNamedRight => "panel_dock.move_named_right" (fn panel_dock_move_named_right(panel)) {
+            en: "Move {panel} to Right Side Panel",
+            zh_cn: "将“{panel}”移至右侧边栏",
+        },
+        PanelDockToggleNamed => "panel_dock.toggle_named" (fn panel_dock_toggle_named(panel)) {
+            en: "Toggle {panel} Side Panel Position",
+            zh_cn: "切换“{panel}”左右侧边栏位置",
+        },
+        PanelDockMoveLeftDesc => "panel_dock.move_left_desc" {
+            en: "Dock this plugin panel on the left side of the workspace",
+            zh_cn: "将该插件面板停靠在工作区左侧",
+        },
+        PanelDockMoveRightDesc => "panel_dock.move_right_desc" {
+            en: "Dock this plugin panel on the right side of the workspace",
+            zh_cn: "将该插件面板停靠在工作区右侧",
+        },
+        PanelDockToggleDesc => "panel_dock.toggle_desc" {
+            en: "Switch this plugin panel between the left and right edges of the workspace",
+            zh_cn: "在工作区左侧与右侧之间切换该插件面板的停靠位置",
+        },
     }
 }
 

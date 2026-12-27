@@ -38,6 +38,7 @@ mod render;
 mod services;
 mod session_events;
 mod sessions;
+mod side_panel_frame;
 mod startup;
 mod tab_transfer;
 mod workspace_folders;
@@ -86,7 +87,7 @@ use parking_lot::RwLock;
 
 use pawsh_config::{
     AppConfig, KeybindingConflict, KeybindingPlatform, KeybindingsConfig, NewSessionWorkingDirMode,
-    UiDensity,
+    SidePanelDock, UiDensity,
 };
 use pawsh_core::{
     BackdropMode, CONTROL_NETWORK_CHANGED, CONTROL_SYSTEM_WAKE, ConnectionState,
@@ -99,8 +100,9 @@ use pawsh_motion::{
     PageTransitionController, PresenceController, PresenceSlot, TransitionDirection,
 };
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, ObserverInterest, OverlayId, PluginDescriptor,
-    PluginHost, PluginState, SearchOverlayStore, TabDropIndicator, TerminalProgressUpdate,
+    CommandId, HookFlags, HostAction, HostEvent, ObserverInterest, OverlayId, PanelDockRegistry,
+    PluginDescriptor, PluginHost, PluginState, SearchOverlayStore, TabDropIndicator,
+    TerminalProgressUpdate,
 };
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::a11y::{A11yBounds, A11yController, A11yNodeId};
@@ -276,6 +278,7 @@ pub struct PawshWorkbench {
     pub log_runtime: Arc<LogRuntime>,
     pub updater: Arc<UpdateManager>,
     pub search_overlay_store: Arc<SearchOverlayStore>,
+    pub panel_dock_registry: Arc<PanelDockRegistry>,
     session_workers_map: Arc<RwLock<HashMap<SessionId, SessionWorkerHandle>>>,
     settings_snapshot_mirror: Arc<RwLock<LazySettingsSnapshot>>,
     keybindings_snapshot_mirror: Arc<RwLock<(KeybindingsConfig, Vec<KeybindingConflict>)>>,
@@ -303,6 +306,7 @@ pub struct PawshWorkbench {
     pub(super) last_seen_locale_rev: u64,
     last_seen_appearance_rev: u64,
     last_seen_titlebar_buttons_rev: u64,
+    last_seen_panel_docks_rev: u64,
     last_seen_plugin_config_rev: u64,
     last_seen_config_watch_rev: u64,
     last_seen_tab_transfer_rev: u64,
@@ -2499,6 +2503,79 @@ impl PawshWorkbench {
             UiDensity::Compact
         };
         self.set_ui_density(next, window, cx);
+    }
+
+    /// Synchronizes dynamic Command Palette panel-dock actions with currently active dockable
+    /// side-panel plugins and the active UI locale.
+    pub(crate) fn sync_panel_dock_commands(&mut self) {
+        let i18n = self.i18n_snapshot();
+        actions::sync_panel_dock_commands(
+            self.plugin_host.commands_mut(),
+            self.ui_extensions.dockable_side_panels(),
+            &i18n,
+        );
+    }
+
+    /// Updates a plugin's side-panel dock side (`Left` or `Right`), syncs the lock-free
+    /// [`PanelDockRegistry`] + sibling windows, persists atomically off the UI thread, and
+    /// immediately refreshes layout.
+    pub(crate) fn set_plugin_panel_dock(
+        &mut self,
+        plugin_id: &str,
+        dock: SidePanelDock,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.config.ui.set_plugin_panel_dock(plugin_id, dock) {
+            return;
+        }
+        self.panel_dock_registry
+            .sync_from(&self.state.config.ui.plugin_panel_docks);
+        self.publish_panel_docks_to_siblings(cx);
+        self.schedule_debounced_save(cx);
+        cx.notify();
+    }
+
+    /// Toggles `plugin_id`'s side panel between `Left` and `Right` based on its effective dock.
+    pub(crate) fn toggle_plugin_panel_dock(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
+        let default_dock = self
+            .ui_extensions
+            .dockable_side_panels()
+            .iter()
+            .find(|d| d.plugin_id.as_str() == plugin_id)
+            .map_or(SidePanelDock::Left, |d| d.default_dock);
+        let current = self
+            .state
+            .config
+            .ui
+            .effective_panel_dock(plugin_id, default_dock);
+        self.set_plugin_panel_dock(plugin_id, current.toggled(), cx);
+    }
+
+    /// Clears all custom per-plugin side-panel dock overrides back to plugin defaults.
+    pub(crate) fn reset_plugin_panel_docks(&mut self, cx: &mut Context<Self>) {
+        if !self.state.config.ui.reset_plugin_panel_docks() {
+            return;
+        }
+        self.panel_dock_registry
+            .sync_from(&self.state.config.ui.plugin_panel_docks);
+        self.publish_panel_docks_to_siblings(cx);
+        self.schedule_debounced_save(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn publish_panel_docks_to_siblings(&mut self, cx: &mut Context<Self>) {
+        if cx.has_global::<AppSharedContext>() {
+            let mut next_rev = self.last_seen_panel_docks_rev;
+            let mut next_shared_rev = self.last_seen_shared_rev;
+            let docks = self.state.config.ui.plugin_panel_docks.clone();
+            cx.update_global::<AppSharedContext, _>(|shared, _cx| {
+                shared.publish_plugin_panel_docks(&docks);
+                next_rev = shared.panel_docks_revision;
+                next_shared_rev = shared.revision;
+            });
+            self.last_seen_panel_docks_rev = next_rev;
+            self.last_seen_shared_rev = next_shared_rev;
+        }
     }
 
     pub fn schedule_debounced_save(&mut self, cx: &mut Context<Self>) {

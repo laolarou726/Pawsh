@@ -42,7 +42,7 @@ pub use manifest::{
 };
 pub use pawsh_config::{
     ActiveSessionsDisplay, KeybindingConflict, KeybindingEntry, KeybindingOverride,
-    KeybindingPlatform, KeybindingsConfig, NormalizedChord, PluginsConfig,
+    KeybindingPlatform, KeybindingsConfig, NormalizedChord, PluginsConfig, SidePanelDock,
     detect_keybinding_conflicts, normalize_chord,
 };
 pub use services::{
@@ -53,10 +53,10 @@ pub use services::{
     CommandExecutionInterceptor, EnvironmentStylePolicy, EphemeralTunnelCloser,
     EphemeralTunnelHandle, EphemeralTunnelRequest, InlineRowHighlighterService,
     KeybindingsSnapshotProvider, LaunchConfigService, LaunchConfigSource, LaunchConfigSummary,
-    LocalVaultKeyProvider, ObserverInterest, ProfileAppearanceLookup, ProfileAppearanceProvider,
-    RemoteCommandRunner, RunbooksSyncProvider, SearchOverlayStore, ServiceRegistry,
-    SessionExporter, SettingsSnapshotProvider, ShaderEffectPreset, ShaderVisualSpec,
-    SnippetExecutionMode, SnippetLaunchContext, SnippetProvider, SnippetSummary,
+    LocalVaultKeyProvider, ObserverInterest, PanelDockRegistry, ProfileAppearanceLookup,
+    ProfileAppearanceProvider, RemoteCommandRunner, RunbooksSyncProvider, SearchOverlayStore,
+    ServiceRegistry, SessionExporter, SettingsSnapshotProvider, ShaderEffectPreset,
+    ShaderVisualSpec, SnippetExecutionMode, SnippetLaunchContext, SnippetProvider, SnippetSummary,
     SshJumpHostSummary, SshJumpTunnelError, SshJumpTunnelProvider, SyncContributor,
     SyncContributorRegistry, SyncScopeDescriptor, TabDragPayload, TabDragVisualMode,
     TabDropIndicator, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider, TabSlotRect,

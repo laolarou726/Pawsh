@@ -1,0 +1,28 @@
+[package]
+name = "pawsh-plugin-history"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Dockable local & remote command history side-panel plugin with fuzzy search, scoped filters, and on-demand SSH shell history import for Pawsh"
+
+[dependencies]
+gpui-kit.workspace = true
+parking_lot.workspace = true
+pawsh-config.workspace = true
+pawsh-core.workspace = true
+pawsh-plugin-api.workspace = true
+pawsh-ui.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

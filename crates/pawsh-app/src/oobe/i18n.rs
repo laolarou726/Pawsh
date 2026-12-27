@@ -520,6 +520,10 @@ pawsh_core::define_catalog! {
             en: "Jump List & Dock",
             zh_cn: "任务栏 / 程序坞",
         },
+        TagHistoryPanel => "tag.history_panel" {
+            en: "Local & Remote History",
+            zh_cn: "本地与远程历史",
+        },
         TagTabGroups => "tag.tab_groups" {
             en: "Tab Groups",
             zh_cn: "标签分组",

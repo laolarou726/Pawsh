@@ -1126,6 +1126,18 @@ impl PawshWorkbench {
                 }
                 return;
             }
+            CoreWorkspaceAction::SetPluginPanelDock { plugin_id, dock } => {
+                self.set_plugin_panel_dock(&plugin_id, dock, cx);
+                return;
+            }
+            CoreWorkspaceAction::TogglePluginPanelDock(plugin_id) => {
+                self.toggle_plugin_panel_dock(&plugin_id, cx);
+                return;
+            }
+            CoreWorkspaceAction::ResetPluginPanelDocks => {
+                self.reset_plugin_panel_docks(cx);
+                return;
+            }
             CoreWorkspaceAction::SetRestoreWorkspace(enabled) => {
                 self.state.config.workspace.restore_workspace = enabled;
                 if enabled {

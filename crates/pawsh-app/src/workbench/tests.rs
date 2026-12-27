@@ -563,6 +563,7 @@ impl PawshWorkbench {
             log_runtime,
             updater,
             search_overlay_store: Arc::new(SearchOverlayStore::new()),
+            panel_dock_registry: Arc::new(PanelDockRegistry::new()),
             session_workers_map: Arc::new(RwLock::new(HashMap::new())),
             settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
                 config.clone(),
@@ -595,6 +596,7 @@ impl PawshWorkbench {
             last_seen_locale_rev: 0,
             last_seen_appearance_rev: 0,
             last_seen_titlebar_buttons_rev: 0,
+            last_seen_panel_docks_rev: 0,
             last_seen_plugin_config_rev: 0,
             last_seen_config_watch_rev: 0,
             last_seen_tab_transfer_rev: 0,
@@ -1209,6 +1211,8 @@ impl PawshWorkbench {
                 shared_ui_density: UiDensity::Comfortable,
                 titlebar_buttons_revision: 0,
                 shared_hidden_titlebar_buttons: Vec::new(),
+                panel_docks_revision: 0,
+                shared_plugin_panel_docks: std::collections::BTreeMap::new(),
                 shared_system_accent: None,
                 shared_system_high_contrast: SystemHighContrast::inactive(),
                 shared_plugin_configs: HashMap::new(),
@@ -1360,6 +1364,7 @@ impl PawshWorkbench {
             log_runtime,
             updater,
             search_overlay_store: Arc::new(SearchOverlayStore::new()),
+            panel_dock_registry: Arc::new(PanelDockRegistry::new()),
             session_workers_map: Arc::new(RwLock::new(HashMap::new())),
             settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
                 config.clone(),
@@ -1392,6 +1397,7 @@ impl PawshWorkbench {
             last_seen_locale_rev: 0,
             last_seen_appearance_rev: 0,
             last_seen_titlebar_buttons_rev: 0,
+            last_seen_panel_docks_rev: 0,
             last_seen_plugin_config_rev: 0,
             last_seen_config_watch_rev: 0,
             last_seen_tab_transfer_rev: 0,
@@ -4457,4 +4463,365 @@ fn titlebar_button_visibility_actions_update_config_shared_state_and_render(
         wb.sessions.close_all();
     })
     .expect("titlebar button visibility assertions");
+}
+
+#[gpui_kit::test]
+fn side_panel_dock_actions_commands_and_history_guarded_execution_work_end_to_end(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::CoreWorkspaceAction;
+    use pawsh_config::SidePanelDock;
+    use pawsh_plugin_api::{
+        CommandExecutionContext, CommandInterceptDecision, GuardSeverity, HookFlags, PawshPlugin,
+        PluginActivateContext, PluginCapabilities, PluginCategory, PluginManifest, PluginResult,
+    };
+
+    struct TestProdGuardPlugin;
+
+    impl PawshPlugin for TestProdGuardPlugin {
+        fn manifest(&self) -> PluginManifest {
+            PluginManifest {
+                id: PluginId::from("test.prod_guard"),
+                name: "Test Prod Guard",
+                version: "0.1.0",
+                description: "Intercepts rm -rf commands",
+                author: "Pawsh Test",
+                category: PluginCategory::Utility,
+                capabilities: PluginCapabilities::SESSION_HOOKS,
+                optional_dependencies: &[],
+                enabled_by_default: true,
+            }
+        }
+
+        fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
+            ctx.subscribe_hooks(HookFlags::ON_COMMAND_INTERCEPT)?;
+            Ok(())
+        }
+
+        fn before_command_execute(
+            &self,
+            ctx: &CommandExecutionContext,
+        ) -> CommandInterceptDecision {
+            if ctx.command.contains("rm -rf") {
+                CommandInterceptDecision::Confirm {
+                    rule_id: "prod-rm-rf".to_string(),
+                    reason: "Destructive command blocked in PROD".to_string(),
+                    matched_pattern: Some("rm -rf".to_string()),
+                    severity: GuardSeverity::Critical,
+                    require_typed_confirmation: Some("DELETE".to_string()),
+                }
+            } else {
+                CommandInterceptDecision::Allow
+            }
+        }
+    }
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let win = cx.open_window(size(px(1024.0), px(680.0)), |window, cx| {
+        let (wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        // 1. CoreWorkspaceAction::SetPluginPanelDock updates config, lock-free registry, and AppSharedContext.
+        wb.handle_core_workspace_action(
+            CoreWorkspaceAction::SetPluginPanelDock {
+                plugin_id: "pawsh.ssh".to_string(),
+                dock: SidePanelDock::Right,
+            },
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.ui.plugin_panel_docks.get("pawsh.ssh"),
+            Some(&SidePanelDock::Right)
+        );
+        assert_eq!(
+            wb.panel_dock_registry
+                .effective("pawsh.ssh", SidePanelDock::Left),
+            SidePanelDock::Right
+        );
+        assert_eq!(
+            cx.global::<AppSharedContext>()
+                .shared_plugin_panel_docks
+                .get("pawsh.ssh"),
+            Some(&SidePanelDock::Right)
+        );
+
+        // 2. HostAction::TogglePluginPanelDock & dynamic Command Palette actions toggle cleanly.
+        wb.dispatch_host_action(
+            HostAction::TogglePluginPanelDock(PluginId::from("pawsh.ssh")),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.panel_dock_registry
+                .effective("pawsh.ssh", SidePanelDock::Left),
+            SidePanelDock::Left
+        );
+
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::from("core.panel_dock.right:pawsh.history")),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.panel_dock_registry
+                .effective("pawsh.history", SidePanelDock::Left),
+            SidePanelDock::Right
+        );
+
+        wb.dispatch_host_action(
+            HostAction::InvokeCommand(CommandId::from("core.panel_dock.left:pawsh.history")),
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.panel_dock_registry
+                .effective("pawsh.history", SidePanelDock::Right),
+            SidePanelDock::Left
+        );
+
+        wb.handle_core_workspace_action(CoreWorkspaceAction::ResetPluginPanelDocks, window, cx);
+        assert!(wb.state.config.ui.plugin_panel_docks.is_empty());
+        assert!(wb.panel_dock_registry.snapshot().is_empty());
+        assert!(
+            cx.global::<AppSharedContext>()
+                .shared_plugin_panel_docks
+                .is_empty()
+        );
+
+        // 3. HostAction::ShowNotice surfaces notice cleanly on active session.
+        let active_sid = wb
+            .state
+            .active_pane_and_session()
+            .expect("active session")
+            .1;
+        wb.dispatch_host_action(
+            HostAction::ShowNotice {
+                session_id: Some(active_sid),
+                notice: SessionNotice::success("Imported 42 commands from prod-api", 3_000),
+            },
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.active_notice.as_ref().map(|n| n.notice.level),
+            Some(NoticeLevel::Success)
+        );
+
+        // 4. HostAction::ExecuteGuardedCommand MUST route through command-execution interceptor
+        //    and open the command guard modal on hazardous commands!
+        let pid = wb
+            .plugin_host
+            .register(Box::new(TestProdGuardPlugin))
+            .expect("register guard plugin");
+        wb.plugin_host
+            .activate_plugin(&pid, &wb.state.config.plugins, &dir)
+            .expect("activate guard plugin");
+        assert!(wb.command_guard_pending.is_none());
+
+        wb.dispatch_host_action(
+            HostAction::ExecuteGuardedCommand {
+                session_id: active_sid,
+                command: "rm -rf /var/data".to_string(),
+            },
+            window,
+            cx,
+        );
+        assert!(
+            wb.command_guard_pending.is_some(),
+            "ExecuteGuardedCommand must trigger command guard modal for hazardous command"
+        );
+        assert_eq!(
+            wb.command_guard_pending
+                .as_ref()
+                .map(|p| p.command.as_str()),
+            Some("rm -rf /var/data")
+        );
+
+        wb.sessions.close_all();
+    })
+    .expect("side panel dock and guarded execution assertions");
+}
+
+#[cfg(feature = "plugin-history")]
+#[gpui_kit::test]
+fn reset_plugin_panel_docks_restores_history_to_right_consistently(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::CoreWorkspaceAction;
+    use pawsh_config::SidePanelDock;
+    use pawsh_plugin_history::{HistoryPanelMessage, PLUGIN_ID as HISTORY_PLUGIN_ID};
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let win = cx.open_window(size(px(1024.0), px(680.0)), |window, cx| {
+        let (wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        wb.plugin_host
+            .services()
+            .register_core(Arc::clone(&wb.panel_dock_registry));
+        wb.plugin_host
+            .services()
+            .register_core(Arc::clone(&wb.history_service));
+
+        let (domain, ui) = pawsh_plugin_history::create_plugin();
+        let pid = wb.plugin_host.register(domain).expect("register history");
+        wb.ui_extensions.register(ui);
+        wb.plugin_host
+            .activate_plugin(&pid, &wb.state.config.plugins, &dir)
+            .expect("activate history domain");
+        let _ = wb.ui_extensions.activate(
+            &pid,
+            wb.state.config.plugins.raw_settings(HISTORY_PLUGIN_ID),
+            &dir,
+            window,
+            cx,
+        );
+
+        // Open History panel so it renders into side panel buckets.
+        wb.dispatch_host_action(
+            HostAction::PluginMessage {
+                plugin_id: pid.clone(),
+                payload: Box::new(HistoryPanelMessage::OpenPanel),
+            },
+            window,
+            cx,
+        );
+
+        // Switch History dock position to Left via Preferences -> History Panel (`SetDefaultDock`).
+        wb.dispatch_host_action(
+            HostAction::PluginMessage {
+                plugin_id: pid.clone(),
+                payload: Box::new(HistoryPanelMessage::SetDefaultDock(SidePanelDock::Left)),
+            },
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.ui.plugin_panel_docks.get(HISTORY_PLUGIN_ID),
+            Some(&SidePanelDock::Left)
+        );
+        assert_eq!(
+            wb.panel_dock_registry
+                .effective(HISTORY_PLUGIN_ID, SidePanelDock::Right),
+            SidePanelDock::Left
+        );
+
+        let sink = host_action_sink(|_, _, _| {});
+        let i18n = global_i18n().snapshot();
+        macro_rules! view_for {
+            ($wb:expr) => {
+                WorkspaceRenderView {
+                    window_id: $wb.state.window_id,
+                    theme: &$wb.theme,
+                    motion: &$wb.motion,
+                    i18n: &i18n,
+                    system_tone: $wb.system_tone,
+                    system_accent: $wb.system_accent,
+                    terminal_settings: &$wb.state.config.terminal,
+                    active_sessions_display: $wb.state.config.ui.active_sessions_display,
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: $wb.state.tabs[0].id,
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: Some(100),
+                    window_focused: true,
+                    viewport_size: size(px(1024.0), px(680.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: true,
+                    commands: $wb.plugin_host.commands(),
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: $wb.plugin_host.services(),
+                }
+            };
+        }
+
+        // Before reset: History renders on the Left.
+        let (left_before, right_before) = {
+            let mut ext = std::mem::take(&mut wb.ui_extensions);
+            let res = {
+                let view = view_for!(wb);
+                ext.render_docked_side_panels_detailed(&view, window, &sink)
+            };
+            wb.ui_extensions = ext;
+            res
+        };
+        assert_eq!(left_before.len(), 1);
+        assert_eq!(left_before[0].plugin_id.as_str(), HISTORY_PLUGIN_ID);
+        assert_eq!(left_before[0].current_dock, SidePanelDock::Left);
+        assert_eq!(left_before[0].default_dock, SidePanelDock::Right);
+        assert!(right_before.is_empty());
+
+        // Click Reset Defaults in Preferences -> Workspace & Window -> Panel Positions.
+        wb.handle_core_workspace_action(CoreWorkspaceAction::ResetPluginPanelDocks, window, cx);
+        assert!(wb.state.config.ui.plugin_panel_docks.is_empty());
+        assert_eq!(
+            wb.panel_dock_registry
+                .effective(HISTORY_PLUGIN_ID, SidePanelDock::Right),
+            SidePanelDock::Right
+        );
+        let desc = wb
+            .ui_extensions
+            .dockable_side_panels()
+            .iter()
+            .find(|d| d.plugin_id.as_str() == HISTORY_PLUGIN_ID)
+            .expect("history dockable descriptor");
+        assert_eq!(desc.default_dock, SidePanelDock::Right);
+
+        // After reset: History consistently renders on the Right again.
+        let (left_after_reset, right_after_reset) = {
+            let mut ext = std::mem::take(&mut wb.ui_extensions);
+            let res = {
+                let view = view_for!(wb);
+                ext.render_docked_side_panels_detailed(&view, window, &sink)
+            };
+            wb.ui_extensions = ext;
+            res
+        };
+        assert!(left_after_reset.is_empty());
+        assert_eq!(right_after_reset.len(), 1);
+        assert_eq!(right_after_reset[0].plugin_id.as_str(), HISTORY_PLUGIN_ID);
+        assert_eq!(right_after_reset[0].current_dock, SidePanelDock::Right);
+        assert_eq!(right_after_reset[0].default_dock, SidePanelDock::Right);
+
+        // First click on header toggle immediately switches Right -> Left (never a no-op).
+        wb.dispatch_host_action(HostAction::TogglePluginPanelDock(pid), window, cx);
+        assert_eq!(
+            wb.panel_dock_registry
+                .effective(HISTORY_PLUGIN_ID, SidePanelDock::Right),
+            SidePanelDock::Left
+        );
+        let (left_after_toggle, right_after_toggle) = {
+            let mut ext = std::mem::take(&mut wb.ui_extensions);
+            let res = {
+                let view = view_for!(wb);
+                ext.render_docked_side_panels_detailed(&view, window, &sink)
+            };
+            wb.ui_extensions = ext;
+            res
+        };
+        assert_eq!(left_after_toggle.len(), 1);
+        assert_eq!(left_after_toggle[0].plugin_id.as_str(), HISTORY_PLUGIN_ID);
+        assert!(right_after_toggle.is_empty());
+
+        wb.sessions.close_all();
+    })
+    .expect("reset plugin panel docks consistency assertions");
 }

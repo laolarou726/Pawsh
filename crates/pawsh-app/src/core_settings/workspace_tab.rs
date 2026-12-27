@@ -15,16 +15,17 @@ use pawsh_components::{
 };
 use pawsh_config::{
     ActiveSessionsDisplay, AudioBellMode, QuakeEdge, QuakeLayoutPreset, QuakeMonitor,
-    QuakeStatusBarMode, QuakeTabBarMode, UiDensity, WindowSettings, WindowStartupSizeMode,
-    WorkspaceSettings,
+    QuakeStatusBarMode, QuakeTabBarMode, SidePanelDock, UiDensity, WindowSettings,
+    WindowStartupSizeMode, WorkspaceSettings,
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{TitlebarButtonDescriptor, TitlebarSlot};
 use pawsh_ui::icons::IconName;
-use pawsh_ui::{I18nUiExt, ResolvedTheme, UiScale, ui_rem};
+use pawsh_ui::{DockableSidePanelDescriptor, I18nUiExt, ResolvedTheme, UiScale, ui_rem};
 use rustc_hash::FxHasher;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -145,6 +146,12 @@ pub enum CoreWorkspaceAction {
         visible: bool,
     },
     ResetTitlebarButtons,
+    SetPluginPanelDock {
+        plugin_id: String,
+        dock: SidePanelDock,
+    },
+    TogglePluginPanelDock(String),
+    ResetPluginPanelDocks,
     SetRestoreWorkspace(bool),
     SetRestoreWindowBounds(bool),
     SetPersistScrollback(bool),
@@ -234,6 +241,7 @@ pub fn render_workspace_tab(
     motion: &MotionPolicy,
     on_action: &CoreWorkspaceCallback,
 ) -> AnyElement {
+    let empty_docks = BTreeMap::new();
     render_workspace_tab_with_highlight(
         workspace_ui,
         workspace,
@@ -244,11 +252,60 @@ pub fn render_workspace_tab(
         ui_density,
         titlebar_buttons,
         hidden_titlebar_buttons,
+        &[],
+        &empty_docks,
         audio_bell,
         i18n,
         theme,
         motion,
         on_action,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Input bundle for [`render_workspace_tab_with_docks`].
+pub struct WorkspaceTabDockRenderProps<'a> {
+    pub workspace_ui: &'a CoreWorkspaceUiState,
+    pub workspace: &'a WorkspaceSettings,
+    pub window_cfg: &'a WindowSettings,
+    pub current_window_size: (u16, u16),
+    pub active_sessions_display: ActiveSessionsDisplay,
+    pub ui_scale: f32,
+    pub ui_density: UiDensity,
+    pub titlebar_buttons: &'a [TitlebarButtonDescriptor],
+    pub hidden_titlebar_buttons: &'a [String],
+    pub dockable_panels: &'a [DockableSidePanelDescriptor],
+    pub plugin_panel_docks: &'a BTreeMap<String, SidePanelDock>,
+    pub audio_bell: &'a AudioBellMode,
+    pub i18n: &'a I18nSnapshot,
+    pub theme: &'a ResolvedTheme,
+    pub motion: &'a MotionPolicy,
+    pub on_action: &'a CoreWorkspaceCallback,
+}
+
+/// Renders Core's **Preferences -> Workspace & Window** tab including active dockable side-panel
+/// position controls (`Left` / `Right`).
+pub fn render_workspace_tab_with_docks(props: &WorkspaceTabDockRenderProps<'_>) -> AnyElement {
+    render_workspace_tab_with_highlight(
+        props.workspace_ui,
+        props.workspace,
+        props.window_cfg,
+        props.current_window_size,
+        props.active_sessions_display,
+        props.ui_scale,
+        props.ui_density,
+        props.titlebar_buttons,
+        props.hidden_titlebar_buttons,
+        props.dockable_panels,
+        props.plugin_panel_docks,
+        props.audio_bell,
+        props.i18n,
+        props.theme,
+        props.motion,
+        props.on_action,
         None,
         None,
         None,
@@ -271,6 +328,8 @@ pub(crate) fn render_workspace_tab_with_highlight(
     ui_density: UiDensity,
     titlebar_buttons: &[TitlebarButtonDescriptor],
     hidden_titlebar_buttons: &[String],
+    dockable_panels: &[DockableSidePanelDescriptor],
+    plugin_panel_docks: &BTreeMap<String, SidePanelDock>,
     audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -1535,7 +1594,7 @@ pub(crate) fn render_workspace_tab_with_highlight(
         }),
     );
 
-    div()
+    let mut col = div()
         .w_full()
         .flex()
         .flex_col()
@@ -1567,102 +1626,114 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 .child(tb_header)
                 .child(tb_group)
                 .into_any_element(),
-        ))
-        .child(wrap(
-            "workspace_restore",
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(
-                    SectionHeader::new(
-                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionSession),
-                        ct,
-                    )
+        ));
+
+    if !dockable_panels.is_empty() {
+        col = col.child(wrap(
+            "panel_positions",
+            crate::core_settings::panel_positions_section::render_panel_positions_section(
+                dockable_panels,
+                plugin_panel_docks,
+                i18n,
+                theme,
+                motion,
+                on_action,
+            ),
+        ));
+    }
+
+    col.child(wrap(
+        "workspace_restore",
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(
+                SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionSession), ct)
                     .icon(IconName::PanelTop),
+            )
+            .child(session_group)
+            .into_any_element(),
+    ))
+    .child(wrap(
+        "startup_size",
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(
+                SectionHeader::new(
+                    i18n.msg_shared(AppSettingsKey::WorkspaceSectionStartupSize),
+                    ct,
                 )
-                .child(session_group)
-                .into_any_element(),
-        ))
-        .child(wrap(
-            "startup_size",
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(
-                    SectionHeader::new(
-                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionStartupSize),
-                        ct,
-                    )
-                    .icon(IconName::Maximize),
+                .icon(IconName::Maximize),
+            )
+            .child(startup_size_group)
+            .into_any_element(),
+    ))
+    .child(wrap(
+        "window_modes",
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(
+                SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow), ct)
+                    .icon(IconName::AppWindow),
+            )
+            .child(window_group)
+            .into_any_element(),
+    ))
+    .child(wrap(
+        "quake_visor",
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(
+                SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake), ct)
+                    .icon(IconName::PanelTopOpen),
+            )
+            .child(quake_group)
+            .into_any_element(),
+    ))
+    .child(wrap(
+        "quake_layout",
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(
+                SectionHeader::new(
+                    i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuakeLayout),
+                    ct,
                 )
-                .child(startup_size_group)
-                .into_any_element(),
-        ))
-        .child(wrap(
-            "window_modes",
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(
-                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow), ct)
-                        .icon(IconName::AppWindow),
+                .icon(IconName::LayoutGrid),
+            )
+            .child(quake_layout_group)
+            .into_any_element(),
+    ))
+    .child(wrap(
+        "mcp_server",
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(
+                SectionHeader::new(
+                    i18n.msg_shared(AppSettingsKey::WorkspaceSectionMcpServer),
+                    ct,
                 )
-                .child(window_group)
-                .into_any_element(),
-        ))
-        .child(wrap(
-            "quake_visor",
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(
-                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake), ct)
-                        .icon(IconName::PanelTopOpen),
-                )
-                .child(quake_group)
-                .into_any_element(),
-        ))
-        .child(wrap(
-            "quake_layout",
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(
-                    SectionHeader::new(
-                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuakeLayout),
-                        ct,
-                    )
-                    .icon(IconName::LayoutGrid),
-                )
-                .child(quake_layout_group)
-                .into_any_element(),
-        ))
-        .child(wrap(
-            "mcp_server",
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(6.0))
-                .child(
-                    SectionHeader::new(
-                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionMcpServer),
-                        ct,
-                    )
-                    .icon(IconName::Server),
-                )
-                .child(mcp_server_group)
-                .into_any_element(),
-        ))
-        .into_any_element()
+                .icon(IconName::Server),
+            )
+            .child(mcp_server_group)
+            .into_any_element(),
+    ))
+    .into_any_element()
 }

@@ -2,8 +2,10 @@
 //! cross-window shared revision bumps, and Core/plugin [`CommandId`] routing for [`PawshWorkbench`].
 
 use super::{
-    CopyLastCommand, CopyLastOutput, CopySelection, NextPrompt, PasteClipboard, PrevPrompt,
-    RerunLastCommand, ScrollPageDown, ScrollPageUp, ScrollToBottom, SelectAll, SelectLastOutput,
+    CORE_CMD_PANEL_DOCK_LEFT_PREFIX, CORE_CMD_PANEL_DOCK_RIGHT_PREFIX,
+    CORE_CMD_PANEL_DOCK_TOGGLE_PREFIX, CopyLastCommand, CopyLastOutput, CopySelection, NextPrompt,
+    PasteClipboard, PrevPrompt, RerunLastCommand, ScrollPageDown, ScrollPageUp, ScrollToBottom,
+    SelectAll, SelectLastOutput,
 };
 use crate::core_settings::{
     CoreTerminalAction, SettingsHighlightTarget, TAB_ABOUT, TAB_KEYBINDINGS, TAB_PLUGINS,
@@ -456,6 +458,30 @@ impl PawshWorkbench {
                     );
                 }
             }
+            HostAction::InsertTerminalCommand {
+                session_id,
+                command,
+            } => {
+                self.insert_history_command_into_prompt(
+                    &command,
+                    None,
+                    Some(session_id),
+                    window,
+                    cx,
+                );
+            }
+            HostAction::ShowNotice { session_id, notice } => {
+                let target_sid = session_id
+                    .or_else(|| self.state.active_pane_and_session().map(|(_, sid)| sid))
+                    .unwrap_or_else(SessionId::new);
+                self.show_session_notice(target_sid, notice, cx);
+            }
+            HostAction::SetPluginPanelDock { plugin_id, dock } => {
+                self.set_plugin_panel_dock(plugin_id.as_str(), dock, cx);
+            }
+            HostAction::TogglePluginPanelDock(plugin_id) => {
+                self.toggle_plugin_panel_dock(plugin_id.as_str(), cx);
+            }
             HostAction::ToggleCommandBlock {
                 session_id,
                 block_id,
@@ -617,6 +643,7 @@ impl PawshWorkbench {
         let resolved = self.state.config.ui.resolved_locale();
         tracing::info!(locale = ?resolved, "application locale updated");
         self.sync_active_locale(resolved, true, queue, window, cx);
+        self.sync_panel_dock_commands();
         self.schedule_debounced_save(cx);
         if cx.has_global::<AppSharedContext>() {
             let mut next_locale_rev = self.last_seen_locale_rev;
@@ -767,6 +794,7 @@ impl PawshWorkbench {
 
         // Rebuild GPUI keybindings immediately so disabled plugins have zero active shortcuts.
         self.resync_keybindings(cx);
+        self.sync_panel_dock_commands();
 
         // Recompute appearance, motion policy, highlighter, environment styles, observer bridges, and OS window surface.
         self.ui_extensions.refresh_settings_tabs();
@@ -1372,6 +1400,21 @@ impl PawshWorkbench {
             }
             "core.ui_density_compact" => {
                 self.set_ui_density(pawsh_config::UiDensity::Compact, window, cx);
+                return;
+            }
+            other if other.starts_with(CORE_CMD_PANEL_DOCK_LEFT_PREFIX) => {
+                let pid = &other[CORE_CMD_PANEL_DOCK_LEFT_PREFIX.len()..];
+                self.set_plugin_panel_dock(pid, pawsh_config::SidePanelDock::Left, cx);
+                return;
+            }
+            other if other.starts_with(CORE_CMD_PANEL_DOCK_RIGHT_PREFIX) => {
+                let pid = &other[CORE_CMD_PANEL_DOCK_RIGHT_PREFIX.len()..];
+                self.set_plugin_panel_dock(pid, pawsh_config::SidePanelDock::Right, cx);
+                return;
+            }
+            other if other.starts_with(CORE_CMD_PANEL_DOCK_TOGGLE_PREFIX) => {
+                let pid = &other[CORE_CMD_PANEL_DOCK_TOGGLE_PREFIX.len()..];
+                self.toggle_plugin_panel_dock(pid, cx);
                 return;
             }
             "core.option_as_alt_cycle" => {

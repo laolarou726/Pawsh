@@ -9,7 +9,7 @@ use gpui_kit::{
     Action, AnyElement, App, AsyncWindowContext, Bounds, Keystroke, Modifiers, Pixels,
     SharedString, Size, Task, Window,
 };
-use pawsh_config::{ActiveSessionsDisplay, TerminalSettings};
+use pawsh_config::{ActiveSessionsDisplay, SidePanelDock, TerminalSettings};
 use pawsh_core::{
     CommandBlockVisualSpan, ConnectionState, DesktopLiveSettings, DesktopTelemetry,
     EnvironmentVisualStyle, FormatArg, FormattedMessage, I18nSnapshot, LayoutNode, MessageKey,
@@ -17,9 +17,10 @@ use pawsh_core::{
     SurfaceStyle, TabId, TerminalSize, ThemePalette, ThemeTone, WindowId,
 };
 use pawsh_plugin_api::{
-    CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
-    PluginDescriptor, PluginState, QuickConnectProvider, ServiceRegistry, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign, TerminalBarDock, TitlebarButtonDescriptor, TitlebarSlot,
+    CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PanelDockRegistry,
+    PluginCapabilities, PluginDescriptor, PluginState, QuickConnectProvider, ServiceRegistry,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
+    TitlebarButtonDescriptor, TitlebarSlot,
 };
 use std::any::Any;
 use std::borrow::Cow;
@@ -164,6 +165,26 @@ pub struct ActiveSessionSummary {
 pub struct SidebarRenderOutput {
     pub element: AnyElement,
     pub is_animating: bool,
+}
+
+/// Static descriptor of an active UI plugin whose collapsible side panel supports configurable
+/// Left / Right horizontal docking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DockableSidePanelDescriptor {
+    pub plugin_id: PluginId,
+    pub default_dock: SidePanelDock,
+    pub provides_own_dock_control: bool,
+}
+
+/// Rendered side panel paired with its owning plugin identity and resolved Left/Right dock
+/// metadata so the workbench can frame borders and optional dock-position controls cleanly.
+pub struct DockedSidePanel {
+    pub plugin_id: PluginId,
+    pub output: SidebarRenderOutput,
+    pub default_dock: SidePanelDock,
+    pub current_dock: SidePanelDock,
+    pub dockable: bool,
+    pub has_own_dock_control: bool,
 }
 
 /// Cursor geometry & command-line snapshot for the currently focused terminal pane
@@ -400,6 +421,21 @@ impl WorkspaceRenderView<'_> {
             .all()
             .iter()
             .any(|cmd| cmd.owner.as_str() == plugin_id)
+    }
+
+    /// Resolves the effective horizontal dock edge (`Left` or `Right`) for `plugin_id`,
+    /// consulting Core's lock-free [`PanelDockRegistry`] in `self.services` when registered and
+    /// falling back to `default_dock`.
+    #[inline]
+    #[must_use]
+    pub fn effective_panel_dock(
+        &self,
+        plugin_id: &str,
+        default_dock: SidePanelDock,
+    ) -> SidePanelDock {
+        self.services
+            .get::<PanelDockRegistry>()
+            .map_or(default_dock, |reg| reg.effective(plugin_id, default_dock))
     }
 }
 
@@ -969,6 +1005,36 @@ pub trait UiPlugin: 'static {
         None
     }
 
+    /// Default horizontal workspace dock edge (`Left` or `Right`) when this plugin contributes a
+    /// collapsible side panel, or `None` when it does not render a collapsible side panel (e.g.
+    /// full-tab-only `WORKSPACE_VIEW` plugins).
+    ///
+    /// Smart defaults:
+    /// - `PluginCapabilities::SIDEBAR_UI` plugins default to `Some(SidePanelDock::Left)`.
+    /// - `PluginCapabilities::WORKSPACE_VIEW` drawer plugins default to `Some(SidePanelDock::Right)`.
+    fn default_panel_dock(&self) -> Option<SidePanelDock> {
+        let caps = self.capabilities();
+        if caps.contains(PluginCapabilities::SIDEBAR_UI) {
+            Some(SidePanelDock::Left)
+        } else if caps.contains(PluginCapabilities::WORKSPACE_VIEW) {
+            Some(SidePanelDock::Right)
+        } else {
+            None
+        }
+    }
+
+    /// Returns `true` when users may dock this plugin's side panel on either the Left or Right
+    /// workspace edge (defaults to `self.default_panel_dock().is_some()`).
+    fn supports_panel_dock_switch(&self) -> bool {
+        self.default_panel_dock().is_some()
+    }
+
+    /// Returns `true` when this plugin already renders its own in-header Left/Right dock toggle
+    /// button so Core's workbench wrapper skips rendering a duplicate dock bar (default `false`).
+    fn provides_own_panel_dock_control(&self) -> bool {
+        false
+    }
+
     /// Full-tab or standalone-window workspace view (requires `PluginCapabilities::WORKSPACE_VIEW`;
     /// e.g. SSH Tunnels, standalone SFTP).
     fn render_workspace_view(
@@ -1075,6 +1141,7 @@ pub struct UiExtensionRegistry {
     active_desktop_controls: Vec<usize>,
     cached_settings_tabs: Vec<SettingsTabDescriptor>,
     cached_titlebar_buttons: Vec<TitlebarButtonDescriptor>,
+    cached_dockable_side_panels: Vec<DockableSidePanelDescriptor>,
 }
 
 impl UiExtensionRegistry {
@@ -1638,6 +1705,112 @@ impl UiExtensionRegistry {
         None
     }
 
+    /// Returns cached descriptors for all active UI plugins whose collapsible side panels support
+    /// configurable Left/Right docking, ordered by `(priority, registration_index)`.
+    pub fn dockable_side_panels(&self) -> &[DockableSidePanelDescriptor] {
+        &self.cached_dockable_side_panels
+    }
+
+    /// Collects active collapsible panels from BOTH `render_sidebar(...)` (default `Left`) and
+    /// `render_right_drawer(...)` (default `Right`), routing each rendered panel into the Left or
+    /// Right bucket according to `view.effective_panel_dock(plugin_id, default_dock)`.
+    ///
+    /// Hot-disabled plugins are never visited and emit nothing on either side.
+    pub fn render_docked_side_panels_detailed(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> (Vec<DockedSidePanel>, Vec<DockedSidePanel>) {
+        if self.active_sidebar.is_empty() && self.active_workspace_views.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        for i in 0..self.active_all.len() {
+            let idx = self.active_all[i];
+            let caps = self.slots[idx].caps;
+            let plugin_id = self.slots[idx].id.clone();
+
+            if caps.contains(PluginCapabilities::SIDEBAR_UI)
+                && let Some(output) = self.slots[idx].plugin.render_sidebar(view, window, sink)
+            {
+                let default_dock = self.slots[idx]
+                    .plugin
+                    .default_panel_dock()
+                    .unwrap_or(SidePanelDock::Left);
+                let dockable = self.slots[idx].plugin.supports_panel_dock_switch();
+                let has_own_dock_control = self.slots[idx].plugin.provides_own_panel_dock_control();
+                let current_dock = if dockable {
+                    view.effective_panel_dock(plugin_id.as_str(), default_dock)
+                } else {
+                    default_dock
+                };
+                let panel = DockedSidePanel {
+                    plugin_id: plugin_id.clone(),
+                    output,
+                    default_dock,
+                    current_dock,
+                    dockable,
+                    has_own_dock_control,
+                };
+                if current_dock.is_left() {
+                    left.push(panel);
+                } else {
+                    right.push(panel);
+                }
+            }
+
+            if caps.contains(PluginCapabilities::WORKSPACE_VIEW)
+                && let Some(output) = self.slots[idx]
+                    .plugin
+                    .render_right_drawer(view, window, sink)
+            {
+                let default_dock = self.slots[idx]
+                    .plugin
+                    .default_panel_dock()
+                    .unwrap_or(SidePanelDock::Right);
+                let dockable = self.slots[idx].plugin.supports_panel_dock_switch();
+                let has_own_dock_control = self.slots[idx].plugin.provides_own_panel_dock_control();
+                let current_dock = if dockable {
+                    view.effective_panel_dock(plugin_id.as_str(), default_dock)
+                } else {
+                    default_dock
+                };
+                let panel = DockedSidePanel {
+                    plugin_id,
+                    output,
+                    default_dock,
+                    current_dock,
+                    dockable,
+                    has_own_dock_control,
+                };
+                if current_dock.is_left() {
+                    left.push(panel);
+                } else {
+                    right.push(panel);
+                }
+            }
+        }
+        (left, right)
+    }
+
+    /// Collects active collapsible panels from BOTH `render_sidebar(...)` and
+    /// `render_right_drawer(...)`, routed into `(left_panels, right_panels)` according to
+    /// `view.effective_panel_dock(plugin_id, default_dock)`.
+    pub fn render_docked_side_panels(
+        &mut self,
+        view: &WorkspaceRenderView<'_>,
+        window: &Window,
+        sink: &HostActionSink,
+    ) -> (Vec<SidebarRenderOutput>, Vec<SidebarRenderOutput>) {
+        let (left, right) = self.render_docked_side_panels_detailed(view, window, sink);
+        (
+            left.into_iter().map(|p| p.output).collect(),
+            right.into_iter().map(|p| p.output).collect(),
+        )
+    }
+
     pub fn render_sidebars(
         &mut self,
         view: &WorkspaceRenderView<'_>,
@@ -1749,6 +1922,24 @@ impl UiExtensionRegistry {
                 .extend(self.slots[idx].plugin.settings_tabs());
         }
         self.cached_settings_tabs.sort_by_key(|t| t.priority);
+        self.rebuild_dockable_side_panels();
+    }
+
+    fn rebuild_dockable_side_panels(&mut self) {
+        self.cached_dockable_side_panels.clear();
+        for &idx in &self.active_all {
+            let plugin = &self.slots[idx].plugin;
+            if plugin.supports_panel_dock_switch()
+                && let Some(default_dock) = plugin.default_panel_dock()
+            {
+                self.cached_dockable_side_panels
+                    .push(DockableSidePanelDescriptor {
+                        plugin_id: self.slots[idx].id.clone(),
+                        default_dock,
+                        provides_own_dock_control: plugin.provides_own_panel_dock_control(),
+                    });
+            }
+        }
     }
 
     pub fn render_settings_tab(
@@ -2180,6 +2371,7 @@ impl UiExtensionRegistry {
         self.active_desktop_controls.clear();
         self.cached_settings_tabs.clear();
         self.cached_titlebar_buttons.clear();
+        self.cached_dockable_side_panels.clear();
 
         let mut active_sorted: Vec<(i32, usize)> = self
             .slots
@@ -2255,6 +2447,18 @@ impl UiExtensionRegistry {
             }
             if caps.contains(PluginCapabilities::ENV_ISOLATION) {
                 self.active_env_isolation.push(idx);
+            }
+            if self.slots[idx].plugin.supports_panel_dock_switch()
+                && let Some(default_dock) = self.slots[idx].plugin.default_panel_dock()
+            {
+                self.cached_dockable_side_panels
+                    .push(DockableSidePanelDescriptor {
+                        plugin_id: self.slots[idx].id.clone(),
+                        default_dock,
+                        provides_own_dock_control: self.slots[idx]
+                            .plugin
+                            .provides_own_panel_dock_control(),
+                    });
             }
         }
         self.cached_settings_tabs.sort_by_key(|t| t.priority);
@@ -3402,5 +3606,264 @@ mod tests {
             .map(|b| b.id.as_str())
             .collect();
         assert_eq!(remaining, vec!["test.a.btn", "test.left.btn"]);
+    }
+
+    #[gpui_kit::test]
+    fn render_docked_side_panels_routes_left_right_overrides_and_purges_disabled_plugins(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{IntoElement as _, div};
+        use pawsh_plugin_api::PanelDockRegistry;
+
+        enum TestDefaultDock {
+            Auto,
+            Explicit(Option<SidePanelDock>),
+        }
+
+        struct MockPanelPlugin {
+            id: &'static str,
+            caps: PluginCapabilities,
+            priority: i32,
+            emits_sidebar: bool,
+            emits_right_drawer: bool,
+            custom_default_dock: TestDefaultDock,
+        }
+
+        impl UiPlugin for MockPanelPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from(self.id)
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                self.caps
+            }
+
+            fn priority(&self) -> i32 {
+                self.priority
+            }
+
+            fn default_panel_dock(&self) -> Option<SidePanelDock> {
+                match self.custom_default_dock {
+                    TestDefaultDock::Explicit(opt) => opt,
+                    TestDefaultDock::Auto => {
+                        if self.caps.contains(PluginCapabilities::SIDEBAR_UI) {
+                            Some(SidePanelDock::Left)
+                        } else if self.caps.contains(PluginCapabilities::WORKSPACE_VIEW) {
+                            Some(SidePanelDock::Right)
+                        } else {
+                            None
+                        }
+                    }
+                }
+            }
+
+            fn render_sidebar(
+                &mut self,
+                _view: &WorkspaceRenderView<'_>,
+                _window: &Window,
+                _sink: &HostActionSink,
+            ) -> Option<SidebarRenderOutput> {
+                self.emits_sidebar.then(|| SidebarRenderOutput {
+                    element: div().into_any_element(),
+                    is_animating: false,
+                })
+            }
+
+            fn render_right_drawer(
+                &mut self,
+                _view: &WorkspaceRenderView<'_>,
+                _window: &Window,
+                _sink: &HostActionSink,
+            ) -> Option<SidebarRenderOutput> {
+                self.emits_right_drawer.then(|| SidebarRenderOutput {
+                    element: div().into_any_element(),
+                    is_animating: false,
+                })
+            }
+        }
+
+        let mut reg = UiExtensionRegistry::new();
+        reg.register(Box::new(MockPanelPlugin {
+            id: "pawsh.ssh",
+            caps: PluginCapabilities::SIDEBAR_UI,
+            priority: 10,
+            emits_sidebar: true,
+            emits_right_drawer: false,
+            custom_default_dock: TestDefaultDock::Auto,
+        }));
+        reg.register(Box::new(MockPanelPlugin {
+            id: "pawsh.containers",
+            caps: PluginCapabilities::SIDEBAR_UI,
+            priority: 20,
+            emits_sidebar: true,
+            emits_right_drawer: false,
+            custom_default_dock: TestDefaultDock::Auto,
+        }));
+        reg.register(Box::new(MockPanelPlugin {
+            id: "pawsh.history",
+            caps: PluginCapabilities::WORKSPACE_VIEW,
+            priority: 30,
+            emits_sidebar: false,
+            emits_right_drawer: true,
+            custom_default_dock: TestDefaultDock::Explicit(Some(SidePanelDock::Right)),
+        }));
+        reg.register(Box::new(MockPanelPlugin {
+            id: "pawsh.sftp",
+            caps: PluginCapabilities::WORKSPACE_VIEW,
+            priority: 40,
+            emits_sidebar: false,
+            emits_right_drawer: true,
+            custom_default_dock: TestDefaultDock::Auto,
+        }));
+        // Tab-only WORKSPACE_VIEW plugin (like pawsh.ssh_tunnels) must NOT appear in dockable list.
+        reg.register(Box::new(MockPanelPlugin {
+            id: "pawsh.ssh_tunnels",
+            caps: PluginCapabilities::WORKSPACE_VIEW,
+            priority: 50,
+            emits_sidebar: false,
+            emits_right_drawer: false,
+            custom_default_dock: TestDefaultDock::Explicit(None),
+        }));
+
+        for id in [
+            "pawsh.ssh",
+            "pawsh.containers",
+            "pawsh.history",
+            "pawsh.sftp",
+            "pawsh.ssh_tunnels",
+        ] {
+            activate_slot_for_test(&mut reg, id);
+        }
+
+        let dockables: Vec<(&str, SidePanelDock)> = reg
+            .dockable_side_panels()
+            .iter()
+            .map(|d| (d.plugin_id.as_str(), d.default_dock))
+            .collect();
+        assert_eq!(
+            dockables,
+            vec![
+                ("pawsh.ssh", SidePanelDock::Left),
+                ("pawsh.containers", SidePanelDock::Left),
+                ("pawsh.history", SidePanelDock::Right),
+                ("pawsh.sftp", SidePanelDock::Right),
+            ]
+        );
+
+        let theme = Arc::new(ResolvedTheme::resolve(
+            &ThemePalette::core_default(),
+            &SurfaceStyle::core_opaque(),
+        ));
+        let motion = MotionPolicy::instant();
+        let i18n = Arc::new(pawsh_core::I18nRegistry::new().snapshot());
+        let term = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let dock_reg = Arc::new(PanelDockRegistry::new());
+        services.register_core(Arc::clone(&dock_reg));
+        let sink = host_action_sink(|_, _, _| {});
+        let win = cx.add_window(|_, _| gpui_kit::EmptyView);
+
+        let build_view = || WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: crate::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1200.0), gpui_kit::px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        gpui_kit::AppContext::update_window(cx, win.into(), |_, window, cx| {
+            // 1. Default positions: ssh + containers on Left, history + sftp on Right.
+            let view = build_view();
+            let (left, right) = reg.render_docked_side_panels_detailed(&view, window, &sink);
+            assert_eq!(
+                left.iter()
+                    .map(|p| p.plugin_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["pawsh.ssh", "pawsh.containers"]
+            );
+            assert_eq!(
+                right
+                    .iter()
+                    .map(|p| p.plugin_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["pawsh.history", "pawsh.sftp"]
+            );
+
+            // 2. Override ssh -> Right and history -> Left.
+            dock_reg.set("pawsh.ssh", SidePanelDock::Right);
+            dock_reg.set("pawsh.history", SidePanelDock::Left);
+            let (left2, right2) = reg.render_docked_side_panels_detailed(&view, window, &sink);
+            assert_eq!(
+                left2
+                    .iter()
+                    .map(|p| p.plugin_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["pawsh.containers", "pawsh.history"]
+            );
+            assert_eq!(
+                right2
+                    .iter()
+                    .map(|p| p.plugin_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["pawsh.ssh", "pawsh.sftp"]
+            );
+
+            // Convenience wrapper returns matching counts.
+            let (left_out, right_out) = reg.render_docked_side_panels(&view, window, &sink);
+            assert_eq!(left_out.len(), 2);
+            assert_eq!(right_out.len(), 2);
+
+            // 3. Hot-disable `pawsh.history` and `pawsh.ssh` -> immediately vanish from BOTH sides!
+            let _ = reg.deactivate(&PluginId::from("pawsh.history"), window, cx);
+            let _ = reg.deactivate(&PluginId::from("pawsh.ssh"), window, cx);
+            let (left3, right3) = reg.render_docked_side_panels_detailed(&view, window, &sink);
+            assert_eq!(
+                left3
+                    .iter()
+                    .map(|p| p.plugin_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["pawsh.containers"]
+            );
+            assert_eq!(
+                right3
+                    .iter()
+                    .map(|p| p.plugin_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["pawsh.sftp"]
+            );
+            assert_eq!(
+                reg.dockable_side_panels()
+                    .iter()
+                    .map(|d| d.plugin_id.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["pawsh.containers", "pawsh.sftp"]
+            );
+        })
+        .unwrap();
     }
 }

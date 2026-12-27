@@ -12007,4 +12007,737 @@ mod tests {
         .expect("run hot-disable lifecycle");
         let _ = std::fs::remove_dir_all(&cfg_dir);
     }
+
+    #[gpui_kit::test]
+    fn p5_7_panel_positions_settings_switcher_audit_across_matrix(cx: &mut TestAppContext) {
+        use pawsh_app::core_settings::workspace_tab::{
+            WorkspaceTabDockRenderProps, render_workspace_tab_with_docks,
+        };
+        use pawsh_config::SidePanelDock;
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_ui::DockableSidePanelDescriptor;
+        use std::collections::BTreeMap;
+
+        struct PanelPositionsAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            compact: bool,
+            content_w: f32,
+            dockable_panels: Vec<DockableSidePanelDescriptor>,
+            overrides: BTreeMap<String, SidePanelDock>,
+            ws_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for PanelPositionsAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let ws_cfg = WorkspaceSettings::default();
+                let win_cfg = WindowSettings::default();
+                let ws_ui = pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&win_cfg);
+                let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+                let wb = Rc::clone(&self.ws_bounds);
+
+                let titlebar_buttons = pawsh_app::workbench::titlebar::core_titlebar_buttons();
+                let workspace_card = div()
+                    .relative()
+                    .w(px(self.content_w))
+                    .child(render_workspace_tab_with_docks(
+                        &WorkspaceTabDockRenderProps {
+                            workspace_ui: &ws_ui,
+                            workspace: &ws_cfg,
+                            window_cfg: &win_cfg,
+                            current_window_size: (1240, 780),
+                            active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                            ui_scale: self.ui_scale,
+                            ui_density: if self.compact {
+                                pawsh_config::UiDensity::Compact
+                            } else {
+                                pawsh_config::UiDensity::Comfortable
+                            },
+                            titlebar_buttons: &titlebar_buttons,
+                            hidden_titlebar_buttons: &[],
+                            dockable_panels: &self.dockable_panels,
+                            plugin_panel_docks: &self.overrides,
+                            audio_bell: &pawsh_config::AudioBellMode::Off,
+                            i18n: &i18n,
+                            theme: &self.theme,
+                            motion: &motion,
+                            on_action: &on_ws,
+                        },
+                    ))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *wb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                div()
+                    .w(px(self.content_w))
+                    .flex()
+                    .flex_col()
+                    .child(workspace_card)
+            }
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let populated_panels = vec![
+            DockableSidePanelDescriptor {
+                plugin_id: PluginId::from("pawsh.ssh"),
+                default_dock: SidePanelDock::Left,
+                provides_own_dock_control: false,
+            },
+            DockableSidePanelDescriptor {
+                plugin_id: PluginId::from("pawsh.containers"),
+                default_dock: SidePanelDock::Left,
+                provides_own_dock_control: false,
+            },
+            DockableSidePanelDescriptor {
+                plugin_id: PluginId::from("pawsh.tabs"),
+                default_dock: SidePanelDock::Left,
+                provides_own_dock_control: false,
+            },
+            DockableSidePanelDescriptor {
+                plugin_id: PluginId::from("pawsh.history"),
+                default_dock: SidePanelDock::Right,
+                provides_own_dock_control: true,
+            },
+            DockableSidePanelDescriptor {
+                plugin_id: PluginId::from("pawsh.snippets"),
+                default_dock: SidePanelDock::Right,
+                provides_own_dock_control: false,
+            },
+            DockableSidePanelDescriptor {
+                plugin_id: PluginId::from("pawsh.sftp"),
+                default_dock: SidePanelDock::Right,
+                provides_own_dock_control: false,
+            },
+            DockableSidePanelDescriptor {
+                plugin_id: PluginId::from("pawsh.ai"),
+                default_dock: SidePanelDock::Right,
+                provides_own_dock_control: false,
+            },
+        ];
+        let mut overrides = BTreeMap::new();
+        overrides.insert("pawsh.ssh".to_string(), SidePanelDock::Right);
+        overrides.insert("pawsh.history".to_string(), SidePanelDock::Left);
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    let content_w = if ui_scale > 1.25 {
+                        620.0_f32
+                    } else {
+                        480.0_f32
+                    };
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let mut heights = Vec::new();
+                        for (mode_tag, panels, ov) in [
+                            ("populated", populated_panels.clone(), overrides.clone()),
+                            ("core-empty", Vec::new(), BTreeMap::new()),
+                        ] {
+                            let ws_bounds = Rc::new(RefCell::new(None));
+                            let win = cx.open_window(size(px(content_w + 40.0), px(4600.0)), {
+                                let theme = Arc::clone(&theme);
+                                let wb = Rc::clone(&ws_bounds);
+                                move |_, _| PanelPositionsAuditHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    compact,
+                                    content_w,
+                                    dockable_panels: panels,
+                                    overrides: ov,
+                                    ws_bounds: wb,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p5.7 panel positions audit");
+
+                            let wb = ws_bounds
+                                .borrow()
+                                .expect("panel positions workspace tab should prepaint");
+                            let w = f32::from(wb.size.width);
+                            let h = f32::from(wb.size.height);
+                            let max_h = 3000.0 * ui_scale;
+                            assert!(
+                                w <= content_w + 1.0 && h >= 600.0 && h <= max_h,
+                                "[p5.7 panel-positions {mode_tag} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                            heights.push(h);
+                        }
+                        assert!(
+                            heights[0] > heights[1] + 150.0,
+                            "[p5.7 panel-positions {theme_name} scale={ui_scale} compact={compact} {locale:?}] populated height ({:.1}) should clearly exceed core-empty height ({:.1})",
+                            heights[0],
+                            heights[1]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "plugin-history")]
+    #[gpui_kit::test]
+    fn p5_7_history_side_panel_left_and_right_dock_audit_across_matrix(cx: &mut TestAppContext) {
+        use pawsh_config::SidePanelDock;
+        use pawsh_core::{
+            ConnectionState, HistoryRecord, HistoryService, PluginId, SessionId, SessionTarget,
+            TerminalSize, ThemeColors,
+        };
+        use pawsh_plugin_api::{CommandId, PanelDockRegistry};
+        use pawsh_ui::{SessionSummary, UiExtensionRegistry};
+        use std::path::PathBuf;
+
+        struct HistoryDockAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            expected_dock: SidePanelDock,
+            remote_session: bool,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            ui_ext: UiExtensionRegistry,
+            panel_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            dock_verified: Rc<RefCell<bool>>,
+        }
+
+        impl Render for HistoryDockAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+
+                let active_session = if self.remote_session {
+                    let target = SessionTarget::custom(
+                        "ssh",
+                        "prod-api-01",
+                        &serde_json::json!({ "host": "prod-api-01.internal", "username": "deploy" }),
+                    )
+                    .expect("remote target");
+                    SessionSummary {
+                        id: SessionId::new(),
+                        title: "prod-api-01".to_string(),
+                        detail_text: Some("/var/www/app".to_string()),
+                        target,
+                        connection_state: ConnectionState::Connected,
+                        size: TerminalSize::default(),
+                    }
+                } else {
+                    SessionSummary {
+                        id: SessionId::new(),
+                        title: "zsh — ~/workspace".to_string(),
+                        detail_text: Some("/Users/dev/workspace".to_string()),
+                        target: SessionTarget::local_default(),
+                        connection_state: ConnectionState::Connected,
+                        size: TerminalSize::default(),
+                    }
+                };
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: Some(&active_session),
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: Some(100),
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: true,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let (mut left, mut right) = self
+                    .ui_ext
+                    .render_docked_side_panels_detailed(&view, window, &sink);
+
+                let panel = match self.expected_dock {
+                    SidePanelDock::Left => {
+                        assert_eq!(left.len(), 1, "expected pawsh.history docked on Left");
+                        assert!(right.is_empty(), "expected Right bucket empty");
+                        left.remove(0)
+                    }
+                    SidePanelDock::Right => {
+                        assert!(left.is_empty(), "expected Left bucket empty");
+                        assert_eq!(right.len(), 1, "expected pawsh.history docked on Right");
+                        right.remove(0)
+                    }
+                };
+                assert_eq!(panel.current_dock, self.expected_dock);
+                assert!(panel.has_own_dock_control);
+                *self.dock_verified.borrow_mut() = true;
+
+                let pb = Rc::clone(&self.panel_bounds);
+                let panel_box = div().relative().h_full().child(panel.output.element).child(
+                    canvas(
+                        move |bounds, _, _| *pb.borrow_mut() = Some(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+
+                let center = div().flex_1().h_full();
+                let mut row = div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .flex_row()
+                    .overflow_hidden();
+                match self.expected_dock {
+                    SidePanelDock::Left => row = row.child(panel_box).child(center),
+                    SidePanelDock::Right => row = row.child(center).child(panel_box),
+                }
+                row
+            }
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let history_svc = HistoryService::in_memory_seeded(vec![
+            HistoryRecord {
+                id: 1,
+                command: "cargo test --workspace".to_string(),
+                cwd: "/Users/dev/workspace".to_string(),
+                host: "local".to_string(),
+                shell: "zsh".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(1_840),
+                timestamp_ms: 1_700_000_000_000,
+            },
+            HistoryRecord {
+                id: 2,
+                command: "journalctl -u api.service -n 200 --no-pager".to_string(),
+                cwd: "/var/www/app".to_string(),
+                host: "prod-api-01".to_string(),
+                shell: "bash".to_string(),
+                exit_code: Some(1),
+                duration_ms: Some(420),
+                timestamp_ms: 1_700_000_120_000,
+            },
+        ]);
+
+        // Register History plugin translations globally once.
+        global_i18n().register_bundles(
+            &PluginId::new(pawsh_plugin_history::PLUGIN_ID),
+            pawsh_plugin_history::HISTORY_PANEL_BUNDLES,
+        );
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for (dock, remote_session) in
+                            [(SidePanelDock::Right, false), (SidePanelDock::Left, true)]
+                        {
+                            let (vp_w, vp_h) = (1180.0_f32, 760.0_f32);
+                            let dock_registry = Arc::new(PanelDockRegistry::new());
+                            dock_registry.set(pawsh_plugin_history::PLUGIN_ID, dock);
+
+                            let services = ServiceRegistry::new();
+                            services.register_core(Arc::clone(&history_svc));
+                            services.register_core(Arc::clone(&dock_registry));
+
+                            let (_domain, ui) = pawsh_plugin_history::create_plugin();
+                            let mut ui_ext = UiExtensionRegistry::new();
+                            ui_ext.register(ui);
+
+                            let panel_bounds = Rc::new(RefCell::new(None));
+                            let dock_verified = Rc::new(RefCell::new(false));
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let pb = Rc::clone(&panel_bounds);
+                                let dv = Rc::clone(&dock_verified);
+                                move |window, app| {
+                                    let pid = PluginId::from(pawsh_plugin_history::PLUGIN_ID);
+                                    let _ = ui_ext.activate(
+                                        &pid,
+                                        None,
+                                        &PathBuf::from("/tmp"),
+                                        window,
+                                        app,
+                                    );
+                                    let i18n = make_i18n(locale);
+                                    let motion = MotionPolicy::instant();
+                                    let term_cfg = TerminalSettings::default();
+                                    let cmds = CommandRegistry::new();
+                                    let open_view = WorkspaceRenderView {
+                                        window_id: WindowId::new(),
+                                        theme: &theme,
+                                        i18n: &i18n,
+                                        motion: &motion,
+                                        system_tone: ThemeTone::Dark,
+                                        system_accent: None,
+                                        terminal_settings: &term_cfg,
+                                        active_sessions_display:
+                                            pawsh_config::ActiveSessionsDisplay::default(),
+                                        chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                                        tabs: &[],
+                                        active_tab: TabId::new(),
+                                        active_pane: None,
+                                        active_session: None,
+                                        active_cursor: None,
+                                        active_env_style: None,
+                                        all_sessions: &[],
+                                        zoomed_pane: None,
+                                        font_zoom_percent: Some(100),
+                                        window_focused: true,
+                                        viewport_size: size(px(vp_w), px(vp_h)),
+                                        active_overlay: None,
+                                        active_popover: None,
+                                        settings_open: false,
+                                        active_settings_tab: None,
+                                        reduce_motion: true,
+                                        commands: &cmds,
+                                        quick_connect: &[],
+                                        plugin_descriptors: &[],
+                                        services: &services,
+                                    };
+                                    let _ = ui_ext.handle_command(
+                                        &pid,
+                                        &CommandId::from(pawsh_plugin_history::CMD_TOGGLE_PANEL),
+                                        &open_view,
+                                        window,
+                                        app,
+                                    );
+                                    HistoryDockAuditHarness {
+                                        locale,
+                                        theme,
+                                        ui_scale,
+                                        vp_w,
+                                        vp_h,
+                                        expected_dock: dock,
+                                        remote_session,
+                                        commands: cmds,
+                                        services,
+                                        ui_ext,
+                                        panel_bounds: pb,
+                                        dock_verified: dv,
+                                    }
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p5.7 history panel audit");
+
+                            assert!(*dock_verified.borrow());
+                            let b = panel_bounds
+                                .borrow()
+                                .expect("history panel should prepaint cleanly");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 220.0 && w <= vp_w * 0.52 && h >= vp_h - 2.0,
+                                "[p5.7 history {dock:?} remote={remote_session} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+
+                            // Verify hot-disable removes panel immediately from whichever side it was docked on.
+                            let hot_disabled_clean = cx
+                                .update_window(win.into(), |root, window, app| {
+                                    let h = root.downcast::<HistoryDockAuditHarness>().expect("harness");
+                                    h.update(app, |this, app| {
+                                        let pid = PluginId::from(pawsh_plugin_history::PLUGIN_ID);
+                                        let _ = this.ui_ext.deactivate(&pid, window, app);
+                                        assert!(
+                                            this.ui_ext.dockable_side_panels().is_empty(),
+                                            "hot-disabled pawsh.history must vanish from dockable_side_panels"
+                                        );
+                                        let i18n = make_i18n(this.locale);
+                                        let motion = MotionPolicy::instant();
+                                        let term_cfg = TerminalSettings::default();
+                                        let sink = host_action_sink(|_, _, _| {});
+                                        let v = WorkspaceRenderView {
+                                            window_id: WindowId::new(),
+                                            theme: &this.theme,
+                                            i18n: &i18n,
+                                            motion: &motion,
+                                            system_tone: ThemeTone::Dark,
+                                            system_accent: None,
+                                            terminal_settings: &term_cfg,
+                                            active_sessions_display:
+                                                pawsh_config::ActiveSessionsDisplay::default(),
+                                            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                                            tabs: &[],
+                                            active_tab: TabId::new(),
+                                            active_pane: None,
+                                            active_session: None,
+                                            active_cursor: None,
+                                            active_env_style: None,
+                                            all_sessions: &[],
+                                            zoomed_pane: None,
+                                            font_zoom_percent: Some(100),
+                                            window_focused: true,
+                                            viewport_size: size(px(this.vp_w), px(this.vp_h)),
+                                            active_overlay: None,
+                                            active_popover: None,
+                                            settings_open: false,
+                                            active_settings_tab: None,
+                                            reduce_motion: true,
+                                            commands: &this.commands,
+                                            quick_connect: &[],
+                                            plugin_descriptors: &[],
+                                            services: &this.services,
+                                        };
+                                        let (l, r) = this
+                                            .ui_ext
+                                            .render_docked_side_panels(&v, window, &sink);
+                                        l.is_empty() && r.is_empty()
+                                    })
+                                })
+                                .expect("verify hot-disable");
+                            assert!(
+                                hot_disabled_clean,
+                                "hot-disabled history panel must emit zero elements on either side"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

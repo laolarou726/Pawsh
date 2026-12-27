@@ -1,22 +1,29 @@
 //! Core GPUI `actions!`, built-in command palette registration, default platform keybindings,
 //! conflict-free keybinding resolution, and dynamic GPUI keymap synchronization (`P0.2`).
 
+use crate::i18n::{WorkbenchKey, localized_plugin_name};
 use crate::workbench::titlebar::{
     CORE_CMD_NEW_TAB_IN_CURRENT_FOLDER, CORE_CMD_OPEN_FOLDER, CORE_CMD_OPEN_FOLDER_SPLIT,
 };
 use gpui_kit::{App, KeyBinding, KeyBindingContextPredicate};
 use pawsh_config::{KeybindingEntry, KeybindingPlatform, KeybindingsConfig};
-use pawsh_core::PluginId;
+use pawsh_core::{I18nSnapshot, PluginId};
 use pawsh_plugin_api::{
     CORE_CMD_MANAGE_LAUNCH_CONFIGS, CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, CommandRegistry,
     CommandSpec,
 };
 use pawsh_term::LocalTerminalProfile;
-use pawsh_ui::DispatchPluginCommand;
 use pawsh_ui::icons::IconName;
+use pawsh_ui::{DispatchPluginCommand, DockableSidePanelDescriptor};
 
 /// Synthetic owner ID for built-in Core commands exposed to Command Palette plugins.
 pub const CORE_OWNER_ID: &str = "pawsh.core";
+/// Command prefix for docking a plugin side panel on the left side (`core.panel_dock.left:<id>`).
+pub const CORE_CMD_PANEL_DOCK_LEFT_PREFIX: &str = "core.panel_dock.left:";
+/// Command prefix for docking a plugin side panel on the right side (`core.panel_dock.right:<id>`).
+pub const CORE_CMD_PANEL_DOCK_RIGHT_PREFIX: &str = "core.panel_dock.right:";
+/// Command prefix for toggling a plugin side panel between left and right (`core.panel_dock.toggle:<id>`).
+pub const CORE_CMD_PANEL_DOCK_TOGGLE_PREFIX: &str = "core.panel_dock.toggle:";
 
 #[allow(
     clippy::derive_partial_eq_without_eq,
@@ -552,6 +559,63 @@ pub fn sync_local_profile_commands(
                 .with_shortcut_hints(format!("⌘⌥{}", idx + 1), format!("Ctrl+Shift+{}", idx + 1));
         }
         registry.register(spec);
+    }
+}
+
+/// Refreshes dynamic `"core.panel_dock.*"` Command Palette actions for every active dockable
+/// side-panel plugin that does not already expose its own dedicated panel-dock commands.
+///
+/// Called on startup, plugin enable/disable, and live locale switching so disabled plugins never
+/// leave stale panel-dock commands behind.
+pub fn sync_panel_dock_commands(
+    registry: &mut CommandRegistry,
+    panels: &[DockableSidePanelDescriptor],
+    i18n: &I18nSnapshot,
+) {
+    registry.unregister_prefix("core.panel_dock.");
+    let owner = PluginId::new(CORE_OWNER_ID);
+    let left_desc = i18n.msg(WorkbenchKey::PanelDockMoveLeftDesc).into_owned();
+    let right_desc = i18n.msg(WorkbenchKey::PanelDockMoveRightDesc).into_owned();
+    let toggle_desc = i18n.msg(WorkbenchKey::PanelDockToggleDesc).into_owned();
+
+    for panel in panels {
+        if panel.provides_own_dock_control {
+            continue;
+        }
+        let pid = panel.plugin_id.as_str();
+        let panel_name = localized_plugin_name(pid, pid, i18n);
+        let name_str = panel_name.as_ref();
+
+        registry.register(
+            CommandSpec::new(
+                format!("{CORE_CMD_PANEL_DOCK_LEFT_PREFIX}{pid}"),
+                owner.clone(),
+                i18n.fmt(WorkbenchKey::panel_dock_move_named_left(name_str)),
+            )
+            .with_description(left_desc.clone())
+            .with_category("View")
+            .with_icon(IconName::PanelLeft.asset_path()),
+        );
+        registry.register(
+            CommandSpec::new(
+                format!("{CORE_CMD_PANEL_DOCK_RIGHT_PREFIX}{pid}"),
+                owner.clone(),
+                i18n.fmt(WorkbenchKey::panel_dock_move_named_right(name_str)),
+            )
+            .with_description(right_desc.clone())
+            .with_category("View")
+            .with_icon(IconName::PanelRight.asset_path()),
+        );
+        registry.register(
+            CommandSpec::new(
+                format!("{CORE_CMD_PANEL_DOCK_TOGGLE_PREFIX}{pid}"),
+                owner.clone(),
+                i18n.fmt(WorkbenchKey::panel_dock_toggle_named(name_str)),
+            )
+            .with_description(toggle_desc.clone())
+            .with_category("View")
+            .with_icon(IconName::ArrowLeftRight.asset_path()),
+        );
     }
 }
 
