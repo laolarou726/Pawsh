@@ -150,6 +150,34 @@ pub enum IpcRequest {
     DispatchCliFlags {
         flags: Vec<(String, Option<String>)>,
     },
+    /// Approval-gated MCP tool call forwarded by `pawsh mcp` (`P3.4`).
+    McpToolCall { tool: McpServerToolRequest },
+}
+
+/// Structured tool request forwarded by `pawsh mcp` over Pawsh's local IPC layer.
+///
+/// Every tool requires explicit in-app user approval (timeout defaults to Deny) and
+/// opt-in enablement in Preferences.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tool", rename_all = "snake_case")]
+pub enum McpServerToolRequest {
+    /// Lists open terminal session metadata (ID, title, CWD, env tag).
+    ListSessions,
+    /// Reads bounded recent scrollback lines (strictly P1.5-redacted before returning).
+    ReadScrollback {
+        #[serde(default)]
+        session_id: Option<String>,
+        #[serde(default)]
+        lines: Option<usize>,
+    },
+    /// Inserts/sends bounded text to a specified session (never executes silently).
+    SendText {
+        #[serde(default)]
+        session_id: Option<String>,
+        text: String,
+        #[serde(default)]
+        append_newline: bool,
+    },
 }
 
 const fn default_true() -> bool {
@@ -164,6 +192,9 @@ pub enum IpcErrorCode {
     InvalidRequest,
     NotFound,
     Unavailable,
+    Disabled,
+    Denied,
+    TimedOut,
     Internal,
 }
 
@@ -196,6 +227,18 @@ impl IpcError {
 
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(IpcErrorCode::Unavailable, message)
+    }
+
+    pub fn disabled(message: impl Into<String>) -> Self {
+        Self::new(IpcErrorCode::Disabled, message)
+    }
+
+    pub fn denied(message: impl Into<String>) -> Self {
+        Self::new(IpcErrorCode::Denied, message)
+    }
+
+    pub fn timed_out(message: impl Into<String>) -> Self {
+        Self::new(IpcErrorCode::TimedOut, message)
     }
 
     pub fn internal(message: impl Into<String>) -> Self {
@@ -278,6 +321,11 @@ pub enum IpcResponseData {
     },
     CliFlagsDispatched {
         handled: bool,
+    },
+    McpToolResult {
+        payload: serde_json::Value,
+        #[serde(default)]
+        redacted_count: usize,
     },
 }
 

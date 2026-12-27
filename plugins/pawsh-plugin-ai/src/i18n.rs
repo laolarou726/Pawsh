@@ -986,6 +986,14 @@ pawsh_core::define_catalog! {
             en: "Chat interactively with terminal context chips, Markdown code blocks, and encrypted history",
             zh_cn: "携带终端上下文标签进行多轮 AI 对话，支持 Markdown 代码块安全填入与加密历史",
         },
+        AgentTitle => "pawsh.ai.agent.title" {
+            en: "AI: Open Agent Mode (Approval-Gated)",
+            zh_cn: "AI：打开人工审批代理模式",
+        },
+        AgentDesc => "pawsh.ai.agent.desc" {
+            en: "Run multi-step shell, file read, and MCP tool workflows with mandatory per-step approval and audit log",
+            zh_cn: "多步骤规划执行终端命令、受限文件读取与 MCP 工具调用，每步强制人工批准并记录审计日志",
+        },
         GenerateTitle => "pawsh.ai.generate_command.title" {
             en: "AI: Generate Shell Command",
             zh_cn: "AI：生成终端命令",
@@ -1026,6 +1034,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = AiKey::BUNDLE_ZH_CN;
 pub const BUNDLES: &[TranslationBundle] = &[
     AiKey::BUNDLE_EN,
     AiKey::BUNDLE_ZH_CN,
+    crate::agent::AiAgentKey::BUNDLE_EN,
+    crate::agent::AiAgentKey::BUNDLE_ZH_CN,
     AiCmdKey::BUNDLE_EN,
     AiCmdKey::BUNDLE_ZH_CN,
 ];

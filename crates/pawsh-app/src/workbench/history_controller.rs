@@ -317,7 +317,10 @@ impl PawshWorkbench {
 
     /// Opens the Ctrl+R Pawsh Command History fuzzy search modal bound to the active pane.
     pub fn open_history_search_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open || self.command_guard_pending.is_some() {
+        if self.close_confirm_open
+            || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
+        {
             return;
         }
         // Dismiss any non-blocking popovers/plugin overlays cleanly before opening Ctrl+R.

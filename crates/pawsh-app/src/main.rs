@@ -12,17 +12,19 @@ use gpui_kit::{
 };
 use pawsh_app::bootstrap::{create_builtin_plugins, start_app_ipc_server};
 use pawsh_app::cli::{
-    CliLaunchOptions, env_single_instance_enabled, format_cli_help, format_help, parse_cli_args,
+    CliLaunchOptions, env_single_instance_enabled, format_cli_help, format_help, format_mcp_help,
+    parse_cli_args,
 };
 use pawsh_app::i18n::init_app_i18n;
 use pawsh_app::ipc::{
     run_cli_subcommand_blocking, try_forward_single_instance_launch, try_wake_hidden_quake_instance,
 };
 use pawsh_app::logging_init::LogRuntime;
+use pawsh_app::mcp_server::run_mcp_stdio_server_blocking;
 use pawsh_app::oobe::{OobeFinishCallback, OobeLaunchConfig, open_oobe_window_async};
 use pawsh_app::session_manager::create_shared_io_runtime;
 use pawsh_app::updater::UpdateManager;
-use pawsh_app::workbench::ipc_handler::handle_ipc_request_in_app;
+use pawsh_app::workbench::ipc_handler::handle_ipc_request_async_in_app;
 use pawsh_app::workbench::quake_hotkey::GlobalQuakeHotkeyManager;
 use pawsh_app::workbench::workspace_persistence::{
     gpui_window_bounds_from_persisted, resolve_startup_window_bounds,
@@ -605,6 +607,36 @@ fn main() {
         std::process::exit(0);
     }
 
+    // 0a. Fast headless `pawsh mcp` stdio MCP server bridge over local IPC (zero GPUI / plugin init!).
+    if raw_args.first().map(String::as_str) == Some("mcp") {
+        use std::io::Write as _;
+
+        #[cfg(target_os = "windows")]
+        attach_parent_console_if_needed();
+
+        let mcp_parsed = parse_cli_args(&raw_args, &[]);
+        if mcp_parsed.mcp_help {
+            let help = format_mcp_help();
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout.write_all(help.as_bytes());
+            let _ = stdout.flush();
+            std::process::exit(0);
+        }
+        if let Some(err) = mcp_parsed.cli_error {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "error: {err}");
+            let _ = stderr.flush();
+            std::process::exit(2);
+        }
+        if let Err(err) = run_mcp_stdio_server_blocking(config_store.root_dir()) {
+            let mut stderr = std::io::stderr().lock();
+            let _ = writeln!(stderr, "error: {err}");
+            let _ = stderr.flush();
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
     // 0b. Fast-path `--version` and single-instance forwarding BEFORE constructing Tokio runtime
     //     or instantiating 31 domain + 31 UI plugins (`--help` still loads plugins to print their flags).
     let pre_cli_opts = parse_cli_args(&raw_args, &[]);
@@ -958,8 +990,7 @@ fn main() {
                         break;
                     };
                     cx.update(|cx| {
-                        let resp = handle_ipc_request_in_app(req, cx);
-                        let _ = reply_tx.send(resp);
+                        handle_ipc_request_async_in_app(req, reply_tx, cx);
                     });
                 }
             })

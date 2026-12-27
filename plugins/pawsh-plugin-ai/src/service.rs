@@ -523,6 +523,46 @@ impl AiAssistantService {
             .map_err(|e| AiError::Credential(e.to_string()))
     }
 
+    /// Metadata-only check reporting whether an auth secret is stored in OS Keychain for an MCP server.
+    pub async fn has_mcp_auth_secret(&self, server_id: &str) -> Result<bool, AiError> {
+        self.vault
+            .has_mcp_auth_secret(server_id)
+            .await
+            .map_err(|e| AiError::Credential(e.to_string()))
+    }
+
+    /// Stores an MCP Streamable HTTP auth secret exclusively in the OS Credential Store.
+    pub async fn store_mcp_auth_secret(
+        &self,
+        server_id: &str,
+        secret: Zeroizing<String>,
+    ) -> Result<(), AiError> {
+        self.vault
+            .store_mcp_auth_secret(server_id, secret)
+            .await
+            .map_err(|e| AiError::Credential(e.to_string()))
+    }
+
+    /// Retrieves an MCP Streamable HTTP auth secret from OS Keychain wrapped in [`Zeroizing<String>`].
+    pub async fn get_mcp_auth_secret(
+        &self,
+        server_id: &str,
+    ) -> Result<Option<Zeroizing<String>>, AiError> {
+        let require_os_verification = self.config_snapshot().require_os_verification;
+        self.vault
+            .get_mcp_auth_secret(server_id, require_os_verification)
+            .await
+            .map_err(|e| AiError::Credential(e.to_string()))
+    }
+
+    /// Removes any stored MCP Streamable HTTP auth secret from OS Keychain.
+    pub async fn clear_mcp_auth_secret(&self, server_id: &str) -> Result<(), AiError> {
+        self.vault
+            .delete_mcp_auth_secret(server_id)
+            .await
+            .map_err(|e| AiError::Credential(e.to_string()))
+    }
+
     /// Capability 1: Natural-Language-to-Shell Command Synthesis.
     ///
     /// Returns a preview-only [`AiCommandProposal`] (`auto_execute() == false`).
@@ -873,6 +913,53 @@ impl AiAssistantService {
             "AI chat request completed"
         );
         Ok((completion, prepared))
+    }
+
+    /// Capability 5: Streaming Agent Mode planning turn reusing P3.1 streaming, P3.3
+    /// limits/retries/usage, and P1.5 secret redaction on every turn.
+    pub async fn agent_turn_streaming<F>(
+        &self,
+        system_prompt: &str,
+        messages: &[ProviderChatMessage],
+        cancel: &StreamCancelToken,
+        on_event: F,
+    ) -> Result<StreamCompletion, AiError>
+    where
+        F: FnMut(StreamEvent),
+    {
+        self.ensure_active()?;
+        let cfg = self.config_snapshot();
+        let api_key = self.load_active_key(&cfg).await?;
+        let provider = cfg.provider.slug();
+        let model = cfg.active_profile().model;
+        let started = std::time::Instant::now();
+        tracing::info!(
+            operation = "agent_turn",
+            provider,
+            model = %model,
+            turns = messages.len(),
+            "AI agent turn started"
+        );
+        let completion = execute_multi_turn_chat_stream(
+            &cfg,
+            api_key.as_ref(),
+            system_prompt,
+            messages,
+            cancel,
+            on_event,
+        )
+        .await
+        .inspect_err(|err| {
+            tracing::error!(operation = "agent_turn", provider, %err, "AI agent turn failed");
+        })?;
+        tracing::info!(
+            operation = "agent_turn",
+            provider,
+            cancelled = completion.cancelled,
+            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "AI agent turn completed"
+        );
+        Ok(completion)
     }
 
     /// Runs an explicit connectivity & credential check against the active provider.

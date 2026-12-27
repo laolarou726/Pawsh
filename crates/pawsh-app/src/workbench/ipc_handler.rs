@@ -4,8 +4,10 @@
 //! across every open [`PawshWorkbench`] window with zero plugin compile-time coupling.
 
 use crate::ipc::{
-    IpcError, IpcRequest, IpcResponse, IpcResponseData, SessionSummary, SplitPaneDirection,
+    IpcError, IpcRequest, IpcResponse, IpcResponseData, McpServerToolRequest, SessionSummary,
+    SplitPaneDirection,
 };
+use crate::workbench::sessions::McpApprovalEnqueueRequest;
 use crate::workbench::workspace_persistence::{
     apply_cwd_to_local_target, resolve_existing_cwd_dir,
 };
@@ -329,6 +331,7 @@ pub fn handle_ipc_request_in_app(request: IpcRequest, cx: &mut App) -> IpcRespon
         IpcRequest::ToggleQuake => "toggle_quake",
         IpcRequest::WakeHiddenQuake => "wake_hidden_quake",
         IpcRequest::DispatchCliFlags { .. } => "dispatch_cli_flags",
+        IpcRequest::McpToolCall { .. } => "mcp_tool_call",
     };
 
     let response = handle_ipc_request_inner(request, cx);
@@ -839,6 +842,336 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
                 Ok(handled) => IpcResponse::ok(IpcResponseData::CliFlagsDispatched { handled }),
                 Err(err) => IpcResponse::err(IpcError::internal(format!(
                     "failed to dispatch CLI flags to Pawsh window: {err}"
+                ))),
+            }
+        }
+        IpcRequest::McpToolCall { .. } => IpcResponse::err(IpcError::unavailable(
+            "Pawsh MCP tool calls require interactive approval via handle_ipc_request_async_in_app",
+        )),
+    }
+}
+
+/// Dispatches an authenticated [`IpcRequest`] on GPUI's main thread, supporting asynchronous
+/// user-approval modals for opt-in `pawsh mcp` tool calls (`IpcRequest::McpToolCall`).
+pub fn handle_ipc_request_async_in_app(
+    request: IpcRequest,
+    reply_tx: tokio::sync::oneshot::Sender<IpcResponse>,
+    cx: &mut App,
+) {
+    let IpcRequest::McpToolCall { tool } = request else {
+        let resp = handle_ipc_request_in_app(request, cx);
+        let _ = reply_tx.send(resp);
+        return;
+    };
+
+    let windows = all_workbench_windows(cx);
+    let active_window: Option<(AnyWindowHandle, Entity<PawshWorkbench>)> = cx
+        .active_window()
+        .and_then(|h| workbench_from_window(h, cx).map(|wb| (h, wb)))
+        .or_else(|| windows.first().cloned());
+
+    let Some((primary_handle, primary_wb)) = active_window.clone() else {
+        let _ = reply_tx.send(IpcResponse::err(IpcError::unavailable(
+            "no active Pawsh workbench window available for MCP approval",
+        )));
+        return;
+    };
+
+    let mcp_cfg = crate::mcp_server::read_mcp_server_config(&primary_wb.read(cx).state.config);
+    if !mcp_cfg.enabled {
+        let _ = reply_tx.send(IpcResponse::err(IpcError::disabled(
+            "Pawsh MCP Server is disabled by default. Enable it in Preferences -> Workspace & Window -> MCP Server.",
+        )));
+        return;
+    }
+
+    // Validate tool bounds and pin exact target session metadata before showing approval modal
+    // so focus changes before clicking Approve can never redirect execution to another session.
+    let (
+        pinned_session_id,
+        target_session_label,
+        target_cwd,
+        target_env_tag,
+        modal_handle,
+        modal_wb,
+    ) = match &tool {
+        McpServerToolRequest::ListSessions => (
+            None,
+            "All open sessions".to_string(),
+            None,
+            None,
+            primary_handle,
+            primary_wb,
+        ),
+        McpServerToolRequest::ReadScrollback { session_id, .. } => {
+            match resolve_target_session(
+                &windows,
+                active_window.as_ref(),
+                session_id.as_deref(),
+                cx,
+            ) {
+                Ok(loc) => (
+                    Some(loc.session_id),
+                    format!("{} ({})", loc.summary.title, loc.summary.session_id),
+                    loc.summary.cwd,
+                    loc.summary.env_tag,
+                    loc.window_handle,
+                    loc.workbench,
+                ),
+                Err(err) => {
+                    let _ = reply_tx.send(IpcResponse::err(err));
+                    return;
+                }
+            }
+        }
+        McpServerToolRequest::SendText {
+            session_id, text, ..
+        } => {
+            if text.is_empty() {
+                let _ = reply_tx.send(IpcResponse::err(IpcError::invalid_request(
+                    "send_text text must not be empty",
+                )));
+                return;
+            }
+            if text.len() > crate::mcp_server::MAX_MCP_SEND_TEXT_BYTES {
+                let _ = reply_tx.send(IpcResponse::err(IpcError::invalid_request(format!(
+                    "send_text text exceeds maximum {} bytes",
+                    crate::mcp_server::MAX_MCP_SEND_TEXT_BYTES
+                ))));
+                return;
+            }
+            match resolve_target_session(
+                &windows,
+                active_window.as_ref(),
+                session_id.as_deref(),
+                cx,
+            ) {
+                Ok(loc) => (
+                    Some(loc.session_id),
+                    format!("{} ({})", loc.summary.title, loc.summary.session_id),
+                    loc.summary.cwd,
+                    loc.summary.env_tag,
+                    loc.window_handle,
+                    loc.workbench,
+                ),
+                Err(err) => {
+                    let _ = reply_tx.send(IpcResponse::err(err));
+                    return;
+                }
+            }
+        }
+    };
+
+    cx.activate(true);
+    let enqueue_req = McpApprovalEnqueueRequest {
+        tool,
+        pinned_session_id,
+        target_session_label,
+        target_cwd,
+        target_env_tag,
+        timeout_secs: mcp_cfg.approval_timeout_secs,
+        reply_tx,
+    };
+    let mut enqueue_slot = Some(enqueue_req);
+    let update_res = modal_handle.update(cx, |_, window, cx| {
+        modal_wb.update(cx, |wb, cx| {
+            if wb.system_tray.in_tray {
+                wb.system_tray.restore_from_tray(window);
+            }
+            wb.ensure_quake_visible(window, cx);
+            if let Some(req) = enqueue_slot.take() {
+                wb.enqueue_mcp_approval_request(req, window, cx);
+            }
+        });
+        window.activate_window();
+    });
+    if let Err(err) = update_res
+        && let Some(req) = enqueue_slot.take()
+    {
+        let _ = req
+            .reply_tx
+            .send(IpcResponse::err(IpcError::internal(format!(
+                "failed to open Pawsh MCP approval modal: {err}"
+            ))));
+    }
+}
+
+/// Scrubs the full scrollback buffer through P1.5 [`pawsh_core::SecretRedactor`] BEFORE slicing
+/// to `max_lines` so multi-line secrets (such as PEM private key blocks) straddling the line
+/// boundary cannot lose their opening marker and leak unredacted key material.
+pub(crate) fn redact_and_tail_scrollback(
+    raw: String,
+    max_lines: usize,
+    redactor: &pawsh_core::SecretRedactor,
+) -> (String, usize, usize) {
+    let raw = zeroize::Zeroizing::new(raw);
+    let outcome = redactor.redact_detailed(&raw);
+    let (tailed, line_count) = tail_lines(&outcome.text, Some(max_lines));
+    (tailed, line_count, outcome.redacted_count)
+}
+
+fn resolve_pinned_session(
+    windows: &[(AnyWindowHandle, Entity<PawshWorkbench>)],
+    active_window: Option<&(AnyWindowHandle, Entity<PawshWorkbench>)>,
+    pinned_session_id: Option<SessionId>,
+    cx: &App,
+) -> Result<LocatedSession, IpcError> {
+    let Some(expected_id) = pinned_session_id else {
+        return Err(IpcError::invalid_request(
+            "approved MCP request missing pinned target session",
+        ));
+    };
+    collect_all_sessions(windows, active_window, cx)
+        .into_iter()
+        .find(|s| s.session_id == expected_id)
+        .ok_or_else(|| {
+            IpcError::not_found(format!(
+                "approved target session '{expected_id}' is no longer open"
+            ))
+        })
+}
+
+/// Executes an explicitly user-approved Pawsh MCP tool request on GPUI's main loop.
+///
+/// Re-verifies opt-in config state, executes strictly against `pinned_session_id` (preventing
+/// focus-switch TOCTOU), and enforces full-buffer P1.5 [`pawsh_core::SecretRedactor`] scrubbing
+/// on `read_scrollback` output BEFORE truncating to `max_lines`.
+pub fn execute_approved_mcp_tool_in_app(
+    tool: &McpServerToolRequest,
+    pinned_session_id: Option<SessionId>,
+    cx: &mut App,
+) -> IpcResponse {
+    let windows = all_workbench_windows(cx);
+    let active_window: Option<(AnyWindowHandle, Entity<PawshWorkbench>)> = cx
+        .active_window()
+        .and_then(|h| workbench_from_window(h, cx).map(|wb| (h, wb)))
+        .or_else(|| windows.first().cloned());
+
+    let Some((_, primary_wb)) = active_window.as_ref() else {
+        return IpcResponse::err(IpcError::unavailable(
+            "no active Pawsh workbench window available",
+        ));
+    };
+    if !crate::mcp_server::read_mcp_server_config(&primary_wb.read(cx).state.config).enabled {
+        return IpcResponse::err(IpcError::disabled(
+            "Pawsh MCP Server was disabled before approval completed",
+        ));
+    }
+
+    match tool {
+        McpServerToolRequest::ListSessions => {
+            let sessions: Vec<serde_json::Value> =
+                collect_all_sessions(&windows, active_window.as_ref(), cx)
+                    .into_iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "session_id": s.summary.session_id,
+                            "title": s.summary.title,
+                            "tab_title": s.summary.tab_title,
+                            "cwd": s.summary.cwd,
+                            "env_tag": s.summary.env_tag,
+                            "transport_id": s.summary.transport_id,
+                            "connected": s.summary.connected,
+                            "focused": s.summary.focused,
+                            "cols": s.summary.cols,
+                            "rows": s.summary.rows,
+                        })
+                    })
+                    .collect();
+            IpcResponse::ok(IpcResponseData::McpToolResult {
+                payload: serde_json::json!({
+                    "count": sessions.len(),
+                    "sessions": sessions,
+                }),
+                redacted_count: 0,
+            })
+        }
+        McpServerToolRequest::ReadScrollback { lines, .. } => {
+            let located = match resolve_pinned_session(
+                &windows,
+                active_window.as_ref(),
+                pinned_session_id,
+                cx,
+            ) {
+                Ok(loc) => loc,
+                Err(err) => return IpcResponse::err(err),
+            };
+            let (worker, redactor) = {
+                let wb = located.workbench.read(cx);
+                (
+                    wb.sessions.get(located.session_id).cloned(),
+                    crate::mcp_server::build_pawsh_mcp_redactor(&wb.state.config),
+                )
+            };
+            let Some(worker) = worker else {
+                return IpcResponse::err(IpcError::not_found(format!(
+                    "session '{}' worker is not running",
+                    located.session_id
+                )));
+            };
+            let max_lines = lines
+                .unwrap_or(crate::mcp_server::DEFAULT_MCP_SCROLLBACK_LINES)
+                .clamp(1, crate::mcp_server::MAX_MCP_SCROLLBACK_LINES);
+            let raw = worker.export_plain_text(ExportScope::All);
+            let (text, line_count, redacted_count) =
+                redact_and_tail_scrollback(raw, max_lines, &redactor);
+            IpcResponse::ok(IpcResponseData::McpToolResult {
+                payload: serde_json::json!({
+                    "session_id": located.session_id.to_string(),
+                    "title": located.summary.title,
+                    "env_tag": located.summary.env_tag,
+                    "line_count": line_count,
+                    "text": text,
+                }),
+                redacted_count,
+            })
+        }
+        McpServerToolRequest::SendText {
+            text,
+            append_newline,
+            ..
+        } => {
+            if text.is_empty() || text.len() > crate::mcp_server::MAX_MCP_SEND_TEXT_BYTES {
+                return IpcResponse::err(IpcError::invalid_request(
+                    "send_text text is empty or exceeds maximum allowed size",
+                ));
+            }
+            let located = match resolve_pinned_session(
+                &windows,
+                active_window.as_ref(),
+                pinned_session_id,
+                cx,
+            ) {
+                Ok(loc) => loc,
+                Err(err) => return IpcResponse::err(err),
+            };
+            let bytes = format_send_text_bytes(text, *append_newline);
+            let bytes_written = bytes.len();
+            let wb_entity = located.workbench.clone();
+            let update_res = located.window_handle.update(cx, |_, window, cx| {
+                wb_entity.update(cx, |wb, cx| {
+                    wb.dispatch_host_action(
+                        HostAction::SendSessionInput {
+                            session_id: located.session_id,
+                            bytes,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+            match update_res {
+                Ok(()) => IpcResponse::ok(IpcResponseData::McpToolResult {
+                    payload: serde_json::json!({
+                        "session_id": located.session_id.to_string(),
+                        "title": located.summary.title,
+                        "bytes_written": bytes_written,
+                        "append_newline": *append_newline,
+                    }),
+                    redacted_count: 0,
+                }),
+                Err(err) => IpcResponse::err(IpcError::internal(format!(
+                    "failed to send text to session: {err}"
                 ))),
             }
         }

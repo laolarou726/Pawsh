@@ -45,6 +45,7 @@ pub struct CoreWorkspaceUiState {
     pub width_focused: bool,
     pub height_input: TextEditState,
     pub height_focused: bool,
+    pub mcp_server_enabled: bool,
 }
 
 impl Default for CoreWorkspaceUiState {
@@ -54,6 +55,7 @@ impl Default for CoreWorkspaceUiState {
             width_focused: false,
             height_input: TextEditState::new(WindowSettings::DEFAULT_STARTUP_HEIGHT.to_string()),
             height_focused: false,
+            mcp_server_enabled: false,
         }
     }
 }
@@ -68,6 +70,7 @@ impl CoreWorkspaceUiState {
             width_focused: false,
             height_input: TextEditState::new(clamped.startup_height.to_string()),
             height_focused: false,
+            mcp_server_enabled: false,
         }
     }
 
@@ -188,6 +191,7 @@ pub enum CoreWorkspaceAction {
     SetQuakeHideSidebars(bool),
     SetQuakeHideAccessoryBars(bool),
     SetAudioBellSystem(bool),
+    SetMcpServerEnabled(bool),
 }
 
 pub type CoreWorkspaceCallback =
@@ -1511,6 +1515,26 @@ pub(crate) fn render_workspace_tab_with_highlight(
             }),
         );
 
+    let mcp_server_enabled = workspace_ui.mcp_server_enabled;
+    let mcp_server_cb = Rc::clone(on_action);
+    let mcp_server_group = SettingsGroup::new(ct).motion(*motion).child(
+        ToggleRow::new(
+            "ws-mcp-server-enabled",
+            i18n.msg_shared(AppSettingsKey::WorkspaceMcpServerEnabledTitle),
+            mcp_server_enabled,
+            ct,
+        )
+        .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceMcpServerEnabledDesc))
+        .motion(*motion)
+        .on_toggle(move |window, cx| {
+            mcp_server_cb(
+                CoreWorkspaceAction::SetMcpServerEnabled(!mcp_server_enabled),
+                window,
+                cx,
+            );
+        }),
+    );
+
     div()
         .w_full()
         .flex()
@@ -1621,6 +1645,23 @@ pub(crate) fn render_workspace_tab_with_highlight(
                     .icon(IconName::LayoutGrid),
                 )
                 .child(quake_layout_group)
+                .into_any_element(),
+        ))
+        .child(wrap(
+            "mcp_server",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionMcpServer),
+                        ct,
+                    )
+                    .icon(IconName::Server),
+                )
+                .child(mcp_server_group)
                 .into_any_element(),
         ))
         .into_any_element()

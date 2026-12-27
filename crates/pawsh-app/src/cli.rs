@@ -112,6 +112,10 @@ pub struct CliLaunchOptions {
     pub cli_help: bool,
     /// Parse error encountered while parsing `pawsh cli <subcommand>`.
     pub cli_error: Option<String>,
+    /// True when `pawsh mcp` stdio MCP server bridge was invoked.
+    pub mcp_server: bool,
+    /// True when `pawsh mcp --help` was requested.
+    pub mcp_help: bool,
     /// True when `-V` or `--version` was requested.
     pub show_version: bool,
     /// True when `-h` or `--help` was requested.
@@ -168,6 +172,8 @@ impl CliLaunchOptions {
             || self.cli_help
             || self.cli_command.is_some()
             || self.cli_error.is_some()
+            || self.mcp_server
+            || self.mcp_help
             || self.no_plugins
             || self.force_oobe
             || self.open_settings
@@ -332,6 +338,27 @@ where
     {
         let _ = iter.next();
         parse_cli_subcommand(&mut iter, &mut opts);
+        return opts;
+    }
+
+    // Fast path: `pawsh mcp` runs as an opt-in stdio JSON-RPC 2.0 MCP server bridged over IPC.
+    if let Some(first) = iter.peek()
+        && first.as_ref() == "mcp"
+    {
+        let _ = iter.next();
+        let rest: Vec<String> = iter.map(|s| s.as_ref().to_string()).collect();
+        if rest
+            .iter()
+            .any(|t| matches!(t.as_str(), "-h" | "--help" | "help"))
+        {
+            opts.mcp_help = true;
+        } else if let Some(unexpected) = rest.first() {
+            opts.cli_error = Some(format!(
+                "unexpected argument '{unexpected}' for `pawsh mcp` (run `pawsh mcp --help` for usage)"
+            ));
+        } else {
+            opts.mcp_server = true;
+        }
         return opts;
     }
 
@@ -1071,13 +1098,31 @@ pub fn format_cli_help() -> String {
     )
 }
 
+/// Formats CLI usage text for `pawsh mcp --help`.
+pub fn format_mcp_help() -> String {
+    String::from(
+        "Pawsh MCP Server — Approval-Gated Stdio JSON-RPC 2.0 Bridge\n\n\
+         USAGE:\n  \
+           pawsh mcp\n\n\
+         DESCRIPTION:\n  \
+           Runs a stdio JSON-RPC 2.0 Model Context Protocol (MCP) server bridged over Pawsh's\n  \
+           authenticated local IPC transport. Disabled by default — enable in\n  \
+           Preferences -> Workspace & Window -> MCP Server.\n\n\
+         TOOLS (ALL REQUIRE EXPLICIT IN-APP USER APPROVAL; TIMEOUT DEFAULTS TO DENY):\n  \
+           list_sessions     List open terminal session metadata (ID, title, CWD, env tag)\n  \
+           read_scrollback   Read bounded recent scrollback lines (strictly P1.5 secret-redacted)\n  \
+           send_text         Insert/send bounded text to a terminal session (exact preview shown)\n",
+    )
+}
+
 /// Formats CLI usage text combining Core flags, `pawsh cli` summary, and all registered plugin flags.
 pub fn format_help(plugin_flag_specs: &[CliFlagSpec]) -> String {
     let mut out = String::from(
         "Pawsh — High-Performance Modular GPU Terminal Emulator\n\n\
          USAGE:\n  \
            pawsh [OPTIONS] [DIR]\n  \
-           pawsh cli <SUBCOMMAND> [OPTIONS]\n\n\
+           pawsh cli <SUBCOMMAND> [OPTIONS]\n  \
+           pawsh mcp\n\n\
          CORE OPTIONS:\n  \
            -e, -x, --execute <command> [args...]\n                            \
            Execute <command> directly instead of starting an interactive shell\n  \

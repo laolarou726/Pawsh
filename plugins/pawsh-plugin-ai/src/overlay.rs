@@ -13,6 +13,8 @@
 //!   onboarding tips, and one-click example prompts.
 
 use crate::PLUGIN_ID;
+use crate::agent::AiAgentKey;
+use crate::agent::ui::{AiAgentSnapshot, render_agent_section};
 use crate::chat::build_context_snapshot;
 use crate::chat_ui::{AiChatSnapshot, ChatConversationSummary, render_chat_section};
 use crate::config::{AiConfig, AiProviderKind};
@@ -91,6 +93,7 @@ pub struct AiOverlaySnapshot {
     pub session_usage: SessionUsageTracker,
     pub feedback: Option<AiFeedback>,
     pub chat: AiChatSnapshot,
+    pub agent: AiAgentSnapshot,
 }
 
 impl AiOverlaySnapshot {
@@ -149,6 +152,36 @@ impl AiOverlaySnapshot {
             outbound_preview: outbound_preview.clone(),
             preview_payload_open: ui.preview_payload_open,
         };
+        let enabled_mcp_servers = config.mcp_servers.iter().filter(|s| s.enabled).count();
+        let available_mcp_tools = config
+            .mcp_servers
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| {
+                ui.mcp_ui.discovered_tools.get(&s.id).map_or(0, |tools| {
+                    tools
+                        .iter()
+                        .filter(|t| !s.policy_for_tool(&t.name).is_denied())
+                        .count()
+                })
+            })
+            .sum();
+        let agent_snap = AiAgentSnapshot {
+            goal_text: ui.inputs.agent_goal.text().to_string(),
+            goal_cursor: ui.inputs.agent_goal.cursor(),
+            goal_anchor: ui.inputs.agent_goal.selection_anchor(),
+            goal_focused: ui.inputs.focused == Some(AiInputFocus::AgentGoal),
+            typed_confirm_text: ui.inputs.agent_typed_confirm.text().to_string(),
+            typed_confirm_cursor: ui.inputs.agent_typed_confirm.cursor(),
+            typed_confirm_anchor: ui.inputs.agent_typed_confirm.selection_anchor(),
+            typed_confirm_focused: ui.inputs.focused == Some(AiInputFocus::AgentTypedConfirm),
+            run: ui.agent.clone(),
+            stream: ui.stream.clone(),
+            enabled_mcp_servers,
+            available_mcp_tools,
+            audit_entries: ui.audit_entries.clone(),
+            audit_expanded: ui.audit_expanded,
+        };
         Self {
             provider: config.provider,
             model: config.active_profile().model,
@@ -178,6 +211,7 @@ impl AiOverlaySnapshot {
             session_usage: ui.session_usage.clone(),
             feedback: ui.feedback.clone(),
             chat: chat_snap,
+            agent: agent_snap,
         }
     }
 }
@@ -363,6 +397,7 @@ fn render_ai_panel_body(
         AiOverlayMode::ExplainFailed => 1,
         AiOverlayMode::SummarizeOutput => 2,
         AiOverlayMode::Chat => 3,
+        AiOverlayMode::Agent => 4,
     };
     let sink_mode = Rc::clone(sink);
 
@@ -373,6 +408,7 @@ fn render_ai_panel_body(
             SegmentedItem::new(view.msg(AiKey::ModeExplain)),
             SegmentedItem::new(view.msg(AiKey::ModeSummarize)),
             SegmentedItem::new(view.msg(AiKey::ModeChat)),
+            SegmentedItem::new(view.msg(AiAgentKey::ModeAgent)),
         ],
         mode_idx,
         ct,
@@ -386,6 +422,7 @@ fn render_ai_panel_body(
             1 => AiOverlayMode::ExplainFailed,
             2 => AiOverlayMode::SummarizeOutput,
             3 => AiOverlayMode::Chat,
+            4 => AiOverlayMode::Agent,
             _ => AiOverlayMode::GenerateCommand,
         };
         sink_mode(ACTIONS.message(AiMessage::SetMode(mode)), window, cx);
@@ -664,6 +701,9 @@ fn render_ai_panel_body(
             body = body.child(render_chat_section(
                 &snap.chat, preview_el, view, ct, motion, sink,
             ));
+        }
+        AiOverlayMode::Agent => {
+            body = body.child(render_agent_section(&snap.agent, view, ct, motion, sink));
         }
     }
 

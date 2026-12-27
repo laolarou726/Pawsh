@@ -1502,6 +1502,24 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
             "compact",
         ],
     );
+    push_ws(
+        &mut out,
+        "mcp_server",
+        AppSettingsKey::WorkspaceSectionMcpServer,
+        AppSettingsKey::WorkspaceMcpServerEnabledTitle,
+        Some(AppSettingsKey::WorkspaceMcpServerEnabledDesc),
+        &[
+            "mcp",
+            "mcp server",
+            "pawsh mcp",
+            "ipc",
+            "agent",
+            "list_sessions",
+            "read_scrollback",
+            "send_text",
+            "外部智能体",
+        ],
+    );
 
     // 3. Core Built-in: Keybindings tab (overview + every editable shortcut row)
     let kb_tab_label = i18n.msg(AppSettingsKey::TabKeybindings).into_owned();

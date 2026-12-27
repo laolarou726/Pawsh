@@ -6,8 +6,11 @@
 //! **Clear Key** actions, and context/safety preferences.
 
 use crate::PLUGIN_ID;
+use crate::agent::AiAgentKey;
 use crate::config::{AiConfig, AiProviderKind, MAX_RETRIES_CAP, MIN_TEMPERATURE};
 use crate::i18n::AiKey;
+use crate::mcp::ops::McpSettingsUiState;
+use crate::mcp::settings_ui::{render_agent_settings_card, render_mcp_settings_card};
 use crate::models::ModelInfo;
 use crate::overlay::platform_ai_shortcut;
 use crate::pricing::{effective_pricing_entries, format_rate_pair};
@@ -43,6 +46,7 @@ pub struct AiSettingsSnapshot {
     pub fetched_models: Vec<ModelInfo>,
     pub model_fetch_error: Option<String>,
     pub feedback: Option<AiFeedback>,
+    pub mcp_ui: McpSettingsUiState,
 }
 
 impl AiSettingsSnapshot {
@@ -67,6 +71,7 @@ impl AiSettingsSnapshot {
             fetched_models,
             model_fetch_error: ui.model_fetch_error.clone(),
             feedback: ui.feedback.clone(),
+            mcp_ui: ui.mcp_ui.clone(),
         }
     }
 }
@@ -472,6 +477,10 @@ pub fn render_settings_tab(
         ))
         .child(SectionHeader::new(view.msg(AiKey::SectionRedaction), ct))
         .child(render_redaction_settings_card(snap, view, ct, motion, sink))
+        .child(SectionHeader::new(view.msg(AiAgentKey::SectionAgent), ct))
+        .child(render_agent_settings_card(snap, view, m, ct, motion, sink))
+        .child(SectionHeader::new(view.msg(AiAgentKey::SectionMcp), ct))
+        .child(render_mcp_settings_card(snap, view, m, ct, motion, sink))
         .child(
             div().w_full().flex().justify_end().child(
                 Button::new("ai-btn-reset", view.msg(AiKey::ActionResetDefaults), ct)

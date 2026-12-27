@@ -368,6 +368,8 @@ impl PawshWorkbench {
         self.state
             .workspace_ui
             .sync_inputs_from_window(&self.state.config.window);
+        self.state.workspace_ui.mcp_server_enabled =
+            crate::mcp_server::read_mcp_server_config(&self.state.config).enabled;
         if self.state.always_on_top != prev_always_on_top {
             window_modes::apply_always_on_top(
                 window,

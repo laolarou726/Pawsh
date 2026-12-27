@@ -1502,6 +1502,18 @@ pawsh_core::define_catalog! {
             en: "Hide on Focus Loss",
             zh_cn: "失焦自动隐藏",
         },
+        WorkspaceSectionMcpServer => "workspace.section.mcp_server" {
+            en: "MCP SERVER (EXTERNAL AGENTS)",
+            zh_cn: "MCP 服务器（外部智能体）",
+        },
+        WorkspaceMcpServerEnabledTitle => "workspace.mcp_server.enabled.title" {
+            en: "Enable Pawsh MCP Server (pawsh mcp)",
+            zh_cn: "启用 Pawsh MCP 服务器（pawsh mcp）",
+        },
+        WorkspaceMcpServerEnabledDesc => "workspace.mcp_server.enabled.desc" {
+            en: "Opt-in local IPC bridge for external MCP clients (list_sessions, redacted read_scrollback, send_text). Every tool call requires explicit in-app approval.",
+            zh_cn: "按需开启本地 IPC 桥接以供外部 MCP 客户端调用（list_sessions、脱敏 read_scrollback、send_text）。每次工具调用均需应用内明确批准。",
+        },
         WorkspaceSectionQuakeLayout => "workspace.section.quake_layout" {
             en: "QUAKE UI LAYOUT",
             zh_cn: "QUAKE 界面布局",

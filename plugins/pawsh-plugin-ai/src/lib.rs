@@ -13,17 +13,19 @@
 //!   preview card with Insert (no Enter), Copy, or two-step explicitly confirmed Run, plus
 //!   prominent red/amber Elevated Warning banners and mandatory confirmation on `PROD`/`STAGING`.
 
-use pawsh_ui::ui_rem;
+pub mod agent;
 pub mod chat;
 pub mod chat_ops;
 #[cfg(test)]
 mod chat_tests;
 pub mod chat_ui;
+mod commands;
 pub mod config;
 pub mod context_chips;
 pub mod credentials;
 pub mod i18n;
 pub mod markdown;
+pub mod mcp;
 pub mod models;
 pub mod overlay;
 pub mod overlay_stream;
@@ -39,26 +41,48 @@ pub mod streaming_parsers;
 #[cfg(test)]
 mod tests;
 pub mod thinking;
+pub mod ui_types;
 
+pub use agent::{
+    AGENT_AUDIT_LOG_FILENAME, AgentApprovalError, AgentApprovalInput, AgentAuditEntry,
+    AgentAuditEntrySpec, AgentExecError, AgentModelResponse, AgentParseError, AgentProposedAction,
+    AgentRunState, AgentRunStatus, AgentStepKind, AgentStepOutcome, AgentStepRecord,
+    AgentUserDecision, AiAgentKey, AuditLogError, DEFAULT_MAX_AUDIT_LOG_BYTES,
+    DEFAULT_READ_FILE_MAX_LINES, DEFAULT_RECENT_AUDIT_LIMIT, DEFAULT_STEP_TIMEOUT_SECS,
+    MAX_COMMAND_OUTPUT_BYTES, MAX_READ_FILE_BYTES, MAX_READ_FILE_LINES, McpToolExecParams,
+    PreparedAgentStep, agent_audit_log_path, append_audit_entry, build_agent_system_prompt,
+    clear_audit_log, execute_mcp_tool_bounded, execute_read_file_bounded,
+    execute_run_command_bounded, open_audit_log_in_os, parse_agent_model_response,
+    prepare_mcp_tool_step, prepare_run_command_step, read_recent_audit_entries,
+    resolve_and_validate_read_file_path, rotated_audit_log_path, validate_step_approval,
+};
 pub use chat::{
     CHAT_HISTORY_RELATIVE_PATH, CHAT_VAULT_KEY_DOMAIN, ChatConversation, ChatPersistenceError,
     ChatScope, ChatScopeKind, ChatStorageMode, ChatStore, ChatTurn, LoadedChatHistory,
     STREAMING_REASONING_ID, chat_history_path, load_chat_history_file, save_chat_history_file,
 };
 pub use config::{
-    ANTHROPIC_MAX_TEMPERATURE, AiConfig, AiProviderKind, DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOKENS,
-    DEFAULT_TEMPERATURE, EnvironmentTier, MAX_MAX_TOKENS, MAX_RETRIES_CAP, MAX_TEMPERATURE,
-    MIN_MAX_TOKENS, MIN_TEMPERATURE, ProviderProfileConfig, ShellKind, TargetOs,
+    ANTHROPIC_MAX_TEMPERATURE, AiConfig, AiProviderKind, DEFAULT_MAX_AGENT_STEPS,
+    DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, EnvironmentTier, MAX_AGENT_STEPS,
+    MAX_MAX_TOKENS, MAX_RETRIES_CAP, MAX_TEMPERATURE, MIN_AGENT_STEPS, MIN_MAX_TOKENS,
+    MIN_TEMPERATURE, ProviderProfileConfig, ShellKind, TargetOs,
 };
 pub use context_chips::{
     AssembledContext, CommandBlockRecord, ContextChipKind, ContextChipSelection, ContextSnapshot,
     GIT_STATUS_TIMEOUT, GitStatusInfo, GitStatusState, RedactedContextChip,
     assemble_redacted_context, fetch_git_status_async, parse_git_status_porcelain,
 };
-pub use credentials::{AiCredentialVault, provider_credential_key};
+pub use credentials::{AiCredentialVault, mcp_server_credential_key, provider_credential_key};
 pub use markdown::{
     MarkdownRenderOptions, MdBlock, MdInline, parse_inlines, parse_markdown,
     prepare_code_block_copy, prepare_code_block_insert,
+};
+pub use mcp::{
+    DEFAULT_MCP_TIMEOUT_SECS, JsonRpcError, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
+    MAX_MCP_MESSAGE_BYTES, MAX_MCP_SERVERS, MAX_MCP_TOOL_OUTPUT_CHARS, MCP_PROTOCOL_VERSION,
+    MCP_SESSION_ID_HEADER, MIN_MCP_TIMEOUT_SECS, McpClientManager, McpError, McpHttpClient,
+    McpInitializeResult, McpServerConfig, McpServerInfo, McpStdioClient, McpToolCallResult,
+    McpToolDescriptor, McpToolPolicy, McpTransportKind,
 };
 pub use models::{
     MAX_MODELS_RESPONSE_BYTES, MODEL_FETCH_TIMEOUT, ModelInfo, PreparedModelsRequest,
@@ -85,9 +109,9 @@ pub use retry::{
     parse_http_date, parse_retry_after, sleep_with_cancel,
 };
 pub use safety::{
-    AiCommandProposal, ElevatedWarningBanner, PreparedCommandAction, SafetyViolation,
-    UserCommandIntent, detect_command_risk_warnings, evaluate_command_action,
-    sanitize_proposed_command,
+    AiCommandProposal, CommandHazardAssessment, CommandHazardLevel, ElevatedWarningBanner,
+    PreparedCommandAction, SafetyViolation, UserCommandIntent, classify_command_hazard,
+    detect_command_risk_warnings, evaluate_command_action, sanitize_proposed_command,
 };
 pub use service::{
     AiAssistantService, CommandSynthesisRequest, ExplainFailedRequest, MAX_CHAT_HISTORY_BYTES,
@@ -108,20 +132,15 @@ pub use streaming::{
 };
 pub use thinking::{ThinkStreamParser, ThinkingSplit, split_reasoning_blocks};
 
-use gpui_kit::{
-    AnyElement, App, AsyncWindowContext, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
-};
+use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, Task, Window};
 use parking_lot::RwLock;
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
-    PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign, TitlebarButtonDescriptor, TitlebarSlot,
+    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PawshPlugin, PluginActivateContext,
+    PluginCapabilities, PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ssh::credentials::CredentialStore;
-use pawsh_ui::components::Tone;
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
 use pawsh_ui::{
     HostActionSink, IconName, SidebarRenderOutput, TextEditOutcome, UiPlugin, WorkspaceRenderView,
@@ -139,6 +158,7 @@ pub const TAB_AI: &str = "ai";
 pub const OVERLAY_AI: &str = "pawsh.ai.overlay";
 
 pub const CMD_CHAT: &str = "pawsh.ai.chat";
+pub const CMD_AGENT: &str = "pawsh.ai.agent";
 pub const CMD_GENERATE_COMMAND: &str = "pawsh.ai.generate_command";
 pub const CMD_EXPLAIN_FAILED_COMMAND: &str = "pawsh.ai.explain_failed_command";
 pub const CMD_SUMMARIZE_OUTPUT: &str = "pawsh.ai.summarize_output";
@@ -206,55 +226,9 @@ pub struct AiPlugin {
     service: Arc<AiAssistantService>,
 }
 
-impl AiPlugin {
-    fn apply_session_cwd_update(
-        &self,
-        session_id: pawsh_core::SessionId,
-        cwd: &str,
-        actions: &mut Vec<HostAction>,
-    ) {
-        let (is_active_session, refresh_git) = {
-            let mut ui = self.coordinator.ui.write();
-            ui.session_cwds.insert(session_id, cwd.to_string());
-            let is_active = ui.active_context.session_id == Some(session_id);
-            if is_active {
-                let cwd_changed = ui.active_context.cwd.as_deref() != Some(cwd);
-                ui.active_context.cwd = Some(cwd.to_string());
-                if cwd_changed {
-                    ui.git_status = GitStatusState::Idle;
-                }
-            }
-            (
-                is_active,
-                is_active && ui.drawer_open && ui.mode == AiOverlayMode::Chat,
-            )
-        };
-        if is_active_session {
-            actions.push(HostAction::NotifyPluginUi);
-        }
-        if refresh_git {
-            self.coordinator.refresh_git_status_async(false);
-        }
-    }
-}
-
 impl PawshPlugin for AiPlugin {
     fn manifest(&self) -> PluginManifest {
-        PluginManifest {
-            id: PluginId::from(PLUGIN_ID),
-            name: "AI Terminal Assistant (BYOK)",
-            version: env!("CARGO_PKG_VERSION"),
-            description: "Optional BYOK AI assistant (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama) with OS Keychain keys and strict never-auto-execute safety.",
-            author: "Pawsh",
-            category: PluginCategory::Utility,
-            capabilities: CAPABILITIES,
-            optional_dependencies: &[
-                "pawsh.command_blocks",
-                "pawsh.env_isolation",
-                "pawsh.status_bar",
-            ],
-            enabled_by_default: false,
-        }
+        commands::ai_plugin_manifest()
     }
 
     fn init(&mut self, ctx: &mut PluginInitContext<'_>) -> PluginResult<()> {
@@ -281,74 +255,14 @@ impl PawshPlugin for AiPlugin {
             &self.coordinator,
         ))))?;
         ctx.subscribe_hooks(SUBSCRIBED_HOOKS)?;
-
-        ctx.register_command(
-            CommandSpec::new(CMD_CHAT, PLUGIN_ID, "AI: Open Multi-Turn Chat")
-                .with_description(
-                    "Chat interactively with terminal context chips, Markdown code blocks, and encrypted history",
-                )
-                .with_category("Tools")
-                .with_icon(IconName::Sparkles.asset_path()),
-        )?;
-
-        ctx.register_command(
-            CommandSpec::new(
-                CMD_GENERATE_COMMAND,
-                PLUGIN_ID,
-                "AI: Generate Shell Command",
-            )
-            .with_description(
-                "Synthesize a shell command from natural language with active shell/OS/CWD context (never auto-executes)",
-            )
-            .with_category("Tools")
-            .with_icon(IconName::Sparkles.asset_path())
-            .with_keybinding(KeybindingSpec::new("cmd-alt-i", "ctrl-alt-i"))
-            .with_shortcut_hints("⌘⌥I", "Ctrl+Alt+I"),
-        )?;
-        ctx.register_command(
-            CommandSpec::new(
-                CMD_EXPLAIN_FAILED_COMMAND,
-                PLUGIN_ID,
-                "AI: Explain & Fix Last Failed Command",
-            )
-            .with_description(
-                "Diagnose the last failed OSC 133 command block and suggest a preview-only fix command",
-            )
-            .with_category("Tools")
-            .with_icon(IconName::Bug.asset_path())
-            .with_keybinding(KeybindingSpec::new("cmd-alt-shift-i", "ctrl-alt-shift-i"))
-            .with_shortcut_hints("⌘⌥⇧I", "Ctrl+Alt+Shift+I"),
-        )?;
-        ctx.register_command(
-            CommandSpec::new(
-                CMD_SUMMARIZE_OUTPUT,
-                PLUGIN_ID,
-                "AI: Summarize Terminal Output / Logs",
-            )
-            .with_description(
-                "Summarize selected terminal text or recent output into root causes, metrics, and next steps",
-            )
-            .with_category("Tools")
-            .with_icon(IconName::FileText.asset_path()),
-        )?;
-        ctx.register_command(
-            CommandSpec::new(
-                CMD_OPEN_SETTINGS,
-                PLUGIN_ID,
-                "AI: Open AI Assistant Settings",
-            )
-            .with_description(
-                "Configure BYOK provider profiles, OS Keychain API keys, and safety controls",
-            )
-            .with_category("Preferences")
-            .with_icon(IconName::Sparkles.asset_path()),
-        )?;
+        commands::register_ai_commands(ctx)?;
 
         Ok(())
     }
 
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         *self.coordinator.active.write() = false;
+        let _ = self.coordinator.stop_agent_run_internal(true);
         let _ = self.coordinator.cancel_active_stream(false);
         self.coordinator.cancel_model_fetch();
         self.coordinator.cancel_git_status_task();
@@ -396,98 +310,7 @@ impl PawshPlugin for AiPlugin {
     }
 
     fn on_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
-        let mut actions = self.coordinator.drain_pending_actions();
-        match event {
-            HostEvent::CommandFinished {
-                session_id,
-                block_id,
-                command,
-                exit_code,
-                duration_ms,
-                cwd,
-                ..
-            } => {
-                let mut should_refresh_git = false;
-                {
-                    let mut ui = self.coordinator.ui.write();
-                    let tail = ui.recent_output_for(*session_id);
-                    let resolved_cwd = cwd
-                        .clone()
-                        .or_else(|| ui.session_cwds.get(session_id).cloned());
-                    ui.last_command_blocks.insert(
-                        *session_id,
-                        CommandBlockRecord {
-                            session_id: *session_id,
-                            block_id: *block_id,
-                            command: command.clone(),
-                            exit_code: *exit_code,
-                            duration_ms: *duration_ms,
-                            cwd: resolved_cwd.clone(),
-                            output_tail: tail.clone(),
-                        },
-                    );
-                    if let Some(code) = exit_code {
-                        if *code != 0 {
-                            let failed_rec = FailedCommandRecord {
-                                session_id: *session_id,
-                                block_id: *block_id,
-                                command: command.clone(),
-                                exit_code: *code,
-                                cwd: resolved_cwd,
-                                output_tail: tail,
-                            };
-                            ui.failed_commands.insert(*session_id, failed_rec.clone());
-                            ui.record_recent_failed_command(failed_rec);
-                            actions.push(HostAction::NotifyPluginUi);
-                        } else if ui.failed_commands.remove(session_id).is_some() {
-                            actions.push(HostAction::NotifyPluginUi);
-                        }
-                    }
-                    if ui.drawer_open && ui.mode == AiOverlayMode::Chat {
-                        should_refresh_git = true;
-                        actions.push(HostAction::NotifyPluginUi);
-                    }
-                }
-                if should_refresh_git {
-                    self.coordinator.refresh_git_status_async(true);
-                }
-            }
-            HostEvent::CwdChanged { session_id, cwd } => {
-                self.apply_session_cwd_update(*session_id, cwd, &mut actions);
-            }
-            HostEvent::SessionCwdUpdated(upd) => {
-                self.apply_session_cwd_update(upd.session_id, &upd.cwd, &mut actions);
-            }
-            HostEvent::SessionClosed { session_id } => {
-                let mut ui = self.coordinator.ui.write();
-                ui.session_cwds.remove(session_id);
-                ui.session_output_tails.remove(session_id);
-                ui.failed_commands.remove(session_id);
-                ui.last_command_blocks.remove(session_id);
-                ui.recent_failed_commands.remove(session_id);
-                ui.chat.forget_closed_session(*session_id);
-            }
-            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_) => {
-                let mut ui = self.coordinator.ui.write();
-                if matches!(
-                    ui.inputs.focused,
-                    Some(
-                        AiInputFocus::Prompt
-                            | AiInputFocus::OutputText
-                            | AiInputFocus::ChatInput
-                            | AiInputFocus::ChatRename
-                    )
-                ) {
-                    ui.inputs.focused = None;
-                    actions.push(HostAction::NotifyPluginUi);
-                }
-            }
-            HostEvent::LocaleChanged(_) => {
-                actions.push(HostAction::NotifyPluginUi);
-            }
-            _ => {}
-        }
-        actions
+        commands::handle_domain_host_event(&self.coordinator, event)
     }
 }
 
@@ -671,6 +494,8 @@ impl AiUiPlugin {
                         | AiInputFocus::OutputText
                         | AiInputFocus::ChatInput
                         | AiInputFocus::ChatRename
+                        | AiInputFocus::AgentGoal
+                        | AiInputFocus::AgentTypedConfirm
                 )
             )
     }
@@ -680,7 +505,7 @@ impl AiUiPlugin {
             return false;
         }
         let ui = self.coordinator.ui.read();
-        ui.drawer_open && ui.busy
+        ui.drawer_open && (ui.busy || ui.agent.status.is_active())
     }
 
     pub(crate) fn handle_escape_key(
@@ -693,6 +518,11 @@ impl AiUiPlugin {
         let drawer_streaming = self.is_drawer_streaming(view);
         if !overlay_open && !settings_open && !drawer_active && !drawer_streaming {
             return None;
+        }
+        if (overlay_open || drawer_active || drawer_streaming)
+            && self.coordinator.ui.read().agent.status.is_active()
+        {
+            return Some(self.process_message(AiMessage::StopAgentRun));
         }
         if (overlay_open || drawer_active || drawer_streaming) && self.coordinator.ui.read().busy {
             return Some(self.process_message(AiMessage::StopStreaming));
@@ -716,7 +546,7 @@ impl AiUiPlugin {
         if focus.is_secret() {
             return vec![HostAction::NotifyPluginUi];
         }
-        if focus.is_redaction_pattern() || focus.is_price_editor() {
+        if focus.is_redaction_pattern() || focus.is_price_editor() || focus.is_mcp_editor() {
             self.coordinator.ui.write().inputs.clear_error_for(focus);
             return vec![HostAction::NotifyPluginUi];
         }
@@ -845,6 +675,21 @@ impl AiUiPlugin {
                 };
                 HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
             }
+            AiMessage::StepMaxAgentSteps(delta) => {
+                let toml_cfg = {
+                    let mut cfg = self.coordinator.config.write();
+                    let next = if delta < 0 {
+                        cfg.max_agent_steps
+                            .saturating_sub(delta.unsigned_abs() as usize)
+                    } else {
+                        cfg.max_agent_steps
+                            .saturating_add(delta.unsigned_abs() as usize)
+                    };
+                    cfg.max_agent_steps = next.clamp(MIN_AGENT_STEPS, MAX_AGENT_STEPS);
+                    cfg.to_toml()
+                };
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
+            }
             AiMessage::SaveModelPrice => self.coordinator.save_model_price(),
             AiMessage::EditModelPrice(model) => self.coordinator.edit_model_price(&model),
             AiMessage::DeleteModelPrice(model) => self.coordinator.delete_model_price(&model),
@@ -911,6 +756,7 @@ impl AiUiPlugin {
                             AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
                             AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
                             AiOverlayMode::Chat => Some(AiInputFocus::ChatInput),
+                            AiOverlayMode::Agent => Some(AiInputFocus::AgentGoal),
                             AiOverlayMode::ExplainFailed => None,
                         };
                     } else {
@@ -925,6 +771,8 @@ impl AiUiPlugin {
                         self.coordinator.refresh_selection_snapshot();
                         self.coordinator.maybe_reload_chat_on_vault_change();
                         self.coordinator.refresh_git_status_async(false);
+                    } else if mode_now == AiOverlayMode::Agent {
+                        self.coordinator.load_recent_audit_entries_async();
                     }
                     vec![
                         HostAction::CloseSettings,
@@ -951,6 +799,7 @@ impl AiUiPlugin {
                         AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
                         AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
                         AiOverlayMode::Chat => Some(AiInputFocus::ChatInput),
+                        AiOverlayMode::Agent => Some(AiInputFocus::AgentGoal),
                         AiOverlayMode::ExplainFailed => None,
                     };
                 }
@@ -960,6 +809,8 @@ impl AiUiPlugin {
                     self.coordinator.refresh_selection_snapshot();
                     self.coordinator.maybe_reload_chat_on_vault_change();
                     self.coordinator.refresh_git_status_async(false);
+                } else if mode == AiOverlayMode::Agent {
+                    self.coordinator.load_recent_audit_entries_async();
                 }
                 vec![
                     HostAction::CloseSettings,
@@ -993,6 +844,7 @@ impl AiUiPlugin {
                 }
                 let provider = self.coordinator.config.read().provider;
                 self.coordinator.refresh_keychain_status_async(provider);
+                self.coordinator.refresh_mcp_auth_statuses_async();
                 vec![
                     HostAction::CloseOverlay,
                     HostAction::OpenSettingsTab(TAB_AI.to_string()),
@@ -1012,6 +864,7 @@ impl AiUiPlugin {
                         AiOverlayMode::GenerateCommand => Some(AiInputFocus::Prompt),
                         AiOverlayMode::SummarizeOutput => Some(AiInputFocus::OutputText),
                         AiOverlayMode::Chat => Some(AiInputFocus::ChatInput),
+                        AiOverlayMode::Agent => Some(AiInputFocus::AgentGoal),
                         AiOverlayMode::ExplainFailed => None,
                     };
                 }
@@ -1019,6 +872,8 @@ impl AiUiPlugin {
                     self.coordinator.refresh_selection_snapshot();
                     self.coordinator.maybe_reload_chat_on_vault_change();
                     self.coordinator.refresh_git_status_async(false);
+                } else if mode == AiOverlayMode::Agent {
+                    self.coordinator.load_recent_audit_entries_async();
                 }
                 vec![HostAction::NotifyPluginUi]
             }
@@ -1074,9 +929,11 @@ impl AiUiPlugin {
                 self.coordinator.ui.write().feedback = None;
                 vec![HostAction::NotifyPluginUi]
             }
-            chat_msg => self
+            other_msg => self
                 .coordinator
-                .handle_chat_message(chat_msg)
+                .handle_chat_message(other_msg.clone())
+                .or_else(|| self.coordinator.handle_agent_message(&other_msg))
+                .or_else(|| self.coordinator.handle_mcp_message(other_msg))
                 .unwrap_or_default(),
         }
     }
@@ -1117,7 +974,9 @@ impl UiPlugin for AiUiPlugin {
         self.ensure_wakeup_task(window, cx);
         if !cx.is_test() {
             self.coordinator.refresh_keychain_status_async(provider);
+            self.coordinator.refresh_mcp_auth_statuses_async();
             self.coordinator.load_chat_history_async(false);
+            self.coordinator.load_recent_audit_entries_async();
         }
         self.coordinator.drain_pending_actions()
     }
@@ -1128,6 +987,7 @@ impl UiPlugin for AiUiPlugin {
         *self.sink_slot.borrow_mut() = None;
         self.coordinator.pending_actions.lock().clear();
         *self.coordinator.active.write() = false;
+        let _ = self.coordinator.stop_agent_run_internal(true);
         let _ = self.coordinator.cancel_active_stream(false);
         self.coordinator.cancel_model_fetch();
         self.coordinator.cancel_git_status_task();
@@ -1206,6 +1066,17 @@ impl UiPlugin for AiUiPlugin {
                     self.process_message(AiMessage::OpenDrawer(AiOverlayMode::Chat))
                 }
             }
+            CMD_AGENT => {
+                let already_agent = {
+                    let ui = self.coordinator.ui.read();
+                    ui.drawer_open && ui.mode == AiOverlayMode::Agent && !view.settings_open
+                };
+                if already_agent {
+                    self.process_message(AiMessage::CloseDrawer)
+                } else {
+                    self.process_message(AiMessage::OpenDrawer(AiOverlayMode::Agent))
+                }
+            }
             CMD_GENERATE_COMMAND => {
                 let already_generate = {
                     let ui = self.coordinator.ui.read();
@@ -1281,6 +1152,17 @@ impl UiPlugin for AiUiPlugin {
                     AiInputFocus::ChatRename => {
                         self.process_message(AiMessage::ConfirmRenameConversation)
                     }
+                    AiInputFocus::AgentGoal => self.coordinator.start_agent_run_async(),
+                    AiInputFocus::AgentTypedConfirm => vec![HostAction::NotifyPluginUi],
+                    AiInputFocus::McpServerName
+                    | AiInputFocus::McpServerCommand
+                    | AiInputFocus::McpServerArgs
+                    | AiInputFocus::McpServerEnv
+                    | AiInputFocus::McpServerUrl
+                    | AiInputFocus::McpServerAuthHeader
+                    | AiInputFocus::McpServerAuthToken => {
+                        self.process_message(AiMessage::McpSaveServer)
+                    }
                     AiInputFocus::SettingsApiKey => self.coordinator.save_api_key_async(),
                     AiInputFocus::SettingsRedactionDenylist => {
                         self.coordinator.add_denylist_pattern()
@@ -1308,7 +1190,13 @@ impl UiPlugin for AiUiPlugin {
                     }
                 });
             }
-            let masked = focus.is_secret() && !self.coordinator.ui.read().inputs.reveal_api_key;
+            let masked = match focus {
+                AiInputFocus::SettingsApiKey => !self.coordinator.ui.read().inputs.reveal_api_key,
+                AiInputFocus::McpServerAuthToken => {
+                    !self.coordinator.ui.read().inputs.mcp_reveal_auth_token
+                }
+                _ => false,
+            };
             let outcome = self
                 .coordinator
                 .ui
@@ -1336,7 +1224,12 @@ impl UiPlugin for AiUiPlugin {
         }
         let ui = self.coordinator.ui.read();
         let focus = ui.inputs.focused?;
-        if focus.is_secret() && !ui.inputs.reveal_api_key {
+        let masked = match focus {
+            AiInputFocus::SettingsApiKey => !ui.inputs.reveal_api_key,
+            AiInputFocus::McpServerAuthToken => !ui.inputs.mcp_reveal_auth_token,
+            _ => false,
+        };
+        if masked {
             return Some(String::new());
         }
         Some(
@@ -1469,36 +1362,7 @@ impl UiPlugin for AiUiPlugin {
         let Some(code) = failed_code else {
             return Vec::new();
         };
-
-        let ct = &view.theme.components;
-        let (bg, fg, border) = ct.tone_colors(Tone::Warning);
-        let sink_click = Rc::clone(sink);
-        vec![
-            div()
-                .id("ai-status-explain-failed")
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(4.0))
-                .bg(bg)
-                .border_1()
-                .border_color(border)
-                .cursor_pointer()
-                .on_click(move |_, window, cx| {
-                    sink_click(
-                        HostAction::InvokeCommand(CommandId::from(CMD_EXPLAIN_FAILED_COMMAND)),
-                        window,
-                        cx,
-                    );
-                })
-                .child(
-                    div()
-                        .text_size(ui_rem(10.5))
-                        .text_color(fg)
-                        .whitespace_nowrap()
-                        .child(view.fmt(i18n::AiKey::failed_badge(code))),
-                )
-                .into_any_element(),
-        ]
+        vec![commands::render_failed_command_badge(code, view, sink)]
     }
 
     fn render_overlay(
@@ -1546,79 +1410,7 @@ impl UiPlugin for AiUiPlugin {
     }
 
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
-        use i18n::AiKey as K;
-        let mut items = vec![
-            SettingsSearchItem::new(TAB_AI, K::SectionProvider.key()).with_keywords([
-                K::ProviderOpenAi.key(),
-                K::ProviderAnthropic.key(),
-                K::ProviderGemini.key(),
-                K::ProviderOpenAiCompatible.key(),
-                K::ProviderOllama.key(),
-                "deepseek",
-                "openrouter",
-                "claude",
-                "gpt",
-                "llm",
-            ]),
-            SettingsSearchItem::new(TAB_AI, K::FieldModel.key())
-                .with_section(K::SectionProvider.key())
-                .with_keywords([K::PlaceholderModel.key(), K::ActionFetchModels.key()]),
-            SettingsSearchItem::new(TAB_AI, K::FieldMaxTokens.key())
-                .with_section(K::SectionLimits.key())
-                .with_description(K::DescMaxTokens.key())
-                .with_keywords(["max_tokens", "limit", "output", "budget"]),
-            SettingsSearchItem::new(TAB_AI, K::FieldTemperature.key())
-                .with_section(K::SectionLimits.key())
-                .with_keywords(["temperature", "sampling", "creativity"]),
-            SettingsSearchItem::new(TAB_AI, K::FieldMaxRetries.key())
-                .with_section(K::SectionLimits.key())
-                .with_description(K::DescMaxRetries.key())
-                .with_keywords(["retry", "429", "5xx", "backoff", "rate limit"]),
-            SettingsSearchItem::new(TAB_AI, K::SectionPricing.key())
-                .with_description(K::PricingOverview.key())
-                .with_keywords(["cost", "price", "usd", "billing", "usage", "token"]),
-            SettingsSearchItem::new(TAB_AI, K::FieldBaseUrl.key())
-                .with_section(K::SectionProvider.key())
-                .with_keyword(K::HintOpenAiCompatUrl.key()),
-            SettingsSearchItem::new(TAB_AI, K::FieldApiKey.key())
-                .with_section(K::SectionCredentials.key())
-                .with_keywords([K::ActionSetKey.key(), K::ActionTestKey.key(), "token"]),
-            SettingsSearchItem::new(TAB_AI, K::ToggleAllowHttp.key())
-                .with_section(K::SectionContext.key())
-                .with_description(K::ToggleAllowHttpDesc.key()),
-            SettingsSearchItem::new(TAB_AI, K::ToggleOsVerify.key())
-                .with_section(K::SectionContext.key())
-                .with_description(K::ToggleOsVerifyDesc.key()),
-            SettingsSearchItem::new(TAB_AI, K::ToggleIncludeCwd.key())
-                .with_section(K::SectionContext.key()),
-            SettingsSearchItem::new(TAB_AI, K::ToggleFailedBadge.key())
-                .with_section(K::SectionContext.key()),
-            SettingsSearchItem::new(TAB_AI, K::FieldRedactionDenylist.key())
-                .with_section(K::SectionRedaction.key())
-                .with_description(K::DescRedactionDenylist.key())
-                .with_keywords(["redact", "secret", "denylist", "regex", "mask"]),
-            SettingsSearchItem::new(TAB_AI, K::FieldRedactionAllowlist.key())
-                .with_section(K::SectionRedaction.key())
-                .with_description(K::DescRedactionAllowlist.key())
-                .with_keywords(["redact", "allowlist", "exempt", "regex"]),
-        ];
-        if let Some(cfg) = self.coordinator.config.try_read() {
-            let prof = cfg.active_profile();
-            if !prof.model.trim().is_empty() {
-                items.push(
-                    SettingsSearchItem::new(TAB_AI, K::FieldModel.key())
-                        .with_section(K::SectionProvider.key())
-                        .with_keyword(prof.model.clone()),
-                );
-            }
-            if !prof.base_url.trim().is_empty() {
-                items.push(
-                    SettingsSearchItem::new(TAB_AI, K::FieldBaseUrl.key())
-                        .with_section(K::SectionProvider.key())
-                        .with_keyword(prof.base_url),
-                );
-            }
-        }
-        items
+        let guard = self.coordinator.config.try_read();
+        commands::build_settings_search_items(guard.as_deref())
     }
 }

@@ -262,6 +262,7 @@ pub struct StreamingHandle {
     request_id: u64,
     token: StreamCancelToken,
     abort_handle: Option<AbortHandle>,
+    disarmed: bool,
 }
 
 impl StreamingHandle {
@@ -274,6 +275,7 @@ impl StreamingHandle {
             request_id,
             token,
             abort_handle,
+            disarmed: false,
         }
     }
 
@@ -294,11 +296,20 @@ impl StreamingHandle {
             abort.abort();
         }
     }
+
+    /// Disarms both cooperative cancellation and task abort after the task finishes naturally so
+    /// dropping the handle from within the task never cancels or self-aborts subsequent steps.
+    pub fn disarm_on_completion(mut self) {
+        self.disarmed = true;
+        self.abort_handle = None;
+    }
 }
 
 impl Drop for StreamingHandle {
     fn drop(&mut self) {
-        self.cancel();
+        if !self.disarmed {
+            self.cancel();
+        }
     }
 }
 

@@ -1449,6 +1449,26 @@ impl PawshWorkbench {
                     AudioBellMode::Off
                 };
             }
+            CoreWorkspaceAction::SetMcpServerEnabled(enabled) => {
+                let mut mcp_cfg = crate::mcp_server::read_mcp_server_config(&self.state.config);
+                mcp_cfg.enabled = enabled;
+                crate::mcp_server::write_mcp_server_config(&mut self.state.config, mcp_cfg);
+                self.state.workspace_ui.mcp_server_enabled = enabled;
+                if cx.has_global::<crate::workspace_hub::AppSharedContext>() {
+                    let pid = crate::mcp_server::MCP_SERVER_CONFIG_KEY.to_string();
+                    let cfg_clone = self
+                        .state
+                        .config
+                        .plugins
+                        .raw_settings(crate::mcp_server::MCP_SERVER_CONFIG_KEY)
+                        .cloned()
+                        .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new()));
+                    cx.update_global::<crate::workspace_hub::AppSharedContext, _>(|shared, _cx| {
+                        shared.publish_plugin_config(&pid, cfg_clone);
+                    });
+                }
+                self.state.settings_search_ui.bump_plugin_config_revision();
+            }
         }
 
         self.schedule_debounced_save(cx);

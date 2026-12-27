@@ -16,6 +16,7 @@ pub mod history_overlay;
 pub mod input;
 pub mod ipc_handler;
 pub mod local_profiles_popover;
+pub mod mcp_approval;
 pub mod observer_bridge;
 pub mod pane_appearance;
 pub mod plugin_window;
@@ -75,6 +76,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, AppContext, BorrowAppContext, Bounds, Context, Entity,
     FocusHandle, Pixels, Size, Subscription, Task, Window, px, size,
 };
+use mcp_approval::{McpApprovalCallback, PendingMcpApproval};
 use observer_bridge::{ObserverLineQueue, SessionObserverBridge};
 use parking_lot::RwLock;
 
@@ -219,6 +221,11 @@ pub struct PawshWorkbench {
     close_confirm_motion: PresenceController,
     pub(super) command_guard_pending: Option<PendingCommandGuard>,
     command_guard_motion: PresenceController,
+    pub(super) mcp_approval_pending: Option<PendingMcpApproval>,
+    pub(super) mcp_approval_queue: VecDeque<PendingMcpApproval>,
+    mcp_approval_motion: PresenceController,
+    mcp_approval_timer_task: Option<Task<()>>,
+    mcp_approval_seq: u64,
     pub(crate) profile_editor: Option<crate::core_settings::CoreProfileEditorState>,
     pub(super) command_line_tracker: SessionCommandLineTracker,
     pub history_service: Arc<pawsh_core::HistoryService>,
@@ -323,6 +330,9 @@ pub struct PawshWorkbench {
 impl Drop for PawshWorkbench {
     fn drop(&mut self) {
         self.window_alive.store(false, Ordering::Release);
+        self.mcp_approval_timer_task = None;
+        self.mcp_approval_pending = None;
+        self.mcp_approval_queue.clear();
         self.flush_remembered_window_size_sync(None);
         self.flush_recent_workspaces_sync();
         self.observer_bridge.detach_all();
@@ -455,6 +465,18 @@ impl PawshWorkbench {
             window.defer(cx, move |window, cx| {
                 let _ = weak.update(cx, |wb, cx| {
                     wb.handle_command_guard_action(action, window, cx);
+                });
+            });
+        })
+    }
+
+    fn make_mcp_approval_callback(cx: &Context<Self>) -> McpApprovalCallback {
+        let weak = cx.weak_entity();
+        Rc::new(move |action, window, cx| {
+            let weak = weak.clone();
+            window.defer(cx, move |window, cx| {
+                let _ = weak.update(cx, |wb, cx| {
+                    wb.handle_mcp_approval_action(action, window, cx);
                 });
             });
         })
@@ -694,6 +716,16 @@ impl PawshWorkbench {
                 wants_typed,
                 pending.blocked,
                 pending.can_execute(),
+            );
+        }
+    }
+
+    pub(crate) fn sync_mcp_approval_a11y_scope_entries(&mut self) {
+        if let Some(pending) = &self.mcp_approval_pending {
+            a11y::update_mcp_approval_modal_entries(
+                &mut self.a11y,
+                pending.requires_explicit_checkbox,
+                pending.can_approve(),
             );
         }
     }

@@ -251,8 +251,55 @@ fn strip_all_line_breaks(cmd: &str) -> String {
         .replace(['\r', '\n'], " ")
 }
 
+/// Four-tier hazard severity assigned to shell commands proposed in AI Agent Mode.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandHazardLevel {
+    #[default]
+    Safe,
+    Caution,
+    Dangerous,
+    Critical,
+}
+
+impl CommandHazardLevel {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::Caution => "caution",
+            Self::Dangerous => "dangerous",
+            Self::Critical => "critical",
+        }
+    }
+
+    /// Escalates severity by one tier (used when running in elevated `PROD` environments).
+    #[inline]
+    pub const fn escalate(self) -> Self {
+        match self {
+            Self::Safe => Self::Caution,
+            Self::Caution => Self::Dangerous,
+            Self::Dangerous | Self::Critical => Self::Critical,
+        }
+    }
+}
+
+/// Complete hazard & confirmation assessment for an agent-proposed shell command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandHazardAssessment {
+    pub level: CommandHazardLevel,
+    pub reasons: Vec<String>,
+    /// `true` when explicit checkbox confirmation is required before Approve (`PROD`/`STAGING` or `Critical`).
+    pub requires_double_confirm: bool,
+    /// Required typed confirmation phrase (e.g. `"PROD"` or `"STAGING"`) for elevated environments.
+    pub requires_typed_confirmation: Option<String>,
+}
+
 struct HazardRule {
     regex: Regex,
+    level: CommandHazardLevel,
     message: &'static str,
 }
 
@@ -260,55 +307,187 @@ static HAZARD_RULES: OnceLock<Vec<HazardRule>> = OnceLock::new();
 
 fn hazard_rules() -> &'static [HazardRule] {
     HAZARD_RULES.get_or_init(|| {
-        let specs: &[(&str, &str)] = &[
+        let specs: &[(&str, CommandHazardLevel, &str)] = &[
+            // Critical destructive / irreversible patterns (aligned with env-isolation guard)
             (
-                r"(?i)\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\bRemove-Item\b.*-Recurse.*-Force",
-                "Recursive forced file deletion",
+                r"(?i)\brm\s+-[a-z]*r[a-z]*f\s+(/($|\s|\*)|~|\$HOME\b)|\brm\s+-[a-z]*f[a-z]*r\s+(/($|\s|\*)|~|\$HOME\b)",
+                CommandHazardLevel::Critical,
+                "Catastrophic recursive root or home deletion",
             ),
             (
-                r"(?i)\b(drop\s+table|drop\s+database|truncate\s+table)\b",
-                "Destructive SQL schema/data mutation",
-            ),
-            (
-                r"(?i)\b(mkfs|fdisk|parted|dd\s+if=)\b",
+                r"(?i)\b(mkfs(\.[a-z0-9]+)?|fdisk|parted|dd\s+if=)\b",
+                CommandHazardLevel::Critical,
                 "Low-level disk/filesystem overwrite",
             ),
             (
+                r"(?i)\b(drop\s+table|drop\s+database|truncate\s+table)\b",
+                CommandHazardLevel::Critical,
+                "Destructive SQL schema/data mutation",
+            ),
+            (
                 r"(?i)\b(shutdown|reboot|poweroff|halt|Stop-Computer|Restart-Computer)\b",
+                CommandHazardLevel::Critical,
                 "Host power or reboot command",
             ),
             (
+                r"(?i)\bterraform\s+destroy\b",
+                CommandHazardLevel::Critical,
+                "Infrastructure teardown (terraform destroy)",
+            ),
+            (
+                r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:",
+                CommandHazardLevel::Critical,
+                "Shell fork bomb",
+            ),
+            (
+                r"(?i)(curl|wget)[^\r\n|]+\|\s*(sudo\s+)?(sh|bash|zsh|pwsh|iex)\b",
+                CommandHazardLevel::Critical,
+                "Piping remote script directly into shell",
+            ),
+            // Dangerous state-destroying or privileged patterns
+            (
+                r"(?i)\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\bRemove-Item\b.*-Recurse.*-Force",
+                CommandHazardLevel::Dangerous,
+                "Recursive forced file deletion",
+            ),
+            (
                 r"(?i)\bkubectl\s+delete\b",
+                CommandHazardLevel::Dangerous,
                 "Kubernetes resource deletion",
             ),
             (
-                r"(?i)\bgit\s+push\b.*(--force|-f\b)|\bgit\s+reset\s+--hard\b",
+                r"(?i)\bgit\s+push\b.*(--force\b|-f\b|--force-with-lease\b)|\bgit\s+reset\s+--hard\b",
+                CommandHazardLevel::Dangerous,
                 "Destructive Git history overwrite",
             ),
             (
                 r"(?i)\bchmod\s+-R\s+777\b",
+                CommandHazardLevel::Dangerous,
                 "Overly permissive recursive chmod 777",
             ),
             (
-                r"(?i)(curl|wget)[^\r\n|]+\|\s*(sudo\s+)?(sh|bash|zsh|pwsh|iex)\b",
-                "Piping remote script directly into shell",
+                r"(?i)\b(sudo|doas|su\s+-)\b",
+                CommandHazardLevel::Dangerous,
+                "Privileged superuser execution",
+            ),
+            (
+                r"(?i)\bdocker\s+(rm\s+-f|system\s+prune|volume\s+prune)\b",
+                CommandHazardLevel::Dangerous,
+                "Forced container or Docker volume pruning",
+            ),
+            (
+                r"(?i)\b(systemctl\s+(stop|disable|restart|mask)|kill\s+-9|killall|pkill)\b",
+                CommandHazardLevel::Dangerous,
+                "Service or process termination",
+            ),
+            // Caution state-modifying / write / network / package patterns
+            (
+                r"(?i)\b(rm|mv|cp|mkdir|rmdir|touch|chmod|chown|ln)\s+",
+                CommandHazardLevel::Caution,
+                "Filesystem modification command",
+            ),
+            (
+                r"(?i)\b(git\s+(commit|push|merge|rebase|checkout|switch|clean|stash\s+drop)|cargo\s+publish)\b",
+                CommandHazardLevel::Caution,
+                "Repository state or publication change",
+            ),
+            (
+                r"(?i)\b(apt(-get)?|brew|dnf|yum|pacman|apk|winget|choco|npm|pnpm|yarn|pip3?)\s+(install|uninstall|remove|upgrade|update)\b",
+                CommandHazardLevel::Caution,
+                "System or package manager mutation",
+            ),
+            (
+                r"(?i)\b(kubectl\s+(apply|patch|scale|rollout|exec)|docker\s+(run|exec|stop|start|restart))\b",
+                CommandHazardLevel::Caution,
+                "Cluster or container runtime mutation",
+            ),
+            (
+                r"(?i)\b(sed\s+-i|tee\s+)|>>?\s*[^\s&]",
+                CommandHazardLevel::Caution,
+                "In-place file edit or output redirection",
+            ),
+            (
+                r"(?i)\bcurl\b[^\r\n]*(-X\s*(POST|PUT|DELETE|PATCH)|--data|-d\s)",
+                CommandHazardLevel::Caution,
+                "Mutating HTTP request",
             ),
         ];
         specs
             .iter()
-            .map(|(pat, message)| HazardRule {
-                regex: Regex::new(pat).expect("hazard regex compiles"),
-                message,
+            .filter_map(|&(pat, level, message)| {
+                Regex::new(pat).ok().map(|regex| HazardRule {
+                    regex,
+                    level,
+                    message,
+                })
             })
             .collect()
     })
+}
+
+/// Classifies a proposed shell command into [`CommandHazardLevel`] (`Safe`, `Caution`,
+/// `Dangerous`, or `Critical`) taking into account the active session's [`EnvironmentTier`].
+///
+/// Enforces mandatory double-confirm + typed confirmation when `env_tier` is `PROD` or `STAGING`.
+pub fn classify_command_hazard(
+    command: &str,
+    env_tier: EnvironmentTier,
+) -> CommandHazardAssessment {
+    let cleaned = sanitize_proposed_command(command);
+    let mut level = CommandHazardLevel::Safe;
+    let mut reasons = Vec::new();
+
+    for rule in hazard_rules() {
+        if rule.regex.is_match(&cleaned) {
+            if rule.level > level {
+                level = rule.level;
+            }
+            if !reasons.iter().any(|r| r == rule.message) {
+                reasons.push(rule.message.to_string());
+            }
+        }
+    }
+
+    match env_tier {
+        EnvironmentTier::Prod => {
+            level = level.escalate();
+            if level < CommandHazardLevel::Caution {
+                level = CommandHazardLevel::Caution;
+            }
+            reasons.push("Protected PROD session — double confirmation required".to_string());
+        }
+        EnvironmentTier::Staging => {
+            if level < CommandHazardLevel::Caution {
+                level = CommandHazardLevel::Caution;
+            }
+            reasons.push("Protected STAGING session — double confirmation required".to_string());
+        }
+        _ => {}
+    }
+
+    let requires_double_confirm = env_tier.is_elevated() || level == CommandHazardLevel::Critical;
+    let requires_typed_confirmation = match env_tier {
+        EnvironmentTier::Prod => Some("PROD".to_string()),
+        EnvironmentTier::Staging => Some("STAGING".to_string()),
+        _ => None,
+    };
+
+    CommandHazardAssessment {
+        level,
+        reasons,
+        requires_double_confirm,
+        requires_typed_confirmation,
+    }
 }
 
 /// Scans a proposed shell command for destructive or high-risk patterns to surface on the preview card.
 pub fn detect_command_risk_warnings(command: &str) -> Vec<String> {
     let mut out = Vec::new();
     for rule in hazard_rules() {
-        if rule.regex.is_match(command) {
+        if rule.level >= CommandHazardLevel::Dangerous
+            && rule.regex.is_match(command)
+            && !out.iter().any(|existing| existing == rule.message)
+        {
             out.push(rule.message.to_string());
         }
     }

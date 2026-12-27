@@ -28,6 +28,22 @@ pub fn provider_credential_key(provider: AiProviderKind) -> CredentialKey {
     )
 }
 
+/// Builds the deterministic [`CredentialKey`] for a configured Streamable HTTP MCP server's
+/// optional bearer/header authentication secret (stored EXCLUSIVELY in OS Keychain).
+pub fn mcp_server_credential_key(server_id: &str) -> CredentialKey {
+    let clean: String = server_id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect();
+    CredentialKey::password(
+        AI_VAULT_NAMESPACE_HOST,
+        AI_VAULT_NAMESPACE_PORT,
+        &format!("pawsh-ai-mcp-{clean}"),
+    )
+}
+
 /// Thin zeroizing wrapper over [`CredentialStore`] dedicated to BYOK AI provider API keys.
 #[derive(Clone)]
 pub struct AiCredentialVault {
@@ -108,6 +124,60 @@ impl AiCredentialVault {
     /// Deletes any stored API key for `provider` (idempotent when missing).
     pub async fn delete_api_key(&self, provider: AiProviderKind) -> Result<(), CredentialError> {
         let key = provider_credential_key(provider);
+        self.store.delete(&key).await
+    }
+
+    /// Metadata-only check reporting whether an auth secret is stored in OS Keychain for an MCP server.
+    pub async fn has_mcp_auth_secret(&self, server_id: &str) -> Result<bool, CredentialError> {
+        if server_id.trim().is_empty() {
+            return Ok(false);
+        }
+        let key = mcp_server_credential_key(server_id);
+        self.store.has(&key).await
+    }
+
+    /// Encrypts and persists an MCP Streamable HTTP auth secret exclusively in the OS Credential Store.
+    pub async fn store_mcp_auth_secret(
+        &self,
+        server_id: &str,
+        secret_value: Zeroizing<String>,
+    ) -> Result<(), CredentialError> {
+        if server_id.trim().is_empty() {
+            return Ok(());
+        }
+        let trimmed = Zeroizing::new(secret_value.trim().to_string());
+        if trimmed.is_empty() {
+            return self.delete_mcp_auth_secret(server_id).await;
+        }
+        let key = mcp_server_credential_key(server_id);
+        let secret = SecretString::new(trimmed.as_str());
+        self.store.store(&key, &secret).await
+    }
+
+    /// Retrieves a stored MCP Streamable HTTP auth secret wrapped in [`Zeroizing<String>`].
+    pub async fn get_mcp_auth_secret(
+        &self,
+        server_id: &str,
+        require_os_verification: bool,
+    ) -> Result<Option<Zeroizing<String>>, CredentialError> {
+        if server_id.trim().is_empty() {
+            return Ok(None);
+        }
+        let key = mcp_server_credential_key(server_id);
+        let opts = CredentialReadOptions {
+            require_user_verification: require_os_verification,
+            verification_reason: Some(format!("Unlock Pawsh MCP server auth secret ({server_id})")),
+        };
+        let secret = self.store.get(&key, &opts).await?;
+        Ok(secret.map(|s| Zeroizing::new(s.expose().to_string())))
+    }
+
+    /// Deletes any stored MCP Streamable HTTP auth secret (idempotent when missing).
+    pub async fn delete_mcp_auth_secret(&self, server_id: &str) -> Result<(), CredentialError> {
+        if server_id.trim().is_empty() {
+            return Ok(());
+        }
+        let key = mcp_server_credential_key(server_id);
         self.store.delete(&key).await
     }
 }

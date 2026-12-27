@@ -424,7 +424,7 @@ mod tests {
                         f32::from(tab_b.size.width)
                     );
                     assert!(
-                        f32::from(tab_b.size.height) <= 1920.0,
+                        f32::from(tab_b.size.height) <= 2120.0,
                         "[{theme_name} {locale:?} w={content_w}] workspace tab height exploded (possible 1-char squish): {:.1}px",
                         f32::from(tab_b.size.height)
                     );
@@ -5765,6 +5765,631 @@ mod tests {
                                     "[ai-chat-modal {theme_name} scale={ui_scale} compact={compact} {locale:?}] card bounds out of range: {card_w:.1}x{card_h:.1}"
                                 );
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn p3_4_pawsh_mcp_approval_modal_layout_audit(cx: &mut TestAppContext) {
+        use pawsh_app::ipc::McpServerToolRequest;
+        use pawsh_app::workbench::mcp_approval::{
+            McpApprovalCallback, McpApprovalHazard, McpApprovalRenderProps, PendingMcpApproval,
+            render_mcp_approval_modal,
+        };
+        use pawsh_core::ThemeColors;
+
+        struct McpApprovalAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            pending: PendingMcpApproval,
+        }
+
+        impl Render for McpApprovalAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let cb: McpApprovalCallback = Rc::new(|_, _, _| {});
+                let props = McpApprovalRenderProps {
+                    pending: &self.pending,
+                    focused_a11y_node: None,
+                    presence: (PresencePhase::Entered, 1.0),
+                    i18n: &i18n,
+                    theme: &self.theme,
+                    motion,
+                };
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .relative()
+                    .child(render_mcp_approval_modal(&props, &cb))
+            }
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let (vp_w, vp_h) = (960.0_f32, 700.0_f32);
+                        let long_cmd = "kubectl rollout status deployment/payments-gateway -n production --timeout=120s && tail -n 50 /var/log/payments-gateway.log";
+                        let pending = PendingMcpApproval {
+                            request_id: 42,
+                            tool: McpServerToolRequest::SendText {
+                                session_id: Some(
+                                    "11111111-1111-4111-8111-111111111111".to_string(),
+                                ),
+                                text: long_cmd.to_string(),
+                                append_newline: true,
+                            },
+                            pinned_session_id: None,
+                            target_session_label: "prod-k8s-eu-west — zsh (11111111)".to_string(),
+                            target_cwd: Some("/srv/deployments/payments-gateway".to_string()),
+                            target_env_tag: Some("PROD".to_string()),
+                            hazard: McpApprovalHazard::Critical,
+                            params_preview: format!("{long_cmd}\n[+ Enter / CR will be sent]"),
+                            requires_explicit_checkbox: true,
+                            confirmed_checkbox: false,
+                            remaining_secs: 47,
+                            total_timeout_secs: 60,
+                            reply_tx: None,
+                        };
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let theme = Arc::clone(&theme);
+                            move |_, _| McpApprovalAuditHarness {
+                                locale,
+                                theme,
+                                ui_scale,
+                                vp_w,
+                                vp_h,
+                                pending,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                        })
+                        .expect("draw mcp approval modal");
+
+                        let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+                        let card = vcx
+                            .debug_bounds("pawsh-modal-card")
+                            .expect("mcp approval modal card bounds");
+                        let cw = f32::from(card.size.width);
+                        let ch = f32::from(card.size.height);
+                        assert!(
+                            cw >= 300.0 && cw <= vp_w + 1.0 && ch >= 180.0 && ch <= vp_h + 1.0,
+                            "[mcp-approval {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid card bounds: {cw:.1}x{ch:.1}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "plugin-ai")]
+    #[gpui_kit::test]
+    fn p3_4_ai_agent_mode_and_mcp_settings_layout_audit(cx: &mut TestAppContext) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_ai::agent::{
+            AgentAuditEntry, AgentAuditEntrySpec, AgentRunState, AgentRunStatus, AgentStepKind,
+            AgentStepOutcome, AgentStepRecord, AgentUserDecision, PreparedAgentStep,
+            prepare_run_command_step,
+        };
+        use pawsh_plugin_ai::mcp::{
+            McpServerConfig, McpToolDescriptor, McpToolPolicy, McpTransportKind,
+        };
+        use pawsh_plugin_ai::safety::CommandHazardLevel;
+        use pawsh_plugin_ai::{
+            AiConfig, AiOverlayMode, AiProviderKind, AiUiState, EnvironmentTier, PLUGIN_ID,
+            overlay::{AiOverlaySnapshot, render_ai_drawer},
+            settings_tab::{AiSettingsSnapshot, render_settings_tab},
+        };
+
+        struct P34AuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            settings_snap: AiSettingsSnapshot,
+            drawer_snap: AiOverlaySnapshot,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            settings_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P34AuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(pawsh_plugin_ai::TAB_AI),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let sb = Rc::clone(&self.settings_bounds);
+                let db = Rc::clone(&self.drawer_bounds);
+                let settings_w = (self.vp_w * 0.54).clamp(360.0, 600.0);
+
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(settings_w))
+                            .p(px(12.0))
+                            .child(render_settings_tab(&self.settings_snap, &view, &sink))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *sb.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(self.vp_h))
+                            .child(render_ai_drawer(&self.drawer_snap, 1.0, &view, &sink))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *db.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(&PluginId::from(PLUGIN_ID), pawsh_plugin_ai::i18n::BUNDLES);
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let mut cfg = AiConfig {
+            provider: AiProviderKind::OpenAi,
+            max_agent_steps: 12,
+            ..AiConfig::default()
+        };
+        let mut stdio_srv = McpServerConfig::new_stdio(
+            "Local Filesystem MCP",
+            "npx",
+            vec![
+                "-y".to_string(),
+                "@modelcontextprotocol/server-fs".to_string(),
+            ],
+        );
+        stdio_srv
+            .tool_policies
+            .insert("delete_file".to_string(), McpToolPolicy::Deny);
+        let http_srv =
+            McpServerConfig::new_http("Ops Telemetry MCP", "https://mcp.example.com/rpc");
+        let stdio_id = stdio_srv.id.clone();
+        cfg.mcp_servers = vec![stdio_srv, http_srv];
+        cfg.sanitize();
+
+        let redactor = cfg.build_redactor();
+        let make_snapshots = |step_variant: &str| -> (AiSettingsSnapshot, AiOverlaySnapshot) {
+            let mut ui = AiUiState {
+                drawer_open: true,
+                mode: AiOverlayMode::Agent,
+                audit_expanded: true,
+                ..AiUiState::default()
+            };
+            ui.keychain_has_key.insert(AiProviderKind::OpenAi, true);
+            ui.active_context.session_id = Some(SessionId::new());
+            ui.active_context.cwd = Some("/srv/prod/payments".to_string());
+            ui.active_context.env_tier = EnvironmentTier::Prod;
+            ui.inputs.agent_goal =
+                TextEditState::new("Diagnose elevated 502 latency and verify config".to_string());
+            ui.mcp_ui.discovered_tools.insert(
+                stdio_id.clone(),
+                vec![
+                    McpToolDescriptor {
+                        name: "read_tree".to_string(),
+                        description: "Inspect repository files".to_string(),
+                        input_schema: serde_json::json!({"type":"object"}),
+                    },
+                    McpToolDescriptor {
+                        name: "delete_file".to_string(),
+                        description: "Delete a file on disk".to_string(),
+                        input_schema: serde_json::json!({"type":"object"}),
+                    },
+                ],
+            );
+
+            let pending_step = match step_variant {
+                "read_file" => PreparedAgentStep::ReadFile {
+                    requested_path: "deploy/prod.yaml".to_string(),
+                    resolved_path: PathBuf::from("/srv/prod/payments/deploy/prod.yaml"),
+                    max_lines: 120,
+                    rationale: "Inspect production ingress timeouts before changing anything."
+                        .to_string(),
+                    file_size_bytes: Some(2048),
+                },
+                "mcp_tool" => PreparedAgentStep::McpTool {
+                    server_id: stdio_id.clone(),
+                    server_name: "Local Filesystem MCP".to_string(),
+                    tool: "read_tree".to_string(),
+                    arguments: serde_json::json!({"path": "/srv/prod/payments"}),
+                    redacted_arguments_preview: "{\"path\":\"/srv/prod/payments\"}".to_string(),
+                    rationale: "List config artifacts via configured MCP server.".to_string(),
+                    policy: McpToolPolicy::Ask,
+                },
+                _ => prepare_run_command_step(
+                    "kubectl delete pod payments-api-0 -n production",
+                    "Restart wedged production pod after verifying readiness probe timeout.",
+                    EnvironmentTier::Prod,
+                    Some("/srv/prod/payments".to_string()),
+                    true,
+                    true,
+                ),
+            };
+
+            ui.agent = AgentRunState {
+                run_id: "run-audit-001".to_string(),
+                goal: "Diagnose elevated 502 latency and verify config".to_string(),
+                status: AgentRunStatus::AwaitingApproval,
+                max_steps: 12,
+                plan: vec![
+                    "Inspect deployment config".to_string(),
+                    "Verify cluster pod health".to_string(),
+                    "Summarize root cause".to_string(),
+                ],
+                steps: vec![AgentStepRecord {
+                    step_index: 1,
+                    kind: AgentStepKind::ReadFile,
+                    target_summary: "/srv/prod/payments/deploy/prod.yaml".to_string(),
+                    rationale: "Read ingress configuration".to_string(),
+                    hazard_level: CommandHazardLevel::Safe,
+                    env_tier: EnvironmentTier::Prod,
+                    decision: AgentUserDecision::Approved,
+                    outcome: Some(AgentStepOutcome {
+                        succeeded: true,
+                        exit_code: None,
+                        redacted_output: "timeout: 30s\n[REDACTED]".to_string(),
+                        redacted_secrets_count: 1,
+                        error: None,
+                        timed_out: false,
+                        duration_ms: 14,
+                    }),
+                }],
+                pending_step: Some(pending_step),
+                executing_step: None,
+                elevated_confirmed: false,
+                conversation_turns: Vec::new(),
+                env_tier: EnvironmentTier::Prod,
+            };
+            ui.audit_entries.push(AgentAuditEntry::new_redacted(
+                AgentAuditEntrySpec {
+                    run_id: "run-audit-001",
+                    step_index: 1,
+                    step_kind: AgentStepKind::ReadFile,
+                    target: "/srv/prod/payments/deploy/prod.yaml",
+                    rationale: "Read ingress config",
+                    hazard_level: CommandHazardLevel::Safe,
+                    env_tag: "PROD",
+                    decision: AgentUserDecision::Approved,
+                    outcome: "ok",
+                    exit_code: None,
+                    extra_redacted_count: 1,
+                },
+                &redactor,
+            ));
+
+            let settings_snap = AiSettingsSnapshot::capture(&cfg, &ui);
+            let drawer_snap = AiOverlaySnapshot::capture(&cfg, &ui);
+            let _ = McpTransportKind::Stdio;
+            (settings_snap, drawer_snap)
+        };
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for variant in ["run_command_prod", "read_file", "mcp_tool"] {
+                            let (vp_w, vp_h) = (1180.0_f32, 780.0_f32);
+                            let settings_bounds = Rc::new(RefCell::new(None));
+                            let drawer_bounds = Rc::new(RefCell::new(None));
+                            let (settings_snap, drawer_snap) = make_snapshots(variant);
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let sb = Rc::clone(&settings_bounds);
+                                let db = Rc::clone(&drawer_bounds);
+                                move |_, _| P34AuditHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    settings_snap,
+                                    drawer_snap,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    settings_bounds: sb,
+                                    drawer_bounds: db,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p3.4 agent and mcp audit");
+
+                            let sb = settings_bounds
+                                .borrow()
+                                .expect("ai mcp settings should prepaint");
+                            let db = drawer_bounds
+                                .borrow()
+                                .expect("ai agent drawer should prepaint");
+                            let sw = f32::from(sb.size.width);
+                            let sh = f32::from(sb.size.height);
+                            let dw = f32::from(db.size.width);
+                            let dh = f32::from(db.size.height);
+                            assert!(
+                                sw >= 320.0 && sw <= vp_w + 1.0 && sh >= 200.0,
+                                "[p3.4-mcp-settings {variant} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {sw:.1}x{sh:.1}"
+                            );
+                            assert!(
+                                dw >= 280.0 && dw <= vp_w + 1.0 && dh >= 200.0 && dh <= vp_h + 1.0,
+                                "[p3.4-agent-drawer {variant} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {dw:.1}x{dh:.1}"
+                            );
                         }
                     }
                 }

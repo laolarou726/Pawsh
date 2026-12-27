@@ -10,6 +10,9 @@
 
 ### 新增
 
+- **逐步骤审批式 AI Agent 模式与审计日志（`pawsh.ai`）**：为 AI 浮层与命令面板新增 `Agent` 代理模式（`pawsh.ai.agent`），支持结构化多步提议（`RunCommand`、`ReadFile`、`McpTool`、`Complete`），每一步均强制要求用户显式审批（绝不自动执行）；集成四级风险分级与 `PROD`/`STAGING` 勾选+口令双重确认（确认前锁定填入终端按钮）、防符号链接（`O_NOFOLLOW`）且上限 64 KiB 带二进制保护与 P1.5 脱敏的文件读取、进程退出后有界可取消管道排空、遇失败/拒绝/取消/步数上限/热停用立即中止，以及线程串行化、`0o600` 权限、按大小轮转的 JSONL 审计日志（`ai-agent-audit.jsonl`）。
+- **纯 Rust MCP 客户端——Stdio 与 Streamable HTTP（`pawsh.ai`）**：新增 JSON-RPC 2.0 MCP 客户端，支持本地 stdio 子进程（`kill_on_drop`、4 MiB 帧上限与超时控制）和远程 Streamable HTTP（`application/json` 与流式 `text/event-stream` SSE、`Mcp-Session-Id`、严格拒绝重定向、仅存系统钥匙串并自动清零的认证令牌），并在「偏好设置 → AI → MCP 服务器」提供服务增删改查、异步工具探测与逐工具 `Ask`/`Deny` 策略控制。
+- **可选内置 Pawsh MCP 服务器（`pawsh-app`）**：新增默认关闭的本地 IPC 桥接 stdio MCP 服务器（`pawsh mcp`，在「偏好设置 → 工作区与窗口 → MCP 服务器」按需开启），暴露 `list_sessions`、整段 P1.5 脱敏后的 `read_scrollback` 与 `send_text` 三个工具；每次外部调用均弹出带目标会话固定、嵌入式换行高危告警与超时默认拒绝的双语应用内审批弹窗。
 - **AI 多轮对话模式（`pawsh.ai`）**：在 AI 助手抽屉/浮层模式切换与命令面板（`pawsh.ai.chat`）中新增多轮**对话**模式，支持跨全部 5 家 BYOK 服务商流式发送带窗口上限的历史对话（完整复用按服务商配置的 `max_tokens`/`temperature`、429/5xx `Retry-After` 指数退避与按实际发送模型归因的 Token/费用统计），支持停止/Esc 保留部分回复、按消息独立折叠 `<think>` 思考过程，以及发送前与落盘前的强制 P1.5 敏感信息脱敏与发送预览。
 - **按会话/工作区持久化与保险库静态加密（`pawsh-plugin-api`、`pawsh.ai`、`pawsh.cloud_sync`）**：支持按终端**会话**或全局**工作区**隔离管理多轮对话（新建、行内重命名、二次确认删除），在后台线程以 `0o600` 权限原子写入本地；当云同步保险库已解锁时，通过解耦的 `ServiceRegistry` 密钥服务自动使用 `ring` AES-256-GCM + HKDF-SHA256 + AAD 静态加密历史记录，锁定或文件损坏时显式报错且绝不静默覆盖原文件。
 - **可挂载终端上下文标签与流式安全 Markdown 代码块（`pawsh-plugin-api`、`pawsh-app`、`pawsh.ai`）**：新增 5 类经 P1.5 脱敏的交互式上下文标签（**选中文本**、**上条命令块**、**当前目录**、2 秒超时非阻塞异步 **Git 状态**、**近期错误**），以及纯 Rust 流式安全 Markdown 渲染器，所有代码块均提供安全**填入**（剥离 `<think>`、风险告警、遵循 `PROD`/`STAGING` 确认且绝不自动执行）与**复制**按钮。

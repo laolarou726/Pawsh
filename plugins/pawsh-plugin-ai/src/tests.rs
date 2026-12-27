@@ -2,6 +2,7 @@
 //! streaming coordinator cancellation, and hot-disable cleanup).
 
 use super::*;
+use gpui_kit::px;
 use pawsh_core::{Locale, PaneId, SessionId, TabId};
 use pawsh_plugin_api::{PluginHost, PluginsConfig, TerminalLineEvent};
 use pawsh_ssh::credentials::InMemoryCredentialStore;

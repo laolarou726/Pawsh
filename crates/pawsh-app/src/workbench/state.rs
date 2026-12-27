@@ -484,7 +484,9 @@ impl CoreState {
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
         let always_on_top = config.window.always_on_top;
-        let workspace_ui = CoreWorkspaceUiState::from_window(&config.window);
+        let mut workspace_ui = CoreWorkspaceUiState::from_window(&config.window);
+        workspace_ui.mcp_server_enabled =
+            crate::mcp_server::read_mcp_server_config(&config).enabled;
         let recent_workspaces = config_store.load_recent_workspaces_or_default();
         let mut terminal_ui = CoreTerminalUiState {
             bold_as_bright,
@@ -549,7 +551,9 @@ impl CoreState {
         let base_font_size = config.terminal.font_size;
         let bold_as_bright = config.terminal.bold_as_bright;
         let always_on_top = config.window.always_on_top;
-        let workspace_ui = CoreWorkspaceUiState::from_window(&config.window);
+        let mut workspace_ui = CoreWorkspaceUiState::from_window(&config.window);
+        workspace_ui.mcp_server_enabled =
+            crate::mcp_server::read_mcp_server_config(&config).enabled;
         let recent_workspaces = config_store.load_recent_workspaces_or_default();
         let mut terminal_ui = CoreTerminalUiState {
             bold_as_bright,

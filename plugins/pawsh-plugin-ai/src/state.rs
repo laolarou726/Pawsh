@@ -1,14 +1,13 @@
 //! Synchronized domain/UI state, per-session failed OSC 133 command tracking, bounded output
 //! tail capture, and zero-polling async Tokio wakeup coordinator for `pawsh.ai`.
 
-use crate::chat::{CachedChatVaultKey, ChatScopeKind, ChatStore, preview_chat_outbound_payload};
-use crate::config::{
-    AiConfig, AiProviderKind, EnvironmentTier, MAX_MAX_TOKENS, MIN_MAX_TOKENS, ShellKind, TargetOs,
-};
-use crate::context_chips::{
-    CommandBlockRecord, ContextChipKind, ContextChipSelection, GitStatusState,
-};
+use crate::agent::{AgentAuditEntry, AgentRunState};
+use crate::chat::{CachedChatVaultKey, ChatStore, preview_chat_outbound_payload};
+use crate::config::{AiConfig, AiProviderKind};
+use crate::context_chips::{CommandBlockRecord, ContextChipSelection, GitStatusState};
 use crate::i18n::AiKey;
+use crate::mcp::McpClientManager;
+use crate::mcp::ops::McpSettingsUiState;
 use crate::models::ModelInfo;
 use crate::pricing::{
     ModelPricing, SessionUsageTracker, format_price_input_error, lookup_table_pricing,
@@ -26,8 +25,12 @@ use crate::streaming::{
     AiStreamPhase, AiStreamViewState, StreamCancelToken, StreamDelta, StreamEvent, StreamUsage,
     StreamingHandle,
 };
+pub use crate::ui_types::{
+    ActiveSessionContext, AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode,
+    FailedCommandRecord,
+};
 use parking_lot::{Mutex, RwLock};
-use pawsh_core::{PaneId, RedactionResult, SessionId, validate_redaction_pattern};
+use pawsh_core::{RedactionResult, SessionId, validate_redaction_pattern};
 use pawsh_plugin_api::{
     AsyncRuntimeService, HostAction, LocalVaultKeyProvider, ObserverInterest, ServiceRegistry,
     SettingsSnapshotProvider, TerminalLineEvent, TerminalOutputObserver,
@@ -54,298 +57,6 @@ const MAX_OUTPUT_TAIL_LINES: usize = 80;
 
 /// Maximum recent failed OSC 133 command blocks retained per session for the "Recent errors" chip.
 pub const MAX_RECENT_FAILED_COMMANDS: usize = 5;
-
-/// Active workflow tab inside the AI Assistant overlay.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum AiOverlayMode {
-    #[default]
-    GenerateCommand,
-    ExplainFailed,
-    SummarizeOutput,
-    Chat,
-}
-
-/// Focused text/secret input inside the AI Assistant overlay or Preferences tab.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AiInputFocus {
-    Prompt,
-    OutputText,
-    ChatInput,
-    ChatRename,
-    SettingsModel,
-    SettingsBaseUrl,
-    SettingsMaxTokens,
-    SettingsApiKey,
-    SettingsRedactionDenylist,
-    SettingsRedactionAllowlist,
-    SettingsPriceModel,
-    SettingsPriceInput,
-    SettingsPriceOutput,
-}
-
-impl AiInputFocus {
-    #[inline]
-    pub const fn is_secret(self) -> bool {
-        matches!(self, Self::SettingsApiKey)
-    }
-
-    #[inline]
-    pub const fn is_redaction_pattern(self) -> bool {
-        matches!(
-            self,
-            Self::SettingsRedactionDenylist | Self::SettingsRedactionAllowlist
-        )
-    }
-
-    #[inline]
-    pub const fn is_price_editor(self) -> bool {
-        matches!(
-            self,
-            Self::SettingsPriceModel | Self::SettingsPriceInput | Self::SettingsPriceOutput
-        )
-    }
-}
-
-/// Non-fatal feedback banner displayed in Settings or AI Assistant modal.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AiFeedback {
-    Info(String),
-    Success(String),
-    Error(String),
-}
-
-/// Captured metadata for the most recent failed OSC 133 command block in a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FailedCommandRecord {
-    pub session_id: SessionId,
-    pub block_id: u64,
-    pub command: String,
-    pub exit_code: i32,
-    pub cwd: Option<String>,
-    pub output_tail: String,
-}
-
-/// Active terminal session context snapshotted when rendering or invoking the AI assistant.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActiveSessionContext {
-    pub pane_id: Option<PaneId>,
-    pub session_id: Option<SessionId>,
-    pub shell: ShellKind,
-    pub os: TargetOs,
-    pub cwd: Option<String>,
-    pub env_tier: EnvironmentTier,
-    pub is_local: bool,
-}
-
-impl Default for ActiveSessionContext {
-    fn default() -> Self {
-        Self {
-            pane_id: None,
-            session_id: None,
-            shell: ShellKind::default_for_host_os(),
-            os: TargetOs::current(),
-            cwd: None,
-            env_tier: EnvironmentTier::Local,
-            is_local: true,
-        }
-    }
-}
-
-/// Private UI messages dispatched via `HostAction::PluginMessage` to `AiUiPlugin`.
-#[derive(Clone, Debug)]
-pub enum AiMessage {
-    FocusInput(Option<AiInputFocus>),
-    SetSelection {
-        focus: AiInputFocus,
-        anchor: Option<usize>,
-        cursor: usize,
-    },
-    ToggleRevealApiKey,
-    SetProvider(AiProviderKind),
-    FetchModels,
-    SelectModel(String),
-    DismissModelFetchError,
-    SetMaxTokensPreset(u32),
-    SetTemperature(f32),
-    StepTemperature(f32),
-    StepMaxRetries(i32),
-    SaveModelPrice,
-    EditModelPrice(String),
-    DeleteModelPrice(String),
-    ResetModelPrices,
-    ResetSessionUsage,
-    ToggleAllowHttp,
-    ToggleRequireOsVerification,
-    ToggleIncludeCwd,
-    ToggleFailedCommandBadge,
-    AddDenylistPattern,
-    RemoveDenylistPattern(usize),
-    AddAllowlistPattern,
-    RemoveAllowlistPattern(usize),
-    SaveApiKeyToKeychain,
-    ClearApiKeyFromKeychain,
-    TestConnection,
-    ResetDefaults,
-    // Docked drawer / overlay workflow messages
-    ToggleDrawer,
-    OpenDrawer(AiOverlayMode),
-    CloseDrawer,
-    OpenOverlay(AiOverlayMode),
-    CloseOverlay,
-    OpenSettings,
-    SetMode(AiOverlayMode),
-    TogglePayloadPreview,
-    UseExamplePrompt(String),
-    SubmitGenerate,
-    SubmitExplainFailed,
-    SubmitSummarize,
-    StopStreaming,
-    ToggleReasoningExpanded,
-    ToggleElevatedConfirmed,
-    ArmRunConfirmation,
-    CancelRunConfirmation,
-    ExecuteIntent(UserCommandIntent),
-    DismissFeedback,
-    // Multi-turn chat, conversation CRUD, context chips, and Markdown code blocks
-    SetChatScope(ChatScopeKind),
-    SelectConversation(String),
-    NewConversation,
-    StartRenameConversation,
-    ConfirmRenameConversation,
-    CancelRenameConversation,
-    ArmDeleteConversation(String),
-    CancelDeleteConversation,
-    ConfirmDeleteConversation(String),
-    ReloadChatHistory,
-    ToggleContextChip(ContextChipKind),
-    RefreshContextChips,
-    SubmitChat,
-    ToggleChatMessageReasoning(String),
-    InsertChatCodeBlock(String),
-    CopyChatCodeBlock(String),
-}
-
-/// Editable text inputs for AI Assistant modal and Preferences tab.
-#[derive(Clone, Default)]
-pub struct AiInputs {
-    pub focused: Option<AiInputFocus>,
-    pub prompt: TextEditState,
-    pub output_text: TextEditState,
-    pub chat_input: TextEditState,
-    pub chat_rename: TextEditState,
-    pub settings_model: TextEditState,
-    pub settings_base_url: TextEditState,
-    pub settings_max_tokens: TextEditState,
-    pub settings_api_key: TextEditState,
-    pub settings_denylist_pattern: TextEditState,
-    pub settings_allowlist_pattern: TextEditState,
-    pub settings_price_model: TextEditState,
-    pub settings_price_input: TextEditState,
-    pub settings_price_output: TextEditState,
-    pub denylist_error: Option<String>,
-    pub allowlist_error: Option<String>,
-    pub price_error: Option<String>,
-    pub reveal_api_key: bool,
-}
-
-impl AiInputs {
-    pub fn sync_from_config(&mut self, cfg: &AiConfig) {
-        let profile = cfg.active_profile();
-        self.settings_model = TextEditState::new(profile.model);
-        self.settings_base_url = TextEditState::new(profile.base_url);
-        self.settings_max_tokens = TextEditState::new(profile.max_tokens.to_string());
-    }
-
-    pub fn clear_secret_input(&mut self) {
-        self.settings_api_key = TextEditState::default();
-        self.reveal_api_key = false;
-    }
-
-    pub fn clear_redaction_inputs(&mut self) {
-        self.settings_denylist_pattern = TextEditState::default();
-        self.settings_allowlist_pattern = TextEditState::default();
-        self.denylist_error = None;
-        self.allowlist_error = None;
-    }
-
-    pub fn clear_price_inputs(&mut self) {
-        self.settings_price_model = TextEditState::default();
-        self.settings_price_input = TextEditState::default();
-        self.settings_price_output = TextEditState::default();
-        self.price_error = None;
-    }
-
-    pub fn clear_error_for(&mut self, focus: AiInputFocus) {
-        match focus {
-            AiInputFocus::SettingsRedactionDenylist => self.denylist_error = None,
-            AiInputFocus::SettingsRedactionAllowlist => self.allowlist_error = None,
-            AiInputFocus::SettingsPriceModel
-            | AiInputFocus::SettingsPriceInput
-            | AiInputFocus::SettingsPriceOutput => self.price_error = None,
-            _ => {}
-        }
-    }
-
-    pub fn field(&self, focus: AiInputFocus) -> &TextEditState {
-        match focus {
-            AiInputFocus::Prompt => &self.prompt,
-            AiInputFocus::OutputText => &self.output_text,
-            AiInputFocus::ChatInput => &self.chat_input,
-            AiInputFocus::ChatRename => &self.chat_rename,
-            AiInputFocus::SettingsModel => &self.settings_model,
-            AiInputFocus::SettingsBaseUrl => &self.settings_base_url,
-            AiInputFocus::SettingsMaxTokens => &self.settings_max_tokens,
-            AiInputFocus::SettingsApiKey => &self.settings_api_key,
-            AiInputFocus::SettingsRedactionDenylist => &self.settings_denylist_pattern,
-            AiInputFocus::SettingsRedactionAllowlist => &self.settings_allowlist_pattern,
-            AiInputFocus::SettingsPriceModel => &self.settings_price_model,
-            AiInputFocus::SettingsPriceInput => &self.settings_price_input,
-            AiInputFocus::SettingsPriceOutput => &self.settings_price_output,
-        }
-    }
-
-    pub fn field_mut(&mut self, focus: AiInputFocus) -> &mut TextEditState {
-        match focus {
-            AiInputFocus::Prompt => &mut self.prompt,
-            AiInputFocus::OutputText => &mut self.output_text,
-            AiInputFocus::ChatInput => &mut self.chat_input,
-            AiInputFocus::ChatRename => &mut self.chat_rename,
-            AiInputFocus::SettingsModel => &mut self.settings_model,
-            AiInputFocus::SettingsBaseUrl => &mut self.settings_base_url,
-            AiInputFocus::SettingsMaxTokens => &mut self.settings_max_tokens,
-            AiInputFocus::SettingsApiKey => &mut self.settings_api_key,
-            AiInputFocus::SettingsRedactionDenylist => &mut self.settings_denylist_pattern,
-            AiInputFocus::SettingsRedactionAllowlist => &mut self.settings_allowlist_pattern,
-            AiInputFocus::SettingsPriceModel => &mut self.settings_price_model,
-            AiInputFocus::SettingsPriceInput => &mut self.settings_price_input,
-            AiInputFocus::SettingsPriceOutput => &mut self.settings_price_output,
-        }
-    }
-
-    /// Commits non-secret model, URL & limit fields back into `cfg`. NEVER touches API keys.
-    pub fn flush_non_secret_config(&self, cfg: &mut AiConfig) -> bool {
-        let profile = cfg.profile_mut(cfg.provider);
-        let mut changed = false;
-        let model = self.settings_model.text().trim().to_string();
-        if !model.is_empty() && profile.model != model {
-            profile.model = model;
-            changed = true;
-        }
-        let base_url = self.settings_base_url.text().trim().to_string();
-        if !base_url.is_empty() && profile.base_url != base_url {
-            profile.base_url = base_url;
-            changed = true;
-        }
-        if let Ok(parsed) = self.settings_max_tokens.text().trim().parse::<u32>() {
-            let clamped = parsed.clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS);
-            if profile.max_tokens != clamped {
-                profile.max_tokens = clamped;
-                changed = true;
-            }
-        }
-        changed
-    }
-}
 
 /// Shared UI & workflow state synchronized across domain plugin, background Tokio tasks, and GPUI.
 pub struct AiUiState {
@@ -382,6 +93,10 @@ pub struct AiUiState {
     pub elevated_confirmed: bool,
     pub run_confirmation_armed: bool,
     pub feedback: Option<AiFeedback>,
+    pub agent: AgentRunState,
+    pub audit_entries: Vec<AgentAuditEntry>,
+    pub audit_expanded: bool,
+    pub mcp_ui: McpSettingsUiState,
 }
 
 impl Default for AiUiState {
@@ -420,6 +135,10 @@ impl Default for AiUiState {
             elevated_confirmed: false,
             run_confirmation_armed: false,
             feedback: None,
+            agent: AgentRunState::default(),
+            audit_entries: Vec::new(),
+            audit_expanded: false,
+            mcp_ui: McpSettingsUiState::default(),
         }
     }
 }
@@ -505,6 +224,7 @@ impl AiUiState {
                 prepare_summarize_payload(cfg, &source, Some(&hint)).ok()
             }
             AiOverlayMode::Chat => preview_chat_outbound_payload(cfg, self),
+            AiOverlayMode::Agent => None,
         }
     }
 
@@ -551,7 +271,7 @@ impl AiUiState {
                 .diagnosis
                 .as_ref()
                 .and_then(|d| d.suggested_fix.as_ref()),
-            AiOverlayMode::SummarizeOutput | AiOverlayMode::Chat => None,
+            AiOverlayMode::SummarizeOutput | AiOverlayMode::Chat | AiOverlayMode::Agent => None,
         }
     }
 
@@ -599,6 +319,11 @@ pub struct AiCoordinator {
     pub(crate) git_status_abort: Mutex<Option<AbortHandle>>,
     pub(crate) git_status_seq: AtomicU64,
     pub(crate) chat_vault_key_cache: Mutex<Option<CachedChatVaultKey>>,
+    pub mcp_manager: Arc<McpClientManager>,
+    pub(crate) active_agent_step: Mutex<Option<StreamingHandle>>,
+    pub(crate) active_mcp_probes: Mutex<HashMap<String, StreamingHandle>>,
+    pub(crate) audit_io_lock: Arc<Mutex<()>>,
+    pub(crate) agent_run_seq: AtomicU64,
     next_request_id: AtomicU64,
     pub(crate) pending_stream_flush: AtomicBool,
 }
@@ -631,6 +356,11 @@ impl AiCoordinator {
             git_status_abort: Mutex::new(None),
             git_status_seq: AtomicU64::new(0),
             chat_vault_key_cache: Mutex::new(None),
+            mcp_manager: Arc::new(McpClientManager::new()),
+            active_agent_step: Mutex::new(None),
+            active_mcp_probes: Mutex::new(HashMap::new()),
+            audit_io_lock: Arc::new(Mutex::new(())),
+            agent_run_seq: AtomicU64::new(0),
             next_request_id: AtomicU64::new(1),
             pending_stream_flush: AtomicBool::new(false),
         }
@@ -774,8 +504,10 @@ impl AiCoordinator {
 
     pub(crate) fn clear_stream_handle_if_matching(&self, request_id: u64) {
         let mut guard = self.active_stream.lock();
-        if guard.as_ref().is_some_and(|h| h.request_id() == request_id) {
-            let _ = guard.take();
+        if guard.as_ref().is_some_and(|h| h.request_id() == request_id)
+            && let Some(h) = guard.take()
+        {
+            h.disarm_on_completion();
         }
     }
 

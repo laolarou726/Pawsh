@@ -12,6 +12,7 @@ use super::config_recovery_banner::{ConfigRecoveryBannerProps, render_config_rec
 use super::history_overlay::{
     HistoryOverlayRenderProps, render_clear_history_confirm_modal, render_history_search_overlay,
 };
+use super::mcp_approval::{McpApprovalRenderProps, render_mcp_approval_modal};
 use super::services::resolve_titlebar_update_badge;
 use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
@@ -81,6 +82,10 @@ impl Render for PawshWorkbench {
             self.command_guard_motion
                 .tick_with_cx(window, cx, &self.motion, true);
         let command_guard_phase = self.command_guard_motion.phase();
+        let mcp_approval_progress =
+            self.mcp_approval_motion
+                .tick_with_cx(window, cx, &self.motion, true);
+        let mcp_approval_phase = self.mcp_approval_motion.phase();
         let history_overlay_progress =
             self.history_overlay_motion
                 .tick_with_cx(window, cx, &self.motion, true);
@@ -562,6 +567,7 @@ impl Render for PawshWorkbench {
             || self.overlay_slot.rendered().is_some()
             || close_confirm_phase.is_mounted()
             || (command_guard_phase.is_mounted() && self.command_guard_pending.is_some())
+            || (mcp_approval_phase.is_mounted() && self.mcp_approval_pending.is_some())
             || (history_overlay_phase.is_mounted() && self.history_overlay.is_some())
             || clear_history_phase.is_mounted()
             || self.notice_slot.rendered().is_some()
@@ -596,6 +602,9 @@ impl Render for PawshWorkbench {
             || (command_guard_phase.is_mounted()
                 && !command_guard_phase.is_exiting()
                 && self.command_guard_pending.is_some())
+            || (mcp_approval_phase.is_mounted()
+                && !mcp_approval_phase.is_exiting()
+                && self.mcp_approval_pending.is_some())
             || (history_overlay_phase.is_mounted()
                 && !history_overlay_phase.is_exiting()
                 && self.history_overlay.is_some())
@@ -752,6 +761,23 @@ impl Render for PawshWorkbench {
                     self.motion,
                     &cb,
                 )
+            });
+
+        let mcp_approval_modal = self
+            .mcp_approval_pending
+            .as_ref()
+            .filter(|_| mcp_approval_phase.is_mounted())
+            .map(|pending| {
+                let cb = Self::make_mcp_approval_callback(cx);
+                let props = McpApprovalRenderProps {
+                    pending,
+                    focused_a11y_node: close_confirm_focused_node,
+                    presence: (mcp_approval_phase, mcp_approval_progress),
+                    i18n,
+                    theme: &self.theme,
+                    motion: self.motion,
+                };
+                render_mcp_approval_modal(&props, &cb)
             });
 
         let history_search_modal = self
@@ -1301,6 +1327,10 @@ impl Render for PawshWorkbench {
             root = root.child(modal);
         }
 
+        if let Some(modal) = mcp_approval_modal {
+            root = root.child(modal);
+        }
+
         if let Some(modal) = history_search_modal {
             root = root.child(modal);
         }
@@ -1315,7 +1345,8 @@ impl Render for PawshWorkbench {
                 && self.history_overlay.is_none()
                 && !self.clear_history_confirm_open
                 && !self.close_confirm_open
-                && self.command_guard_pending.is_none())
+                && self.command_guard_pending.is_none()
+                && self.mcp_approval_pending.is_none())
             .then(|| {
                 self.state
                     .active_pane_and_session()

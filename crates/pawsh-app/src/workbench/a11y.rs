@@ -88,6 +88,12 @@ pub const A11Y_NODE_CLEAR_HISTORY_DIALOG: A11yNodeId = A11yNodeId(800);
 pub const A11Y_NODE_CLEAR_HISTORY_CANCEL: A11yNodeId = A11yNodeId(801);
 pub const A11Y_NODE_CLEAR_HISTORY_CONFIRM: A11yNodeId = A11yNodeId(802);
 
+pub const FOCUS_SCOPE_MCP_APPROVAL: FocusScopeId = FocusScopeId::new(900);
+pub const A11Y_NODE_MCP_APPROVAL_DIALOG: A11yNodeId = A11yNodeId(900);
+pub const A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK: A11yNodeId = A11yNodeId(901);
+pub const A11Y_NODE_MCP_APPROVAL_DENY: A11yNodeId = A11yNodeId(902);
+pub const A11Y_NODE_MCP_APPROVAL_APPROVE: A11yNodeId = A11yNodeId(903);
+
 /// High-bit namespace separating dynamically allocated [`PaneId`] accessibility nodes from static
 /// chrome/modal IDs (`0x1000_0000_0000_0000 | pane_id`).
 const PANE_NODE_NAMESPACE: u64 = 1 << 60;
@@ -665,6 +671,113 @@ pub fn push_clear_history_confirm_modal_scope(
         children,
         entries,
     )
+}
+
+/// Builds the focus-ring entry list for the Pawsh MCP Tool Approval modal.
+#[must_use]
+pub fn mcp_approval_focus_entries(requires_checkbox: bool, can_approve: bool) -> Vec<FocusEntry> {
+    let mut entries = Vec::with_capacity(3);
+    let mut order = 0;
+    if requires_checkbox {
+        entries.push(FocusEntry::new(
+            A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK,
+            order,
+            A11yRole::Checkbox,
+        ));
+        order += 1;
+    }
+    entries.push(FocusEntry::new(
+        A11Y_NODE_MCP_APPROVAL_DENY,
+        order,
+        A11yRole::Button,
+    ));
+    order += 1;
+    let mut approve = FocusEntry::new(A11Y_NODE_MCP_APPROVAL_APPROVE, order, A11yRole::Button);
+    approve.enabled = can_approve;
+    entries.push(approve);
+    entries
+}
+
+/// Accessible label bundle for the Pawsh MCP Tool Approval modal.
+#[derive(Clone, Copy, Debug)]
+pub struct McpApprovalA11yLabels<'a> {
+    pub title: &'a str,
+    pub confirm_checkbox_label: &'a str,
+    pub deny_label: &'a str,
+    pub approve_label: &'a str,
+}
+
+/// Pushes a blocking Pawsh MCP Tool Approval modal focus trap onto `ctrl`.
+pub fn push_mcp_approval_modal_scope(
+    ctrl: &mut A11yController,
+    labels: &McpApprovalA11yLabels<'_>,
+    requires_checkbox: bool,
+    can_approve: bool,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(
+        A11Y_NODE_MCP_APPROVAL_DIALOG,
+        A11yRole::Dialog,
+        labels.title,
+    )
+    .with_state(A11yState::new().with_modal(true));
+    let mut children = Vec::with_capacity(3);
+    if requires_checkbox {
+        children.push(
+            A11yNode::new(
+                A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK,
+                A11yRole::Checkbox,
+                labels.confirm_checkbox_label,
+            )
+            .with_state(A11yState::new().with_checked(can_approve)),
+        );
+    }
+    children.push(A11yNode::new(
+        A11Y_NODE_MCP_APPROVAL_DENY,
+        A11yRole::Button,
+        labels.deny_label,
+    ));
+    children.push(
+        A11yNode::new(
+            A11Y_NODE_MCP_APPROVAL_APPROVE,
+            A11yRole::Button,
+            labels.approve_label,
+        )
+        .with_state(A11yState::new().with_disabled(!can_approve)),
+    );
+    let entries = mcp_approval_focus_entries(requires_checkbox, can_approve);
+    push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_MCP_APPROVAL, dialog, children, entries)
+}
+
+/// Updates the Pawsh MCP Tool Approval modal focus entries and control states after toggling the
+/// review checkbox.
+pub fn update_mcp_approval_modal_entries(
+    ctrl: &mut A11yController,
+    requires_checkbox: bool,
+    can_approve: bool,
+) {
+    if ctrl.focus_manager().active_scope() != FOCUS_SCOPE_MCP_APPROVAL {
+        return;
+    }
+    let entries = mcp_approval_focus_entries(requires_checkbox, can_approve);
+    ctrl.focus_manager_mut()
+        .set_scope_entries(FOCUS_SCOPE_MCP_APPROVAL, entries);
+    if requires_checkbox
+        && let Some(mut chk) = ctrl
+            .tree()
+            .node(A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK)
+            .cloned()
+    {
+        chk.state.checked = Some(can_approve);
+        let _ = ctrl
+            .tree_mut()
+            .upsert_node(A11Y_NODE_MCP_APPROVAL_DIALOG, chk);
+    }
+    if let Some(mut btn) = ctrl.tree().node(A11Y_NODE_MCP_APPROVAL_APPROVE).cloned() {
+        btn.state.disabled = !can_approve;
+        let _ = ctrl
+            .tree_mut()
+            .upsert_node(A11Y_NODE_MCP_APPROVAL_DIALOG, btn);
+    }
 }
 
 /// Pops `scope_id` from `ctrl`'s [`FocusTrapManager`], removes `dialog_node_id` from [`A11yTree`],

@@ -2,6 +2,21 @@
 //! reconnects, closed-tab restoration, and command-guard confirmation modal handling.
 
 use super::command_guard::{CommandGuardAction, CommandGuardModalRequest, PendingCommandGuard};
+use super::mcp_approval::{
+    MAX_PENDING_MCP_APPROVAL_QUEUE, McpApprovalAction, PendingMcpApproval,
+    classify_mcp_tool_hazard, format_mcp_tool_params_preview,
+};
+
+/// Parameter bundle for enqueueing an external `pawsh mcp` tool approval request.
+pub(crate) struct McpApprovalEnqueueRequest {
+    pub tool: crate::ipc::McpServerToolRequest,
+    pub pinned_session_id: Option<SessionId>,
+    pub target_session_label: String,
+    pub target_cwd: Option<String>,
+    pub target_env_tag: Option<String>,
+    pub timeout_secs: u64,
+    pub reply_tx: tokio::sync::oneshot::Sender<crate::ipc::IpcResponse>,
+}
 use super::state::{CoreSessionMeta, WorkspaceTab, layout_leaves};
 use super::workspace_persistence::{
     capture_closed_tab_entry, push_closed_tab_history, restore_workspace_tab, unix_epoch_ms,
@@ -1052,6 +1067,7 @@ impl PawshWorkbench {
             || self.profile_editor.is_some()
             || self.close_confirm_open
             || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
             || self.history_overlay.is_some()
             || self.clear_history_confirm_open;
         for pane in self.pane_views.values() {
@@ -1297,6 +1313,291 @@ impl PawshWorkbench {
                 self.command_guard_motion.set_open_at(false, now);
                 self.sync_pane_scroll_suppression(cx);
                 cx.notify();
+            }
+        }
+    }
+
+    // --- P3.4 Opt-in Pawsh MCP Server Approval Modal (All External Tool Calls Gated) ---
+
+    /// Queues an incoming external `pawsh mcp` tool request for explicit in-app user approval.
+    ///
+    /// Never auto-approves; enforces a bounded queue and a countdown timer that defaults to Deny.
+    pub(crate) fn enqueue_mcp_approval_request(
+        &mut self,
+        req: McpApprovalEnqueueRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let McpApprovalEnqueueRequest {
+            tool,
+            pinned_session_id,
+            target_session_label,
+            target_cwd,
+            target_env_tag,
+            timeout_secs,
+            reply_tx,
+        } = req;
+        if self.mcp_approval_pending.is_some()
+            && self.mcp_approval_queue.len() >= MAX_PENDING_MCP_APPROVAL_QUEUE
+        {
+            let _ = reply_tx.send(crate::ipc::IpcResponse::err(
+                crate::ipc::IpcError::unavailable(
+                    "too many pending Pawsh MCP approval prompts; please respond to existing prompts first",
+                ),
+            ));
+            return;
+        }
+
+        let (hazard, requires_explicit_checkbox) =
+            classify_mcp_tool_hazard(&tool, target_env_tag.as_deref());
+        let params_preview = format_mcp_tool_params_preview(&tool);
+        let clamped_timeout = timeout_secs.clamp(
+            crate::mcp_server::MIN_MCP_APPROVAL_TIMEOUT_SECS,
+            crate::mcp_server::MAX_MCP_APPROVAL_TIMEOUT_SECS,
+        );
+        self.mcp_approval_seq = self.mcp_approval_seq.wrapping_add(1);
+        let pending = PendingMcpApproval {
+            request_id: self.mcp_approval_seq,
+            tool,
+            pinned_session_id,
+            target_session_label,
+            target_cwd,
+            target_env_tag,
+            params_preview,
+            hazard,
+            requires_explicit_checkbox,
+            confirmed_checkbox: false,
+            remaining_secs: clamped_timeout,
+            total_timeout_secs: clamped_timeout,
+            reply_tx: Some(reply_tx),
+        };
+
+        if self.mcp_approval_pending.is_some() {
+            self.mcp_approval_queue.push_back(pending);
+            cx.notify();
+            return;
+        }
+
+        self.present_mcp_approval(pending, window, cx);
+    }
+
+    fn present_mcp_approval(
+        &mut self,
+        pending: PendingMcpApproval,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let req_seq = pending.request_id;
+        let requires_checkbox = pending.requires_explicit_checkbox;
+        let can_approve = pending.can_approve();
+        let i18n = self.i18n_snapshot();
+        let labels = a11y::McpApprovalA11yLabels {
+            title: &i18n.msg(WorkbenchKey::McpApprovalTitle),
+            confirm_checkbox_label: &i18n.msg(WorkbenchKey::McpApprovalConfirmCheckbox),
+            deny_label: &i18n.msg(WorkbenchKey::McpApprovalDeny),
+            approve_label: &i18n.msg(WorkbenchKey::McpApprovalApprove),
+        };
+        let tool_name = pending.tool_name().to_string();
+        self.mcp_approval_pending = Some(pending);
+
+        a11y::push_mcp_approval_modal_scope(
+            &mut self.a11y,
+            &labels,
+            requires_checkbox,
+            can_approve,
+        );
+        if self.refresh_a11y_active_hint() {
+            let msg = format!("{}: {tool_name}", i18n.msg(WorkbenchKey::McpApprovalTitle));
+            let _ = self
+                .a11y
+                .terminal_mut()
+                .announce_danger_confirmation(&msg, unix_epoch_ms());
+            let _ = self.a11y.flush_announcements();
+        }
+
+        if self.ui_extensions.has_modifier_observers() {
+            let actions = self.ui_extensions.dispatch_modifier_gesture_cancel(
+                ModifierCancelReason::WindowBlur,
+                window,
+                cx,
+            );
+            if !actions.is_empty() {
+                self.dispatch_host_actions(actions, window, cx);
+            }
+        }
+
+        let now = cx.background_executor().now();
+        self.mcp_approval_motion.sync_overlay_policy(&self.motion);
+        self.mcp_approval_motion.set_open_at(true, now);
+        self.sync_pane_scroll_suppression(cx);
+        self.start_mcp_approval_countdown_timer(req_seq, cx);
+        cx.notify();
+    }
+
+    fn start_mcp_approval_countdown_timer(&mut self, req_seq: u64, cx: &mut Context<Self>) {
+        self.mcp_approval_timer_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let keep_going = this
+                    .update(cx, |wb, cx| {
+                        let Some(pending) = wb.mcp_approval_pending.as_mut() else {
+                            return false;
+                        };
+                        if pending.request_id != req_seq {
+                            return false;
+                        }
+                        if pending.remaining_secs <= 1 {
+                            pending.remaining_secs = 0;
+                            wb.expire_active_mcp_approval(req_seq, cx);
+                            return false;
+                        }
+                        pending.remaining_secs -= 1;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Expires the currently displayed MCP approval modal, resolving it with `TimedOut` (Deny).
+    pub(crate) fn expire_active_mcp_approval(&mut self, req_seq: u64, cx: &mut Context<Self>) {
+        if self
+            .mcp_approval_pending
+            .as_ref()
+            .is_none_or(|p| p.request_id != req_seq)
+        {
+            return;
+        }
+        self.mcp_approval_timer_task = None;
+        if let Some(mut pending) = self.mcp_approval_pending.take() {
+            pending.resolve_with(crate::ipc::IpcResponse::err(
+                crate::ipc::IpcError::timed_out(
+                    "Pawsh MCP approval prompt timed out (defaulting to Deny)",
+                ),
+            ));
+        }
+        a11y::pop_modal_scope_with_nodes(
+            &mut self.a11y,
+            a11y::FOCUS_SCOPE_MCP_APPROVAL,
+            a11y::A11Y_NODE_MCP_APPROVAL_DIALOG,
+        );
+        self.advance_mcp_approval_queue_without_window(cx);
+    }
+
+    fn advance_mcp_approval_queue_without_window(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.mcp_approval_queue.pop_front() {
+            let req_seq = next.request_id;
+            let requires_checkbox = next.requires_explicit_checkbox;
+            let can_approve = next.can_approve();
+            let i18n = self.i18n_snapshot();
+            let labels = a11y::McpApprovalA11yLabels {
+                title: &i18n.msg(WorkbenchKey::McpApprovalTitle),
+                confirm_checkbox_label: &i18n.msg(WorkbenchKey::McpApprovalConfirmCheckbox),
+                deny_label: &i18n.msg(WorkbenchKey::McpApprovalDeny),
+                approve_label: &i18n.msg(WorkbenchKey::McpApprovalApprove),
+            };
+            self.mcp_approval_pending = Some(next);
+            a11y::push_mcp_approval_modal_scope(
+                &mut self.a11y,
+                &labels,
+                requires_checkbox,
+                can_approve,
+            );
+            let now = cx.background_executor().now();
+            self.mcp_approval_motion.sync_overlay_policy(&self.motion);
+            self.mcp_approval_motion.set_open_at(true, now);
+            self.start_mcp_approval_countdown_timer(req_seq, cx);
+        } else {
+            let now = cx.background_executor().now();
+            self.mcp_approval_motion.set_open_at(false, now);
+        }
+        self.sync_pane_scroll_suppression(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn handle_mcp_approval_action(
+        &mut self,
+        action: McpApprovalAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            McpApprovalAction::ToggleConfirmCheckbox => {
+                if let Some(pending) = self.mcp_approval_pending.as_mut() {
+                    pending.confirmed_checkbox = !pending.confirmed_checkbox;
+                    self.sync_mcp_approval_a11y_scope_entries();
+                    cx.notify();
+                }
+            }
+            McpApprovalAction::Deny => {
+                self.mcp_approval_timer_task = None;
+                if let Some(mut pending) = self.mcp_approval_pending.take() {
+                    pending.resolve_with(crate::ipc::IpcResponse::err(
+                        crate::ipc::IpcError::denied("user denied Pawsh MCP tool request"),
+                    ));
+                }
+                a11y::pop_modal_scope_with_nodes(
+                    &mut self.a11y,
+                    a11y::FOCUS_SCOPE_MCP_APPROVAL,
+                    a11y::A11Y_NODE_MCP_APPROVAL_DIALOG,
+                );
+                if let Some(next) = self.mcp_approval_queue.pop_front() {
+                    self.present_mcp_approval(next, window, cx);
+                } else {
+                    let now = cx.background_executor().now();
+                    self.mcp_approval_motion.set_open_at(false, now);
+                    self.sync_pane_scroll_suppression(cx);
+                    cx.notify();
+                }
+            }
+            McpApprovalAction::Approve => {
+                let can_approve = self
+                    .mcp_approval_pending
+                    .as_ref()
+                    .is_some_and(PendingMcpApproval::can_approve);
+                if !can_approve {
+                    return;
+                }
+                self.mcp_approval_timer_task = None;
+                let approved = self.mcp_approval_pending.take();
+                a11y::pop_modal_scope_with_nodes(
+                    &mut self.a11y,
+                    a11y::FOCUS_SCOPE_MCP_APPROVAL,
+                    a11y::A11Y_NODE_MCP_APPROVAL_DIALOG,
+                );
+                if let Some(next) = self.mcp_approval_queue.pop_front() {
+                    self.present_mcp_approval(next, window, cx);
+                } else {
+                    let now = cx.background_executor().now();
+                    self.mcp_approval_motion.set_open_at(false, now);
+                    self.sync_pane_scroll_suppression(cx);
+                    cx.notify();
+                }
+                if let Some(mut pending) = approved {
+                    let tool = pending.tool.clone();
+                    let pinned_session_id = pending.pinned_session_id;
+                    if let Some(reply_tx) = pending.reply_tx.take() {
+                        // Execute outside the current entity & window borrow so `all_workbench_windows(cx)`
+                        // sees every open window safely with zero double-lease panics.
+                        cx.spawn(async move |_this, cx| {
+                            cx.update(|cx| {
+                                let resp = ipc_handler::execute_approved_mcp_tool_in_app(
+                                    &tool,
+                                    pinned_session_id,
+                                    cx,
+                                );
+                                let _ = reply_tx.send(resp);
+                            });
+                        })
+                        .detach();
+                    }
+                }
             }
         }
     }

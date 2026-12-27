@@ -21,8 +21,8 @@ pub use client::{
 pub use protocol::{
     IPC_PROTOCOL_VERSION, IpcDiscoveryRecord, IpcDispatchFuture, IpcEnvelope, IpcError,
     IpcErrorCode, IpcFrameError, IpcRequest, IpcRequestHandler, IpcResponse, IpcResponseData,
-    IpcTransportEndpoint, MAX_IPC_FRAME_BYTES, SessionSummary, SplitPaneDirection, read_json_frame,
-    write_json_frame,
+    IpcTransportEndpoint, MAX_IPC_FRAME_BYTES, McpServerToolRequest, SessionSummary,
+    SplitPaneDirection, read_json_frame, write_json_frame,
 };
 pub use server::{IpcServer, IpcServerHandle};
 
@@ -291,6 +291,9 @@ mod tests {
                     IpcResponse::ok(IpcResponseData::CliFlagsDispatched {
                         handled: !flags.is_empty(),
                     })
+                }
+                IpcRequest::McpToolCall { .. } => {
+                    IpcResponse::err(IpcError::disabled("MCP server disabled in mock"))
                 }
             };
             Box::pin(async move { resp })

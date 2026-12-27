@@ -95,7 +95,10 @@ impl PawshWorkbench {
     }
 
     pub fn act_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open || self.command_guard_pending.is_some() {
+        if self.close_confirm_open
+            || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
+        {
             return;
         }
         let active = self.state.active_tab;
@@ -108,7 +111,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open || self.command_guard_pending.is_some() {
+        if self.close_confirm_open
+            || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
+        {
             return;
         }
         self.reopen_last_closed_tab(window, cx);
@@ -120,7 +126,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open || self.command_guard_pending.is_some() {
+        if self.close_confirm_open
+            || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
+        {
             return;
         }
         self.toggle_always_on_top(window, cx);
@@ -132,7 +141,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open || self.command_guard_pending.is_some() {
+        if self.close_confirm_open
+            || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
+        {
             return;
         }
         self.toggle_quake_window(window, cx);
@@ -596,7 +608,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open || self.command_guard_pending.is_some() {
+        if self.close_confirm_open
+            || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
+        {
             return;
         }
         if action.command_id == "search.open"

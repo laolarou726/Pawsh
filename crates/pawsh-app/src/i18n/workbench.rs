@@ -681,6 +681,59 @@ pawsh_core::define_catalog! {
             en: "Ctrl+R now passes directly to the shell",
             zh_cn: "Ctrl+R 已切换为透传给 Shell",
         },
+        // External Pawsh MCP Server approval modal (P3.4)
+        McpApprovalTitle => "mcp.approval.title" {
+            en: "External MCP Tool Request",
+            zh_cn: "外部 MCP 工具调用请求",
+        },
+        McpApprovalSubtitle => "mcp.approval.subtitle" {
+            en: "An external MCP client connected via `pawsh mcp` is requesting access to your terminal. Review carefully — unattended requests automatically expire to Deny.",
+            zh_cn: "通过 `pawsh mcp` 连接的外部 MCP 客户端正在请求访问终端。请仔细核对内容——超时未处理将自动拒绝。",
+        },
+        McpApprovalTargetSession => "mcp.approval.target_session" {
+            en: "Target Session",
+            zh_cn: "目标会话",
+        },
+        McpApprovalParamsLabel => "mcp.approval.params" {
+            en: "Parameters / Exact Payload Preview",
+            zh_cn: "参数与完整内容预览",
+        },
+        McpApprovalSendEnterWarn => "mcp.approval.send_enter_warn" {
+            en: "Warning: This request includes Enter (CR) and will submit the command to the terminal.",
+            zh_cn: "警告：此请求包含回车（Enter），批准后将直接向终端提交执行。",
+        },
+        McpApprovalConfirmCheckbox => "mcp.approval.confirm_checkbox" {
+            en: "I reviewed the exact text and target session above",
+            zh_cn: "我已核对上方目标会话及完整文本内容",
+        },
+        McpApprovalCountdown => "mcp.approval.countdown" (fn mcp_approval_countdown(secs)) {
+            en: "Auto-denies in {secs}s",
+            zh_cn: "{secs} 秒后自动拒绝",
+        },
+        McpApprovalHazardLow => "mcp.approval.hazard.low" {
+            en: "Low Risk · Metadata",
+            zh_cn: "低风险 · 元数据",
+        },
+        McpApprovalHazardModerate => "mcp.approval.hazard.moderate" {
+            en: "Moderate · Redacted Read",
+            zh_cn: "中风险 · 脱敏读取",
+        },
+        McpApprovalHazardHigh => "mcp.approval.hazard.high" {
+            en: "High Risk · Write Input",
+            zh_cn: "高风险 · 终端写入",
+        },
+        McpApprovalHazardCritical => "mcp.approval.hazard.critical" {
+            en: "Critical · Elevated / Execute",
+            zh_cn: "极高风险 · 敏感环境 / 执行",
+        },
+        McpApprovalDeny => "mcp.approval.deny" {
+            en: "Deny",
+            zh_cn: "拒绝",
+        },
+        McpApprovalApprove => "mcp.approval.approve" {
+            en: "Approve",
+            zh_cn: "批准",
+        },
     }
 }
 

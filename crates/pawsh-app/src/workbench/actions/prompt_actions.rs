@@ -37,6 +37,7 @@ impl PawshWorkbench {
     pub(crate) fn prompt_action_blocked_by_modal(&self) -> bool {
         self.close_confirm_open
             || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
             || self.history_overlay.is_some()
             || self.clear_history_confirm_open
             || self.state.active_overlay.is_some()
@@ -284,7 +285,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open || self.command_guard_pending.is_some() {
+        if self.close_confirm_open
+            || self.command_guard_pending.is_some()
+            || self.mcp_approval_pending.is_some()
+        {
             return;
         }
         let Some(worker) = self.sessions.get(session_id).cloned() else {

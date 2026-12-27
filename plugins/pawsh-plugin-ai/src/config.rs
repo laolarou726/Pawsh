@@ -4,6 +4,7 @@
 //! **STRICT SECURITY INVARIANT**: [`AiConfig`] NEVER contains API keys or secret tokens.
 //! All API keys live exclusively inside the OS Credential Store (`pawsh_ssh::credentials::CredentialStore`).
 
+use crate::mcp::{MAX_MCP_SERVERS, McpServerConfig};
 use crate::pricing::{ModelPricing, sanitize_price_table};
 use pawsh_core::{EnvironmentVisualStyle, SessionTarget};
 use serde::{Deserialize, Serialize};
@@ -35,6 +36,16 @@ pub const DEFAULT_TEMPERATURE: f32 = 0.2;
 pub const DEFAULT_MAX_RETRIES: u32 = 3;
 /// Upper bound for user-configured automatic retry attempts.
 pub const MAX_RETRIES_CAP: u32 = 6;
+/// Default maximum step budget per AI Agent Mode run (`1..=30`).
+pub const DEFAULT_MAX_AGENT_STEPS: usize = 10;
+/// Minimum configurable agent step cap.
+pub const MIN_AGENT_STEPS: usize = 1;
+/// Maximum configurable agent step cap.
+pub const MAX_AGENT_STEPS: usize = 30;
+
+const fn default_max_agent_steps() -> usize {
+    DEFAULT_MAX_AGENT_STEPS
+}
 
 const fn default_max_tokens() -> u32 {
     DEFAULT_MAX_TOKENS
@@ -248,6 +259,12 @@ pub struct AiConfig {
     /// User-overridable model pricing table (USD per 1M input/output tokens) keyed by model ID.
     #[serde(default)]
     pub model_prices: BTreeMap<String, ModelPricing>,
+    /// Maximum steps permitted per AI Agent Mode run (`1..=30`, default `10`).
+    #[serde(default = "default_max_agent_steps")]
+    pub max_agent_steps: usize,
+    /// Configured MCP servers (stdio or Streamable HTTP; zero secrets stored here!).
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerConfig>,
 }
 
 impl Default for AiConfig {
@@ -272,6 +289,8 @@ impl Default for AiConfig {
             redaction_denylist: Vec::new(),
             redaction_allowlist: Vec::new(),
             model_prices: BTreeMap::new(),
+            max_agent_steps: DEFAULT_MAX_AGENT_STEPS,
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -303,6 +322,11 @@ impl AiConfig {
         sanitize_pattern_list(&mut self.redaction_denylist);
         sanitize_pattern_list(&mut self.redaction_allowlist);
         sanitize_price_table(&mut self.model_prices);
+        self.max_agent_steps = self.max_agent_steps.clamp(MIN_AGENT_STEPS, MAX_AGENT_STEPS);
+        self.mcp_servers.truncate(MAX_MCP_SERVERS);
+        for server in &mut self.mcp_servers {
+            server.sanitize();
+        }
     }
 
     /// Builds the active [`pawsh_core::SecretRedactor`] combining built-in secret rules with

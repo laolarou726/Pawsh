@@ -15,22 +15,25 @@ use pawsh_app::workbench::a11y::{
     A11Y_NODE_CONFIG_RECOVERY_RESET, A11Y_NODE_HISTORY_CLOSE, A11Y_NODE_HISTORY_DELETE,
     A11Y_NODE_HISTORY_DIALOG, A11Y_NODE_HISTORY_FILTERS, A11Y_NODE_HISTORY_INPUT,
     A11Y_NODE_HISTORY_INSERT, A11Y_NODE_HISTORY_LIST, A11Y_NODE_HISTORY_RUN,
-    A11Y_NODE_PASTE_CONFIRM_CANCEL, A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE,
-    A11Y_NODE_PASTE_CONFIRM_SINGLE, A11Y_NODE_PLUGIN_OVERLAY_CLOSE,
-    A11Y_NODE_PLUGIN_OVERLAY_DIALOG, A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST,
-    A11Y_NODE_PROFILE_EDITOR_CANCEL, A11Y_NODE_PROFILE_EDITOR_CONTENT,
-    A11Y_NODE_PROFILE_EDITOR_DIALOG, A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SETTINGS_CLOSE,
-    A11Y_NODE_SETTINGS_CONTENT, A11Y_NODE_SETTINGS_DIALOG, A11Y_NODE_SETTINGS_NAV,
-    ConfigRecoveryA11yLabels, FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM, FOCUS_SCOPE_CLOSE_CONFIRM,
-    FOCUS_SCOPE_COMMAND_GUARD, FOCUS_SCOPE_HISTORY_SEARCH, FOCUS_SCOPE_PASTE_CONFIRM,
+    A11Y_NODE_MCP_APPROVAL_APPROVE, A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK,
+    A11Y_NODE_MCP_APPROVAL_DENY, A11Y_NODE_MCP_APPROVAL_DIALOG, A11Y_NODE_PASTE_CONFIRM_CANCEL,
+    A11Y_NODE_PASTE_CONFIRM_DIALOG, A11Y_NODE_PASTE_CONFIRM_PASTE, A11Y_NODE_PASTE_CONFIRM_SINGLE,
+    A11Y_NODE_PLUGIN_OVERLAY_CLOSE, A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+    A11Y_NODE_PLUGIN_OVERLAY_INPUT, A11Y_NODE_PLUGIN_OVERLAY_LIST, A11Y_NODE_PROFILE_EDITOR_CANCEL,
+    A11Y_NODE_PROFILE_EDITOR_CONTENT, A11Y_NODE_PROFILE_EDITOR_DIALOG,
+    A11Y_NODE_PROFILE_EDITOR_SAVE, A11Y_NODE_SETTINGS_CLOSE, A11Y_NODE_SETTINGS_CONTENT,
+    A11Y_NODE_SETTINGS_DIALOG, A11Y_NODE_SETTINGS_NAV, ConfigRecoveryA11yLabels,
+    FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM, FOCUS_SCOPE_CLOSE_CONFIRM, FOCUS_SCOPE_COMMAND_GUARD,
+    FOCUS_SCOPE_HISTORY_SEARCH, FOCUS_SCOPE_MCP_APPROVAL, FOCUS_SCOPE_PASTE_CONFIRM,
     FOCUS_SCOPE_PLUGIN_OVERLAY, FOCUS_SCOPE_PROFILE_EDITOR, FOCUS_SCOPE_SETTINGS,
-    HistorySearchA11yLabels, announce_config_recovery, ensure_a11y_i18n_registered,
-    format_danger_guard_summary, pane_a11y_node_id, pop_modal_scope_with_nodes,
-    push_clear_history_confirm_modal_scope, push_close_confirm_modal_scope,
-    push_command_guard_modal_scope, push_history_search_modal_scope,
-    push_paste_confirm_modal_scope, push_plugin_overlay_modal_scope,
-    push_profile_editor_modal_scope, push_settings_modal_scope, sync_config_recovery_a11y,
-    sync_root_focus_scope, sync_window_root_title, update_command_guard_modal_entries,
+    HistorySearchA11yLabels, McpApprovalA11yLabels, announce_config_recovery,
+    ensure_a11y_i18n_registered, format_danger_guard_summary, pane_a11y_node_id,
+    pop_modal_scope_with_nodes, push_clear_history_confirm_modal_scope,
+    push_close_confirm_modal_scope, push_command_guard_modal_scope,
+    push_history_search_modal_scope, push_mcp_approval_modal_scope, push_paste_confirm_modal_scope,
+    push_plugin_overlay_modal_scope, push_profile_editor_modal_scope, push_settings_modal_scope,
+    sync_config_recovery_a11y, sync_root_focus_scope, sync_window_root_title,
+    update_command_guard_modal_entries, update_mcp_approval_modal_entries,
 };
 use pawsh_core::{
     CompactCell, CursorState, HyperlinkSpec, I18nRegistry, Locale, NotificationProtocol, PaneId,
@@ -967,5 +970,129 @@ mod tests {
         ctrl.tree()
             .validate()
             .expect("A11yTree valid after closing AI Chat overlay");
+    }
+
+    #[test]
+    fn a11y_wiring_supports_pawsh_mcp_approval_modal_focus_trap_and_checkbox_gate() {
+        use pawsh_app::i18n::{AppSettingsKey, WorkbenchKey, init_app_i18n};
+
+        init_app_i18n(Some(Locale::En));
+        let i18n_en = global_i18n().snapshot();
+        assert_eq!(
+            i18n_en.msg(WorkbenchKey::McpApprovalTitle),
+            "External MCP Tool Request"
+        );
+        assert_eq!(
+            i18n_en.msg(AppSettingsKey::WorkspaceSectionMcpServer),
+            "MCP SERVER (EXTERNAL AGENTS)"
+        );
+
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::En,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let term_node_id = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("prod — bash"), Locale::En);
+
+        let labels = McpApprovalA11yLabels {
+            title: "External MCP Tool Approval",
+            confirm_checkbox_label: "I reviewed the exact tool call and target session",
+            deny_label: "Deny",
+            approve_label: "Approve Once",
+        };
+        // With review checkbox required, Approve is disabled until checkbox is ticked, and initial
+        // focus lands on checkbox (NEVER on Approve).
+        assert_eq!(
+            push_mcp_approval_modal_scope(&mut ctrl, &labels, true, false),
+            Some(A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK)
+        );
+        assert_eq!(
+            ctrl.focus_manager().active_scope(),
+            FOCUS_SCOPE_MCP_APPROVAL
+        );
+        assert!(ctrl.focus_manager().is_trapped());
+        // Tab moves Checkbox -> Deny -> wraps back to Checkbox (skipping disabled Approve).
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_MCP_APPROVAL_DENY)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK)
+        );
+        assert!(
+            ctrl.tree()
+                .node(A11Y_NODE_MCP_APPROVAL_APPROVE)
+                .is_some_and(|n| n.state.disabled)
+        );
+
+        // Once user checks the review box, Approve becomes enabled and reachable via Tab!
+        update_mcp_approval_modal_entries(&mut ctrl, true, true);
+        assert!(
+            ctrl.tree()
+                .node(A11Y_NODE_MCP_APPROVAL_APPROVE)
+                .is_some_and(|n| !n.state.disabled)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_MCP_APPROVAL_DENY)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_MCP_APPROVAL_APPROVE)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with MCP approval modal mounted");
+
+        // Popping MCP approval modal restores exact prior terminal pane focus.
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_MCP_APPROVAL,
+                A11Y_NODE_MCP_APPROVAL_DIALOG,
+            ),
+            Some(term_node_id)
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid after closing MCP approval modal");
+    }
+
+    #[cfg(feature = "plugin-ai")]
+    #[test]
+    fn a11y_wiring_supports_ai_agent_mode_and_mcp_settings_bilingual_labels() {
+        use pawsh_plugin_ai::agent::AiAgentKey;
+        use pawsh_plugin_ai::i18n::AiCmdKey;
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_ai::PLUGIN_ID),
+            pawsh_plugin_ai::i18n::BUNDLES,
+        );
+        assert_eq!(reg.msg(AiAgentKey::ModeAgent), "Agent");
+        assert_eq!(
+            reg.msg(AiCmdKey::AgentTitle),
+            "AI: Open Agent Mode (Approval-Gated)"
+        );
+        assert_eq!(reg.msg(AiAgentKey::AgentActionApprove), "Approve & Run");
+        assert_eq!(reg.msg(AiAgentKey::AgentActionReject), "Reject & Stop");
+        assert_eq!(reg.msg(AiAgentKey::SectionMcp), "MCP Servers");
+        assert_eq!(reg.msg(AiAgentKey::McpPolicyAsk), "Ask");
+        assert_eq!(reg.msg(AiAgentKey::McpPolicyDeny), "Deny");
+
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(AiAgentKey::ModeAgent), "代理");
+        assert_eq!(reg.msg(AiCmdKey::AgentTitle), "AI：打开人工审批代理模式");
+        assert_eq!(reg.msg(AiAgentKey::AgentActionApprove), "批准并执行");
+        assert_eq!(reg.msg(AiAgentKey::AgentActionReject), "拒绝并停止");
+        assert_eq!(reg.msg(AiAgentKey::SectionMcp), "MCP 工具服务");
+        assert_eq!(reg.msg(AiAgentKey::McpPolicyAsk), "每次询问");
+        assert_eq!(reg.msg(AiAgentKey::McpPolicyDeny), "禁止");
     }
 }

@@ -12,6 +12,7 @@ pub mod desktop_pane;
 pub mod i18n;
 pub mod ipc;
 pub mod logging_init;
+pub mod mcp_server;
 pub mod oobe;
 pub mod power_monitor;
 pub mod release_notes;
