@@ -272,6 +272,7 @@ impl SessionObserverBridge {
                     session_id: observed.session_id,
                     pane_id,
                     line_seq,
+                    abs_line: Some(observed.abs_line),
                     text: observed.text,
                     truncated: false,
                     raw_ansi,

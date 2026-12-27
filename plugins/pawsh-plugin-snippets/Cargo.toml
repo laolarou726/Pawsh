@@ -7,15 +7,19 @@ authors.workspace = true
 description = "Hierarchical parameterized command snippets library plugin with fuzzy search, cloud sync, and multi-mode execution for Pawsh"
 
 [dependencies]
+dirs.workspace = true
 gpui-kit.workspace = true
 jiff.workspace = true
 parking_lot.workspace = true
 pawsh-config.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true
+pawsh-ssh.workspace = true
 pawsh-ui.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true

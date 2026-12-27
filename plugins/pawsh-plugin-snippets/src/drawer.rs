@@ -6,7 +6,7 @@ use crate::i18n::SnippetsKey;
 use crate::model::{ExecutionMode, FolderTreeRow, SnippetEntry, parent_folder_path};
 use crate::search::search_snippets;
 use crate::state::{
-    DrawerInputFocus, LaunchSnippetRequest, SnippetsMessage, SnippetsRuntime,
+    DrawerInputFocus, ImportExportTab, LaunchSnippetRequest, SnippetsMessage, SnippetsRuntime,
     collect_broadcast_session_ids,
 };
 use crate::template::{TemplateToken, extract_interactive_vars, parse_template};
@@ -80,7 +80,17 @@ fn compact_command_preview_parts(command: &str) -> (String, Vec<(Range<usize>, P
                 let start = plain.len();
                 plain.push_str("{{");
                 plain.push_str(&spec.name);
-                if spec.prompt.is_none()
+                if spec.is_choice() {
+                    if let Some(first) = spec.choices.first()
+                        && first.chars().count() <= INLINE_DEFAULT_PREVIEW_MAX_CHARS
+                    {
+                        plain.push(':');
+                        plain.push_str(first);
+                        if spec.choices.len() > 1 {
+                            plain.push_str("|…");
+                        }
+                    }
+                } else if spec.prompt.is_none()
                     && let Some(default_val) = spec.default_value.as_deref()
                     && !default_val.is_empty()
                     && default_val.chars().count() <= INLINE_DEFAULT_PREVIEW_MAX_CHARS
@@ -242,6 +252,18 @@ pub fn render_snippets_drawer(
                 .items_center()
                 .gap(px(3.0))
                 .flex_shrink_0()
+                .child(
+                    IconButton::new("snippets-drawer-io", IconName::FileCode, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .icon_size(ICON_SM)
+                        .tooltip(view.msg(SnippetsKey::TooltipImportExport))
+                        .motion(motion)
+                        .on_click(dispatch(
+                            sink,
+                            SnippetsMessage::OpenImportExport(ImportExportTab::Export),
+                        )),
+                )
                 .child(
                     IconButton::new("snippets-drawer-quick-run", IconName::Play, ct)
                         .variant(ButtonVariant::Ghost)
@@ -1215,17 +1237,33 @@ pub fn render_snippet_card(
                 ),
         )
         .child(
-            Button::new(
-                ("snip-bcast", idx),
-                view.msg(SnippetsKey::ActionBroadcast),
-                ct,
-            )
-            .variant(ButtonVariant::Ghost)
-            .size(ControlSize::Sm)
-            .icon(IconName::Radio)
-            .tooltip(view.msg(SnippetsKey::TooltipBroadcast))
-            .motion(motion)
-            .on_click(make_launch(ExecutionMode::BroadcastExecute)),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .child(
+                    Button::new(
+                        ("snip-bcast", idx),
+                        view.msg(SnippetsKey::ActionBroadcast),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Radio)
+                    .tooltip(view.msg(SnippetsKey::TooltipBroadcast))
+                    .motion(motion)
+                    .on_click(make_launch(ExecutionMode::BroadcastExecute)),
+                )
+                .child(
+                    IconButton::new(("snip-group-run", idx), IconName::Server, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .box_size(24.0)
+                        .icon_size(12.5)
+                        .radius(5.0)
+                        .tooltip(view.msg(SnippetsKey::TooltipHostGroup))
+                        .motion(motion)
+                        .on_click(make_launch(ExecutionMode::HostGroup)),
+                ),
         );
 
     let rest_bg = if ct.is_light {

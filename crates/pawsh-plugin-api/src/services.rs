@@ -1253,6 +1253,24 @@ pub trait RunbooksSyncProvider: Send + Sync {
     fn merge_runbooks_json(&self, payload: &[u8]) -> Result<usize, String>;
 }
 
+/// Optional secondary [`pawsh_core::RowHighlighter`] service registered in
+/// [`ServiceRegistry`] by plugins such as `pawsh.triggers` (inline match highlighting) so
+/// Core composes it alongside the primary `pawsh.highlighter` with zero cross-plugin coupling
+/// and automatic purge on plugin deactivation.
+pub struct InlineRowHighlighterService(pub Arc<dyn pawsh_core::RowHighlighter>);
+
+impl InlineRowHighlighterService {
+    #[inline]
+    pub fn new(highlighter: Arc<dyn pawsh_core::RowHighlighter>) -> Self {
+        Self(highlighter)
+    }
+
+    #[inline]
+    pub fn highlighter(&self) -> Arc<dyn pawsh_core::RowHighlighter> {
+        Arc::clone(&self.0)
+    }
+}
+
 /// Optional decoupled service registered by transport plugins (e.g. `pawsh.ssh`) so Core can
 /// query the live persisted [`pawsh_core::AppearanceOverrides`] for an open session's profile ID
 /// whenever the user edits or resets that host/profile while sessions are already running.

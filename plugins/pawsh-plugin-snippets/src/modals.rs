@@ -233,10 +233,181 @@ pub fn render_param_prompt_modal(
     let motion = view.effective_motion();
 
     let mut fields = div().w_full().flex().flex_col().gap(px(10.0));
+    let mut has_any_choice = false;
     for (idx, (spec, edit)) in prompt.vars.iter().zip(prompt.inputs.iter()).enumerate() {
-        let sel_sink = Rc::clone(sink);
-        let placeholder = view.fmt(SnippetsKey::prompt_placeholder(&spec.name));
         let focused = idx == prompt.focused_index;
+
+        let field_header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(6.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if focused { theme.accent } else { ct.text })
+                    .truncate()
+                    .child(spec.display_label().to_string()),
+            )
+            .child(
+                Badge::new(format!("{{{{{}}}}}", spec.name), ct)
+                    .tone(if spec.is_choice() {
+                        Tone::Accent
+                    } else {
+                        Tone::Neutral
+                    })
+                    .size(ControlSize::Xs),
+            );
+
+        let control: AnyElement = if spec.is_choice() {
+            has_any_choice = true;
+            let selected_choice = spec.selected_choice_index(edit.text());
+            if spec.choices.len() <= 5 {
+                let choice_sink = Rc::clone(sink);
+                let seg = SegmentedControl::new(
+                    SharedString::from(format!("snippets-param-choice-{idx}")),
+                    spec.choices
+                        .iter()
+                        .map(|opt| SegmentedItem::new(opt.clone()))
+                        .collect(),
+                    selected_choice,
+                    ct,
+                )
+                .pill_style(SegmentedPillStyle::Accent)
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_change(move |choice_index, window, cx| {
+                    choice_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SnippetsMessage::SelectParamChoice {
+                                index: idx,
+                                choice_index,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                });
+                div()
+                    .w_full()
+                    .rounded(ui_rem(8.0))
+                    .border_1()
+                    .border_color(if focused {
+                        theme.accent
+                    } else {
+                        gpui_kit::transparent_black()
+                    })
+                    .p(px(1.0))
+                    .child(seg)
+                    .into_any_element()
+            } else {
+                // Compact dropdown picker for >5 choices (keyboard navigable via Up/Down/Space/1-9)
+                let current_val = spec
+                    .choices
+                    .get(selected_choice)
+                    .cloned()
+                    .unwrap_or_default();
+                let is_open = prompt.open_dropdown_index == Some(idx);
+                let toggle_btn = Button::new(
+                    SharedString::from(format!("snippets-param-dd-btn-{idx}")),
+                    format!(
+                        "{current_val} ({})",
+                        view.fmt(SnippetsKey::prompt_choice_dropdown(spec.choices.len()))
+                    ),
+                    ct,
+                )
+                .variant(if focused {
+                    ButtonVariant::Subtle
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .size(ControlSize::Sm)
+                .icon(if is_open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .motion(motion)
+                .on_click(dispatch(sink, SnippetsMessage::ToggleParamDropdown(idx)));
+
+                let mut box_el = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(toggle_btn);
+                if is_open {
+                    let mut opts = div()
+                        .id(SharedString::from(format!("snippets-param-dd-opts-{idx}")))
+                        .w_full()
+                        .max_h(ui_rem(140.0))
+                        .overflow_y_scroll()
+                        .p(px(4.0))
+                        .rounded(ui_rem(6.0))
+                        .bg(ct.elevated)
+                        .border_1()
+                        .border_color(ct.border_overlay)
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(4.0));
+                    for (cidx, opt) in spec.choices.iter().enumerate() {
+                        opts = opts.child(
+                            Chip::new(
+                                SharedString::from(format!("snippets-param-opt-{idx}-{cidx}")),
+                                opt.clone(),
+                                ct,
+                            )
+                            .active(cidx == selected_choice)
+                            .bordered(true)
+                            .size(ControlSize::Sm)
+                            .motion(motion)
+                            .on_click(dispatch(
+                                sink,
+                                SnippetsMessage::SelectParamChoice {
+                                    index: idx,
+                                    choice_index: cidx,
+                                },
+                            )),
+                        );
+                    }
+                    box_el = box_el.child(opts);
+                }
+                box_el.into_any_element()
+            }
+        } else {
+            let sel_sink = Rc::clone(sink);
+            let placeholder = view.fmt(SnippetsKey::prompt_placeholder(&spec.name));
+            TextInput::new(
+                SharedString::from(format!("snippets-param-input-{idx}")),
+                edit.text().to_string(),
+                ct,
+            )
+            .selection(edit.selection_anchor(), edit.cursor())
+            .placeholder(placeholder)
+            .focused(focused)
+            .motion(motion)
+            .on_focus(dispatch(sink, SnippetsMessage::FocusParamIndex(idx)))
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                sel_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SnippetsMessage::SetParamSelection {
+                            index: idx,
+                            anchor,
+                            cursor,
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+            })
+            .into_any_element()
+        };
 
         fields = fields.child(
             div()
@@ -244,55 +415,16 @@ pub fn render_param_prompt_modal(
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(ui_rem(6.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(ui_rem(0.0))
-                                .text_size(ui_rem(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ct.text)
-                                .truncate()
-                                .child(spec.display_label().to_string()),
-                        )
-                        .child(
-                            Badge::new(format!("{{{{{}}}}}", spec.name), ct)
-                                .tone(Tone::Neutral)
-                                .size(ControlSize::Xs),
-                        ),
-                )
-                .child(
-                    TextInput::new(
-                        SharedString::from(format!("snippets-param-input-{idx}")),
-                        edit.text().to_string(),
-                        ct,
-                    )
-                    .selection(edit.selection_anchor(), edit.cursor())
-                    .placeholder(placeholder)
-                    .focused(focused)
-                    .motion(motion)
-                    .on_focus(dispatch(sink, SnippetsMessage::FocusParamIndex(idx)))
-                    .on_selection_change(move |anchor, cursor, window, cx| {
-                        sel_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                SnippetsMessage::SetParamSelection {
-                                    index: idx,
-                                    anchor,
-                                    cursor,
-                                },
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
+                .child(field_header)
+                .child(control),
+        );
+    }
+    if has_any_choice {
+        fields = fields.child(
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(SnippetsKey::PromptChoiceHint)),
         );
     }
 

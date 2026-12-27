@@ -13,7 +13,8 @@ use pawsh_core::{
     SearchMatchSnapshot, SearchQuery, SessionId, SessionScrollMetrics, SessionTarget,
 };
 use pawsh_plugin_api::{
-    KeybindingsSnapshotProvider, PluginHost, SettingsSnapshotProvider, TerminalSessionInspector,
+    InlineRowHighlighterService, KeybindingsSnapshotProvider, PluginHost, SettingsSnapshotProvider,
+    TerminalSessionInspector,
 };
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_ui::{MotionPolicy, UiExtensionRegistry};
@@ -530,68 +531,68 @@ pub(super) fn resolve_visual_effects_from_host(_plugin_host: &PluginHost) -> Ter
     TerminalVisualEffects::default()
 }
 
-/// Combines built-in `pawsh.highlighter` with active external WASM/Lua plugin highlight rules.
+/// Combines multiple active [`RowHighlighter`] providers (e.g. `pawsh.highlighter`,
+/// `pawsh.triggers` inline highlights, and optional external WASM/Lua plugins).
 ///
-/// Only allocated when BOTH highlighters are active; when `<config_dir>/plugins/external/` has
-/// no enabled highlight rules, returns the built-in highlighter directly with zero overhead!
-#[cfg(feature = "external-plugins")]
+/// Only allocated when 2+ highlighters are active; a single active highlighter is returned
+/// directly with zero indirection overhead.
 struct CompositeRowHighlighter {
-    primary: Arc<dyn RowHighlighter>,
-    secondary: Arc<dyn RowHighlighter>,
+    highlighters: Vec<Arc<dyn RowHighlighter>>,
 }
 
-#[cfg(feature = "external-plugins")]
 impl RowHighlighter for CompositeRowHighlighter {
     fn revision(&self) -> u64 {
-        self.primary
-            .revision()
-            .wrapping_add(self.secondary.revision().rotate_left(17))
+        self.highlighters
+            .iter()
+            .enumerate()
+            .fold(0u64, |acc, (idx, hl)| {
+                let shift = u32::try_from((idx * 17) % 64).unwrap_or(0);
+                acc.wrapping_add(hl.revision().rotate_left(shift))
+            })
     }
 
     fn is_enabled(&self) -> bool {
-        self.primary.is_enabled() || self.secondary.is_enabled()
+        self.highlighters.iter().any(|hl| hl.is_enabled())
     }
 
     fn highlight_row(&self, row_text: &str, col_map: Option<&[u16]>, out: &mut Vec<HighlightSpan>) {
-        if self.primary.is_enabled() {
-            self.primary.highlight_row(row_text, col_map, out);
-        }
-        if self.secondary.is_enabled() {
-            self.secondary.highlight_row(row_text, col_map, out);
+        for hl in &self.highlighters {
+            if hl.is_enabled() {
+                hl.highlight_row(row_text, col_map, out);
+            }
         }
     }
 }
 
-#[cfg(feature = "external-plugins")]
 pub(super) fn resolve_effective_row_highlighter(
     ui_extensions: &UiExtensionRegistry,
     plugin_host: &PluginHost,
 ) -> Option<Arc<dyn RowHighlighter>> {
-    let builtin = ui_extensions.provide_row_highlighter();
-    let external = plugin_host
+    let mut highlighters: Vec<Arc<dyn RowHighlighter>> = Vec::with_capacity(3);
+    if let Some(builtin) = ui_extensions.provide_row_highlighter() {
+        highlighters.push(builtin);
+    }
+    if let Some(inline_svc) = plugin_host.services().get::<InlineRowHighlighterService>() {
+        let hl = inline_svc.highlighter();
+        if hl.is_enabled() {
+            highlighters.push(hl);
+        }
+    }
+    #[cfg(feature = "external-plugins")]
+    if let Some(ext) = plugin_host
         .services()
         .get::<pawsh_plugin_runtime::ExternalPluginHost>()
         .map(|h| h.row_highlighter())
-        .filter(|hl| hl.is_enabled());
-
-    match (builtin, external) {
-        (Some(a), Some(b)) => Some(Arc::new(CompositeRowHighlighter {
-            primary: a,
-            secondary: b,
-        })),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
+        .filter(|hl| hl.is_enabled())
+    {
+        highlighters.push(ext);
     }
-}
 
-#[cfg(not(feature = "external-plugins"))]
-pub(super) fn resolve_effective_row_highlighter(
-    ui_extensions: &UiExtensionRegistry,
-    _plugin_host: &PluginHost,
-) -> Option<Arc<dyn RowHighlighter>> {
-    let _ = HighlightSpan::new;
-    ui_extensions.provide_row_highlighter()
+    match highlighters.len() {
+        0 => None,
+        1 => highlighters.into_iter().next(),
+        _ => Some(Arc::new(CompositeRowHighlighter { highlighters })),
+    }
 }
 
 #[inline]

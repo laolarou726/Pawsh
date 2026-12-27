@@ -128,16 +128,24 @@ pub enum ExecutionMode {
     Execute,
     /// Execute simultaneously across all active/selected broadcast terminal panes.
     BroadcastExecute,
+    /// Execute across a saved SSH host group with pre-flight safety confirmation & summary panel.
+    HostGroup,
 }
 
 impl ExecutionMode {
-    pub const ALL: [Self; 3] = [Self::Insert, Self::Execute, Self::BroadcastExecute];
+    pub const ALL: [Self; 4] = [
+        Self::Insert,
+        Self::Execute,
+        Self::BroadcastExecute,
+        Self::HostGroup,
+    ];
 
     pub const fn key(self) -> crate::i18n::SnippetsKey {
         match self {
             Self::Insert => crate::i18n::SnippetsKey::ModeInsert,
             Self::Execute => crate::i18n::SnippetsKey::ModeExecute,
             Self::BroadcastExecute => crate::i18n::SnippetsKey::ModeBroadcast,
+            Self::HostGroup => crate::i18n::SnippetsKey::ModeHostGroup,
         }
     }
 

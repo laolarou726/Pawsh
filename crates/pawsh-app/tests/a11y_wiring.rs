@@ -1971,4 +1971,146 @@ mod tests {
             assert_eq!(reg.msg(QuickLaunchKey::OsCategoryLaunchConfigs), "启动配置");
         }
     }
+
+    #[cfg(all(feature = "plugin-snippets", feature = "plugin-triggers"))]
+    #[test]
+    fn a11y_wiring_supports_snippets_and_triggers_2_0_bilingual_labels_and_modals() {
+        use pawsh_plugin_snippets::i18n::{SnippetsCmdKey, SnippetsKey};
+        use pawsh_plugin_triggers::i18n::{TriggersCmdKey, TriggersKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_snippets::PLUGIN_ID),
+            pawsh_plugin_snippets::i18n::BUNDLES,
+        );
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_triggers::PLUGIN_ID),
+            pawsh_plugin_triggers::i18n::BUNDLES,
+        );
+
+        // English labels: Snippets 2.0 (Import/Export, Choice Picker, Host-Group Execution)
+        assert_eq!(reg.msg(SnippetsKey::IoTitle), "Import & Export Snippets");
+        assert_eq!(reg.msg(SnippetsKey::IoTabExport), "Export");
+        assert_eq!(reg.msg(SnippetsKey::IoTabImport), "Import");
+        assert_eq!(reg.msg(SnippetsKey::IoConflictSkip), "Skip");
+        assert_eq!(reg.msg(SnippetsKey::IoConflictOverwrite), "Overwrite");
+        assert_eq!(reg.msg(SnippetsKey::IoConflictRename), "Rename");
+        assert_eq!(
+            reg.msg(SnippetsKey::GroupConfirmTitle),
+            "Run Snippet on Host Group"
+        );
+        assert_eq!(
+            reg.msg(SnippetsKey::GroupSummaryTitle),
+            "Host-Group Execution Summary"
+        );
+        assert_eq!(reg.msg(SnippetsKey::GroupActionRetryFailed), "Retry Failed");
+        assert_eq!(
+            reg.msg(SnippetsKey::GroupActionExportMd),
+            "Export Markdown…"
+        );
+        assert_eq!(reg.msg(SnippetsKey::GroupActionExportJson), "Export JSON…");
+        assert_eq!(reg.msg(SnippetsKey::GroupStatusOk), "OK");
+        assert_eq!(reg.msg(SnippetsKey::GroupStatusTimedOut), "Timed Out");
+        assert_eq!(
+            reg.msg(SnippetsCmdKey::ImportExportTitle),
+            "Snippets: Import / Export (YAML & JSON)…"
+        );
+        assert_eq!(
+            reg.msg(SnippetsCmdKey::RunOnGroupTitle),
+            "Snippets: Run on Host Group…"
+        );
+
+        // English labels: Triggers 2.0 (RunScript, SendWebhook, HighlightInline, CaptureOutput)
+        assert_eq!(reg.msg(TriggersKey::ActionKindRunScript), "Run Script");
+        assert_eq!(reg.msg(TriggersKey::ActionKindWebhook), "Send Webhook");
+        assert_eq!(
+            reg.msg(TriggersKey::ActionKindInlineHighlight),
+            "Inline Highlight"
+        );
+        assert_eq!(
+            reg.msg(TriggersKey::ActionKindCaptureOutput),
+            "Capture Output"
+        );
+        assert_eq!(reg.msg(TriggersKey::ScriptBannerRun), "Run Script");
+        assert_eq!(reg.msg(TriggersKey::ScriptBannerCancel), "Cancel");
+        assert_eq!(
+            reg.msg(TriggersKey::WebhookSecretSaved),
+            "Saved in Keychain"
+        );
+        assert_eq!(reg.msg(TriggersKey::CapturedPanelTitle), "Captured Output");
+        assert_eq!(reg.msg(TriggersKey::CapturedCopyAll), "Copy All");
+        assert_eq!(reg.msg(TriggersKey::CapturedClear), "Clear");
+        assert_eq!(
+            reg.msg(TriggersCmdKey::ToggleCapturedTitle),
+            "Triggers: Toggle Captured Output Panel"
+        );
+
+        // Simplified Chinese labels
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(SnippetsKey::IoTitle), "导入与导出命令片段");
+        assert_eq!(reg.msg(SnippetsKey::IoConflictRename), "重命名保留");
+        assert_eq!(
+            reg.msg(SnippetsKey::GroupConfirmTitle),
+            "在主机组上批量执行片段"
+        );
+        assert_eq!(
+            reg.msg(SnippetsKey::GroupSummaryTitle),
+            "主机组执行结果汇总"
+        );
+        assert_eq!(reg.msg(SnippetsKey::GroupActionRetryFailed), "重试失败主机");
+        assert_eq!(reg.msg(SnippetsKey::GroupActionExportMd), "导出 Markdown…");
+        assert_eq!(reg.msg(SnippetsKey::GroupActionExportJson), "导出 JSON…");
+        assert_eq!(reg.msg(SnippetsKey::GroupStatusOk), "成功");
+        assert_eq!(reg.msg(SnippetsKey::GroupStatusTimedOut), "超时");
+        assert_eq!(reg.msg(TriggersKey::ActionKindRunScript), "运行脚本");
+        assert_eq!(reg.msg(TriggersKey::ActionKindWebhook), "发送 Webhook");
+        assert_eq!(reg.msg(TriggersKey::ActionKindInlineHighlight), "行内高亮");
+        assert_eq!(reg.msg(TriggersKey::ActionKindCaptureOutput), "捕获输出");
+        assert_eq!(reg.msg(TriggersKey::WebhookSecretSaved), "已存钥匙串");
+        assert_eq!(reg.msg(TriggersKey::CapturedPanelTitle), "捕获输出");
+        assert_eq!(
+            reg.msg(TriggersCmdKey::ToggleCapturedTitle),
+            "触发器：切换捕获输出面板"
+        );
+
+        // Verify modal focus-trap lifecycle in both locales for all new Snippets 2.0 modals.
+        for locale in [Locale::En, Locale::ZhCn] {
+            reg.set_locale(locale);
+            let probe = Arc::new(TestA11yBridge::new());
+            let mut ctrl = A11yController::with_bridge(
+                "Pawsh",
+                locale,
+                Box::new(SharedTestBridge(Arc::clone(&probe))),
+            );
+            let pane_id = PaneId::new();
+            let term_node_id = pane_a11y_node_id(pane_id);
+            sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("prod — zsh"), locale);
+
+            for title in [
+                reg.msg(SnippetsKey::PromptTitle).into_owned(),
+                reg.msg(SnippetsKey::IoTitle).into_owned(),
+                reg.msg(SnippetsKey::GroupConfirmTitle).into_owned(),
+                reg.msg(SnippetsKey::GroupSummaryTitle).into_owned(),
+            ] {
+                assert_eq!(
+                    push_plugin_overlay_modal_scope(&mut ctrl, &title, locale),
+                    Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+                );
+                assert!(ctrl.focus_manager().is_trapped());
+                ctrl.tree()
+                    .validate()
+                    .expect("A11yTree valid with Snippets 2.0 modal mounted");
+                assert_eq!(
+                    pop_modal_scope_with_nodes(
+                        &mut ctrl,
+                        FOCUS_SCOPE_PLUGIN_OVERLAY,
+                        A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+                    ),
+                    Some(term_node_id)
+                );
+                assert!(!ctrl.focus_manager().is_trapped());
+                assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+            }
+        }
+    }
 }

@@ -7,6 +7,11 @@
 //!   - `{{var_name}}`
 //!   - `{{var_name:default_value}}`
 //!   - `{{var_name|prompt text|default_value}}` (and `{{var_name|prompt text}}`)
+//!   - Choice / enum variables:
+//!     - `{{env|choice:dev,staging,prod}}`
+//!     - `{{env|choice:dev,staging,prod|staging}}`
+//!     - `{{env|Target environment|choice:dev,staging,prod}}`
+//!     - `{{env|Target environment|choice:dev,staging,prod|prod}}`
 //! - Literal escaping: `\{{` emits literal `{{`.
 
 use jiff::ZonedDateTime;
@@ -173,6 +178,9 @@ pub struct TemplateVarSpec {
     pub name: String,
     pub prompt: Option<String>,
     pub default_value: Option<String>,
+    /// Non-empty when this placeholder declares an enumerated choice list
+    /// (`{{env|choice:dev,staging,prod}}`).
+    pub choices: Vec<String>,
 }
 
 impl TemplateVarSpec {
@@ -182,6 +190,25 @@ impl TemplateVarSpec {
             .as_deref()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or(&self.name)
+    }
+
+    /// Returns `true` when this placeholder presents a fixed list of enum choices.
+    #[inline]
+    pub fn is_choice(&self) -> bool {
+        !self.choices.is_empty()
+    }
+
+    /// Returns the index in [`Self::choices`] matching `value`, defaulting to `0`.
+    pub fn selected_choice_index(&self, value: &str) -> usize {
+        self.choices
+            .iter()
+            .position(|c| c == value)
+            .or_else(|| {
+                self.default_value
+                    .as_deref()
+                    .and_then(|d| self.choices.iter().position(|c| c == d))
+            })
+            .unwrap_or(0)
     }
 }
 
@@ -216,6 +243,9 @@ impl ParsedTemplate {
                     if existing.prompt.is_none() && spec.prompt.is_some() {
                         existing.prompt.clone_from(&spec.prompt);
                     }
+                    if existing.choices.is_empty() && !spec.choices.is_empty() {
+                        existing.choices.clone_from(&spec.choices);
+                    }
                     if existing.default_value.is_none() && spec.default_value.is_some() {
                         existing.default_value.clone_from(&spec.default_value);
                     }
@@ -224,10 +254,24 @@ impl ParsedTemplate {
                     let mut merged = spec.clone();
                     if let Some(saved_default) = param_defaults.get(&spec.name)
                         && !saved_default.is_empty()
+                        && (merged.choices.is_empty() || merged.choices.contains(saved_default))
                     {
                         merged.default_value = Some(saved_default.clone());
                     }
                     specs.insert(spec.name.clone(), merged);
+                }
+            }
+        }
+
+        // Ensure choice variables always have a valid default chosen from `choices`.
+        for spec in specs.values_mut() {
+            if !spec.choices.is_empty() {
+                let valid = spec
+                    .default_value
+                    .as_ref()
+                    .is_some_and(|d| spec.choices.contains(d));
+                if !valid {
+                    spec.default_value = spec.choices.first().cloned();
                 }
             }
         }
@@ -327,19 +371,65 @@ fn parse_placeholder_inner(raw: &str) -> Option<TemplateToken> {
         return None;
     }
 
-    // Syntax 1: `{{var_name|prompt text|default}}` or `{{var_name|prompt text}}`
+    // Syntax 1: Pipe-delimited interactive & choice forms:
+    //   - `{{env|choice:dev,staging,prod}}`
+    //   - `{{env|choice:dev,staging,prod|staging}}`
+    //   - `{{env|Target environment|choice:dev,staging,prod}}`
+    //   - `{{env|Target environment|choice:dev,staging,prod|prod}}`
+    //   - `{{var_name|prompt text|default}}` or `{{var_name|prompt text}}`
     if trimmed.contains('|') {
-        let mut parts = trimmed.splitn(3, '|');
-        let name = parts.next()?.trim();
+        let parts: Vec<&str> = trimmed.splitn(4, '|').collect();
+        let name = parts.first()?.trim();
         if !is_valid_var_name(name) {
             return None;
         }
-        let prompt_part = parts.next().map(str::trim).filter(|s| !s.is_empty());
-        let default_part = parts.next().map(ToString::to_string);
+        let seg1 = parts.get(1).copied().map_or("", str::trim);
+        let seg2 = parts.get(2).copied();
+        let seg3 = parts.get(3).copied();
+
+        // Form 1a: `{{var|choice:a,b,c}}` or `{{var|choice:a,b,c|default}}`
+        if let Some(choices) = parse_choice_segment(seg1) {
+            let explicit_default = seg2
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && choices.iter().any(|c| c == d))
+                .map(ToString::to_string)
+                .or_else(|| choices.first().cloned());
+            return Some(TemplateToken::Interactive(TemplateVarSpec {
+                name: name.to_string(),
+                prompt: None,
+                default_value: explicit_default,
+                choices,
+            }));
+        }
+
+        // Form 1b: `{{var|Prompt|choice:a,b,c}}` or `{{var|Prompt|choice:a,b,c|default}}`
+        if let Some(s2) = seg2
+            && let Some(choices) = parse_choice_segment(s2.trim())
+        {
+            let prompt_part = (!seg1.is_empty()).then(|| seg1.to_string());
+            let explicit_default = seg3
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && choices.iter().any(|c| c == d))
+                .map(ToString::to_string)
+                .or_else(|| choices.first().cloned());
+            return Some(TemplateToken::Interactive(TemplateVarSpec {
+                name: name.to_string(),
+                prompt: prompt_part,
+                default_value: explicit_default,
+                choices,
+            }));
+        }
+
+        // Legacy Form 1c: `{{var_name|prompt text|default}}` (preserving any `|` inside default)
+        let mut legacy_parts = trimmed.splitn(3, '|');
+        let _ = legacy_parts.next()?;
+        let prompt_part = legacy_parts.next().map(str::trim).filter(|s| !s.is_empty());
+        let default_part = legacy_parts.next().map(ToString::to_string);
         return Some(TemplateToken::Interactive(TemplateVarSpec {
             name: name.to_string(),
             prompt: prompt_part.map(ToString::to_string),
             default_value: default_part,
+            choices: Vec::new(),
         }));
     }
 
@@ -353,6 +443,7 @@ fn parse_placeholder_inner(raw: &str) -> Option<TemplateToken> {
             name: name.to_string(),
             prompt: None,
             default_value: Some(raw_default.to_string()),
+            choices: Vec::new(),
         }));
     }
 
@@ -367,10 +458,31 @@ fn parse_placeholder_inner(raw: &str) -> Option<TemplateToken> {
             name: trimmed.to_string(),
             prompt: None,
             default_value: None,
+            choices: Vec::new(),
         }));
     }
 
     None
+}
+
+fn parse_choice_segment(segment: &str) -> Option<Vec<String>> {
+    let prefix = segment.get(..7)?;
+    if !prefix.eq_ignore_ascii_case("choice:") {
+        return None;
+    }
+    let body = &segment[7..];
+    let mut choices = Vec::new();
+    for item in body.split(',') {
+        let clean = item.trim();
+        if !clean.is_empty() && !choices.iter().any(|c: &String| c == clean) {
+            choices.push(clean.to_string());
+        }
+    }
+    if choices.is_empty() {
+        None
+    } else {
+        Some(choices)
+    }
 }
 
 fn is_valid_var_name(name: &str) -> bool {
@@ -476,5 +588,59 @@ mod tests {
         assert_eq!(ctx.host, "web-01.internal");
         assert_eq!(ctx.cwd, "/var/www");
         assert_eq!(ctx.session, "web-01");
+    }
+
+    #[test]
+    fn parses_and_renders_choice_enum_variables_with_optional_prompt_and_default() {
+        let tpl = "deploy --env {{env|choice:dev,staging,prod}} --region {{region|Target Region|choice:us-east,eu-west,ap-south|eu-west}} --mode {{mode|choice:fast,safe|safe}} --echo {{env}}";
+        let vars = extract_interactive_vars(tpl, &BTreeMap::new());
+        assert_eq!(vars.len(), 3);
+
+        assert_eq!(vars[0].name, "env");
+        assert!(vars[0].is_choice());
+        assert_eq!(vars[0].prompt, None);
+        assert_eq!(vars[0].choices, vec!["dev", "staging", "prod"]);
+        assert_eq!(vars[0].default_value.as_deref(), Some("dev"));
+
+        assert_eq!(vars[1].name, "region");
+        assert!(vars[1].is_choice());
+        assert_eq!(vars[1].prompt.as_deref(), Some("Target Region"));
+        assert_eq!(vars[1].choices, vec!["us-east", "eu-west", "ap-south"]);
+        assert_eq!(vars[1].default_value.as_deref(), Some("eu-west"));
+        assert_eq!(vars[1].selected_choice_index("eu-west"), 1);
+
+        assert_eq!(vars[2].name, "mode");
+        assert_eq!(vars[2].choices, vec!["fast", "safe"]);
+        assert_eq!(vars[2].default_value.as_deref(), Some("safe"));
+
+        // Saved default only overrides when it is a valid choice
+        let mut saved = BTreeMap::new();
+        saved.insert("env".to_string(), "prod".to_string());
+        saved.insert("mode".to_string(), "invalid_choice".to_string());
+        let vars_saved = extract_interactive_vars(tpl, &saved);
+        assert_eq!(vars_saved[0].default_value.as_deref(), Some("prod"));
+        assert_eq!(vars_saved[2].default_value.as_deref(), Some("safe"));
+
+        // Rendering with explicit selection substitutes all occurrences cleanly
+        let mut vals = BTreeMap::new();
+        vals.insert("env".to_string(), "staging".to_string());
+        vals.insert("region".to_string(), "ap-south".to_string());
+        let rendered = render_template(tpl, &sample_ctx(), &vals, &BTreeMap::new());
+        assert_eq!(
+            rendered,
+            "deploy --env staging --region ap-south --mode safe --echo staging"
+        );
+    }
+
+    #[test]
+    fn preserves_backward_compat_for_pipe_defaults_and_ignores_empty_choice() {
+        let tpl = "cmd {{arg|Choose a|default|with|pipe}} {{bad|choice: , }}";
+        let vars = extract_interactive_vars(tpl, &BTreeMap::new());
+        assert_eq!(vars.len(), 2);
+        assert!(!vars[0].is_choice());
+        assert_eq!(vars[0].prompt.as_deref(), Some("Choose a"));
+        assert_eq!(vars[0].default_value.as_deref(), Some("default|with|pipe"));
+        // Empty choice list degrades gracefully to normal prompt rather than panicking
+        assert!(!vars[1].is_choice());
     }
 }

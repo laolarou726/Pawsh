@@ -68,13 +68,13 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P5.1 | Launch configs and project workspaces | `done` | *(recorded next)* | Named `launch_configs.toml` multi-tab/nested-split layouts + `LaunchConfigService`, non-blocking `.pawsh/workspace.toml` (256 KiB + symlink jail) + `0o600` SHA-256 Workspace Trust modal (Trust/Restricted/Revoke/DigestChanged), `pawsh cli launch` IPC, Windows Jump List / macOS Dock / Linux `.desktop` quicklists, Command Palette & Tabs sidebar integration (`p4-sftp2`) |
+| P5.1 | Launch configs and project workspaces | `done` | `3a46a9b` | Named `launch_configs.toml` multi-tab/nested-split layouts + `LaunchConfigService`, non-blocking `.pawsh/workspace.toml` (256 KiB + symlink jail) + `0o600` SHA-256 Workspace Trust modal (Trust/Restricted/Revoke/DigestChanged), `pawsh cli launch` IPC, Windows Jump List / macOS Dock / Linux `.desktop` quicklists, Command Palette & Tabs sidebar integration (`p4-sftp2`) |
 | P5.2 | Workflows and runbooks | `done` | `7509f02` | Shared `pawsh_core::template` engine (defaults/choices/built-in session vars/`\{{` escape), `HostAction::ExecuteGuardedCommand` + `RunbooksSyncProvider` in `pawsh-plugin-api`, toggleable `pawsh.runbooks` drawer (`⌘⌥J`/`Ctrl+Alt+J`) with lossless Markdown `.md` & pure-Rust Warp YAML import/export, safe non-executing Insert, and env-isolation-guarded Run (`p4-ssh-cfg`) |
-| P5.3 | Snippets and triggers | `in_progress` | — | Approved (`#204`, held pending `v1.11.0`) |
-| P5.4 | Notifications | `in_progress` | — | Approved (`#193`, held pending `v1.11.0`) |
-| P5.5 | Cloud Sync | `pending` | — | |
-| P5.6 | IntelliSense extensibility | `in_progress` | — | Approved (`#192`, held pending `v1.11.0`) |
-| P5.7 | History side-panel plugin & configurable left/right side-panel docking | `in_progress` | — | User request (`#233`/`#238`), assigned (`p5-history-dock`) |
+| P5.3 | Snippets and triggers | `done` | *(recorded next)* | Snippets 2.0 (pure-Rust YAML/JSON 4 MiB import/export with Skip/Overwrite/Rename, `{{var\|choice:...}}` segmented/dropdown pickers, decoupled SSH Host-Group execution with hazard+PROD guards & Summary Panel) and Triggers 2.0 (confirmation-gated direct-argv scripts with `PAWSH_TRIGGER_*`, keychain-backed `reqwest`/`rustls` webhooks, lock-free WCAG-AAA inline highlighting via `InlineRowHighlighterService`, iTerm2-style Captured Output drawer) (`p5-snippets-triggers`) |
+| P5.4 | Notifications | `in_progress` | — | Approved (`#193`, queued next) |
+| P5.5 | Cloud Sync | `in_progress` | — | Assigned (`p5-cloud-sync`, `#276`) |
+| P5.6 | IntelliSense extensibility | `in_progress` | — | Approved (`#192`, queued) |
+| P5.7 | History side-panel plugin & configurable left/right side-panel docking | `in_progress` | — | Approved (`#259`, queued) |
 
 ---
 

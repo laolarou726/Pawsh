@@ -3,28 +3,38 @@
 //! for `pawsh.triggers`.
 
 use crate::PLUGIN_ID;
+use crate::captured_output::{CapturedOutputEntry, CapturedOutputState};
 use crate::engine::{
-    LEGACY_BUILTIN_PROD_BANNER_PATTERN, SMART_BUILTIN_PROD_BANNER_PATTERN, SessionLogActionMode,
-    SessionMatchMetadata, TriggerAction, TriggerActionKind, TriggerMatch, TriggerMatchMode,
-    TriggerMatcherEngine, TriggerRule, TriggerScope, TriggerScopeKind, render_send_text_bytes,
+    LEGACY_BUILTIN_PROD_BANNER_PATTERN, SMART_BUILTIN_PROD_BANNER_PATTERN, SessionMatchMetadata,
+    TriggerAction, TriggerMatch, TriggerMatcherEngine, TriggerRule, TriggerScope,
+    render_send_text_bytes,
 };
 use crate::guardrails::{
     GuardrailDecision, GuardrailStatusSnapshot, GuardrailTracker, SuppressionReason,
 };
-use parking_lot::RwLock;
-use pawsh_core::{
-    EnvironmentVisualStyle, PluginId, RgbColor, SessionId, SessionTarget, parse_hex_color,
+use crate::inline_highlight::TriggerInlineHighlighter;
+use crate::script_action::{
+    MAX_SCRIPT_TIMEOUT_MS, MIN_SCRIPT_TIMEOUT_MS, PendingScriptConfirmation, SCRIPT_CONFIRM_TTL_MS,
+    build_trigger_env_vars,
 };
+use crate::webhook::{
+    DEFAULT_WEBHOOK_TIMEOUT_SECS, MAX_WEBHOOK_DEBOUNCE_MS, MIN_WEBHOOK_DEBOUNCE_MS,
+    WebhookCredentialVault, WebhookDispatchRequest, WebhookRateLimiter, build_webhook_payload,
+    validate_webhook_url,
+};
+use parking_lot::RwLock;
+use pawsh_core::{EnvironmentVisualStyle, RgbColor, SessionId, SessionTarget, parse_hex_color};
 use pawsh_plugin_api::{
-    CommandId, EnvironmentStylePolicy, HostAction, NotificationUrgency, ObserverInterest,
-    ServiceRegistry, SyncContributor, SyncScopeDescriptor, TerminalLineEvent,
-    TerminalOutputObserver, TerminalOutputObserverRegistry,
+    AsyncRuntimeService, CommandId, EnvironmentStylePolicy, HostAction, NotificationUrgency,
+    ObserverInterest, ServiceRegistry, TerminalLineEvent, TerminalOutputObserverRegistry,
 };
 use pawsh_ui::components::TextEditState;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::time::Duration;
+use uuid::Uuid;
 
 pub const SYNC_SCOPE_ID: &str = "triggers";
 pub const SYNC_SCHEMA_VERSION: u32 = 1;
@@ -90,8 +100,18 @@ impl TriggersConfig {
         for r in &mut self.rules {
             let is_send = r.action.is_send_text();
             r.guardrails = r.guardrails.clamped(is_send);
-            if let TriggerAction::HighlightBadge { ttl_ms, .. } = &mut r.action {
-                *ttl_ms = (*ttl_ms).clamp(MIN_BADGE_TTL_MS, MAX_BADGE_TTL_MS);
+            match &mut r.action {
+                TriggerAction::HighlightBadge { ttl_ms, .. } => {
+                    *ttl_ms = (*ttl_ms).clamp(MIN_BADGE_TTL_MS, MAX_BADGE_TTL_MS);
+                }
+                TriggerAction::RunScript { timeout_ms, .. } => {
+                    *timeout_ms = (*timeout_ms).clamp(MIN_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_TIMEOUT_MS);
+                }
+                TriggerAction::SendWebhook { debounce_ms, .. } => {
+                    *debounce_ms =
+                        (*debounce_ms).clamp(MIN_WEBHOOK_DEBOUNCE_MS, MAX_WEBHOOK_DEBOUNCE_MS);
+                }
+                _ => {}
             }
         }
     }
@@ -157,225 +177,10 @@ pub struct RuleTestResult {
     pub preview_action: String,
 }
 
-/// Which text input inside the Triggers Manager settings tab currently has focus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TriggerEditField {
-    TesterLine,
-    TesterHost,
-    RuleName,
-    RulePattern,
-    RulePrefilter,
-    RuleScopePatterns,
-    SendText,
-    NotifyTitle,
-    NotifyBody,
-    BadgeText,
-}
-
-/// Active inline editor draft for an expanded [`TriggerRule`].
-#[derive(Clone, Debug)]
-pub struct TriggerRuleEditor {
-    pub rule_id: String,
-    pub name: TextEditState,
-    pub pattern: TextEditState,
-    pub prefilter: TextEditState,
-    pub scope_patterns: TextEditState,
-    pub send_text: TextEditState,
-    pub notify_title: TextEditState,
-    pub notify_body: TextEditState,
-    pub badge_text: TextEditState,
-}
-
-impl TriggerRuleEditor {
-    pub fn from_rule(rule: &TriggerRule) -> Self {
-        let scope_csv = rule.scope.patterns().join(", ");
-        let (send_text, notify_title, notify_body, badge_text) = match &rule.action {
-            TriggerAction::SendText { text, .. } => (
-                text.clone(),
-                "Trigger Matched".to_string(),
-                "$0".to_string(),
-                "ALERT".to_string(),
-            ),
-            TriggerAction::Notify {
-                title_template,
-                body_template,
-                ..
-            } => (
-                "yes\\r".to_string(),
-                title_template.clone(),
-                body_template.clone(),
-                "ALERT".to_string(),
-            ),
-            TriggerAction::HighlightBadge { badge_text, .. } => (
-                "yes\\r".to_string(),
-                "Trigger Matched".to_string(),
-                "$0".to_string(),
-                badge_text.clone(),
-            ),
-            TriggerAction::OverrideEnvPreset { .. }
-            | TriggerAction::ToggleSessionLogging { .. } => (
-                "yes\\r".to_string(),
-                "Trigger Matched".to_string(),
-                "$0".to_string(),
-                "ALERT".to_string(),
-            ),
-        };
-        Self {
-            rule_id: rule.id.clone(),
-            name: TextEditState::new(rule.name.clone()),
-            pattern: TextEditState::new(rule.pattern.clone()),
-            prefilter: TextEditState::new(rule.prefilter_keyword.clone().unwrap_or_default()),
-            scope_patterns: TextEditState::new(scope_csv),
-            send_text: TextEditState::new(send_text),
-            notify_title: TextEditState::new(notify_title),
-            notify_body: TextEditState::new(notify_body),
-            badge_text: TextEditState::new(badge_text),
-        }
-    }
-
-    pub fn edit_for(&self, field: TriggerEditField) -> Option<&TextEditState> {
-        match field {
-            TriggerEditField::RuleName => Some(&self.name),
-            TriggerEditField::RulePattern => Some(&self.pattern),
-            TriggerEditField::RulePrefilter => Some(&self.prefilter),
-            TriggerEditField::RuleScopePatterns => Some(&self.scope_patterns),
-            TriggerEditField::SendText => Some(&self.send_text),
-            TriggerEditField::NotifyTitle => Some(&self.notify_title),
-            TriggerEditField::NotifyBody => Some(&self.notify_body),
-            TriggerEditField::BadgeText => Some(&self.badge_text),
-            TriggerEditField::TesterLine | TriggerEditField::TesterHost => None,
-        }
-    }
-
-    pub fn edit_for_mut(&mut self, field: TriggerEditField) -> Option<&mut TextEditState> {
-        match field {
-            TriggerEditField::RuleName => Some(&mut self.name),
-            TriggerEditField::RulePattern => Some(&mut self.pattern),
-            TriggerEditField::RulePrefilter => Some(&mut self.prefilter),
-            TriggerEditField::RuleScopePatterns => Some(&mut self.scope_patterns),
-            TriggerEditField::SendText => Some(&mut self.send_text),
-            TriggerEditField::NotifyTitle => Some(&mut self.notify_title),
-            TriggerEditField::NotifyBody => Some(&mut self.notify_body),
-            TriggerEditField::BadgeText => Some(&mut self.badge_text),
-            TriggerEditField::TesterLine | TriggerEditField::TesterHost => None,
-        }
-    }
-
-    /// Syncs current text input fields back into `rule`.
-    pub fn apply_to_rule(&self, rule: &mut TriggerRule) {
-        let trimmed_name = self.name.text().trim();
-        rule.name = if trimmed_name.is_empty() {
-            "Custom Trigger".to_string()
-        } else {
-            trimmed_name.to_string()
-        };
-        rule.pattern = self.pattern.text().to_string();
-        let pf = self.prefilter.text().trim();
-        rule.prefilter_keyword = (!pf.is_empty()).then(|| pf.to_string());
-        if let TriggerScope::Scoped { patterns } = &mut rule.scope {
-            *patterns = parse_csv_patterns(self.scope_patterns.text());
-        }
-        match &mut rule.action {
-            TriggerAction::SendText { text, .. } => {
-                *text = self.send_text.text().to_string();
-            }
-            TriggerAction::Notify {
-                title_template,
-                body_template,
-                ..
-            } => {
-                *title_template = self.notify_title.text().to_string();
-                *body_template = self.notify_body.text().to_string();
-            }
-            TriggerAction::HighlightBadge { badge_text, .. } => {
-                *badge_text = self.badge_text.text().to_string();
-            }
-            TriggerAction::OverrideEnvPreset { .. }
-            | TriggerAction::ToggleSessionLogging { .. } => {}
-        }
-    }
-}
-
-pub fn parse_csv_patterns(raw: &str) -> Vec<String> {
-    raw.split([',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect()
-}
-
-/// Plugin-private UI messages routed through [`HostAction::PluginMessage`].
-#[derive(Clone, Debug)]
-pub enum TriggersMessage {
-    FlushNotifications,
-    SetMasterEnabled(bool),
-    AddRule,
-    DeleteRule(String),
-    ToggleRuleEnabled(String),
-    MoveRuleUp(String),
-    MoveRuleDown(String),
-    ToggleExpandRule(String),
-    SetRuleMatchMode {
-        rule_id: String,
-        mode: TriggerMatchMode,
-    },
-    ToggleRuleCaseInsensitive(String),
-    SetRuleScopeKind {
-        rule_id: String,
-        kind: TriggerScopeKind,
-    },
-    SetRuleActionKind {
-        rule_id: String,
-        kind: TriggerActionKind,
-    },
-    ToggleSendAppendNewline(String),
-    ToggleSendMaskInLog(String),
-    SetNotifyUrgency {
-        rule_id: String,
-        urgency: NotificationUrgency,
-    },
-    SetBadgeColor {
-        rule_id: String,
-        color_hex: String,
-    },
-    SetBadgeTtl {
-        rule_id: String,
-        ttl_ms: u64,
-    },
-    SetEnvPreset {
-        rule_id: String,
-        preset_id: String,
-    },
-    SetLogMode {
-        rule_id: String,
-        mode: SessionLogActionMode,
-    },
-    AdjustCooldown {
-        rule_id: String,
-        delta_ms: i64,
-    },
-    AdjustMaxPerMin {
-        rule_id: String,
-        delta: i32,
-    },
-    AdjustMaxConsecutive {
-        rule_id: String,
-        delta: i32,
-    },
-    ToggleFireOnce(String),
-    ToggleStopOnMatch(String),
-    FocusField(Option<TriggerEditField>),
-    SetFieldSelection {
-        field: TriggerEditField,
-        anchor: Option<usize>,
-        cursor: usize,
-    },
-    RunRuleTester,
-    ResetGuardrails,
-    ClearAuditLog,
-    ResetDefaults,
-    DismissToast(SessionId),
-}
+pub use crate::editor::{
+    TriggerEditField, TriggerOutputObserver, TriggerRuleEditor, TriggersMessage,
+    TriggersSyncBundle, TriggersSyncContributor, parse_csv_patterns,
+};
 
 /// Per-session environment preset override applied strictly to the single matching session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -403,6 +208,10 @@ pub struct TriggersRuntime {
     pub session_env_overrides: HashMap<SessionId, SessionEnvOverride>,
     pub pending_notifications: VecDeque<TriggerNotificationEvent>,
     pub session_toasts: HashMap<SessionId, TriggerNotificationEvent>,
+    pub pending_scripts: HashMap<SessionId, PendingScriptConfirmation>,
+    pub pending_webhooks: VecDeque<WebhookDispatchRequest>,
+    pub webhook_secret_hints: HashMap<String, bool>,
+    pub captured_output: CapturedOutputState,
     pub audit_log: VecDeque<TriggerAuditEntry>,
 
     // Settings UI state
@@ -427,6 +236,10 @@ impl Default for TriggersRuntime {
             session_env_overrides: HashMap::new(),
             pending_notifications: VecDeque::new(),
             session_toasts: HashMap::new(),
+            pending_scripts: HashMap::new(),
+            pending_webhooks: VecDeque::new(),
+            webhook_secret_hints: HashMap::new(),
+            captured_output: CapturedOutputState::new(),
             audit_log: VecDeque::new(),
             expanded_rule_id: None,
             editor: None,
@@ -453,21 +266,31 @@ impl TriggersRuntime {
         self.session_badges.remove(&session_id);
         self.session_env_overrides.remove(&session_id);
         self.session_toasts.remove(&session_id);
+        self.pending_scripts.remove(&session_id);
+        self.captured_output.forget_session(session_id);
         self.guardrails.forget_session(session_id);
     }
 
     pub fn prune_expired_visuals(&mut self, now_ms: u64) {
         self.session_badges.retain(|_, b| !b.is_expired(now_ms));
         self.session_toasts.retain(|_, t| now_ms < t.expires_at_ms);
+        self.pending_scripts.retain(|_, s| !s.is_expired(now_ms));
     }
 }
 
-/// Thread-safe shared bridge holding both lock-free [`TriggerMatcherEngine`] and mutable [`TriggersRuntime`].
+/// Thread-safe shared bridge holding lock-free [`TriggerMatcherEngine`], [`TriggerInlineHighlighter`],
+/// [`WebhookCredentialVault`], [`WebhookRateLimiter`], and mutable [`TriggersRuntime`].
 pub struct TriggersSharedState {
     pub engine: TriggerMatcherEngine,
+    pub inline_highlighter: Arc<TriggerInlineHighlighter>,
+    pub webhook_vault: WebhookCredentialVault,
+    pub webhook_limiter: Arc<WebhookRateLimiter>,
     inner: RwLock<TriggersRuntime>,
     observers: RwLock<Option<Arc<TerminalOutputObserverRegistry>>>,
     env_policy: RwLock<Option<Arc<dyn EnvironmentStylePolicy>>>,
+    runtime_handle: RwLock<Option<tokio::runtime::Handle>>,
+    ui_revision: Arc<AtomicU64>,
+    ui_notify: Arc<tokio::sync::Notify>,
     env_policy_dirty: AtomicBool,
     interest_bits: AtomicU8,
     has_pending_auto_sends: AtomicBool,
@@ -483,13 +306,43 @@ impl TriggersSharedState {
     pub fn new() -> Self {
         Self {
             engine: TriggerMatcherEngine::new(),
+            inline_highlighter: Arc::new(TriggerInlineHighlighter::new()),
+            webhook_vault: WebhookCredentialVault::system(),
+            webhook_limiter: Arc::new(WebhookRateLimiter::new()),
             inner: RwLock::new(TriggersRuntime::default()),
             observers: RwLock::new(None),
             env_policy: RwLock::new(None),
+            runtime_handle: RwLock::new(None),
+            ui_revision: Arc::new(AtomicU64::new(0)),
+            ui_notify: Arc::new(tokio::sync::Notify::new()),
             env_policy_dirty: AtomicBool::new(false),
             interest_bits: AtomicU8::new(ObserverInterest::EMPTY.bits()),
             has_pending_auto_sends: AtomicBool::new(false),
         }
+    }
+
+    pub fn set_runtime_handle(&self, handle: Option<tokio::runtime::Handle>) {
+        *self.runtime_handle.write() = handle;
+    }
+
+    pub fn tokio_handle(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime_handle
+            .read()
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+    }
+
+    pub fn ui_revision_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.ui_revision)
+    }
+
+    pub fn ui_notify(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.ui_notify)
+    }
+
+    pub fn bump_ui_revision(&self) {
+        self.ui_revision.fetch_add(1, Ordering::AcqRel);
+        self.ui_notify.notify_waiters();
     }
 
     /// Binds the optional [`EnvironmentStylePolicy`] service from `pawsh.env_isolation`.
@@ -516,6 +369,11 @@ impl TriggersSharedState {
             .get::<Arc<dyn EnvironmentStylePolicy>>()
             .map(|s| Arc::clone(&*s));
         *self.env_policy.write() = next;
+        if self.runtime_handle.read().is_none()
+            && let Some(rt) = services.get::<AsyncRuntimeService>()
+        {
+            *self.runtime_handle.write() = Some(rt.handle().clone());
+        }
     }
 
     /// Binds Core's [`TerminalOutputObserverRegistry`] so toggling triggers or editing rules
@@ -573,6 +431,8 @@ impl TriggersSharedState {
             guard.active = true;
             self.engine.set_enabled(guard.config.enabled);
             let count = self.engine.rebuild(&guard.config.rules);
+            self.inline_highlighter
+                .rebuild(guard.config.enabled, &guard.config.rules);
             (guard.config.enabled, count)
         };
         self.sync_observer_interest(true, enabled, compiled_count);
@@ -589,15 +449,23 @@ impl TriggersSharedState {
             guard.session_env_overrides.clear();
             guard.pending_notifications.clear();
             guard.session_toasts.clear();
+            guard.pending_scripts.clear();
+            guard.pending_webhooks.clear();
+            guard.captured_output.panel_open = false;
+            guard.captured_output.search_focused = false;
+            guard.captured_output.clear();
             guard.last_evaluated_seq.clear();
             guard.guardrails.reset_all();
             self.engine.set_enabled(false);
         }
+        self.inline_highlighter.disable();
+        self.webhook_limiter.clear();
         self.has_pending_auto_sends.store(false, Ordering::Release);
         self.sync_observer_interest(false, false, 0);
         *self.observers.write() = None;
         *self.env_policy.write() = None;
         self.env_policy_dirty.store(false, Ordering::Release);
+        self.bump_ui_revision();
     }
 
     pub fn apply_config(&self, config: TriggersConfig) {
@@ -608,6 +476,8 @@ impl TriggersSharedState {
             guard.config.clamp();
             self.engine.set_enabled(guard.config.enabled);
             let count = self.engine.rebuild(&guard.config.rules);
+            self.inline_highlighter
+                .rebuild(guard.active && guard.config.enabled, &guard.config.rules);
             (guard.active, guard.config.enabled, count)
         };
         self.sync_observer_interest(active, enabled, compiled_count);
@@ -618,6 +488,8 @@ impl TriggersSharedState {
             let guard = self.inner.read();
             self.engine.set_enabled(guard.config.enabled);
             let count = self.engine.rebuild(&guard.config.rules);
+            self.inline_highlighter
+                .rebuild(guard.active && guard.config.enabled, &guard.config.rules);
             (guard.active, guard.config.enabled, count)
         };
         self.sync_observer_interest(active, enabled, compiled_count);
@@ -746,6 +618,7 @@ impl TriggersSharedState {
 
         let mut actions = Vec::new();
         let mut queued_notify = false;
+        let mut queued_webhook = false;
         let mut env_changed = false;
         let mut ui_dirty = false;
         let session_label = meta.display_label().to_string();
@@ -886,6 +759,110 @@ impl TriggersSharedState {
                     ui_dirty = true;
                     format!("Session Logging -> {cmd}")
                 }
+                TriggerAction::RunScript {
+                    program,
+                    args,
+                    working_dir,
+                    timeout_ms,
+                } => {
+                    let env_vars = build_trigger_env_vars(
+                        &m.rule.id,
+                        &m.rule.name,
+                        &session_label,
+                        &m.matched_text,
+                        &event.text,
+                        &m.numbered_groups,
+                        &m.named_groups,
+                    );
+                    let req = PendingScriptConfirmation {
+                        request_id: Uuid::new_v4().to_string(),
+                        rule_id: m.rule.id.clone(),
+                        rule_name: m.rule.name.clone(),
+                        session_id: event.session_id,
+                        session_label: session_label.clone(),
+                        program: program.clone(),
+                        args: args.clone(),
+                        working_dir: working_dir.clone(),
+                        timeout_ms: (*timeout_ms)
+                            .clamp(MIN_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_TIMEOUT_MS),
+                        env_vars,
+                        matched_excerpt: excerpt.clone(),
+                        created_at_ms: now_ms,
+                        expires_at_ms: now_ms.saturating_add(SCRIPT_CONFIRM_TTL_MS),
+                    };
+                    let cmd_preview = req.command_summary();
+                    guard.pending_scripts.insert(event.session_id, req);
+                    ui_dirty = true;
+                    format!("RunScript awaiting confirmation: {cmd_preview}")
+                }
+                TriggerAction::SendWebhook {
+                    url,
+                    auth_mode,
+                    redact_secrets,
+                    debounce_ms,
+                } => {
+                    if let Err(wait_ms) =
+                        self.webhook_limiter
+                            .check_and_record(&m.rule.id, *debounce_ms, now_ms)
+                    {
+                        format!("Webhook debounced ({wait_ms}ms left)")
+                    } else if let Err(url_err) = validate_webhook_url(url) {
+                        format!("Webhook rejected: {url_err}")
+                    } else {
+                        let payload = build_webhook_payload(
+                            &m.rule.id,
+                            &m.rule.name,
+                            &session_label,
+                            &m.matched_text,
+                            &excerpt,
+                            *redact_secrets,
+                            now_ms,
+                        );
+                        guard.pending_webhooks.push_back(WebhookDispatchRequest {
+                            session_id: event.session_id,
+                            url: url.clone(),
+                            auth_mode: auth_mode.clone(),
+                            payload,
+                            timeout: Duration::from_secs(DEFAULT_WEBHOOK_TIMEOUT_SECS),
+                        });
+                        queued_webhook = true;
+                        ui_dirty = true;
+                        format!(
+                            "Webhook queued ({})",
+                            if *redact_secrets { "redacted" } else { "raw" }
+                        )
+                    }
+                }
+                TriggerAction::HighlightInline { preset, .. } => {
+                    // Inline rendering runs lock-freely via `TriggerInlineHighlighter` on TerminalCanvas
+                    format!("Inline Highlight ({})", preset.label())
+                }
+                TriggerAction::CaptureOutput {
+                    label_template,
+                    color_hex,
+                } => {
+                    let tag = non_empty_or(m.expand_captures(label_template), &m.rule.name);
+                    let color = color_hex
+                        .as_deref()
+                        .and_then(|hex| parse_hex_color(hex).ok());
+                    guard.captured_output.push_bounded(CapturedOutputEntry {
+                        id: 0,
+                        session_id: event.session_id,
+                        pane_id: event.pane_id,
+                        session_label: session_label.clone(),
+                        rule_id: m.rule.id.clone(),
+                        trigger_name: m.rule.name.clone(),
+                        tag_label: tag.clone(),
+                        color,
+                        matched_text: m.matched_text.clone(),
+                        line_text: event.text.clone(),
+                        abs_line: event.abs_line,
+                        line_seq: event.line_seq,
+                        timestamp_ms: now_ms,
+                    });
+                    ui_dirty = true;
+                    format!("Captured [{tag}]")
+                }
             };
 
             guard.record_audit(TriggerAuditEntry {
@@ -907,11 +884,18 @@ impl TriggersSharedState {
                 TriggersMessage::FlushNotifications,
             ));
         }
+        if queued_webhook {
+            actions.push(HostAction::plugin_message(
+                PLUGIN_ID,
+                TriggersMessage::FlushWebhooks,
+            ));
+        }
         if env_changed {
             actions.push(HostAction::RefreshEnvironment);
             actions.push(HostAction::RefreshSessionVisuals);
         }
         if ui_dirty {
+            self.bump_ui_revision();
             actions.push(HostAction::NotifyPluginUi);
         }
         actions
@@ -1020,8 +1004,65 @@ impl TriggersSharedState {
         self.inner.write().pending_notifications.drain(..).collect()
     }
 
+    pub fn drain_pending_webhooks(&self) -> Vec<WebhookDispatchRequest> {
+        self.inner.write().pending_webhooks.drain(..).collect()
+    }
+
+    pub fn active_pending_script_for(
+        &self,
+        session_id: SessionId,
+        now_ms: u64,
+    ) -> Option<PendingScriptConfirmation> {
+        self.inner
+            .read()
+            .pending_scripts
+            .get(&session_id)
+            .filter(|p| !p.is_expired(now_ms))
+            .cloned()
+    }
+
+    pub fn take_pending_script_by_id(&self, request_id: &str) -> Option<PendingScriptConfirmation> {
+        let mut guard = self.inner.write();
+        let target_sid = guard
+            .pending_scripts
+            .iter()
+            .find(|(_, p)| p.request_id == request_id)
+            .map(|(sid, _)| *sid)?;
+        guard.pending_scripts.remove(&target_sid)
+    }
+
     pub fn guardrail_status(&self) -> GuardrailStatusSnapshot {
         self.inner.read().guardrails.status_snapshot()
+    }
+
+    /// Returns the next timer delay needed to refresh an active countdown script banner
+    /// (1s tick) or auto-dismiss an expiring in-pane toast (`None` when idle -> zero wakeups!).
+    pub fn next_overlay_timer_delay(&self, now_ms: u64) -> Option<Duration> {
+        let guard = self.inner.read();
+        let script_min = guard
+            .pending_scripts
+            .values()
+            .map(|p| p.expires_at_ms.saturating_sub(now_ms))
+            .min()
+            .map(|rem| rem.clamp(50, 1_000));
+        let toast_min = guard
+            .session_toasts
+            .values()
+            .map(|t| t.expires_at_ms.saturating_sub(now_ms))
+            .min()
+            .map(|rem| rem.max(50));
+        match (script_min, toast_min) {
+            (Some(a), Some(b)) => Some(Duration::from_millis(a.min(b))),
+            (Some(a), None) | (None, Some(a)) => Some(Duration::from_millis(a)),
+            (None, None) => None,
+        }
+    }
+
+    /// Removes expired pending script confirmations and transient in-pane toasts.
+    pub fn prune_expired_overlays(&self, now_ms: u64) {
+        let mut guard = self.inner.write();
+        guard.pending_scripts.retain(|_, p| !p.is_expired(now_ms));
+        guard.session_toasts.retain(|_, t| now_ms < t.expires_at_ms);
     }
 }
 
@@ -1107,91 +1148,30 @@ pub fn summarize_action_preview(m: &TriggerMatch) -> String {
         TriggerAction::ToggleSessionLogging { mode } => {
             format!("Session Logging -> {}", mode.recorder_command_id())
         }
-    }
-}
-
-/// Non-blocking [`TerminalOutputObserver`] registered via
-/// `PluginActivateContext::register_output_observer`.
-pub struct TriggerOutputObserver {
-    shared: Arc<TriggersSharedState>,
-}
-
-impl TriggerOutputObserver {
-    pub fn new(shared: Arc<TriggersSharedState>) -> Self {
-        Self { shared }
-    }
-}
-
-impl TerminalOutputObserver for TriggerOutputObserver {
-    #[inline]
-    fn interest(&self) -> ObserverInterest {
-        self.shared.observer_interest()
-    }
-
-    fn on_line_output(&self, event: &TerminalLineEvent) -> Vec<HostAction> {
-        if !self.interest().contains(ObserverInterest::LINE) {
-            return Vec::new();
+        TriggerAction::RunScript { program, args, .. } => {
+            if args.is_empty() {
+                format!("RunScript (confirm): {program}")
+            } else {
+                format!("RunScript (confirm): {program} {}", args.join(" "))
+            }
         }
-        self.shared.evaluate_line_event(event)
-    }
-}
-
-/// Versioned sync bundle for `pawsh-plugin-cloud-sync`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TriggersSyncBundle {
-    pub schema_version: u32,
-    pub enabled: bool,
-    pub rules: Vec<TriggerRule>,
-}
-
-/// [`SyncContributor`] registered under scope `"triggers"`.
-pub struct TriggersSyncContributor {
-    shared: Arc<TriggersSharedState>,
-}
-
-impl TriggersSyncContributor {
-    pub fn new(shared: Arc<TriggersSharedState>) -> Self {
-        Self { shared }
-    }
-}
-
-impl SyncContributor for TriggersSyncContributor {
-    fn descriptor(&self) -> SyncScopeDescriptor {
-        SyncScopeDescriptor {
-            scope_id: SYNC_SCOPE_ID.to_string(),
-            owner: PluginId::from(PLUGIN_ID),
-            label: "triggers.sync.label".to_string(),
-            sensitive: true,
-            schema_version: SYNC_SCHEMA_VERSION,
+        TriggerAction::SendWebhook {
+            url,
+            redact_secrets,
+            ..
+        } => {
+            format!(
+                "Webhook POST {} ({})",
+                url,
+                if *redact_secrets { "redacted" } else { "raw" }
+            )
         }
-    }
-
-    fn export_sync_payload(&self) -> Result<Vec<u8>, String> {
-        let guard = self.shared.read();
-        let bundle = TriggersSyncBundle {
-            schema_version: SYNC_SCHEMA_VERSION,
-            enabled: guard.config.enabled,
-            rules: guard.config.rules.clone(),
-        };
-        serde_json::to_vec(&bundle)
-            .map_err(|e| format!("failed to serialize triggers sync bundle: {e}"))
-    }
-
-    fn import_sync_payload(&self, payload: &[u8]) -> Result<Vec<HostAction>, String> {
-        let bundle: TriggersSyncBundle = serde_json::from_slice(payload)
-            .map_err(|e| format!("invalid triggers sync payload JSON: {e}"))?;
-        if bundle.schema_version != SYNC_SCHEMA_VERSION {
-            return Err(format!(
-                "unsupported triggers sync schema version {}",
-                bundle.schema_version
-            ));
+        TriggerAction::HighlightInline { preset, .. } => {
+            format!("Inline Highlight ({})", preset.label())
         }
-        let cfg = TriggersConfig {
-            enabled: bundle.enabled,
-            rules: bundle.rules,
-        };
-        self.shared.apply_config(cfg);
-        let save = HostAction::save_plugin_config(PLUGIN_ID, self.shared.read().config.to_toml());
-        Ok(vec![save, HostAction::NotifyPluginUi])
+        TriggerAction::CaptureOutput { label_template, .. } => {
+            let label = m.expand_captures(label_template);
+            format!("Capture Output [{label}]")
+        }
     }
 }

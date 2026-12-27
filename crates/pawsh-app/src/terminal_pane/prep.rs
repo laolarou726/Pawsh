@@ -498,6 +498,42 @@ fn apply_minimum_contrast_hsla(fg: Hsla, bg: Hsla, minimum_contrast: f32) -> Hsl
     }
 }
 
+/// Applies minimum-contrast enforcement to inline highlight foreground/background pairs,
+/// guaranteeing WCAG AAA (>= 7.0:1) across all High-Contrast themes (including custom
+/// mid-luminance highlight backgrounds by snapping the background to a high-contrast surface).
+#[inline]
+fn enforce_highlight_contrast_hsla(
+    fg: Hsla,
+    maybe_bg: Option<Hsla>,
+    theme: &ResolvedTheme,
+    minimum_contrast: f32,
+) -> (Hsla, Option<Hsla>) {
+    let effective_min = if theme.palette.high_contrast {
+        minimum_contrast.max(7.0)
+    } else {
+        minimum_contrast
+    };
+    if effective_min <= 1.001 || fg.a <= 0.001 {
+        return (fg, maybe_bg);
+    }
+    let eff_bg = maybe_bg.unwrap_or(theme.term_bg);
+    let safe_fg = apply_minimum_contrast_hsla(fg, eff_bg, effective_min);
+    if theme.palette.high_contrast
+        && maybe_bg.is_some()
+        && pawsh_core::contrast_ratio(hsla_to_rgb(safe_fg), hsla_to_rgb(eff_bg)) < 7.0
+    {
+        let fallback_bg_rgb = if theme.palette.is_light {
+            pawsh_core::RgbColor::BLACK
+        } else {
+            pawsh_core::RgbColor::WHITE
+        };
+        let fallback_bg = rgb_to_hsla(fallback_bg_rgb, eff_bg.a.max(0.95));
+        let fallback_fg = apply_minimum_contrast_hsla(fg, fallback_bg, 7.0);
+        return (fallback_fg, Some(fallback_bg));
+    }
+    (safe_fg, maybe_bg)
+}
+
 /// Resolves `(fg, maybe_bg)` for a `CompactCell` with single-entry last-cell memoization
 /// and optional WCAG minimum-contrast enforcement.
 #[inline]
@@ -1412,12 +1448,11 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 if let Some(hsla) = hl.bg {
                     maybe_bg = Some(hsla);
                 }
-                if minimum_contrast > 1.001 && !cell.flags.contains(CellFlags::HIDDEN) {
-                    fg = apply_minimum_contrast_hsla(
-                        fg,
-                        maybe_bg.unwrap_or(theme.term_bg),
-                        minimum_contrast,
-                    );
+                if !cell.flags.contains(CellFlags::HIDDEN) {
+                    let (safe_fg, safe_bg) =
+                        enforce_highlight_contrast_hsla(fg, maybe_bg, theme, minimum_contrast);
+                    fg = safe_fg;
+                    maybe_bg = safe_bg;
                 }
             }
 
@@ -1616,12 +1651,11 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 if let Some(hsla) = hl.bg {
                     maybe_bg = Some(hsla);
                 }
-                if minimum_contrast > 1.001 && !cell.flags.contains(CellFlags::HIDDEN) {
-                    fg = apply_minimum_contrast_hsla(
-                        fg,
-                        maybe_bg.unwrap_or(theme.term_bg),
-                        minimum_contrast,
-                    );
+                if !cell.flags.contains(CellFlags::HIDDEN) {
+                    let (safe_fg, safe_bg) =
+                        enforce_highlight_contrast_hsla(fg, maybe_bg, theme, minimum_contrast);
+                    fg = safe_fg;
+                    maybe_bg = safe_bg;
                 }
             }
 

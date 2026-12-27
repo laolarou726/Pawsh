@@ -10374,4 +10374,790 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(all(feature = "plugin-snippets", feature = "plugin-triggers"))]
+    #[gpui_kit::test]
+    fn p5_3_snippets_and_triggers_2_0_render_cleanly_across_themes_scales_density_and_locales(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::{PluginId, RowHighlighter, SessionTarget, ThemeColors, contrast_ratio};
+        use pawsh_plugin_api::{OverlayId, TerminalBarDock, TitlebarSlot};
+        use pawsh_plugin_snippets::group_ui::{
+            render_host_group_confirm_modal, render_host_group_summary_modal,
+            render_import_export_modal,
+        };
+        use pawsh_plugin_snippets::host_group::{
+            HostEnvTier, HostExecResult, HostExecStatus, HostGroupInfo, HostGroupMember,
+            HostGroupRunSnapshot,
+        };
+        use pawsh_plugin_snippets::io_format::{
+            SnippetExportBundle, SnippetFileFormat, preview_import,
+        };
+        use pawsh_plugin_snippets::modals::render_param_prompt_modal;
+        use pawsh_plugin_snippets::model::{ExecutionMode, SnippetEntry};
+        use pawsh_plugin_snippets::state::{
+            HostGroupConfirmState, HostGroupSummaryUiState, ImportExportModalState,
+            ImportExportTab, ParamPromptState, SnippetsRuntime,
+        };
+        use pawsh_plugin_snippets::template::{TemplateContext, extract_interactive_vars};
+        use pawsh_plugin_triggers::TriggersUiPlugin;
+        use pawsh_plugin_triggers::captured_output::{
+            CapturedOutputEntry, render_captured_output_panel,
+            render_captured_output_titlebar_button,
+        };
+        use pawsh_plugin_triggers::engine::{
+            TriggerAction, TriggerMatchMode, TriggerRule, TriggerScope,
+        };
+        use pawsh_plugin_triggers::guardrails::TriggerGuardrails;
+        use pawsh_plugin_triggers::inline_highlight::{
+            InlineHighlightPreset, build_inline_style, resolve_hc_safe_style,
+        };
+        use pawsh_plugin_triggers::script_action::PendingScriptConfirmation;
+        use pawsh_plugin_triggers::settings_tab::render_triggers_tab;
+        use pawsh_plugin_triggers::state::{TriggerRuleEditor, TriggersSharedState};
+        use pawsh_plugin_triggers::webhook::WebhookAuthMode;
+        use pawsh_ui::{PaneOverlayContext, UiPlugin};
+        use std::collections::BTreeMap;
+
+        #[derive(Clone, Copy)]
+        enum P53Surface {
+            ChoiceParamModal,
+            ImportExportModal,
+            HostGroupConfirm,
+            HostGroupSummary,
+            TriggersSettings,
+            CapturedAndScriptBanner,
+        }
+
+        struct P53AuditHarness {
+            surface: P53Surface,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            snippets_runtime: SnippetsRuntime,
+            param_prompt: ParamPromptState,
+            io_state: ImportExportModalState,
+            group_confirm: HostGroupConfirmState,
+            group_snapshot: HostGroupRunSnapshot,
+            group_summary_ui: HostGroupSummaryUiState,
+            triggers_shared: Arc<TriggersSharedState>,
+            triggers_ui: TriggersUiPlugin,
+            session_id: SessionId,
+            pane_id: PaneId,
+            captured_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P53AuditHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+                let tab_id = TabId::new();
+                let overlay = match self.surface {
+                    P53Surface::ChoiceParamModal => {
+                        Some(OverlayId::new(pawsh_plugin_snippets::OVERLAY_PARAM_PROMPT))
+                    }
+                    P53Surface::ImportExportModal => {
+                        Some(OverlayId::new(pawsh_plugin_snippets::OVERLAY_IMPORT_EXPORT))
+                    }
+                    P53Surface::HostGroupConfirm => Some(OverlayId::new(
+                        pawsh_plugin_snippets::OVERLAY_HOST_GROUP_CONFIRM,
+                    )),
+                    P53Surface::HostGroupSummary => Some(OverlayId::new(
+                        pawsh_plugin_snippets::OVERLAY_HOST_GROUP_SUMMARY,
+                    )),
+                    P53Surface::TriggersSettings | P53Surface::CapturedAndScriptBanner => None,
+                };
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: tab_id,
+                    active_pane: Some(self.pane_id),
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: overlay.as_ref(),
+                    active_popover: None,
+                    settings_open: matches!(self.surface, P53Surface::TriggersSettings),
+                    active_settings_tab: matches!(self.surface, P53Surface::TriggersSettings)
+                        .then_some(pawsh_plugin_triggers::TAB_TRIGGERS),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let rendered = match self.surface {
+                    P53Surface::ChoiceParamModal => {
+                        render_param_prompt_modal(&self.param_prompt, &view, &sink)
+                    }
+                    P53Surface::ImportExportModal => render_import_export_modal(
+                        &self.io_state,
+                        &self.snippets_runtime,
+                        &view,
+                        &sink,
+                    ),
+                    P53Surface::HostGroupConfirm => {
+                        render_host_group_confirm_modal(&self.group_confirm, &view, &sink)
+                    }
+                    P53Surface::HostGroupSummary => render_host_group_summary_modal(
+                        &self.group_snapshot,
+                        &self.group_summary_ui,
+                        &view,
+                        &sink,
+                    ),
+                    P53Surface::TriggersSettings => {
+                        render_triggers_tab(&self.triggers_shared, &view, &sink)
+                    }
+                    P53Surface::CapturedAndScriptBanner => {
+                        let target = SessionTarget::local_default();
+                        let pane_ctx = PaneOverlayContext {
+                            pane_id: self.pane_id,
+                            session_id: self.session_id,
+                            target: &target,
+                            pane_bounds: Bounds::from_corners(
+                                gpui_kit::point(px(0.0), px(0.0)),
+                                gpui_kit::point(px(self.vp_w), px(self.vp_h)),
+                            ),
+                            cursor_rect: Bounds::from_corners(
+                                gpui_kit::point(px(12.0), px(12.0)),
+                                gpui_kit::point(px(20.0), px(28.0)),
+                            ),
+                            cell_width: 8.0,
+                            line_height: 16.0,
+                            padding: 8.0,
+                            scroll_offset_y: 0.0,
+                            display_offset: 0,
+                            history_size: 500,
+                            rows: 36,
+                            abs_top_line: 400,
+                            scroll_pos_lines: 0.0,
+                            scrollbar_inset_px: 0.0,
+                            visible_blocks: &[],
+                            is_focused: true,
+                            is_file_drag_over: false,
+                            active_env_style: None,
+                        };
+                        let overlays = self
+                            .triggers_ui
+                            .render_pane_overlay(&pane_ctx, &view, &sink);
+                        let captured = self.triggers_shared.read().captured_output.clone();
+                        let mut container = div()
+                            .w_full()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .child(div().flex().items_center().gap(px(8.0)).child(
+                                render_captured_output_titlebar_button(
+                                    true,
+                                    captured.len(),
+                                    &view,
+                                    &sink,
+                                ),
+                            ))
+                            .child(render_captured_output_panel(&captured, &view, &sink));
+                        for ov in overlays {
+                            container = container.child(ov);
+                        }
+                        container.into_any_element()
+                    }
+                };
+
+                let cb = Rc::clone(&self.captured_bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .text_size(px(16.0 * self.ui_scale))
+                    .child(rendered)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_snippets::PLUGIN_ID),
+            pawsh_plugin_snippets::i18n::BUNDLES,
+        );
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_triggers::PLUGIN_ID),
+            pawsh_plugin_triggers::i18n::BUNDLES,
+        );
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        // Verify WCAG AAA inline highlight contrast across all 4 High-Contrast themes & presets
+        for (theme_name, theme) in &themes {
+            if theme.palette.high_contrast {
+                for preset in InlineHighlightPreset::ALL {
+                    let raw = build_inline_style(preset, None, None, true, false, false);
+                    let safe = resolve_hc_safe_style(raw, &theme.palette);
+                    let fg = safe.fg.unwrap_or(theme.palette.colors.term_fg);
+                    let bg = safe.bg.unwrap_or(theme.palette.colors.term_bg);
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= 7.0,
+                        "[p5.3 inline-hl {theme_name} {preset:?}] contrast {ratio:.2} < 7.0"
+                    );
+                }
+            }
+        }
+
+        // Build rich P5.3 Snippets + Triggers fixtures
+        let mut snippets_runtime = SnippetsRuntime::default();
+        snippets_runtime.activate_with(None);
+        let choice_snippet = SnippetEntry {
+            id: "audit.choice".to_string(),
+            title: "Deploy Service".to_string(),
+            command: "deploy --env {{env|choice:dev,staging,prod|staging}} --region {{region|Target Region|choice:us-east-1,us-west-2,eu-west-1,eu-central-1,ap-northeast-1,ap-southeast-1,sa-east-1|us-east-1}} --tag {{tag|Release tag|v1.12.0}}".to_string(),
+            folder: Some("Deploy".to_string()),
+            ..SnippetEntry::default()
+        };
+        snippets_runtime
+            .config
+            .upsert_snippet(choice_snippet.clone());
+
+        let vars =
+            extract_interactive_vars(&choice_snippet.command, &choice_snippet.param_defaults);
+        let mut param_prompt = ParamPromptState::new(
+            &choice_snippet,
+            vars,
+            ExecutionMode::Execute,
+            None,
+            Vec::new(),
+            TemplateContext::default(),
+        );
+        param_prompt.open_dropdown_index = Some(1);
+
+        let preview = preview_import(
+            &snippets_runtime.config,
+            SnippetExportBundle {
+                schema_version: 1,
+                folders: vec!["Deploy".to_string()],
+                snippets: vec![
+                    choice_snippet.clone(),
+                    SnippetEntry {
+                        id: "audit.new".to_string(),
+                        title: "Check Disk".to_string(),
+                        command: "df -h".to_string(),
+                        ..SnippetEntry::default()
+                    },
+                ],
+            },
+            "team-snippets.yaml",
+            SnippetFileFormat::Yaml,
+        );
+        let io_state = ImportExportModalState {
+            tab: ImportExportTab::Import,
+            preview: Some(preview),
+            ..ImportExportModalState::default()
+        };
+
+        let prod_group = HostGroupInfo {
+            group_name: "Prod-Web".to_string(),
+            hosts: vec![
+                HostGroupMember {
+                    profile_id: "p1".to_string(),
+                    name: "prod-web-01".to_string(),
+                    host: "10.0.1.11".to_string(),
+                    port: 22,
+                    username: "deploy".to_string(),
+                    group: Some("Prod-Web".to_string()),
+                    env_tier: HostEnvTier::Prod,
+                    has_live_session: true,
+                    profile: None,
+                },
+                HostGroupMember {
+                    profile_id: "p2".to_string(),
+                    name: "stg-web-02".to_string(),
+                    host: "10.0.2.12".to_string(),
+                    port: 22,
+                    username: "deploy".to_string(),
+                    group: Some("Prod-Web".to_string()),
+                    env_tier: HostEnvTier::Staging,
+                    has_live_session: false,
+                    profile: None,
+                },
+            ],
+        };
+        let group_confirm = HostGroupConfirmState::new(
+            choice_snippet.id.clone(),
+            choice_snippet.title.clone(),
+            "systemctl restart api".to_string(),
+            vec![prod_group],
+            None,
+        );
+        let group_snapshot = HostGroupRunSnapshot {
+            run_id: 7,
+            snippet_id: choice_snippet.id.clone(),
+            snippet_title: choice_snippet.title,
+            group_name: "Prod-Web".to_string(),
+            rendered_command: "systemctl status api".to_string(),
+            redact_output: true,
+            started_unix_ms: 1_700_000_000_000,
+            finished_unix_ms: Some(1_700_000_001_250),
+            cancelled: false,
+            results: vec![
+                HostExecResult {
+                    profile_id: "p1".to_string(),
+                    host_name: "prod-web-01".to_string(),
+                    host_address: "deploy@10.0.1.11".to_string(),
+                    env_tier: HostEnvTier::Prod,
+                    status: HostExecStatus::Succeeded,
+                    reused_live_session: true,
+                    exit_code: Some(0),
+                    stdout: "active (running) token=[REDACTED]".to_string(),
+                    stderr: String::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                    redacted_count: 1,
+                    error_message: None,
+                    duration_ms: 180,
+                },
+                HostExecResult {
+                    profile_id: "p2".to_string(),
+                    host_name: "stg-web-02".to_string(),
+                    host_address: "deploy@10.0.2.12".to_string(),
+                    env_tier: HostEnvTier::Staging,
+                    status: HostExecStatus::Failed,
+                    reused_live_session: false,
+                    exit_code: Some(1),
+                    stdout: String::new(),
+                    stderr: "unit api.service not found".to_string(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                    redacted_count: 0,
+                    error_message: None,
+                    duration_ms: 420,
+                },
+            ],
+        };
+
+        let session_id = SessionId::new();
+        let pane_id = PaneId::new();
+        let triggers_shared = Arc::new(TriggersSharedState::new());
+        triggers_shared.activate_with(None);
+        let webhook_rule = TriggerRule {
+            id: "audit.webhook".to_string(),
+            name: "Incident Webhook".to_string(),
+            enabled: true,
+            match_mode: TriggerMatchMode::Regex,
+            pattern: r"ALERT: (?P<msg>.+)".to_string(),
+            prefilter_keyword: Some("ALERT:".to_string()),
+            case_insensitive: false,
+            scope: TriggerScope::Global,
+            action: TriggerAction::SendWebhook {
+                url: "https://hooks.example.com/pawsh".to_string(),
+                auth_mode: WebhookAuthMode::BearerToken,
+                redact_secrets: true,
+                debounce_ms: 5_000,
+            },
+            guardrails: TriggerGuardrails::for_passive_action(),
+            stop_on_match: false,
+        };
+        let inline_rule = TriggerRule {
+            id: "audit.inline".to_string(),
+            name: "Highlight PANIC".to_string(),
+            enabled: true,
+            match_mode: TriggerMatchMode::Keyword,
+            pattern: "PANIC".to_string(),
+            prefilter_keyword: None,
+            case_insensitive: false,
+            scope: TriggerScope::Global,
+            action: TriggerAction::HighlightInline {
+                preset: InlineHighlightPreset::AlertRed,
+                fg_hex: None,
+                bg_hex: None,
+                bold: true,
+                italic: false,
+                underline: false,
+            },
+            guardrails: TriggerGuardrails::for_passive_action(),
+            stop_on_match: false,
+        };
+        {
+            let mut g = triggers_shared.write();
+            g.config.rules = vec![
+                webhook_rule.clone(),
+                inline_rule,
+                TriggerRule {
+                    id: "audit.script".to_string(),
+                    name: "Run Triage".to_string(),
+                    enabled: true,
+                    match_mode: TriggerMatchMode::Keyword,
+                    pattern: "OOMKilled".to_string(),
+                    prefilter_keyword: None,
+                    case_insensitive: false,
+                    scope: TriggerScope::Global,
+                    action: TriggerAction::RunScript {
+                        program: "/usr/local/bin/triage.sh".to_string(),
+                        args: vec!["--quick".to_string()],
+                        working_dir: None,
+                        timeout_ms: 10_000,
+                    },
+                    guardrails: TriggerGuardrails::for_passive_action(),
+                    stop_on_match: false,
+                },
+                TriggerRule {
+                    id: "audit.capture".to_string(),
+                    name: "Capture Errors".to_string(),
+                    enabled: true,
+                    match_mode: TriggerMatchMode::Keyword,
+                    pattern: "ERROR".to_string(),
+                    prefilter_keyword: None,
+                    case_insensitive: false,
+                    scope: TriggerScope::Global,
+                    action: TriggerAction::CaptureOutput {
+                        label_template: "ERR".to_string(),
+                        color_hex: Some("#EF4444".to_string()),
+                    },
+                    guardrails: TriggerGuardrails::for_passive_action(),
+                    stop_on_match: false,
+                },
+            ];
+            g.expanded_rule_id = Some(webhook_rule.id.clone());
+            g.editor = Some(TriggerRuleEditor::from_rule(&webhook_rule));
+            g.webhook_secret_hints.insert(webhook_rule.id, true);
+            g.captured_output.panel_open = true;
+            g.captured_output.push_bounded(CapturedOutputEntry {
+                id: 1,
+                session_id,
+                pane_id: Some(pane_id),
+                session_label: "prod-api-01".to_string(),
+                rule_id: "audit.capture".to_string(),
+                trigger_name: "Capture Errors".to_string(),
+                tag_label: "ERR".to_string(),
+                color: Some(RgbColor::from_u32(0xEF4444)),
+                matched_text: "ERROR".to_string(),
+                line_text: "2026-12-27 ERROR upstream connection reset by peer".to_string(),
+                abs_line: Some(412),
+                line_seq: 12,
+                timestamp_ms: 1_700_000_000_000,
+            });
+            g.pending_scripts.insert(
+                session_id,
+                PendingScriptConfirmation {
+                    request_id: "req-audit-1".to_string(),
+                    rule_id: "audit.script".to_string(),
+                    rule_name: "Run Triage".to_string(),
+                    session_id,
+                    session_label: "prod-api-01".to_string(),
+                    program: "/usr/local/bin/triage.sh".to_string(),
+                    args: vec!["--quick".to_string()],
+                    working_dir: None,
+                    timeout_ms: 10_000,
+                    env_vars: BTreeMap::new(),
+                    matched_excerpt: "OOMKilled pod/api-0".to_string(),
+                    created_at_ms: pawsh_core::time::unix_epoch_ms(),
+                    expires_at_ms: pawsh_core::time::unix_epoch_ms().saturating_add(30_000),
+                },
+            );
+            triggers_shared
+                .inline_highlighter
+                .rebuild(true, &g.config.rules);
+        }
+        assert!(triggers_shared.inline_highlighter.is_enabled());
+
+        let surfaces = [
+            ("choice-param", P53Surface::ChoiceParamModal),
+            ("import-export", P53Surface::ImportExportModal),
+            ("group-confirm", P53Surface::HostGroupConfirm),
+            ("group-summary", P53Surface::HostGroupSummary),
+            ("triggers-tab", P53Surface::TriggersSettings),
+            ("captured-script", P53Surface::CapturedAndScriptBanner),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for (surface_tag, surface) in surfaces {
+                            let (vp_w, vp_h) = (1140.0_f32, 760.0_f32);
+                            let captured_bounds = Rc::new(RefCell::new(None));
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let snippets_runtime = snippets_runtime.clone();
+                                let param_prompt = param_prompt.clone();
+                                let io_state = io_state.clone();
+                                let group_confirm = group_confirm.clone();
+                                let group_snapshot = group_snapshot.clone();
+                                let triggers_shared = Arc::clone(&triggers_shared);
+                                let triggers_ui =
+                                    TriggersUiPlugin::with_shared(Arc::clone(&triggers_shared));
+                                let cb = Rc::clone(&captured_bounds);
+                                move |_, _| P53AuditHarness {
+                                    surface,
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    snippets_runtime,
+                                    param_prompt,
+                                    io_state,
+                                    group_confirm,
+                                    group_snapshot,
+                                    group_summary_ui: HostGroupSummaryUiState::default(),
+                                    triggers_shared,
+                                    triggers_ui,
+                                    session_id,
+                                    pane_id,
+                                    captured_bounds: cb,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p5.3 layout audit");
+
+                            let b = captured_bounds
+                                .borrow()
+                                .expect("p5.3 surface should prepaint cleanly");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 320.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                "[p5.3 {surface_tag} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify hot-disable clears inline highlights, Captured Output bar, titlebar button,
+        // and pending script confirmation banner immediately!
+        let triggers_ui = TriggersUiPlugin::with_shared(Arc::clone(&triggers_shared));
+        triggers_shared.deactivate();
+        assert!(!triggers_shared.inline_highlighter.is_enabled());
+        let mut hl_spans = Vec::new();
+        triggers_shared
+            .inline_highlighter
+            .highlight_row("PANIC now", None, &mut hl_spans);
+        assert_eq!(hl_spans.len(), 0);
+
+        let i18n = make_i18n(Locale::En);
+        let motion = MotionPolicy::instant();
+        let term_cfg = TerminalSettings::default();
+        let sink = host_action_sink(|_, _, _| {});
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &themes[0].1,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_cfg,
+            active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: Some(pane_id),
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1100.0), px(760.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        assert_eq!(
+            triggers_ui
+                .render_terminal_bar(TerminalBarDock::Bottom, &view, &sink)
+                .len(),
+            0
+        );
+        assert_eq!(
+            triggers_ui
+                .render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
+                .len(),
+            0
+        );
+        let target = SessionTarget::local_default();
+        let pane_ctx = PaneOverlayContext {
+            pane_id,
+            session_id,
+            target: &target,
+            pane_bounds: Bounds::from_corners(
+                gpui_kit::point(px(0.0), px(0.0)),
+                gpui_kit::point(px(1100.0), px(760.0)),
+            ),
+            cursor_rect: Bounds::from_corners(
+                gpui_kit::point(px(12.0), px(12.0)),
+                gpui_kit::point(px(20.0), px(28.0)),
+            ),
+            cell_width: 8.0,
+            line_height: 16.0,
+            padding: 8.0,
+            scroll_offset_y: 0.0,
+            display_offset: 0,
+            history_size: 500,
+            rows: 36,
+            abs_top_line: 400,
+            scroll_pos_lines: 0.0,
+            scrollbar_inset_px: 0.0,
+            visible_blocks: &[],
+            is_focused: true,
+            is_file_drag_over: false,
+            active_env_style: None,
+        };
+        assert_eq!(
+            triggers_ui
+                .render_pane_overlay(&pane_ctx, &view, &sink)
+                .len(),
+            0
+        );
+    }
 }

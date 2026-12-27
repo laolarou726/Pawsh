@@ -7122,15 +7122,19 @@ dependencies = [
 name = "pawsh-plugin-snippets"
 version = "1.11.0"
 dependencies = [
+ "dirs 7.0.0",
  "gpui-kit",
  "jiff 1.1.1",
  "parking_lot 0.13.0",
  "pawsh-config",
  "pawsh-core",
  "pawsh-plugin-api",
+ "pawsh-ssh",
  "pawsh-ui",
+ "regex",
  "serde",
  "serde_json",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "uuid",
@@ -7281,13 +7285,18 @@ dependencies = [
  "pawsh-config",
  "pawsh-core",
  "pawsh-plugin-api",
+ "pawsh-ssh",
  "pawsh-ui",
  "regex",
+ "reqwest 0.13.5",
+ "rustls",
  "serde",
  "serde_json",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

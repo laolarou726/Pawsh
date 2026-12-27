@@ -137,6 +137,22 @@ pawsh_core::define_catalog! {
             en: "Broadcast",
             zh_cn: "广播",
         },
+        ModeHostGroup => "mode.host_group" {
+            en: "Host Group",
+            zh_cn: "主机组",
+        },
+        TooltipHostGroup => "tooltip.host_group" {
+            en: "Run on an SSH host group…",
+            zh_cn: "在 SSH 主机组上批量执行…",
+        },
+        TooltipImportExport => "tooltip.import_export" {
+            en: "Import or export snippets (YAML / JSON)",
+            zh_cn: "导入或导出命令片段（YAML / JSON）",
+        },
+        TooltipGroupSummary => "tooltip.group_summary" {
+            en: "View last host-group run summary",
+            zh_cn: "查看上次主机组执行结果",
+        },
         TooltipToggleDrawer => "tooltip.toggle_drawer" {
             en: "Toggle Snippets Drawer",
             zh_cn: "切换命令片段抽屉",
@@ -290,8 +306,256 @@ pawsh_core::define_catalog! {
             zh_cn: "例如：docker logs -f --tail {{lines:100}} {{container|容器名称|app}}",
         },
         EditorVarsHelp => "editor.vars_help" {
-            en: "Vars: {{host}} {{user}} {{cwd}} {{date}} {{time}} · Params: {{name:default}}",
-            zh_cn: "变量：{{host}} {{user}} {{cwd}} {{date}} {{time}} · 参数：{{name:默认值}}",
+            en: "Vars: {{host}} {{user}} {{cwd}} · Params: {{name:def}} · Choices: {{env|choice:dev,prod}}",
+            zh_cn: "变量：{{host}} {{user}} {{cwd}} · 参数：{{name:默认}} · 选项：{{env|choice:dev,prod}}",
+        },
+        PromptChoiceHint => "prompt.choice_hint" {
+            en: "Use ←/→ or 1–9 to pick an option · Tab switches field",
+            zh_cn: "按 ←/→ 或数字 1–9 选择选项 · Tab 切换字段",
+        },
+        PromptChoiceDropdown => "prompt.choice_dropdown" (fn prompt_choice_dropdown(count)) {
+            en: "{count} options",
+            zh_cn: "{count} 个选项",
+        },
+        IoTitle => "io.title" {
+            en: "Import & Export Snippets",
+            zh_cn: "导入与导出命令片段",
+        },
+        IoTabExport => "io.tab_export" {
+            en: "Export",
+            zh_cn: "导出",
+        },
+        IoTabImport => "io.tab_import" {
+            en: "Import",
+            zh_cn: "导入",
+        },
+        IoFormatLabel => "io.format_label" {
+            en: "File Format",
+            zh_cn: "文件格式",
+        },
+        IoScopeLabel => "io.scope_label" {
+            en: "Export Scope",
+            zh_cn: "导出范围",
+        },
+        IoScopeAll => "io.scope_all" {
+            en: "All Snippets",
+            zh_cn: "全部片段",
+        },
+        IoScopeCurrent => "io.scope_current" {
+            en: "Current Filter / Folder",
+            zh_cn: "当前筛选 / 文件夹",
+        },
+        IoExportCount => "io.export_count" (fn io_export_count(count)) {
+            en: "{count, plural, one {# snippet ready to export} other {# snippets ready to export}}",
+            zh_cn: "将导出 {count} 条命令片段",
+        },
+        IoActionChooseExport => "io.action_choose_export" {
+            en: "Save Export File…",
+            zh_cn: "选择导出路径…",
+        },
+        IoActionChooseImport => "io.action_choose_import" {
+            en: "Choose YAML / JSON File…",
+            zh_cn: "选择 YAML / JSON 文件…",
+        },
+        IoImportHint => "io.import_hint" {
+            en: "Supports Pawsh YAML (.yaml/.yml) and JSON (.json) files up to 4 MiB.",
+            zh_cn: "支持最大 4 MiB 的 Pawsh YAML (.yaml/.yml) 与 JSON (.json) 文件。",
+        },
+        IoPreviewSummary => "io.preview_summary" (fn io_preview_summary(new_count, conflict_count)) {
+            en: "{new_count} new · {conflict_count} conflicts",
+            zh_cn: "{new_count} 条新增 · {conflict_count} 条冲突",
+        },
+        IoConflictModeLabel => "io.conflict_mode_label" {
+            en: "On Conflict",
+            zh_cn: "冲突处理方式",
+        },
+        IoConflictSkip => "io.conflict_skip" {
+            en: "Skip",
+            zh_cn: "跳过",
+        },
+        IoConflictOverwrite => "io.conflict_overwrite" {
+            en: "Overwrite",
+            zh_cn: "覆盖",
+        },
+        IoConflictRename => "io.conflict_rename" {
+            en: "Rename",
+            zh_cn: "重命名保留",
+        },
+        IoActionConfirmImport => "io.action_confirm_import" {
+            en: "Import Snippets",
+            zh_cn: "确认导入",
+        },
+        StatusExported => "status.exported" (fn status_exported(count, file)) {
+            en: "Exported {count} snippet(s) to {file}",
+            zh_cn: "已导出 {count} 条片段至 {file}",
+        },
+        StatusImported => "status.imported" (fn status_imported(added, overwritten, renamed, skipped)) {
+            en: "Imported: +{added} new, {overwritten} overwritten, {renamed} renamed, {skipped} skipped",
+            zh_cn: "导入完成：新增 {added}，覆盖 {overwritten}，重命名 {renamed}，跳过 {skipped}",
+        },
+        GroupConfirmTitle => "group.confirm_title" {
+            en: "Run Snippet on Host Group",
+            zh_cn: "在主机组上批量执行片段",
+        },
+        GroupSelectLabel => "group.select_label" {
+            en: "Target SSH Host Group",
+            zh_cn: "目标 SSH 主机组",
+        },
+        GroupEmptyTitle => "group.empty_title" {
+            en: "No saved SSH host groups found. Enable the SSH plugin and add SSH hosts first.",
+            zh_cn: "未找到已保存的 SSH 主机组。请先启用 SSH 插件并添加 SSH 主机。",
+        },
+        GroupTargetsHeader => "group.targets_header" (fn group_targets_header(count)) {
+            en: "TARGET HOSTS ({count})",
+            zh_cn: "目标主机（{count} 台）",
+        },
+        GroupSessionLive => "group.session_live" {
+            en: "Live session",
+            zh_cn: "复用会话",
+        },
+        GroupSessionConnect => "group.session_connect" {
+            en: "Will connect",
+            zh_cn: "新建连接",
+        },
+        GroupConcurrencyLabel => "group.concurrency_label" {
+            en: "Max Concurrent Hosts",
+            zh_cn: "最大并发主机数",
+        },
+        GroupTimeoutLabel => "group.timeout_label" {
+            en: "Per-Host Timeout",
+            zh_cn: "单主机超时",
+        },
+        GroupRedactLabel => "group.redact_label" {
+            en: "Redact secrets in collected output (P1.5)",
+            zh_cn: "对收集的输出自动脱敏（P1.5）",
+        },
+        GroupHazardSafe => "group.hazard_safe" {
+            en: "Safe",
+            zh_cn: "低风险",
+        },
+        GroupHazardCaution => "group.hazard_caution" {
+            en: "Caution",
+            zh_cn: "需注意",
+        },
+        GroupHazardDangerous => "group.hazard_dangerous" {
+            en: "Dangerous",
+            zh_cn: "高风险",
+        },
+        GroupHazardCritical => "group.hazard_critical" {
+            en: "Critical",
+            zh_cn: "极高风险",
+        },
+        GroupCheckboxConfirm => "group.checkbox_confirm" {
+            en: "I have reviewed every target host and command impact",
+            zh_cn: "我已核对所有目标主机与命令影响",
+        },
+        GroupTypedPrompt => "group.typed_prompt" (fn group_typed_prompt(phrase)) {
+            en: "Type {phrase} to confirm execution on protected hosts",
+            zh_cn: "输入 {phrase} 以确认在受保护主机上执行",
+        },
+        GroupActionRun => "group.action_run" (fn group_action_run(count)) {
+            en: "Run on {count, plural, one {# Host} other {# Hosts}}",
+            zh_cn: "在 {count} 台主机执行",
+        },
+        GroupSummaryTitle => "group.summary_title" {
+            en: "Host-Group Execution Summary",
+            zh_cn: "主机组执行结果汇总",
+        },
+        GroupSearchPlaceholder => "group.search_placeholder" {
+            en: "Filter hosts or output…",
+            zh_cn: "搜索主机或输出内容…",
+        },
+        GroupFilterAll => "group.filter_all" {
+            en: "All",
+            zh_cn: "全部",
+        },
+        GroupFilterSucceeded => "group.filter_succeeded" {
+            en: "Succeeded",
+            zh_cn: "成功",
+        },
+        GroupFilterFailed => "group.filter_failed" {
+            en: "Failed",
+            zh_cn: "失败",
+        },
+        GroupFilterRunning => "group.filter_running" {
+            en: "Running",
+            zh_cn: "执行中",
+        },
+        GroupActionCancelRun => "group.action_cancel_run" {
+            en: "Cancel Run",
+            zh_cn: "取消执行",
+        },
+        GroupActionRetryFailed => "group.action_retry_failed" {
+            en: "Retry Failed",
+            zh_cn: "重试失败主机",
+        },
+        GroupActionCopyReport => "group.action_copy_report" {
+            en: "Copy Report",
+            zh_cn: "复制报告",
+        },
+        GroupActionExportReport => "group.action_export_report" {
+            en: "Export Report…",
+            zh_cn: "导出报告…",
+        },
+        GroupActionExportMd => "group.action_export_md" {
+            en: "Export Markdown…",
+            zh_cn: "导出 Markdown…",
+        },
+        GroupActionExportJson => "group.action_export_json" {
+            en: "Export JSON…",
+            zh_cn: "导出 JSON…",
+        },
+        GroupStatusPending => "group.status_pending" {
+            en: "Pending",
+            zh_cn: "等待中",
+        },
+        GroupStatusRunning => "group.status_running" {
+            en: "Running",
+            zh_cn: "执行中",
+        },
+        GroupStatusOk => "group.status_ok" {
+            en: "OK",
+            zh_cn: "成功",
+        },
+        GroupStatusFailed => "group.status_failed" {
+            en: "Failed",
+            zh_cn: "失败",
+        },
+        GroupStatusTimedOut => "group.status_timed_out" {
+            en: "Timed Out",
+            zh_cn: "超时",
+        },
+        GroupStatusCancelled => "group.status_cancelled" {
+            en: "Cancelled",
+            zh_cn: "已取消",
+        },
+        GroupExitCode => "group.exit_code" (fn group_exit_code(code)) {
+            en: "exit {code}",
+            zh_cn: "退出码 {code}",
+        },
+        GroupStatusSavedReport => "group.status_saved_report" (fn group_status_saved_report(file)) {
+            en: "Saved report to {file}",
+            zh_cn: "已保存报告至 {file}",
+        },
+        ErrOpenSaveDialog => "err.open_save_dialog" (fn err_open_save_dialog(err)) {
+            en: "Failed to open save dialog: {err}",
+            zh_cn: "打开保存对话框失败：{err}",
+        },
+        ErrOpenFilePicker => "err.open_file_picker" (fn err_open_file_picker(err)) {
+            en: "Failed to open file picker: {err}",
+            zh_cn: "打开文件选择器失败：{err}",
+        },
+        GroupRedactedBadge => "group.redacted_badge" (fn group_redacted_badge(count)) {
+            en: "{count, plural, one {# secret redacted} other {# secrets redacted}}",
+            zh_cn: "已脱敏 {count} 处敏感信息",
+        },
+        GroupStatusCopied => "group.status_copied" {
+            en: "Host-group execution report copied to clipboard",
+            zh_cn: "主机组执行报告已复制到剪贴板",
+        },
+        GroupStatusNoOutput => "group.status_no_output" {
+            en: "(no output)",
+            zh_cn: "（无输出）",
         },
         EditorErrTitleRequired => "editor.err.title_required" {
             en: "Snippet title cannot be empty.",
@@ -402,6 +666,22 @@ pawsh_core::define_catalog! {
         NewSnippetDesc => "pawsh.snippets.new_snippet.desc" {
             en: "Create a new snippet",
             zh_cn: "创建新的命令片段",
+        },
+        ImportExportTitle => "pawsh.snippets.import_export.title" {
+            en: "Snippets: Import / Export (YAML & JSON)…",
+            zh_cn: "命令片段：导入 / 导出（YAML 与 JSON）…",
+        },
+        ImportExportDesc => "pawsh.snippets.import_export.desc" {
+            en: "Import or export your command snippets library in YAML or JSON format",
+            zh_cn: "以 YAML 或 JSON 格式导入或导出命令片段库",
+        },
+        RunOnGroupTitle => "pawsh.snippets.run_on_group.title" {
+            en: "Snippets: Run on Host Group…",
+            zh_cn: "命令片段：在主机组上批量执行…",
+        },
+        RunOnGroupDesc => "pawsh.snippets.run_on_group.desc" {
+            en: "Execute a command snippet across a saved SSH host group with safety confirmation",
+            zh_cn: "经安全确认后在已保存的 SSH 主机组上批量执行命令片段",
         },
     }
 }

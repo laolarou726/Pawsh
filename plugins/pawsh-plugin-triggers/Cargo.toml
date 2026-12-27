@@ -15,13 +15,18 @@ parking_lot.workspace = true
 pawsh-config.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true
+pawsh-ssh.workspace = true
 pawsh-ui.workspace = true
 regex.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

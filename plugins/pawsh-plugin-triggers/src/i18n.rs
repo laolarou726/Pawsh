@@ -261,6 +261,178 @@ pawsh_core::define_catalog! {
             en: "Session Logging",
             zh_cn: "会话录制",
         },
+        ActionKindRunScript => "action_kind.run_script" {
+            en: "Run Script",
+            zh_cn: "运行脚本",
+        },
+        ActionKindWebhook => "action_kind.webhook" {
+            en: "Send Webhook",
+            zh_cn: "发送 Webhook",
+        },
+        ActionKindInlineHighlight => "action_kind.inline_highlight" {
+            en: "Inline Highlight",
+            zh_cn: "行内高亮",
+        },
+        ActionKindCaptureOutput => "action_kind.capture_output" {
+            en: "Capture Output",
+            zh_cn: "捕获输出",
+        },
+        FieldScriptProgram => "field.script_program" {
+            en: "Executable / Script Path",
+            zh_cn: "可执行程序 / 脚本路径",
+        },
+        FieldScriptArgs => "field.script_args" {
+            en: "Static Arguments",
+            zh_cn: "静态参数列表",
+        },
+        FieldScriptTimeout => "field.script_timeout" {
+            en: "Timeout (ms)",
+            zh_cn: "执行超时 (ms)",
+        },
+        HintScriptSecurity => "hint.script_security" {
+            en: "Always asks for confirmation. Matched text & captures are passed via PAWSH_TRIGGER_* env vars (never shell-interpolated).",
+            zh_cn: "每次执行前需用户确认；匹配文本与捕获组仅通过 PAWSH_TRIGGER_* 环境变量安全传递（绝不拼入 Shell）。",
+        },
+        PlaceholderScriptProgram => "placeholder.script_program" {
+            en: "e.g. /usr/local/bin/notify.sh",
+            zh_cn: "例如：/usr/local/bin/notify.sh",
+        },
+        PlaceholderScriptArgs => "placeholder.script_args" {
+            en: "Optional space-separated static args…",
+            zh_cn: "可选静态参数（空格分隔）…",
+        },
+        ScriptBannerTitle => "script.banner_title" (fn script_banner_title(rule)) {
+            en: "Confirm Trigger Script: {rule}",
+            zh_cn: "确认运行触发器脚本：{rule}",
+        },
+        ScriptBannerRun => "script.banner_run" {
+            en: "Run Script",
+            zh_cn: "确认运行",
+        },
+        ScriptBannerCancel => "script.banner_cancel" {
+            en: "Cancel",
+            zh_cn: "取消",
+        },
+        FieldWebhookUrl => "field.webhook_url" {
+            en: "Webhook URL (POST JSON)",
+            zh_cn: "Webhook 地址（POST JSON）",
+        },
+        FieldWebhookAuth => "field.webhook_auth" {
+            en: "Authentication",
+            zh_cn: "身份认证",
+        },
+        FieldWebhookHeader => "field.webhook_header" {
+            en: "Custom Header Name",
+            zh_cn: "自定义请求头名称",
+        },
+        FieldWebhookSecret => "field.webhook_secret" {
+            en: "Auth Secret (OS Keychain Only)",
+            zh_cn: "认证密钥（仅存系统钥匙串）",
+        },
+        FieldWebhookRedact => "field.webhook_redact" {
+            en: "Scrub secrets before sending (P1.5)",
+            zh_cn: "发送前自动脱敏敏感信息（P1.5）",
+        },
+        FieldWebhookDebounce => "field.webhook_debounce" {
+            en: "Debounce Interval (ms)",
+            zh_cn: "防抖间隔 (ms)",
+        },
+        WebhookAuthNone => "webhook.auth_none" {
+            en: "None",
+            zh_cn: "无",
+        },
+        WebhookAuthBearer => "webhook.auth_bearer" {
+            en: "Bearer",
+            zh_cn: "Bearer",
+        },
+        WebhookAuthHeader => "webhook.auth_header" {
+            en: "Header",
+            zh_cn: "自定义头",
+        },
+        WebhookSecretSaved => "webhook.secret_saved" {
+            en: "Saved in Keychain",
+            zh_cn: "已存钥匙串",
+        },
+        WebhookSecretSave => "webhook.secret_save" {
+            en: "Save to Keychain",
+            zh_cn: "保存至钥匙串",
+        },
+        WebhookSecretClear => "webhook.secret_clear" {
+            en: "Remove",
+            zh_cn: "移除",
+        },
+        PlaceholderWebhookUrl => "placeholder.webhook_url" {
+            en: "https://hooks.example.com/pawsh",
+            zh_cn: "https://hooks.example.com/pawsh",
+        },
+        PlaceholderWebhookHeader => "placeholder.webhook_header" {
+            en: "X-Webhook-Token",
+            zh_cn: "X-Webhook-Token",
+        },
+        PlaceholderWebhookSecret => "placeholder.webhook_secret" {
+            en: "Paste bearer token or header secret…",
+            zh_cn: "粘贴 Bearer 令牌或请求头密钥…",
+        },
+        FieldInlinePreset => "field.inline_preset" {
+            en: "Inline Highlight Color Preset",
+            zh_cn: "行内高亮配色预设",
+        },
+        FieldInlineBold => "field.inline_bold" {
+            en: "Bold",
+            zh_cn: "加粗",
+        },
+        FieldInlineItalic => "field.inline_italic" {
+            en: "Italic",
+            zh_cn: "斜体",
+        },
+        FieldInlineUnderline => "field.inline_underline" {
+            en: "Underline",
+            zh_cn: "下划线",
+        },
+        FieldCaptureLabel => "field.capture_label" {
+            en: "Captured Tag Label",
+            zh_cn: "捕获标签名称",
+        },
+        PlaceholderCaptureLabel => "placeholder.capture_label" {
+            en: "e.g. ERROR or $1",
+            zh_cn: "例如：ERROR 或 $1",
+        },
+        CapturedPanelTitle => "captured.panel_title" {
+            en: "Captured Output",
+            zh_cn: "捕获输出",
+        },
+        CapturedTooltipToggle => "captured.tooltip_toggle" {
+            en: "Toggle Captured Output Panel",
+            zh_cn: "切换捕获输出面板",
+        },
+        CapturedSearchPlaceholder => "captured.search_placeholder" {
+            en: "Filter captured lines…",
+            zh_cn: "搜索捕获的输出行…",
+        },
+        CapturedCurrentSession => "captured.current_session" {
+            en: "This Session",
+            zh_cn: "仅当前会话",
+        },
+        CapturedCopyAll => "captured.copy_all" {
+            en: "Copy All",
+            zh_cn: "复制全部",
+        },
+        CapturedCopyLine => "captured.copy_line" {
+            en: "Copy line",
+            zh_cn: "复制此行",
+        },
+        CapturedClear => "captured.clear" {
+            en: "Clear",
+            zh_cn: "清空",
+        },
+        CapturedEmpty => "captured.empty" {
+            en: "No captured output lines yet. Add a Capture Output trigger rule to collect matching lines.",
+            zh_cn: "暂无捕获输出行。添加“捕获输出”触发规则即可收集匹配行。",
+        },
+        CapturedJumpTooltip => "captured.jump_tooltip" {
+            en: "Click to jump to this line in scrollback",
+            zh_cn: "点击跳转到终端回滚中的对应行",
+        },
         UrgencyLow => "urgency.low" {
             en: "Low",
             zh_cn: "低",
@@ -382,6 +554,14 @@ pawsh_core::define_catalog! {
         ToggleEnabledDesc => "pawsh.triggers.toggle_enabled.desc" {
             en: "Enable or pause all output triggers",
             zh_cn: "启用或暂停所有输出触发器",
+        },
+        ToggleCapturedTitle => "pawsh.triggers.toggle_captured_output.title" {
+            en: "Triggers: Toggle Captured Output Panel",
+            zh_cn: "触发器：切换捕获输出面板",
+        },
+        ToggleCapturedDesc => "pawsh.triggers.toggle_captured_output.desc" {
+            en: "Show or hide the iTerm2-style Captured Output panel",
+            zh_cn: "显示或隐藏捕获输出面板",
         },
     }
 }

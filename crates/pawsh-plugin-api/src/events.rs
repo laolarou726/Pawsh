@@ -277,6 +277,9 @@ pub struct TerminalLineEvent {
     pub pane_id: Option<PaneId>,
     /// Monotonic per-session line sequence number.
     pub line_seq: u64,
+    /// Optional monotonic scrollback absolute line coordinate corresponding to this line
+    /// (suitable for [`HostAction::ScrollSessionToAbsLine`]).
+    pub abs_line: Option<u64>,
     /// Plain-text completed line (bounded to [`MAX_TERMINAL_LINE_EVENT_BYTES`]).
     pub text: String,
     /// `true` when `text` was truncated to fit within [`MAX_TERMINAL_LINE_EVENT_BYTES`].
@@ -312,12 +315,20 @@ impl TerminalLineEvent {
             session_id,
             pane_id,
             line_seq,
+            abs_line: None,
             text: bounded_text,
             truncated,
             raw_ansi: bounded_raw,
             in_alt_screen: false,
             timestamp_ms,
         }
+    }
+
+    /// Attaches the monotonic terminal scrollback absolute line coordinate to this event.
+    #[must_use]
+    pub const fn with_abs_line(mut self, abs_line: u64) -> Self {
+        self.abs_line = Some(abs_line);
+        self
     }
 }
 

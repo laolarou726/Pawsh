@@ -199,6 +199,18 @@ pub fn render_triggers_tab(
                 )
                 .child(
                     Button::new(
+                        "trig-open-captured",
+                        view.msg(TriggersKey::CapturedPanelTitle),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Flag)
+                    .motion(motion)
+                    .on_click(dispatch(sink, TriggersMessage::ToggleCapturedPanel)),
+                )
+                .child(
+                    Button::new(
                         "trig-reset-defaults",
                         view.msg(TriggersKey::ActionResetDefaults),
                         ct,
@@ -452,14 +464,7 @@ fn render_rules_section(
                 None
             };
             body = body.child(render_rule_card(
-                idx,
-                total,
-                rule,
-                expanded,
-                editor,
-                guard.focused_field,
-                view,
-                sink,
+                idx, total, rule, expanded, editor, guard, view, sink,
             ));
         }
     }
@@ -469,7 +474,7 @@ fn render_rules_section(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "trigger rule card renderer accepts index, count, rule, expand state, editor, focus, view, and action sink"
+    reason = "trigger rule card renderer accepts index, count, rule, expand state, editor, runtime, view, and action sink"
 )]
 fn render_rule_card(
     idx: usize,
@@ -477,7 +482,7 @@ fn render_rule_card(
     rule: &TriggerRule,
     expanded: bool,
     editor: Option<&TriggerRuleEditor>,
-    focused_field: Option<TriggerEditField>,
+    guard: &TriggersRuntime,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -500,9 +505,11 @@ fn render_rule_card(
 
     let action_badge = view.msg(rule.action.kind().msg_key());
     let action_tone = match rule.action.kind() {
-        TriggerActionKind::SendText => Tone::Warning,
-        TriggerActionKind::Notify => Tone::Accent,
-        TriggerActionKind::HighlightBadge => Tone::Danger,
+        TriggerActionKind::SendText | TriggerActionKind::RunScript => Tone::Warning,
+        TriggerActionKind::Notify
+        | TriggerActionKind::SendWebhook
+        | TriggerActionKind::CaptureOutput => Tone::Accent,
+        TriggerActionKind::HighlightBadge | TriggerActionKind::HighlightInline => Tone::Danger,
         TriggerActionKind::OverrideEnvPreset => Tone::Success,
         TriggerActionKind::ToggleSessionLogging => Tone::Neutral,
     };
@@ -671,14 +678,7 @@ fn render_rule_card(
         );
 
     if let Some(ed) = editor {
-        card = card.child(render_inline_editor(
-            idx,
-            rule,
-            ed,
-            focused_field,
-            view,
-            sink,
-        ));
+        card = card.child(render_inline_editor(idx, rule, ed, guard, view, sink));
     }
 
     card.into_any_element()
@@ -688,10 +688,11 @@ fn render_inline_editor(
     idx: usize,
     rule: &TriggerRule,
     ed: &TriggerRuleEditor,
-    focused_field: Option<TriggerEditField>,
+    guard: &TriggersRuntime,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let focused_field = guard.focused_field;
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = view.effective_motion();
@@ -1147,6 +1148,13 @@ fn render_inline_editor(
                     );
                 }),
             );
+        }
+        other => {
+            if let Some(ext_ctrl) = crate::settings_actions_ui::render_extended_action_controls(
+                idx, &rule.id, other, ed, guard, view, sink,
+            ) {
+                form = form.child(ext_ctrl);
+            }
         }
     }
 
