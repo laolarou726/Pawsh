@@ -7,8 +7,10 @@
 //! TUIs (`vim`, `htop`, `less`), terminal modes (e.g. tmux copy-mode), non-shell REPLs, and empty
 //! prompts.
 
+pub mod config;
 pub mod engine;
 pub mod env;
+pub mod fig_specs;
 pub mod history;
 pub mod i18n;
 pub mod parser;
@@ -19,6 +21,7 @@ pub mod settings_tab;
 pub mod specs;
 pub mod types;
 
+use config::completions_dir_for_config_root;
 use engine::{
     CompletionRequest, CompletionResult, IntelliSenseConfig, IntelliSenseEngine,
     should_chain_after_accept,
@@ -38,6 +41,7 @@ use pawsh_plugin_api::{
     PluginInitContext, PluginManifest, PluginResult, ServiceRegistry, SettingsSearchItem,
     SettingsTabDescriptor, TerminalInputKind,
 };
+use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{
     ActiveCursorContext, HostActionSink, IconName, PaneOverlayContext, UiPlugin,
     WorkspaceRenderView,
@@ -63,6 +67,7 @@ pub const TAB_INTELLISENSE: &str = "intellisense";
 pub const CMD_TRIGGER: &str = "intellisense.trigger";
 pub const CMD_TOGGLE: &str = "intellisense.toggle";
 pub const CMD_RELOAD_HISTORY: &str = "intellisense.reload_history";
+pub const CMD_RELOAD_SPECS: &str = "intellisense.reload_specs";
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::PANE_OVERLAY_UI
     .union(PluginCapabilities::SETTINGS_UI)
@@ -79,6 +84,16 @@ pub(crate) enum IntelliSenseMsg {
     UpdateConfig(IntelliSenseConfig),
     ReloadHistory,
     ClearHistory,
+    ReloadSpecs,
+    OpenCompletionsDir,
+    DownloadCommunityPack,
+    CancelCommunityPack,
+    RemoveCommunityPack,
+    FocusManifestUrlInput,
+    SetManifestUrlSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
 }
 
 /// Drop guard ensuring [`SessionEnvRegistry::record_remote_probe_failure`] runs automatically
@@ -333,6 +348,7 @@ impl SharedState {
     }
 
     fn apply_config(&self, parsed: IntelliSenseConfig) {
+        let should_enable_remote_hist = parsed.enabled && parsed.enable_remote_history;
         if !parsed.enable_remote_history {
             self.engine.remote().clear_all_remote_history();
         }
@@ -342,11 +358,25 @@ impl SharedState {
         self.enabled.store(parsed.enabled, Ordering::Release);
         *self.config.write() = parsed;
         self.config_rev.fetch_add(1, Ordering::Release);
-        if parsed.enabled && parsed.enable_remote_history {
+        if should_enable_remote_hist {
             self.engine
                 .remote()
                 .ensure_remote_history_loading_all_connected(Some(&self.bg_ready_notify));
         }
+    }
+
+    fn reload_fig_specs_async(&self) {
+        let rt = self.engine.remote().runtime_handle_if_synced();
+        self.engine
+            .fig_specs()
+            .reload_async(rt.as_ref(), Some(Arc::clone(&self.bg_ready_notify)));
+    }
+
+    fn open_completions_dir_async(&self) {
+        let rt = self.engine.remote().runtime_handle_if_synced();
+        self.engine
+            .fig_specs()
+            .open_completions_dir_async(rt.as_ref(), Some(Arc::clone(&self.bg_ready_notify)));
     }
 }
 
@@ -398,11 +428,20 @@ impl PawshPlugin for IntelliSensePlugin {
     fn activate(&mut self, ctx: &mut PluginActivateContext<'_>) -> PluginResult<()> {
         self.shared.sync_services(ctx.services());
         let cfg = IntelliSenseConfig::from_toml(ctx.raw_config());
+        let enable_history = cfg.enable_history;
+        let enable_fig_specs = cfg.enabled && cfg.enable_specs && cfg.enable_fig_specs;
+        self.shared
+            .engine
+            .fig_specs()
+            .set_completions_dir(completions_dir_for_config_root(ctx.config_root()));
         self.shared.apply_config(cfg);
 
         self.shared.ensure_local_env_probed_async();
-        if cfg.enable_history {
+        if enable_history {
             self.shared.ensure_history_loaded_async();
+        }
+        if enable_fig_specs {
+            self.shared.reload_fig_specs_async();
         }
 
         ctx.register_command(
@@ -434,6 +473,17 @@ impl PawshPlugin for IntelliSensePlugin {
             .with_icon(IconName::RefreshCw.asset_path()),
         )?;
 
+        ctx.register_command(
+            CommandSpec::new(
+                CMD_RELOAD_SPECS,
+                PLUGIN_ID,
+                "Reload IntelliSense Completion Specs",
+            )
+            .with_description("Rescan external Fig/withfig JSON completion specs")
+            .with_category("Terminal")
+            .with_icon(IconName::Package.asset_path()),
+        )?;
+
         ctx.subscribe_hooks(
             HookFlags::ON_INTELLISENSE
                 | HookFlags::ON_COMMAND_BLOCK
@@ -451,6 +501,7 @@ impl PawshPlugin for IntelliSensePlugin {
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         self.shared.clear_core_history_handle();
         self.shared.engine.clear_path_cache();
+        self.shared.engine.fig_specs().clear_all();
         self.shared.engine.env_registry().clear_all_remote();
         self.shared.engine.remote().clear_all();
         Ok(())
@@ -622,11 +673,13 @@ struct EvalKey {
     filter_by_environment: bool,
     enable_live_context: bool,
     show_parameter_hints: bool,
+    enable_fig_specs: bool,
     manual: bool,
     history_rev: u64,
     path_rev: u64,
     dynamic_rev: u64,
     env_rev: u64,
+    fig_specs_rev: u64,
     remote_path_rev: u64,
     remote_history_rev: u64,
     remote_git_rev: u64,
@@ -742,6 +795,8 @@ impl PopupState {
 pub struct IntelliSenseUiPlugin {
     shared: Arc<SharedState>,
     popup: Mutex<PopupState>,
+    manifest_url_edit: Mutex<TextEditState>,
+    manifest_url_focused: AtomicBool,
     sink_slot: Rc<RefCell<Option<HostActionSink>>>,
     wakeup_task: Option<Task<()>>,
     wakeup_active: Arc<AtomicBool>,
@@ -755,13 +810,44 @@ impl Default for IntelliSenseUiPlugin {
 
 impl IntelliSenseUiPlugin {
     fn with_shared(shared: Arc<SharedState>) -> Self {
+        let initial_url = shared.config.read().community_pack_manifest_url.clone();
         Self {
             shared,
             popup: Mutex::new(PopupState::default()),
+            manifest_url_edit: Mutex::new(TextEditState::new(initial_url)),
+            manifest_url_focused: AtomicBool::new(false),
             sink_slot: Rc::new(RefCell::new(None)),
             wakeup_task: None,
             wakeup_active: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    #[inline]
+    fn is_manifest_input_active(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        view.settings_open
+            && view.active_settings_tab == Some(TAB_INTELLISENSE)
+            && self.manifest_url_focused.load(Ordering::Acquire)
+    }
+
+    fn commit_manifest_url_to_config(&self) -> Option<HostAction> {
+        let edited = self.manifest_url_edit.lock().text().trim().to_string();
+        let next = {
+            let mut cfg = self.shared.config.write();
+            if cfg.community_pack_manifest_url == edited {
+                return None;
+            }
+            cfg.community_pack_manifest_url = edited;
+            let clamped = cfg.clone().clamped();
+            *cfg = clamped.clone();
+            clamped
+        };
+        *self.manifest_url_edit.lock() =
+            TextEditState::new(next.community_pack_manifest_url.clone());
+        self.shared.config_rev.fetch_add(1, Ordering::Release);
+        Some(HostAction::SavePluginConfig {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            config: next.to_toml_value(),
+        })
     }
 
     fn ensure_wakeup_task(&mut self, window: &mut Window, cx: &mut App) {
@@ -916,7 +1002,7 @@ impl IntelliSenseUiPlugin {
     /// a non-shell local REPL owns the foreground, when the prompt line is empty, when the user
     /// has not recently typed, or when the plugin is disabled.
     fn sync_popup_for_cursor(&self, cursor: Option<&ActiveCursorContext>, force_manual: bool) {
-        let config = *self.shared.config.read();
+        let config = self.shared.config.read().clone();
         let config_rev = self.shared.config_rev.load(Ordering::Acquire);
         let mut popup = self.popup.lock();
 
@@ -1056,11 +1142,13 @@ impl IntelliSenseUiPlugin {
             filter_by_environment: config.filter_by_environment,
             enable_live_context: config.enable_live_context,
             show_parameter_hints: config.show_parameter_hints,
+            enable_fig_specs: config.enable_fig_specs,
             manual: effective_manual,
             history_rev: self.shared.engine.history().read().revision(),
             path_rev: self.shared.engine.path_cache_revision(),
             dynamic_rev: self.shared.engine.dynamic_cache_revision(),
             env_rev: self.shared.engine.env_revision(),
+            fig_specs_rev: self.shared.engine.fig_specs_revision(),
             remote_path_rev: self.shared.engine.remote_path_cache_revision(),
             remote_history_rev: self.shared.engine.remote_history_revision(),
             remote_git_rev: self.shared.engine.remote_git_cache_revision(),
@@ -1446,16 +1534,28 @@ impl UiPlugin for IntelliSenseUiPlugin {
     fn on_activate(
         &mut self,
         config: Option<&toml::Value>,
-        _config_root: &Path,
+        config_root: &Path,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<HostAction> {
         let cfg = IntelliSenseConfig::from_toml(config);
+        let enable_history = cfg.enable_history;
+        let enable_fig_specs = cfg.enabled && cfg.enable_specs && cfg.enable_fig_specs;
+        *self.manifest_url_edit.lock() =
+            TextEditState::new(cfg.community_pack_manifest_url.clone());
+        self.manifest_url_focused.store(false, Ordering::Release);
+        self.shared
+            .engine
+            .fig_specs()
+            .set_completions_dir(completions_dir_for_config_root(config_root));
         self.shared.apply_config(cfg);
         self.ensure_wakeup_task(window, cx);
         self.shared.ensure_local_env_probed_async();
-        if cfg.enable_history {
+        if enable_history {
             self.shared.ensure_history_loaded_async();
+        }
+        if enable_fig_specs {
+            self.shared.reload_fig_specs_async();
         }
         Vec::new()
     }
@@ -1464,9 +1564,11 @@ impl UiPlugin for IntelliSenseUiPlugin {
         self.wakeup_active.store(false, Ordering::Release);
         self.wakeup_task = None;
         self.sink_slot.borrow_mut().take();
+        self.manifest_url_focused.store(false, Ordering::Release);
         self.popup.lock().disarm_and_hide();
         self.shared.clear_core_history_handle();
         self.shared.engine.clear_path_cache();
+        self.shared.engine.fig_specs().clear_all();
         self.shared.engine.env_registry().clear_all_remote();
         self.shared.engine.remote().clear_all();
         Vec::new()
@@ -1486,10 +1588,21 @@ impl UiPlugin for IntelliSenseUiPlugin {
             IntelliSenseMsg::UpdateConfig(next) => {
                 let clamped = next.clamped();
                 let toml_val = clamped.to_toml_value();
-                if clamped.enable_history {
+                let enable_history = clamped.enable_history;
+                let enable_remote_history = clamped.enable_remote_history;
+                let should_reload_fig =
+                    clamped.enabled && clamped.enable_specs && clamped.enable_fig_specs;
+                if !self.manifest_url_focused.load(Ordering::Acquire) {
+                    *self.manifest_url_edit.lock() =
+                        TextEditState::new(clamped.community_pack_manifest_url.clone());
+                }
+                if enable_history {
                     self.shared.ensure_history_loaded_async();
                 }
                 self.shared.apply_config(clamped);
+                if should_reload_fig && self.shared.engine.fig_specs_revision() == 0 {
+                    self.shared.reload_fig_specs_async();
+                }
                 let active_remote_session = {
                     let mut popup = self.popup.lock();
                     popup.disarm_and_hide();
@@ -1497,9 +1610,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                         .then_some(popup.last_session)
                         .flatten()
                 };
-                if clamped.enable_remote_history
-                    && let Some(sid) = active_remote_session
-                {
+                if enable_remote_history && let Some(sid) = active_remote_session {
                     self.shared.engine.remote().ensure_remote_history_loading(
                         sid,
                         Some(Arc::clone(&self.shared.bg_ready_notify)),
@@ -1544,6 +1655,62 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 self.popup.lock().disarm_and_hide();
                 vec![HostAction::NotifyPluginUi]
             }
+            IntelliSenseMsg::ReloadSpecs => {
+                self.shared.reload_fig_specs_async();
+                vec![HostAction::NotifyPluginUi]
+            }
+            IntelliSenseMsg::OpenCompletionsDir => {
+                self.shared.open_completions_dir_async();
+                vec![HostAction::NotifyPluginUi]
+            }
+            IntelliSenseMsg::DownloadCommunityPack => {
+                self.manifest_url_focused.store(false, Ordering::Release);
+                let mut actions = Vec::new();
+                if let Some(save_action) = self.commit_manifest_url_to_config() {
+                    actions.push(save_action);
+                }
+                let manifest_url = self
+                    .shared
+                    .config
+                    .read()
+                    .community_pack_manifest_url
+                    .clone();
+                let rt = self.shared.engine.remote().runtime_handle_if_synced();
+                self.shared
+                    .engine
+                    .fig_specs()
+                    .start_community_pack_download(
+                        manifest_url,
+                        rt.as_ref(),
+                        Some(Arc::clone(&self.shared.bg_ready_notify)),
+                    );
+                actions.push(HostAction::NotifyPluginUi);
+                actions
+            }
+            IntelliSenseMsg::CancelCommunityPack => {
+                self.shared
+                    .engine
+                    .fig_specs()
+                    .cancel_community_pack_download();
+                vec![HostAction::NotifyPluginUi]
+            }
+            IntelliSenseMsg::RemoveCommunityPack => {
+                let rt = self.shared.engine.remote().runtime_handle_if_synced();
+                self.shared.engine.fig_specs().remove_community_pack_async(
+                    rt.as_ref(),
+                    Some(Arc::clone(&self.shared.bg_ready_notify)),
+                );
+                vec![HostAction::NotifyPluginUi]
+            }
+            IntelliSenseMsg::FocusManifestUrlInput => {
+                self.manifest_url_focused.store(true, Ordering::Release);
+                vec![HostAction::NotifyPluginUi]
+            }
+            IntelliSenseMsg::SetManifestUrlSelection { anchor, cursor } => {
+                self.manifest_url_focused.store(true, Ordering::Release);
+                self.manifest_url_edit.lock().set_selection(anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
         }
     }
 
@@ -1559,6 +1726,9 @@ impl UiPlugin for IntelliSenseUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if self.is_manifest_input_active(view) {
+            return true;
+        }
         let blocked =
             view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some();
         self.wants_input_for_cursor(view.active_cursor, blocked)
@@ -1732,7 +1902,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 let next = {
                     let mut cfg = self.shared.config.write();
                     cfg.enabled = !cfg.enabled;
-                    *cfg
+                    cfg.clone()
                 };
                 self.shared.enabled.store(next.enabled, Ordering::Release);
                 self.shared.config_rev.fetch_add(1, Ordering::Release);
@@ -1761,6 +1931,10 @@ impl UiPlugin for IntelliSenseUiPlugin {
                 }
                 vec![HostAction::NotifyPluginUi]
             }
+            CMD_RELOAD_SPECS => {
+                self.shared.reload_fig_specs_async();
+                vec![HostAction::NotifyPluginUi]
+            }
             _ => Vec::new(),
         }
     }
@@ -1770,12 +1944,61 @@ impl UiPlugin for IntelliSenseUiPlugin {
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Option<Vec<HostAction>> {
         self.shared.sync_services_if_needed(view.services);
+        if self.is_manifest_input_active(view) {
+            let key = keystroke.key.as_str();
+            if key == "escape" || key == "enter" {
+                self.manifest_url_focused.store(false, Ordering::Release);
+                let mut actions = Vec::new();
+                if let Some(save) = self.commit_manifest_url_to_config() {
+                    actions.push(save);
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                return Some(actions);
+            }
+            let outcome = self
+                .manifest_url_edit
+                .lock()
+                .handle_keystroke(keystroke, cx, false);
+            return match outcome {
+                TextEditOutcome::Ignored => None,
+                TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                    Some(vec![HostAction::NotifyPluginUi])
+                }
+            };
+        }
         let blocked =
             view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some();
         self.process_keystroke(keystroke, view.active_cursor, blocked)
+    }
+
+    fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if !self.is_manifest_input_active(view) {
+            return None;
+        }
+        Some(
+            self.manifest_url_edit
+                .lock()
+                .copy_text(false)
+                .unwrap_or_default(),
+        )
+    }
+
+    fn handle_paste(
+        &mut self,
+        text: &str,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<Vec<HostAction>> {
+        if !self.is_manifest_input_active(view) {
+            return None;
+        }
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        if !clean.is_empty() {
+            self.manifest_url_edit.lock().insert_str(&clean);
+        }
+        Some(vec![HostAction::NotifyPluginUi])
     }
 
     fn render_pane_overlay(
@@ -1882,6 +2105,20 @@ impl UiPlugin for IntelliSenseUiPlugin {
                     K::SettingsHistoryLabel.key(),
                     K::SettingsPathsLabel.key(),
                 ]),
+            SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionExternalSpecs.key())
+                .with_keywords([
+                    K::SettingsFigSpecsLabel.key(),
+                    K::SettingsActionReloadSpecs.key(),
+                    K::SettingsActionOpenCompletionsDir.key(),
+                    K::SettingsCommunityPackManifestLabel.key(),
+                    K::SettingsCommunityPackActionDownload.key(),
+                    "fig",
+                    "withfig",
+                    "json",
+                    "completions",
+                    "community",
+                    "sha256",
+                ]),
             SettingsSearchItem::new(TAB_INTELLISENSE, K::SettingsSectionRemote.key())
                 .with_keywords([
                     K::SettingsRemotePathsLabel.key(),
@@ -1906,9 +2143,21 @@ impl UiPlugin for IntelliSenseUiPlugin {
         if tab_id != TAB_INTELLISENSE {
             return None;
         }
-        let config = *self.shared.config.read();
+        let config = self.shared.config.read().clone();
         let history_count = self.shared.engine.history().read().len()
             + self.shared.engine.remote().total_remote_history_count();
+        let fig_report = self.shared.engine.fig_specs().report();
+        let pack_status = self.shared.engine.fig_specs().pack_status();
+        let open_dir_error = self.shared.engine.fig_specs().open_dir_error();
+        let manifest_edit = self.manifest_url_edit.lock().clone();
+        let manifest_focused = self.manifest_url_focused.load(Ordering::Acquire);
+        let external = settings_tab::ExternalSpecsUiState {
+            report: &fig_report,
+            pack_status: &pack_status,
+            open_dir_error: open_dir_error.as_deref(),
+            manifest_url_edit: &manifest_edit,
+            manifest_url_focused: manifest_focused,
+        };
         let update_sink = Rc::clone(sink);
         let on_update: settings_tab::SettingsUpdateCallback =
             Rc::new(move |updated, window, cx| {
@@ -1921,6 +2170,7 @@ impl UiPlugin for IntelliSenseUiPlugin {
         Some(settings_tab::render_intellisense_settings_tab_v2(
             &config,
             history_count,
+            &external,
             view,
             sink,
             &on_update,

@@ -2,7 +2,15 @@
 //! ranking, platform/distro/`$PATH` capability filtering, live filesystem & dynamic providers,
 //! and strict local/remote isolation.
 
+pub use crate::config::IntelliSenseConfig;
 use crate::env::{SessionEnvRegistry, is_command_compatible_with_env};
+use crate::fig_specs::{
+    FigCommandCollectParams, FigEvalContextParams, FigOptionCollectParams, FigSpecRegistry,
+    FigSubcommandCollectParams, ResolvedFigContext, TIER_FIG_AUGMENT_FLAG,
+    TIER_FIG_AUGMENT_SUBCOMMAND, collect_fig_command_completions, collect_fig_options,
+    collect_fig_subcommands, evaluate_fig_context, fig_descended_into_missing_subcommand,
+    native_flag_skip_set, native_subcommand_skip_set, resolve_fig_command_context,
+};
 use crate::history::{HistoryEntry, HistoryStore, is_history_entry_compatible};
 use crate::parser::{
     ActiveTokenKind, EnvVarStyle, ParsedCommandLine, QuoteState, compute_item_replacement_bytes,
@@ -23,11 +31,9 @@ use crate::types::{
 use memchr::memmem;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{SessionId, usize_to_i32_sat};
-use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // Non-Inverted Contextual Priority Tier Constants
@@ -95,101 +101,6 @@ fn scale_fuzzy_score(raw: i32) -> i32 {
 #[inline]
 fn scale_history_match(raw: i32) -> i32 {
     (raw.clamp(0, 600) * 100) / 600
-}
-
-// ---------------------------------------------------------------------------
-// Persisted Configuration
-// ---------------------------------------------------------------------------
-
-/// Persisted configuration stored under `[plugins.settings."pawsh.intellisense"]`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct IntelliSenseConfig {
-    pub enabled: bool,
-    pub auto_trigger: bool,
-    pub max_visible_items: usize,
-    pub enable_specs: bool,
-    pub enable_history: bool,
-    pub enable_paths: bool,
-    /// Enable debounced, TTL-cached remote POSIX path completion over SFTP/exec on SSH sessions.
-    pub enable_remote_paths: bool,
-    /// Opt-in lazy read-only remote shell history ingestion over SFTP per SSH session.
-    pub enable_remote_history: bool,
-    /// Cache TTL (seconds) for remote SFTP/exec directory listings.
-    pub remote_path_cache_ttl_secs: u64,
-    pub show_descriptions: bool,
-    pub min_prefix_chars: usize,
-    /// Filter commands & history by active OS, Linux distro, shell dialect, and `$PATH`.
-    pub filter_by_environment: bool,
-    /// Enable live contextual providers (CWD folders, Git, SSH, Cargo/npm/Make targets, `$ENV`).
-    pub enable_live_context: bool,
-    /// Show top command signature bar and standalone cursor-anchored parameter hint pill.
-    pub show_parameter_hints: bool,
-}
-
-impl Default for IntelliSenseConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            auto_trigger: true,
-            max_visible_items: 8,
-            enable_specs: true,
-            enable_history: true,
-            enable_paths: true,
-            enable_remote_paths: true,
-            enable_remote_history: false,
-            remote_path_cache_ttl_secs: Self::DEFAULT_REMOTE_PATH_CACHE_TTL_SECS,
-            show_descriptions: true,
-            min_prefix_chars: 2,
-            filter_by_environment: true,
-            enable_live_context: true,
-            show_parameter_hints: true,
-        }
-    }
-}
-
-impl IntelliSenseConfig {
-    pub const MIN_VISIBLE_ITEMS: usize = 4;
-    pub const MAX_VISIBLE_ITEMS: usize = 16;
-    pub const MIN_REMOTE_PATH_CACHE_TTL_SECS: u64 = 1;
-    pub const MAX_REMOTE_PATH_CACHE_TTL_SECS: u64 = 60;
-    pub const DEFAULT_REMOTE_PATH_CACHE_TTL_SECS: u64 = 8;
-
-    #[must_use]
-    pub fn clamped(mut self) -> Self {
-        self.max_visible_items = self
-            .max_visible_items
-            .clamp(Self::MIN_VISIBLE_ITEMS, Self::MAX_VISIBLE_ITEMS);
-        self.min_prefix_chars = self.min_prefix_chars.clamp(1, 4);
-        self.remote_path_cache_ttl_secs = self.remote_path_cache_ttl_secs.clamp(
-            Self::MIN_REMOTE_PATH_CACHE_TTL_SECS,
-            Self::MAX_REMOTE_PATH_CACHE_TTL_SECS,
-        );
-        self
-    }
-
-    #[inline]
-    #[must_use]
-    pub fn remote_path_ttl(self) -> Duration {
-        Duration::from_secs(self.remote_path_cache_ttl_secs.clamp(
-            Self::MIN_REMOTE_PATH_CACHE_TTL_SECS,
-            Self::MAX_REMOTE_PATH_CACHE_TTL_SECS,
-        ))
-    }
-
-    #[must_use]
-    pub fn from_toml(value: Option<&toml::Value>) -> Self {
-        value
-            .and_then(|v| v.clone().try_into::<Self>().ok())
-            .unwrap_or_default()
-            .clamped()
-    }
-
-    #[must_use]
-    pub fn to_toml_value(self) -> toml::Value {
-        toml::Value::try_from(self.clamped())
-            .unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1002,6 +913,7 @@ pub struct IntelliSenseEngine {
     dynamic: Mutex<DynamicProviderRegistry>,
     env: Arc<SessionEnvRegistry>,
     remote: Arc<RemoteIntelliSenseProvider>,
+    fig_specs: Arc<FigSpecRegistry>,
     matcher: FuzzyMatcher,
 }
 
@@ -1040,6 +952,7 @@ impl IntelliSenseEngine {
             dynamic: Mutex::new(DynamicProviderRegistry::new()),
             env,
             remote,
+            fig_specs: Arc::new(FigSpecRegistry::default()),
             matcher: FuzzyMatcher,
         }
     }
@@ -1057,6 +970,11 @@ impl IntelliSenseEngine {
     #[inline]
     pub fn remote(&self) -> &Arc<RemoteIntelliSenseProvider> {
         &self.remote
+    }
+
+    #[inline]
+    pub fn fig_specs(&self) -> &Arc<FigSpecRegistry> {
+        &self.fig_specs
     }
 
     #[inline]
@@ -1089,6 +1007,10 @@ impl IntelliSenseEngine {
 
     pub fn env_revision(&self) -> u64 {
         self.env.revision()
+    }
+
+    pub fn fig_specs_revision(&self) -> u64 {
+        self.fig_specs.revision()
     }
 
     pub fn remote_path_cache_revision(&self) -> u64 {
@@ -1230,6 +1152,8 @@ impl IntelliSenseEngine {
         let mut loading = false;
         let mut signature: Option<CommandSignature> = None;
         let mut highlight_query = token_query.to_string();
+        let fig_catalog =
+            (config.enable_specs && config.enable_fig_specs).then(|| self.fig_specs.catalog());
 
         // Dispatch special structural tokens first (`EnvVar`, `RedirTarget`).
         match &parsed.active_kind {
@@ -1249,15 +1173,24 @@ impl IntelliSenseEngine {
                     );
                     highlight_query.clone_from(prefix);
                 }
-                if config.show_parameter_hints
-                    && let Some(resolved) = Self::resolve_spec(&parsed, env, config)
-                {
-                    signature = Some(resolved.build_signature(format_context_label(
-                        req.cwd,
-                        env,
-                        req.transport_id,
-                        resolved.expects_path(),
-                    )));
+                if config.show_parameter_hints {
+                    if let Some(resolved) = Self::resolve_spec(&parsed, env, config) {
+                        signature = Some(resolved.build_signature(format_context_label(
+                            req.cwd,
+                            env,
+                            req.transport_id,
+                            resolved.expects_path(),
+                        )));
+                    } else if let Some(ref cat) = fig_catalog
+                        && let Some(fig_res) = resolve_fig_command_context(cat, &parsed, env)
+                    {
+                        signature = Some(fig_res.build_signature(format_context_label(
+                            req.cwd,
+                            env,
+                            req.transport_id,
+                            fig_res.expects_path(),
+                        )));
+                    }
                 }
                 return self.finalize_result(
                     &parsed,
@@ -1368,9 +1301,24 @@ impl IntelliSenseEngine {
             );
         }
 
-        // Past the command token: resolve spec context.
+        // Past the command token: resolve native Rust spec FIRST (strict precedence invariant),
+        // then fall back to / augment with external Fig JSON specs without ever overriding native entries.
         let cmd_name = parsed.command_name.as_deref().unwrap_or("");
         let resolved = Self::resolve_spec(&parsed, env, config);
+        let fig_resolved = fig_catalog
+            .as_deref()
+            .and_then(|cat| resolve_fig_command_context(cat, &parsed, env));
+
+        if let Some(ref fig_ctx) = fig_resolved {
+            let use_fig_primary = match resolved.as_ref() {
+                None => true,
+                Some(native_ctx) => fig_descended_into_missing_subcommand(native_ctx, fig_ctx),
+            };
+            if use_fig_primary {
+                return self.complete_with_fig_context(req, &parsed, fig_ctx, explicit_path, limit);
+            }
+        }
+
         let mut keep_signature_when_empty = false;
 
         if config.show_parameter_hints
@@ -1480,6 +1428,24 @@ impl IntelliSenseEngine {
                     });
                     keep_signature_when_empty = true;
                 }
+                if let Some(ref fig_ctx) = fig_resolved
+                    && fig_ctx.subcommand_chain.len() == r.subcommand_chain.len()
+                {
+                    let native_flags = native_flag_skip_set(r);
+                    let _ = collect_fig_options(
+                        fig_ctx,
+                        &FigOptionCollectParams {
+                            query: token_query,
+                            base_tier: TIER_FIG_AUGMENT_FLAG,
+                            manual_trigger: req.manual_trigger,
+                            proactive_only: false,
+                            matcher: self.matcher,
+                        },
+                        Some(&native_flags),
+                        &mut seen,
+                        &mut items,
+                    );
+                }
             } else if config.enable_live_context && is_local_fs {
                 // Unknown local command without static spec: try read-only Fish completion flags!
                 // Never consult local host Fish completions for remote SSH / WSL sessions.
@@ -1550,7 +1516,7 @@ impl IntelliSenseEngine {
 
         let mut allow_history = true;
         if let Some(ref r) = resolved {
-            // 1. Subcommands (Tier 600).
+            // 1. Subcommands (Tier 600; missing Fig subcommands augment at Tier 575 without overriding).
             if !r.after_double_dash && !r.active_subcommands.is_empty() {
                 self.collect_subcommands(
                     r.active_subcommands,
@@ -1559,6 +1525,24 @@ impl IntelliSenseEngine {
                     &mut seen,
                     &mut items,
                 );
+                if let Some(ref fig_ctx) = fig_resolved
+                    && fig_ctx.subcommand_chain.len() == r.subcommand_chain.len()
+                    && !fig_ctx.active_subcommands.is_empty()
+                {
+                    let native_subs = native_subcommand_skip_set(r);
+                    collect_fig_subcommands(
+                        fig_ctx.active_subcommands,
+                        &FigSubcommandCollectParams {
+                            query: token_query,
+                            base_tier: TIER_FIG_AUGMENT_SUBCOMMAND,
+                            manual_trigger: req.manual_trigger,
+                            matcher: self.matcher,
+                        },
+                        Some(&native_subs),
+                        &mut seen,
+                        &mut items,
+                    );
+                }
             }
 
             // 2. Active positional `ArgSpec` (Tier 540..580).
@@ -1704,6 +1688,73 @@ impl IntelliSenseEngine {
         )
     }
 
+    fn complete_with_fig_context(
+        &self,
+        req: &CompletionRequest<'_>,
+        parsed: &ParsedCommandLine,
+        fig: &ResolvedFigContext<'_>,
+        explicit_path: bool,
+        limit: usize,
+    ) -> CompletionResult {
+        let mut seen: HashSet<String> = HashSet::with_capacity(limit * 4);
+        let mut items: Vec<CompletionItem> = Vec::with_capacity(limit * 4);
+        let context_label =
+            format_context_label(req.cwd, req.env, req.transport_id, fig.expects_path());
+        let plan = evaluate_fig_context(
+            fig,
+            &FigEvalContextParams {
+                parsed,
+                dialect: req.env.shell,
+                explicit_path,
+                manual_trigger: req.manual_trigger,
+                show_parameter_hints: req.config.show_parameter_hints,
+                context_label,
+                limit,
+                max_secondary_history: MAX_SECONDARY_HISTORY_ITEMS,
+                matcher: self.matcher,
+            },
+            &mut seen,
+            &mut items,
+        );
+
+        let mut loading = false;
+        if let Some(pr) = plan.path_request {
+            loading |= self.collect_paths_for_env(
+                req,
+                parsed,
+                &pr.query,
+                pr.expect_path,
+                pr.dirs_only,
+                &[],
+                pr.replace_start_byte,
+                limit,
+                &mut seen,
+                &mut items,
+            );
+        }
+        if let Some(hist_limit) = plan.history_limit {
+            self.collect_scoped_history(
+                req,
+                parsed.segment_raw.trim_start(),
+                hist_limit,
+                &mut seen,
+                &mut items,
+            );
+        }
+        let keep_sig =
+            plan.keep_signature_when_empty || (items.is_empty() && fig.pending_option.is_some());
+        self.finalize_result(
+            parsed,
+            &plan.highlight_query,
+            limit,
+            items,
+            plan.signature,
+            loading,
+            keep_sig,
+            req.config.show_parameter_hints,
+        )
+    }
+
     // -----------------------------------------------------------------------
     // Internal Collectors
     // -----------------------------------------------------------------------
@@ -1826,6 +1877,24 @@ impl IntelliSenseEngine {
                     .with_source_tag("Builtin")
                     .with_append_space(true)
                     .with_chains_next(false),
+            );
+        }
+
+        // 2b. External Fig/withfig JSON specs (Tier 500 — strictly behind native specs & builtins).
+        if config.enable_specs && config.enable_fig_specs {
+            let catalog = self.fig_specs.catalog();
+            collect_fig_command_completions(
+                &catalog,
+                &FigCommandCollectParams {
+                    query,
+                    env,
+                    filter_by_environment: config.filter_by_environment,
+                    manual_trigger,
+                    prefix_only,
+                    matcher: self.matcher,
+                },
+                seen,
+                out,
             );
         }
 
@@ -3181,6 +3250,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+    use std::time::Duration;
 
     struct TempDirGuard(PathBuf);
 

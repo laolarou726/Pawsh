@@ -11661,4 +11661,350 @@ mod tests {
             }
         }
     }
+
+    #[cfg(feature = "plugin-intellisense")]
+    #[gpui_kit::test]
+    fn p5_6_intellisense_fig_specs_and_community_pack_settings_audit_matrix(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_intellisense::config::IntelliSenseConfig;
+        use pawsh_plugin_intellisense::fig_specs::{
+            FigLoadReport, FigSpecLoadError, InstalledCommunityPack, PackDownloadStatus,
+        };
+        use pawsh_plugin_intellisense::settings_tab::{
+            ExternalSpecsUiState, SettingsUpdateCallback, render_intellisense_settings_tab_v2,
+        };
+        use std::path::PathBuf;
+
+        struct P56SettingsAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            content_w: f32,
+            config: IntelliSenseConfig,
+            report: FigLoadReport,
+            pack_status: PackDownloadStatus,
+            manifest_edit: TextEditState,
+            manifest_focused: bool,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            captured_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P56SettingsAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+                let on_update: SettingsUpdateCallback = Rc::new(|_, _, _| {});
+                let tab_id = TabId::new();
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: tab_id,
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.content_w + 40.0), px(1600.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(pawsh_plugin_intellisense::TAB_INTELLISENSE),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let external = ExternalSpecsUiState {
+                    report: &self.report,
+                    pack_status: &self.pack_status,
+                    open_dir_error: matches!(self.pack_status, PackDownloadStatus::Failed(_))
+                        .then_some("Failed to open completions folder: permission denied"),
+                    manifest_url_edit: &self.manifest_edit,
+                    manifest_url_focused: self.manifest_focused,
+                };
+                let tab_el = render_intellisense_settings_tab_v2(
+                    &self.config,
+                    42,
+                    &external,
+                    &view,
+                    &sink,
+                    &on_update,
+                );
+                let cb = Rc::clone(&self.captured_bounds);
+                div().relative().w(px(self.content_w)).child(tab_el).child(
+                    canvas(
+                        move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_intellisense::PLUGIN_ID),
+            pawsh_plugin_intellisense::i18n::BUNDLES,
+        );
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let states: Vec<(&str, FigLoadReport, PackDownloadStatus, bool)> = vec![
+            (
+                "installed-with-errors",
+                FigLoadReport {
+                    loaded_count: 14,
+                    user_spec_count: 2,
+                    community_spec_count: 12,
+                    skipped_overflow_files: 0,
+                    ignored_script_generators: 1,
+                    errors: vec![
+                        FigSpecLoadError {
+                            file_name: "broken.json".to_string(),
+                            message: "invalid JSON: expected value at line 1 column 2".to_string(),
+                        },
+                        FigSpecLoadError {
+                            file_name: "deep.json".to_string(),
+                            message: "subcommand nesting depth 17 exceeds safety cap of 16"
+                                .to_string(),
+                        },
+                    ],
+                    total_error_count: 2,
+                    completions_dir: PathBuf::from("/Users/dev/.config/pawsh/completions"),
+                    is_loading: false,
+                    community_pack: Some(InstalledCommunityPack {
+                        version: "2026.12.1".to_string(),
+                        sha256: "a1b2c3d4e5f67890abcdef1234567890abcdef1234567890abcdef1234567890"
+                            .to_string(),
+                        manifest_url:
+                            "https://github.com/laolarou726/Pawsh/releases/latest/download/community-specs-manifest.json"
+                                .to_string(),
+                        spec_count: 12,
+                        installed_at_unix: 1_700_000_000,
+                    }),
+                },
+                PackDownloadStatus::Idle,
+                false,
+            ),
+            (
+                "downloading",
+                FigLoadReport {
+                    loaded_count: 0,
+                    completions_dir: PathBuf::from("/Users/dev/.config/pawsh/completions"),
+                    ..FigLoadReport::default()
+                },
+                PackDownloadStatus::Downloading {
+                    downloaded_bytes: 512 * 1024,
+                    total_bytes: Some(1024 * 1024),
+                },
+                true,
+            ),
+            (
+                "failed-checksum",
+                FigLoadReport {
+                    loaded_count: 1,
+                    user_spec_count: 1,
+                    completions_dir: PathBuf::from("/Users/dev/.config/pawsh/completions"),
+                    ..FigLoadReport::default()
+                },
+                PackDownloadStatus::Failed("SHA-256 checksum mismatch".to_string()),
+                false,
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for (state_tag, report, pack_status, manifest_focused) in &states {
+                            let content_w = 560.0_f32;
+                            let cfg = IntelliSenseConfig::default();
+                            let captured_bounds = Rc::new(RefCell::new(None));
+                            let win = cx.open_window(size(px(content_w + 40.0), px(1800.0)), {
+                                let theme = Arc::clone(&theme);
+                                let cb = Rc::clone(&captured_bounds);
+                                let report = report.clone();
+                                let pack_status = pack_status.clone();
+                                let manifest_edit =
+                                    TextEditState::new(cfg.community_pack_manifest_url.clone());
+                                let manifest_focused = *manifest_focused;
+                                move |_, _| P56SettingsAuditHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    content_w,
+                                    config: cfg,
+                                    report,
+                                    pack_status,
+                                    manifest_edit,
+                                    manifest_focused,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    captured_bounds: cb,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p5.6 settings layout audit");
+
+                            let b = captured_bounds
+                                .borrow()
+                                .expect("p5.6 settings tab should prepaint cleanly");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 300.0 && w <= content_w + 2.0 && h >= 200.0,
+                                "[p5.6 {state_tag} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify hot-disable cleanliness on live IntelliSenseUiPlugin lifecycle.
+        let cfg_dir = temp_config_dir("p5-6-hot-disable");
+        let completions = cfg_dir.join("completions");
+        std::fs::create_dir_all(&completions).expect("create completions dir");
+        std::fs::write(
+            completions.join("customtool.json"),
+            r#"{"name":"customtool","description":"Custom CLI"}"#,
+        )
+        .expect("write custom spec");
+
+        let (_domain, mut ui) = pawsh_plugin_intellisense::create_plugin();
+        let win = cx.open_window(size(px(640.0), px(480.0)), |_, _| gpui_kit::EmptyView);
+        cx.update_window(win.into(), |_, window, cx| {
+            let _ = ui.on_activate(None, &cfg_dir, window, cx);
+            assert_eq!(ui.settings_tabs().len(), 1);
+            let deactivate_actions = ui.on_deactivate(window, cx);
+            assert_eq!(deactivate_actions.len(), 0);
+        })
+        .expect("run hot-disable lifecycle");
+        let _ = std::fs::remove_dir_all(&cfg_dir);
+    }
 }

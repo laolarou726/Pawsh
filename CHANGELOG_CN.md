@@ -10,6 +10,8 @@
 
 ### 新增
 
+- **智能补全 — 外部 Fig/withfig JSON 补全规范加载（`pawsh.intellisense`）**：支持在后台线程从 `<config>/completions/` 有界加载外部 Fig/withfig `.json` 补全规范（上限 1,000 个文件、单文件 1 MiB、最大嵌套深度 16），完整解析别名、递归子命令、`isRequired`/`isRepeatable`/`exclusiveOn`/`dependsOn` 选项、静态建议与安全内置模板（`filepaths`/`folders`/`history`/`help`），并严格拦截不可信的 `generators.script` 任意脚本执行；内置 Rust 规范始终优先于外部 JSON 规范。
+- **智能补全 — SHA-256 校验社区规范包与设置界面（`pawsh.intellisense`）**：在**偏好设置 → 智能补全**新增可选社区规范包下载/更新/取消/移除流程、可配置清单地址、解压前强制 SHA-256 摘要校验、防 Zip 炸弹与严格仅限 `.json` 路径净化、原子安装至 `<config>/completions/community/`，以及**重载规范**、**打开补全目录**与错误状态展示。
 - **通知系统 2.0 — 终端静默与后台活动提醒（`pawsh.notifications`）**：新增按会话开启的**静默提醒**（可配置 `10–3600` 秒阈值，默认 `30` 秒；有新输出时自动重置，每次静默仅触发一次桌面通知、应用内浮层与标签角标，未监控时零后台空转唤醒）和**后台活动提醒**（支持按标签页或全局监控非聚焦标签页的新输出，内置 `5–300` 秒防抖冷却，切回标签页后自动清除），并提供双语命令面板快捷指令与状态栏指示器。
 - **通知系统 2.0 — 基于系统钥匙串的远程推送渠道（`pawsh.notifications`）**：新增纯 Rust 异步远程推送（`reqwest` + `rustls` + `ring`，10 秒超时、严格禁止 3xx 重定向、有界响应读取与单渠道限流），完整支持 **ntfy**、**通用 Webhook**、**Slack** 与 **Telegram**；所有令牌、Slack Webhook 地址与 Telegram Bot Token 均仅加密存储于操作系统钥匙串（内存 `Zeroizing` 擦除），所有外发内容在发送前均经 P1.5 `SecretRedactor` 强制脱敏，支持按命令完成、触发器匹配、静默提醒、活动提醒独立开关路由，并为每个渠道提供带明确成功/失败反馈的**发送测试推送**按钮。
 - **命令片段 2.0 — YAML/JSON 导入导出、枚举选项变量与 SSH 主机组批量执行（`pawsh.snippets`）**：新增纯 Rust YAML/JSON 导入导出（严格 4 MiB 上限、非阻塞原生文件选择器、冲突预览及跳过/覆盖/重命名策略）、枚举选择变量语法（`{{env|choice:dev,staging,prod}}`，支持键盘导航的分段控件/下拉选择器并完全兼容原有变量语法），以及通过 `ServiceRegistry` 解耦发现的 **SSH 主机组批量执行**（强制预检确认弹窗、命令风险分级与 PROD/STAGING 防误操作校验、复用在线 SSH 会话或有界并发临时执行、超时与取消、P1.5 敏感信息脱敏，及可搜索的结果汇总面板，支持复制、重试失败主机与导出 Markdown/JSON 报告）。

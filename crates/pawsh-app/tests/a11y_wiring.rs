@@ -2225,4 +2225,125 @@ mod tests {
             assert_eq!(ctrl.tree().focus(), Some(term_node_id));
         }
     }
+
+    #[cfg(feature = "plugin-intellisense")]
+    #[test]
+    fn a11y_wiring_supports_intellisense_fig_specs_and_community_pack_bilingual_labels() {
+        use pawsh_plugin_intellisense::i18n::{IntellisenseCmdKey, IntellisenseKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_intellisense::PLUGIN_ID),
+            pawsh_plugin_intellisense::i18n::BUNDLES,
+        );
+
+        // English labels
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsSectionExternalSpecs),
+            "External Specs & Community Pack"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsFigSpecsLabel),
+            "Fig / withfig JSON Specs"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsActionReloadSpecs),
+            "Reload Specs"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsActionOpenCompletionsDir),
+            "Open Completions Folder"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsCommunityPackActionDownload),
+            "Download Community Spec Pack"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsCommunityPackActionCancel),
+            "Cancel Download"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsCommunityPackActionRemove),
+            "Remove Pack"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseCmdKey::ReloadSpecsTitle),
+            "Reload IntelliSense Completion Specs"
+        );
+
+        // Simplified Chinese labels
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsSectionExternalSpecs),
+            "外部补全规范与社区扩展包"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsFigSpecsLabel),
+            "启用 Fig / withfig JSON 补全规范"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsActionReloadSpecs),
+            "重载规范"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsActionOpenCompletionsDir),
+            "打开补全目录"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsCommunityPackActionDownload),
+            "下载社区补全规范包"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsCommunityPackActionCancel),
+            "取消下载"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseKey::SettingsCommunityPackActionRemove),
+            "移除社区包"
+        );
+        assert_eq!(
+            reg.msg(IntellisenseCmdKey::ReloadSpecsTitle),
+            "重载智能补全外部规范"
+        );
+
+        // Verify Preferences modal focus-trap lifecycle in both locales when viewing IntelliSense tab.
+        for locale in [Locale::En, Locale::ZhCn] {
+            let probe = Arc::new(TestA11yBridge::new());
+            let mut ctrl = A11yController::with_bridge(
+                "Pawsh",
+                locale,
+                Box::new(SharedTestBridge(Arc::clone(&probe))),
+            );
+            let pane_id = PaneId::new();
+            let term_node_id = pane_a11y_node_id(pane_id);
+            sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local — zsh"), locale);
+
+            assert_eq!(
+                push_settings_modal_scope(&mut ctrl, locale),
+                Some(A11Y_NODE_SETTINGS_NAV)
+            );
+            assert_eq!(ctrl.focus_manager().active_scope(), FOCUS_SCOPE_SETTINGS);
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_SETTINGS_CONTENT)
+            );
+            ctrl.tree()
+                .validate()
+                .expect("A11yTree valid with IntelliSense settings modal mounted");
+
+            assert_eq!(
+                pop_modal_scope_with_nodes(
+                    &mut ctrl,
+                    FOCUS_SCOPE_SETTINGS,
+                    A11Y_NODE_SETTINGS_DIALOG,
+                ),
+                Some(term_node_id)
+            );
+            assert!(!ctrl.focus_manager().is_trapped());
+            assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+            ctrl.tree()
+                .validate()
+                .expect("A11yTree valid after closing Preferences modal");
+        }
+    }
 }

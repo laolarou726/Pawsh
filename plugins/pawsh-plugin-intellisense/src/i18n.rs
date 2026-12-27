@@ -26,6 +26,10 @@ pawsh_core::define_catalog! {
             en: "Suggestion Sources",
             zh_cn: "补全数据来源",
         },
+        SettingsSectionExternalSpecs => "settings.section.external_specs" {
+            en: "External Specs & Community Pack",
+            zh_cn: "外部补全规范与社区扩展包",
+        },
         SettingsSectionRemote => "settings.section.remote" {
             en: "Remote SSH IntelliSense",
             zh_cn: "远程 SSH 智能补全",
@@ -73,6 +77,94 @@ pawsh_core::define_catalog! {
         SettingsSpecsLabel => "settings.specs.label" {
             en: "Built-in CLI Commands",
             zh_cn: "内置 CLI 命令库",
+        },
+        SettingsFigSpecsLabel => "settings.fig_specs.label" {
+            en: "Fig / withfig JSON Specs",
+            zh_cn: "启用 Fig / withfig JSON 补全规范",
+        },
+        SettingsFigSpecsDesc => "settings.fig_specs.desc" {
+            en: "Load custom JSON specs from completions/ (built-in Rust specs always take priority)",
+            zh_cn: "从 completions/ 加载外部 JSON 规范（内置 Rust 规范始终优先）",
+        },
+        SettingsFigSpecsCount => "settings.fig_specs.count" (fn fig_specs_count(total, user, community)) {
+            en: "{total, plural, one {# external spec loaded} other {# external specs loaded}} ({user} user, {community} community)",
+            zh_cn: "已加载 {total} 个外部规范（本地 {user} 个，社区 {community} 个）",
+        },
+        SettingsFigSpecsLoading => "settings.fig_specs.loading" {
+            en: "Scanning completion specs…",
+            zh_cn: "正在扫描补全规范…",
+        },
+        SettingsFigSpecsErrors => "settings.fig_specs.errors" (fn fig_specs_errors(count)) {
+            en: "{count, plural, one {# spec file skipped due to errors} other {# spec files skipped due to errors}}",
+            zh_cn: "{count} 个规范文件因格式或安全限制已跳过",
+        },
+        SettingsFigSpecsScriptsIgnored => "settings.fig_specs.scripts_ignored" (fn fig_specs_scripts_ignored(count)) {
+            en: "{count, plural, one {# untrusted script generator blocked} other {# untrusted script generators blocked}}",
+            zh_cn: "已安全拦截 {count} 个不可信脚本生成器",
+        },
+        SettingsActionReloadSpecs => "settings.action.reload_specs" {
+            en: "Reload Specs",
+            zh_cn: "重载规范",
+        },
+        SettingsActionOpenCompletionsDir => "settings.action.open_completions_dir" {
+            en: "Open Completions Folder",
+            zh_cn: "打开补全目录",
+        },
+        SettingsCommunityPackManifestLabel => "settings.community_pack.manifest_label" {
+            en: "Community Pack Manifest URL",
+            zh_cn: "社区规范包清单地址",
+        },
+        SettingsCommunityPackManifestPlaceholder => "settings.community_pack.manifest_placeholder" {
+            en: "https://…/community-specs-manifest.json",
+            zh_cn: "https://…/community-specs-manifest.json",
+        },
+        SettingsCommunityPackActionDownload => "settings.community_pack.download" {
+            en: "Download Community Spec Pack",
+            zh_cn: "下载社区补全规范包",
+        },
+        SettingsCommunityPackActionUpdate => "settings.community_pack.update" {
+            en: "Update Community Spec Pack",
+            zh_cn: "更新社区补全规范包",
+        },
+        SettingsCommunityPackActionCancel => "settings.community_pack.cancel" {
+            en: "Cancel Download",
+            zh_cn: "取消下载",
+        },
+        SettingsCommunityPackActionRemove => "settings.community_pack.remove" {
+            en: "Remove Pack",
+            zh_cn: "移除社区包",
+        },
+        SettingsCommunityPackNotInstalled => "settings.community_pack.not_installed" {
+            en: "Not installed",
+            zh_cn: "未安装",
+        },
+        SettingsCommunityPackInstalled => "settings.community_pack.installed" (fn community_pack_installed(version, count, sha)) {
+            en: "v{version} • {count} specs • SHA-256 {sha}",
+            zh_cn: "v{version} • {count} 个规范 • SHA-256 {sha}",
+        },
+        SettingsCommunityPackStatusFetching => "settings.community_pack.status.fetching" {
+            en: "Fetching pack manifest…",
+            zh_cn: "正在获取规范包清单…",
+        },
+        SettingsCommunityPackStatusDownloading => "settings.community_pack.status.downloading" (fn community_pack_downloading(kb)) {
+            en: "Downloading pack ({kb} KiB)…",
+            zh_cn: "正在下载规范包（{kb} KiB）…",
+        },
+        SettingsCommunityPackStatusVerifying => "settings.community_pack.status.verifying" {
+            en: "Verifying SHA-256 checksum…",
+            zh_cn: "正在校验 SHA-256 摘要…",
+        },
+        SettingsCommunityPackStatusExtracting => "settings.community_pack.status.extracting" {
+            en: "Extracting verified JSON specs…",
+            zh_cn: "正在安全解压已校验的 JSON 规范…",
+        },
+        SettingsCommunityPackStatusCancelled => "settings.community_pack.status.cancelled" {
+            en: "Download cancelled",
+            zh_cn: "下载已取消",
+        },
+        SettingsCommunityPackSecurityNote => "settings.community_pack.security_note" {
+            en: "SHA-256 verified before extraction; arbitrary shell script generators are never executed",
+            zh_cn: "解压前强制校验 SHA-256；绝不执行外部规范中的任意 Shell 脚本",
         },
         SettingsFilterByEnvLabel => "settings.filter_by_environment.label" {
             en: "Filter by OS, Distro & PATH",
@@ -280,6 +372,14 @@ pawsh_core::define_catalog! {
             en: "Re-index shell history files",
             zh_cn: "重新索引 Shell 历史记录",
         },
+        ReloadSpecsTitle => "intellisense.reload_specs.title" {
+            en: "Reload IntelliSense Completion Specs",
+            zh_cn: "重载智能补全外部规范",
+        },
+        ReloadSpecsDesc => "intellisense.reload_specs.desc" {
+            en: "Rescan external Fig/withfig JSON completion specs",
+            zh_cn: "重新扫描外部 Fig/withfig JSON 补全规范",
+        },
     }
 }
 
@@ -388,6 +488,18 @@ mod tests {
             IntellisenseKey::PopupParamOptional,
             IntellisenseKey::PopupHintPrev,
             IntellisenseKey::PopupLoading,
+            IntellisenseKey::SettingsSectionExternalSpecs,
+            IntellisenseKey::SettingsFigSpecsLabel,
+            IntellisenseKey::SettingsFigSpecsDesc,
+            IntellisenseKey::SettingsActionReloadSpecs,
+            IntellisenseKey::SettingsActionOpenCompletionsDir,
+            IntellisenseKey::SettingsCommunityPackManifestLabel,
+            IntellisenseKey::SettingsCommunityPackActionDownload,
+            IntellisenseKey::SettingsCommunityPackActionUpdate,
+            IntellisenseKey::SettingsCommunityPackActionCancel,
+            IntellisenseKey::SettingsCommunityPackActionRemove,
+            IntellisenseKey::SettingsCommunityPackNotInstalled,
+            IntellisenseKey::SettingsCommunityPackSecurityNote,
         ] {
             let en = key.resolve(Locale::En);
             let zh = key.resolve(Locale::ZhCn);
