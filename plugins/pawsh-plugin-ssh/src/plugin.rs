@@ -1,7 +1,9 @@
 //! Zero-UI domain plugin (`SshPlugin`), shared state (`SshSharedState`),
 //! config persistence schema (`SshPluginConfig`), and `TransportProvider("ssh")`.
 
+use crate::folders::{migrate_profile_group, normalize_optional_folder_path};
 use crate::key_manager::KeyManagerRuntime;
+use crate::latency::{SshLatencySettings, SshLatencyTracker, ensure_ssh_latency_monitor_task};
 use crate::quick_connect::SshQuickConnectProvider;
 use crate::{
     CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_IMPORT_HOSTS, CMD_KEY_MANAGER, CMD_NEW_HOST,
@@ -235,6 +237,7 @@ pub struct SshPluginConfig {
     pub sidebar_width: f32,
     pub credentials: SshCredentialSettings,
     pub reconnect: ReconnectPolicy,
+    pub latency: SshLatencySettings,
     pub ssh_config_sync: SshConfigSyncSettings,
     pub hosts: Vec<SshProfile>,
 }
@@ -246,6 +249,7 @@ impl Default for SshPluginConfig {
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             credentials: SshCredentialSettings::default(),
             reconnect: ReconnectPolicy::default(),
+            latency: SshLatencySettings::default(),
             ssh_config_sync: SshConfigSyncSettings::default(),
             hosts: Vec::new(),
         }
@@ -259,8 +263,10 @@ impl SshPluginConfig {
             .and_then(|v| v.try_into::<Self>().ok())
             .unwrap_or_default();
         cfg.sidebar_width = cfg.sidebar_width.clamp(210.0, 380.0);
+        cfg.latency.normalize();
         for host in &mut cfg.hosts {
             host.source = SshProfileSource::UserSaved;
+            let _ = migrate_profile_group(host);
         }
         cfg
     }
@@ -286,6 +292,10 @@ pub struct SshSharedState {
     pub sidebar_width: f32,
     pub credentials_settings: SshCredentialSettings,
     pub reconnect_policy: ReconnectPolicy,
+    pub latency_settings: SshLatencySettings,
+    pub latency_tracker: SshLatencyTracker,
+    pub latency_wake: Arc<tokio::sync::Notify>,
+    pub latency_running: Arc<AtomicBool>,
     pub credential_store: Arc<dyn CredentialStore>,
     pub vault_status: VaultStatus,
     /// Cached SSH agents discovered on this machine (OpenSSH pipe / 1Password / Pageant / Unix sock).
@@ -375,6 +385,10 @@ impl Default for SshSharedState {
             sidebar_width: SIDEBAR_DEFAULT_WIDTH,
             credentials_settings: SshCredentialSettings::default(),
             reconnect_policy: ReconnectPolicy::default(),
+            latency_settings: SshLatencySettings::default(),
+            latency_tracker: SshLatencyTracker::new(),
+            latency_wake: Arc::new(tokio::sync::Notify::new()),
+            latency_running: Arc::new(AtomicBool::new(false)),
             credential_store: SystemCredentialStore::default_store(),
             vault_status: VaultStatus::static_default_for_platform(),
             discovered_agents: Vec::new(),
@@ -464,12 +478,19 @@ impl SshSharedState {
         self.sidebar_width = cfg.sidebar_width.clamp(210.0, 380.0);
         self.credentials_settings = cfg.credentials;
         self.reconnect_policy = cfg.reconnect;
+        self.latency_settings = cfg.latency;
+        self.latency_settings.normalize();
+        if !self.latency_settings.enabled {
+            self.latency_tracker.clear();
+        }
+        self.latency_wake.notify_waiters();
         self.ssh_config_sync = cfg.ssh_config_sync;
         self.saved_profiles = cfg
             .hosts
             .into_iter()
             .map(|mut p| {
                 p.source = SshProfileSource::UserSaved;
+                let _ = migrate_profile_group(&mut p);
                 Arc::new(p)
             })
             .collect();
@@ -482,6 +503,7 @@ impl SshSharedState {
             sidebar_width: self.sidebar_width,
             credentials: self.credentials_settings,
             reconnect: self.reconnect_policy,
+            latency: self.latency_settings,
             ssh_config_sync: self.ssh_config_sync.clone(),
             hosts: self.saved_profiles.iter().map(|p| (**p).clone()).collect(),
         }
@@ -851,12 +873,15 @@ impl SshSharedState {
         self.ssh_watch_snapshot = SshConfigWatchSnapshot::default();
         self.ssh_config_sync_status = SshConfigSyncStatus::default();
         self.key_manager_runtime.write().clear_ephemeral();
+        self.latency_tracker.clear();
+        self.latency_wake.notify_waiters();
         self.watcher_wake.notify_waiters();
         self.bump_version();
     }
 
     pub fn upsert_saved_profile(&mut self, mut profile: SshProfile) {
         profile.source = SshProfileSource::UserSaved;
+        let _ = migrate_profile_group(&mut profile);
         let wrapped = Arc::new(profile);
         if let Some(existing) = self.saved_profiles.iter_mut().find(|p| p.id == wrapped.id) {
             *existing = wrapped;
@@ -864,6 +889,24 @@ impl SshSharedState {
             self.saved_profiles.push(wrapped);
         }
         self.bump_version();
+    }
+
+    /// Moves a saved SSH host profile into a normalized nested folder path (`None` = Root).
+    /// Returns `true` if the profile existed and its folder changed.
+    pub fn move_profile_to_folder(&mut self, id: &ProfileId, folder: Option<&str>) -> bool {
+        let normalized = normalize_optional_folder_path(folder);
+        if let Some(slot) = self.saved_profiles.iter_mut().find(|p| &p.id == id) {
+            if slot.group == normalized {
+                return false;
+            }
+            let mut updated = (**slot).clone();
+            updated.group = normalized;
+            *slot = Arc::new(updated);
+            self.bump_version();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn delete_saved_profile(&mut self, id: &ProfileId) -> bool {
@@ -1239,6 +1282,7 @@ impl PawshPlugin for SshPlugin {
             } else {
                 ensure_ssh_config_watcher_task(&shared);
             }
+            ensure_ssh_latency_monitor_task(&self.shared);
         }
 
         // Publish cross-plugin SSH services (consumed by telemetry, SFTP, SCP, Tunnels).
@@ -1343,6 +1387,7 @@ impl PawshPlugin for SshPlugin {
     fn on_config_changed(&mut self, config: &toml::Value) {
         let parsed = SshPluginConfig::from_toml_value(Some(config));
         self.shared.write().apply_config(parsed);
+        ensure_ssh_latency_monitor_task(&self.shared);
     }
 }
 
@@ -1442,6 +1487,7 @@ mod tests {
             sidebar_width: 280.0,
             credentials: SshCredentialSettings::default(),
             reconnect: ReconnectPolicy::default(),
+            latency: SshLatencySettings::default(),
             ssh_config_sync: SshConfigSyncSettings::default(),
             hosts: vec![SshProfile::new("prod-web", "10.0.0.1", "ubuntu")],
         };

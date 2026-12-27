@@ -6,7 +6,14 @@
 //!   and recomputed ONLY when filter text or profile list version changes (never per frame).
 //! - Interactive controls use zero-allocation tuple `ElementId`s (`(&'static str, usize)`).
 
+use crate::folders::{
+    FolderTreeRenderCtx, SshHostDragPayload, SshHostDragPreview, build_folder_tree,
+    normalize_optional_folder_path, render_saved_hosts_folder_tree,
+};
 use crate::i18n::SshKey;
+use crate::latency::{
+    LatencyBadgeVariant, LatencyUiSnapshot, SessionLatencySample, render_latency_badge,
+};
 use crate::quick_connect::{build_quick_connect_profile, parse_quick_connect_target};
 use crate::session_banner::render_legacy_compat_badge;
 use crate::state::{
@@ -801,6 +808,7 @@ pub fn render_ssh_sidebar(
     imported_profiles: &[Arc<SshProfile>],
     cache: &SidebarFilterCache,
     ui_state: &SshUiState,
+    latency_snapshot: &LatencyUiSnapshot,
     sync_enabled: bool,
     sync_error: Option<&str>,
     view: &WorkspaceRenderView<'_>,
@@ -1301,6 +1309,7 @@ pub fn render_ssh_sidebar(
                     org,
                     provider,
                     drag_indicator,
+                    latency_snapshot,
                     view,
                     theme,
                     motion,
@@ -1337,6 +1346,7 @@ pub fn render_ssh_sidebar(
                         false,
                         tab_org_provider.as_ref(),
                         drag_indicator,
+                        latency_snapshot,
                         view,
                         theme,
                         motion,
@@ -1391,21 +1401,65 @@ pub fn render_ssh_sidebar(
             sink,
         );
 
-        let mut sec = div().flex().flex_col().gap(ui_rem(1.5)).child(header);
+        let root_drop_sink = Rc::clone(sink);
+        let root_drop_accent = theme.accent;
+        let root_drop_bg = ct.accent_subtle;
+        let header_drop = div()
+            .id("ssh-sec-saved-root-drop")
+            .rounded(ui_rem(ct.radius_sm))
+            .drag_over::<SshHostDragPayload>(move |style, _, _, _| {
+                style
+                    .bg(root_drop_bg)
+                    .border_1()
+                    .border_color(root_drop_accent)
+            })
+            .on_drop::<SshHostDragPayload>(move |payload: &SshHostDragPayload, window, cx| {
+                if payload.current_folder.is_some() {
+                    root_drop_sink(
+                        ACTIONS.message(SshUiMessage::MoveProfileToFolder {
+                            profile_id: payload.profile_id.clone(),
+                            folder: None,
+                        }),
+                        window,
+                        cx,
+                    );
+                }
+            })
+            .child(header);
+
+        let mut sec = div().flex().flex_col().gap(ui_rem(1.5)).child(header_drop);
         if !collapsed {
-            for (pos, &idx) in saved_indices.iter().enumerate() {
-                if let Some(profile) = saved_profiles.get(idx) {
-                    sec = sec.child(render_profile_row(
+            let folder_tree = build_folder_tree(saved_profiles, saved_indices);
+            let in_folder_tree = folder_tree.has_folders();
+            let folder_ctx = FolderTreeRenderCtx {
+                collapsed_folders: &ui_state.collapsed_folders,
+                force_expand_all: !query.is_empty(),
+                theme,
+                motion,
+                sink,
+            };
+            let tree_items = render_saved_hosts_folder_tree(
+                &folder_tree,
+                &folder_ctx,
+                &mut |pos, idx, depth| {
+                    let profile = saved_profiles.get(idx)?;
+                    Some(render_profile_row(
                         profile,
                         false,
                         sync_enabled,
                         cache.saved_group(pos),
+                        depth,
+                        in_folder_tree,
+                        latency_snapshot.for_profile(&profile.id),
                         view,
                         theme,
                         motion,
                         sink,
-                    ));
-                }
+                    ))
+                },
+            );
+            for item in tree_items {
+                sec = sec.child(item);
             }
         }
         scroll = scroll.child(sec);
@@ -1478,6 +1532,9 @@ pub fn render_ssh_sidebar(
                         true,
                         sync_enabled,
                         cache.imported_group(pos),
+                        0,
+                        false,
+                        latency_snapshot.for_profile(&profile.id),
                         view,
                         theme,
                         motion,
@@ -2296,6 +2353,7 @@ fn render_active_sessions_tree(
     org: &TabOrgSnapshot,
     provider: &Arc<dyn TabOrganizationProvider>,
     drag_indicator: Option<TabDropIndicator>,
+    latency_snapshot: &LatencyUiSnapshot,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -2362,6 +2420,7 @@ fn render_active_sessions_tree(
                 false,
                 provider,
                 drag_indicator,
+                latency_snapshot,
                 view,
                 theme,
                 motion,
@@ -2421,6 +2480,7 @@ fn render_active_sessions_tree(
                     true,
                     provider,
                     drag_indicator,
+                    latency_snapshot,
                     view,
                     theme,
                     motion,
@@ -2467,6 +2527,7 @@ fn render_active_sessions_tree(
             false,
             provider,
             drag_indicator,
+            latency_snapshot,
             view,
             theme,
             motion,
@@ -2721,6 +2782,7 @@ fn render_tree_tab_branch(
     indented: bool,
     provider: &Arc<dyn TabOrganizationProvider>,
     drag_indicator: Option<TabDropIndicator>,
+    latency_snapshot: &LatencyUiSnapshot,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -2759,6 +2821,7 @@ fn render_tree_tab_branch(
             indented,
             Some(provider),
             drag_indicator,
+            latency_snapshot,
             view,
             theme,
             motion,
@@ -3007,6 +3070,7 @@ fn render_tree_tab_branch(
             true,
             Some(provider),
             drag_indicator,
+            latency_snapshot,
             view,
             theme,
             motion,
@@ -3261,6 +3325,7 @@ fn render_active_session_row(
     indented: bool,
     tab_org_provider: Option<&Arc<dyn TabOrganizationProvider>>,
     drag_indicator: Option<TabDropIndicator>,
+    latency_snapshot: &LatencyUiSnapshot,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -3381,8 +3446,11 @@ fn render_active_session_row(
         });
 
     let proto_badge = transport_badge_label(&item.transport_id);
+    let latency_sample = is_ssh
+        .then(|| latency_snapshot.for_session(item.session_id))
+        .flatten();
     let show_pin = is_pinned && !is_multi_pane_child;
-    if show_pin || is_legacy || proto_badge.is_some() {
+    if show_pin || is_legacy || latency_sample.is_some() || proto_badge.is_some() {
         let mut trailing = div().flex().items_center().gap(ui_rem(4.0));
         if show_pin {
             trailing = trailing.child(render_icon(
@@ -3394,7 +3462,16 @@ fn render_active_session_row(
         if is_legacy {
             trailing = trailing.child(render_legacy_compat_badge(view));
         }
-        if let Some(badge) = proto_badge {
+        if let Some(sample) = latency_sample {
+            trailing = trailing.child(render_latency_badge(
+                ("ssh-sess-rtt", pane_key),
+                sample,
+                LatencyBadgeVariant::Sidebar,
+                view,
+                motion,
+                None,
+            ));
+        } else if let Some(badge) = proto_badge {
             trailing = trailing.child(render_quiet_meta_label(badge, false, ct));
         }
         row = row.trailing(trailing);
@@ -3611,6 +3688,9 @@ fn render_profile_row(
     is_imported: bool,
     sync_enabled: bool,
     grp: SharedString,
+    indent_depth: usize,
+    in_folder_tree: bool,
+    latency: Option<&SessionLatencySample>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -3727,12 +3807,25 @@ fn render_profile_row(
         );
     }
 
+    if let Some(sample) = latency {
+        has_trailing = true;
+        trailing = trailing.child(render_latency_badge(
+            ("ssh-prof-rtt", key),
+            sample,
+            LatencyBadgeVariant::Sidebar,
+            view,
+            motion,
+            None,
+        ));
+    }
+
     if !is_imported && profile.sync_with_ssh_config && profile.ssh_config_alias.is_some() {
         has_trailing = true;
         trailing = trailing.child(render_quiet_meta_label(".ssh", true, ct));
     }
 
-    if let Some(group) = &profile.group
+    if !in_folder_tree
+        && let Some(group) = &profile.group
         && !group.trim().is_empty()
     {
         has_trailing = true;
@@ -3784,23 +3877,45 @@ fn render_profile_row(
         } else {
             view.msg(SshKey::TooltipFavoriteAdd)
         };
-        action_pill = action_pill.child(
-            IconButton::new(("ssh-sav-pill-fav", key), IconName::Star, ct)
-                .variant(ButtonVariant::Ghost)
-                .active(profile.favorite)
-                .box_size(21.0)
-                .icon_size(13.0)
-                .tooltip(fav_tip)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    cx.stop_propagation();
-                    pill_fav_sink(
-                        ACTIONS.message(SshUiMessage::ToggleProfileFavorite(p_pill_fav_id.clone())),
-                        window,
-                        cx,
-                    );
-                }),
-        );
+        let move_sink = Rc::clone(sink);
+        let p_move = Arc::clone(profile);
+        action_pill = action_pill
+            .child(
+                IconButton::new(("ssh-sav-pill-fav", key), IconName::Star, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .active(profile.favorite)
+                    .box_size(21.0)
+                    .icon_size(13.0)
+                    .tooltip(fav_tip)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        pill_fav_sink(
+                            ACTIONS.message(SshUiMessage::ToggleProfileFavorite(
+                                p_pill_fav_id.clone(),
+                            )),
+                            window,
+                            cx,
+                        );
+                    }),
+            )
+            .child(
+                IconButton::new(("ssh-sav-move-folder", key), IconName::Folder, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(21.0)
+                    .icon_size(13.0)
+                    .tooltip(view.msg(SshKey::TooltipMoveToFolder))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        move_sink(
+                            ACTIONS
+                                .message(SshUiMessage::OpenMoveToFolderModal(Arc::clone(&p_move))),
+                            window,
+                            cx,
+                        );
+                    }),
+            );
     }
 
     let peers = SidebarPeerVisibility::from_view(view);
@@ -3896,13 +4011,53 @@ fn render_profile_row(
         row = row.trailing(trailing);
     }
 
-    div()
+    let indent_px = (indent_depth.min(5) as f32) * 12.0;
+    let mut wrapper = div()
+        .id((
+            if is_imported {
+                "ssh-imp-wrap"
+            } else {
+                "ssh-sav-wrap"
+            },
+            key,
+        ))
         .group(grp)
         .relative()
-        .mx(ui_rem(6.0))
+        .ml(ui_rem(6.0 + indent_px))
+        .mr(ui_rem(6.0))
         .child(row)
-        .child(actions)
-        .into_any_element()
+        .child(actions);
+
+    if !is_imported {
+        let drag_payload = SshHostDragPayload {
+            profile_id: profile.id.clone(),
+            host_name: profile.display_name(),
+            current_folder: normalize_optional_folder_path(profile.group.as_deref()),
+        };
+        let preview_accent = tag_color.unwrap_or(theme.accent);
+        let preview_bg = ct.popover_bg;
+        let preview_fg = ct.text;
+        let preview_muted = ct.text_muted;
+        let preview_border = preview_accent.alpha(0.75);
+        wrapper = wrapper.on_drag(drag_payload, move |payload, _, _, cx| {
+            let label = SharedString::from(payload.host_name.clone());
+            let folder_hint = payload
+                .current_folder
+                .as_ref()
+                .map(|f| SharedString::from(f.clone()));
+            cx.new(|_| SshHostDragPreview {
+                label,
+                folder_hint,
+                accent: preview_accent,
+                bg: preview_bg,
+                fg: preview_fg,
+                muted_fg: preview_muted,
+                border: preview_border,
+            })
+        });
+    }
+
+    wrapper.into_any_element()
 }
 
 fn resolve_env_pill_colors(env: &SshEnvironmentTag, theme: &ResolvedTheme) -> (Hsla, Hsla) {

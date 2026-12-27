@@ -60,6 +60,14 @@ pawsh_core::define_catalog! {
             en: "INPUT & REDIRECTION",
             zh_cn: "输入与重定向",
         },
+        DialogSecDrive => "dialog.sec_drive" {
+            en: "DRIVE REDIRECTION",
+            zh_cn: "本地文件夹映射",
+        },
+        DialogSecGateway => "dialog.sec_gateway" {
+            en: "RD GATEWAY",
+            zh_cn: "RD 网关",
+        },
         DialogSecSaved => "dialog.sec_saved" {
             en: "SAVED RDP PROFILES",
             zh_cn: "已保存的 RDP 主机",
@@ -115,6 +123,18 @@ pawsh_core::define_catalog! {
         NoticeTunnelFailed => "notice.tunnel_failed" (fn notice_tunnel_failed(detail)) {
             en: "SSH tunnel failed: {detail}",
             zh_cn: "SSH 隧道建立失败：{detail}",
+        },
+        NoticeDriveRedirectSkipped => "notice.drive_redirect_skipped" (fn notice_drive_redirect_skipped(detail)) {
+            en: "RDP drive redirection skipped: {detail}",
+            zh_cn: "已跳过 RDP 文件夹映射：{detail}",
+        },
+        NoticeGatewayKeychainLoadFailed => "notice.gateway_keychain_load_failed" (fn notice_gateway_keychain_load_failed(detail)) {
+            en: "Failed to load RD Gateway password from OS Keychain: {detail}",
+            zh_cn: "无法从系统钥匙串读取 RD 网关密码：{detail}",
+        },
+        NoticeGatewayKeychainSaveFailed => "notice.gateway_keychain_save_failed" (fn notice_gateway_keychain_save_failed(detail)) {
+            en: "Failed to save RD Gateway password to OS Keychain: {detail}",
+            zh_cn: "无法将 RD 网关密码保存到系统钥匙串：{detail}",
         },
         DialogFieldHost => "dialog.field_host" {
             en: "Hostname / IP *",
@@ -172,6 +192,10 @@ pawsh_core::define_catalog! {
             en: "Resolution Mode",
             zh_cn: "分辨率模式",
         },
+        DialogFieldMonitorLayout => "dialog.field_monitor_layout" {
+            en: "Monitor Layout",
+            zh_cn: "多显示器布局",
+        },
         DialogFieldWidth => "dialog.field_width" {
             en: "Width (px)",
             zh_cn: "宽度 (px)",
@@ -219,6 +243,78 @@ pawsh_core::define_catalog! {
         DialogToggleViewOnly => "dialog.toggle_view_only" {
             en: "View-Only Mode",
             zh_cn: "只读观察模式",
+        },
+        DialogToggleDriveEnabled => "dialog.toggle_drive_enabled" {
+            en: "Share Local Folder",
+            zh_cn: "共享本地文件夹",
+        },
+        DialogFieldDrivePath => "dialog.field_drive_path" {
+            en: "Local Folder Path",
+            zh_cn: "本地文件夹路径",
+        },
+        DialogPlaceholderDrivePath => "dialog.placeholder_drive_path" {
+            en: "/Users/you/Shared or C:\\Shared",
+            zh_cn: "/Users/you/Shared 或 C:\\Shared",
+        },
+        DialogFieldDriveShareName => "dialog.field_drive_share_name" {
+            en: "Share Name",
+            zh_cn: "共享名称",
+        },
+        DialogToggleDriveReadOnly => "dialog.toggle_drive_read_only" {
+            en: "Read-Only (Block Remote Writes)",
+            zh_cn: "只读模式（阻止远程写入）",
+        },
+        DialogDriveSandboxNote => "dialog.drive_sandbox_note" {
+            en: "Sandboxed to this folder only; symlinks escaping outside are always blocked.",
+            zh_cn: "严格沙箱隔离于此目录，指向目录外的符号链接始终被拦截。",
+        },
+        DialogToggleGatewayEnabled => "dialog.toggle_gateway_enabled" {
+            en: "Connect via RD Gateway",
+            zh_cn: "通过 RD 网关连接",
+        },
+        DialogFieldGatewayHost => "dialog.field_gateway_host" {
+            en: "Gateway Host *",
+            zh_cn: "网关主机 *",
+        },
+        DialogPlaceholderGatewayHost => "dialog.placeholder_gateway_host" {
+            en: "rdg.corp.example.com",
+            zh_cn: "rdg.corp.example.com",
+        },
+        DialogFieldGatewayPort => "dialog.field_gateway_port" {
+            en: "Gateway Port",
+            zh_cn: "网关端口",
+        },
+        DialogFieldGatewayUsername => "dialog.field_gateway_username" {
+            en: "Gateway Username",
+            zh_cn: "网关用户名",
+        },
+        DialogFieldGatewayDomain => "dialog.field_gateway_domain" {
+            en: "Gateway Domain",
+            zh_cn: "网关域",
+        },
+        DialogFieldGatewayPassword => "dialog.field_gateway_password" {
+            en: "Gateway Password (OS Keychain)",
+            zh_cn: "网关密码（系统钥匙串）",
+        },
+        DialogPlaceholderGatewayPassword => "dialog.placeholder_gateway_password" {
+            en: "Stored securely in OS Keychain",
+            zh_cn: "安全存储于系统钥匙串",
+        },
+        DialogToggleGatewaySameCreds => "dialog.toggle_gateway_same_creds" {
+            en: "Reuse RDP Credentials for Gateway",
+            zh_cn: "复用 RDP 凭据登录网关",
+        },
+        DialogToggleGatewayBypassLocal => "dialog.toggle_gateway_bypass_local" {
+            en: "Bypass Gateway for Local Addresses",
+            zh_cn: "本地地址绕过网关",
+        },
+        DialogGatewayKeychainHint => "dialog.gateway_keychain_hint" {
+            en: "Gateway password is stored strictly in your OS Keychain, never in config.toml.",
+            zh_cn: "网关密码仅保存在系统钥匙串中，绝不写入 config.toml。",
+        },
+        DialogGatewayBadge => "dialog.gateway_badge" {
+            en: "RDG",
+            zh_cn: "网关",
         },
         DialogToggleBitmapCache => "dialog.toggle_bitmap_cache" {
             en: "Bitmap Caching",
@@ -285,6 +381,22 @@ pawsh_core::define_catalog! {
         ErrDimensionsInvalid => "err.dimensions_invalid" {
             en: "Custom resolution must be between 200×200 and 8192×4320.",
             zh_cn: "自定义分辨率必须在 200×200 至 8192×4320 之间。",
+        },
+        ErrDrivePathRequired => "err.drive_path_required" {
+            en: "Shared folder path is required when drive redirection is enabled.",
+            zh_cn: "启用文件夹映射时必须指定本地文件夹路径。",
+        },
+        ErrGatewayHostRequired => "err.gateway_host_required" {
+            en: "RD Gateway hostname is required when gateway is enabled.",
+            zh_cn: "启用 RD 网关时必须填写网关主机名。",
+        },
+        ErrGatewayPortInvalid => "err.gateway_port_invalid" {
+            en: "RD Gateway port must be between 1 and 65535.",
+            zh_cn: "RD 网关端口必须在 1 至 65535 之间。",
+        },
+        ErrMonitorLayoutInvalid => "err.monitor_layout_invalid" {
+            en: "Invalid multi-monitor layout configuration.",
+            zh_cn: "多显示器布局配置无效。",
         },
 
         // --- Enum Labels ---
@@ -376,9 +488,29 @@ pawsh_core::define_catalog! {
             en: "Disabled",
             zh_cn: "禁用音频",
         },
+        AudioPlayLocal => "audio.play_local" {
+            en: "Play Locally",
+            zh_cn: "本地播放",
+        },
         AudioPlayOnServer => "audio.play_on_server" {
             en: "Play on Server",
             zh_cn: "在远程主机播放",
+        },
+        MonitorSingle => "monitor.single" {
+            en: "Single",
+            zh_cn: "单屏",
+        },
+        MonitorDualHorizontal => "monitor.dual_horizontal" {
+            en: "Dual Side-by-Side",
+            zh_cn: "双屏横向",
+        },
+        MonitorDualVertical => "monitor.dual_vertical" {
+            en: "Dual Stacked",
+            zh_cn: "双屏纵向",
+        },
+        MonitorCustom => "monitor.custom" {
+            en: "Custom",
+            zh_cn: "自定义",
         },
         KbAuto => "kb.auto" {
             en: "Auto",
@@ -496,6 +628,10 @@ pawsh_core::define_catalog! {
             en: "Pause When Tab Hidden",
             zh_cn: "后台标签暂停更新",
         },
+        LiveAudioMuted => "live.audio_muted" {
+            en: "Mute Remote Audio",
+            zh_cn: "静音远程音频",
+        },
         LiveReconnectPolicy => "live.reconnect_policy" {
             en: "Auto-Reconnect Policy",
             zh_cn: "断线重连策略",
@@ -523,6 +659,18 @@ pawsh_core::define_catalog! {
         LiveEgfxActive => "live.egfx_active" {
             en: "EGFX Active",
             zh_cn: "EGFX 已启用",
+        },
+        LiveAudioReady => "live.audio_ready" {
+            en: "Audio Ready",
+            zh_cn: "音频就绪",
+        },
+        LiveAudioMutedBadge => "live.audio_muted_badge" {
+            en: "Muted",
+            zh_cn: "已静音",
+        },
+        LiveDriveReady => "live.drive_ready" {
+            en: "Drive Ready",
+            zh_cn: "共享目录就绪",
         },
 
         // --- Global Settings Tab ---
@@ -624,6 +772,14 @@ mod tests {
         assert_eq!(
             RdpKey::settings_saved_count(4usize).format_static(Locale::ZhCn),
             "已保存 4 个 RDP 主机配置"
+        );
+        assert_eq!(
+            RdpKey::notice_drive_redirect_skipped("missing folder").format_static(Locale::En),
+            "RDP drive redirection skipped: missing folder"
+        );
+        assert_eq!(
+            RdpKey::notice_drive_redirect_skipped("missing folder").format_static(Locale::ZhCn),
+            "已跳过 RDP 文件夹映射：missing folder"
         );
     }
 }

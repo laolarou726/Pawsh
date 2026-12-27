@@ -1,14 +1,21 @@
 //! Zero-UI domain plugin (`ContainersPlugin`) and thread-safe shared state
 //! (`ContainersSharedState`) for `pawsh.containers`.
 
+use crate::actions::ActionFeedback;
 use crate::discovery::{DiscoverySnapshot, discover_all, discover_remote_all};
+use crate::inspect::InspectModalState;
 use crate::model::{
     ContainerTargetSpec, ContainersPluginConfig, DiscoverySource, RemoteKubeSelection,
     RemoteSessionRef,
 };
+use crate::port_forward::PortForwardManager;
 use crate::quick_connect::ContainersQuickConnectProvider;
+use crate::stats::StatsModalState;
 use crate::transport::ContainerTransportProvider;
-use crate::{CMD_REFRESH, CMD_TOGGLE_SIDEBAR, PLUGIN_ID, SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
+use crate::{
+    CMD_REFRESH, CMD_TOGGLE_SIDEBAR, PLUGIN_ID, SCHEME_DOCKER, SCHEME_K8S, SCHEME_NERDCTL,
+    SCHEME_PODMAN,
+};
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PluginId, SessionId, SessionTarget};
 use pawsh_plugin_api::{
@@ -29,6 +36,7 @@ pub const fn containers_capabilities() -> PluginCapabilities {
         .union(PluginCapabilities::KEYBINDINGS)
         .union(PluginCapabilities::TITLEBAR_UI)
         .union(PluginCapabilities::SIDEBAR_UI)
+        .union(PluginCapabilities::OVERLAY_UI)
         .union(PluginCapabilities::SETTINGS_UI)
         .union(PluginCapabilities::SESSION_HOOKS)
         .union(PluginCapabilities::CONFIG_STORAGE)
@@ -92,6 +100,20 @@ pub struct ContainersSharedState {
     pub remote_runner: Option<Arc<dyn RemoteCommandRunner>>,
     /// Optional Core workspace hub used to discover remote sessions across all windows.
     pub workspace_hub: Option<Arc<dyn WorkspaceHub>>,
+    /// Latest user-facing action/copy/forward feedback banner surfaced in the sidebar.
+    pub action_feedback: Option<ActionFeedback>,
+    /// Target keys (`ManagedTarget::unique_key`) currently running a lifecycle action.
+    pub in_flight_actions: HashSet<String>,
+    /// Thread-safe manager tracking managed `kubectl port-forward` child processes.
+    pub port_forwards: Arc<PortForwardManager>,
+    /// Latest asynchronous port-forward startup error surfaced inside the Port Forward modal.
+    pub port_forward_error: Option<String>,
+    /// Active Inspect JSON modal state (shared so async fetches update it cleanly).
+    pub inspect_modal: Option<InspectModalState>,
+    /// Active live Stats modal state (shared so on-demand polling updates & stops cleanly).
+    pub stats_modal: Option<StatsModalState>,
+    /// Monotonic sequence counter for modal async requests (guards against stale responses).
+    pub modal_seq: u64,
     /// Event-driven wakeup notifier triggering GPUI refreshes on revision bumps.
     pub ui_notify: Arc<tokio::sync::Notify>,
     /// Event-driven wakeup notifier parking the periodic discovery loop while the sidebar is
@@ -111,7 +133,12 @@ impl std::fmt::Debug for ContainersSharedState {
             .field("remote_sessions", &self.available_remote_sessions.len())
             .field("docker_containers", &self.snapshot.docker_containers.len())
             .field("podman_containers", &self.snapshot.podman_containers.len())
+            .field(
+                "nerdctl_containers",
+                &self.snapshot.nerdctl_containers.len(),
+            )
             .field("kube_pods", &self.snapshot.kube_pods.len())
+            .field("active_port_forwards", &self.port_forwards.active_count())
             .finish_non_exhaustive()
     }
 }
@@ -132,6 +159,13 @@ impl Default for ContainersSharedState {
             available_remote_sessions: Vec::new(),
             remote_runner: None,
             workspace_hub: None,
+            action_feedback: None,
+            in_flight_actions: HashSet::new(),
+            port_forwards: Arc::new(PortForwardManager::new()),
+            port_forward_error: None,
+            inspect_modal: None,
+            stats_modal: None,
+            modal_seq: 0,
             ui_notify: Arc::new(tokio::sync::Notify::new()),
             poll_notify: Arc::new(tokio::sync::Notify::new()),
             revision: 0,
@@ -219,7 +253,37 @@ impl ContainersSharedState {
         self.wake_poll_loop();
     }
 
+    pub fn next_modal_seq(&mut self) -> u64 {
+        self.modal_seq = self.modal_seq.wrapping_add(1).max(1);
+        self.modal_seq
+    }
+
+    /// Cancels any active stats polling session and clears modal state.
+    pub fn close_stats_modal(&mut self) -> bool {
+        if let Some(st) = self.stats_modal.take() {
+            st.cancel_polling();
+            self.bump_revision();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deterministically terminates all managed `kubectl port-forward` processes, cancels any
+    /// open stats polling session, and clears ephemeral modal/feedback state.
+    pub fn stop_all_background_work(&mut self) {
+        let _ = self.port_forwards.stop_all();
+        self.port_forward_error = None;
+        if let Some(st) = self.stats_modal.take() {
+            st.cancel_polling();
+        }
+        self.inspect_modal = None;
+        self.in_flight_actions.clear();
+        self.action_feedback = None;
+    }
+
     pub fn clear_ephemeral(&mut self) {
+        self.stop_all_background_work();
         self.snapshot = DiscoverySnapshot::default();
         self.remote_snapshots.clear();
         self.remote_kube_selections.clear();
@@ -297,7 +361,7 @@ impl ContainersSharedState {
     pub fn record_open_session(&mut self, session_id: SessionId, target: &SessionTarget) -> bool {
         if !matches!(
             target.transport_id.as_str(),
-            SCHEME_DOCKER | SCHEME_PODMAN | SCHEME_K8S
+            SCHEME_DOCKER | SCHEME_PODMAN | SCHEME_NERDCTL | SCHEME_K8S
         ) {
             return false;
         }
@@ -704,13 +768,17 @@ impl PawshPlugin for ContainersPlugin {
             st.active = true;
         }
 
-        // Register all three container transport schemes cleanly.
+        // Register all container & Kubernetes transport schemes cleanly.
         ctx.register_transport(Arc::new(ContainerTransportProvider::new(
             SCHEME_DOCKER,
             Arc::clone(&self.shared),
         )))?;
         ctx.register_transport(Arc::new(ContainerTransportProvider::new(
             SCHEME_PODMAN,
+            Arc::clone(&self.shared),
+        )))?;
+        ctx.register_transport(Arc::new(ContainerTransportProvider::new(
+            SCHEME_NERDCTL,
             Arc::clone(&self.shared),
         )))?;
         ctx.register_transport(Arc::new(ContainerTransportProvider::new(
@@ -832,8 +900,10 @@ mod tests {
             .unwrap();
 
         assert!(host.is_active(&id));
+        assert!(containers_capabilities().contains(PluginCapabilities::OVERLAY_UI));
         assert!(host.transport_provider(SCHEME_DOCKER).is_some());
         assert!(host.transport_provider(SCHEME_PODMAN).is_some());
+        assert!(host.transport_provider(SCHEME_NERDCTL).is_some());
         assert!(host.transport_provider(SCHEME_K8S).is_some());
         assert_eq!(host.quick_connect_providers().len(), 1);
         let toggle_cmd = host
@@ -848,6 +918,7 @@ mod tests {
         host.deactivate_plugin(&id).unwrap();
         assert!(host.transport_provider(SCHEME_DOCKER).is_none());
         assert!(host.transport_provider(SCHEME_PODMAN).is_none());
+        assert!(host.transport_provider(SCHEME_NERDCTL).is_none());
         assert!(host.transport_provider(SCHEME_K8S).is_none());
         assert!(host.quick_connect_providers().is_empty());
         assert!(
@@ -855,6 +926,79 @@ mod tests {
                 .get(&CommandId::from(CMD_TOGGLE_SIDEBAR))
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn deactivate_deterministically_stops_port_forwards_and_stats_polling() {
+        use crate::actions::ManagedTarget;
+        use crate::argv::ContainerCommandSpec;
+        use crate::model::{ContainerRuntime, ContainerState};
+        use crate::port_forward::PortForwardRequest;
+
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        let mut host = PluginHost::new();
+        let id = host
+            .register(Box::new(ContainersPlugin::with_auto_discovery_disabled(
+                Arc::clone(&shared),
+            )))
+            .unwrap();
+        host.activate_plugin(&id, &PluginsConfig::default(), Path::new("."))
+            .unwrap();
+
+        #[cfg(not(target_os = "windows"))]
+        let spec = ContainerCommandSpec {
+            program: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), "sleep 30".to_string()],
+            display_command: "sleep 30".to_string(),
+        };
+        #[cfg(target_os = "windows")]
+        let spec = ContainerCommandSpec {
+            program: "cmd.exe".to_string(),
+            args: vec!["/C".to_string(), "ping -n 30 127.0.0.1 >nul".to_string()],
+            display_command: "ping".to_string(),
+        };
+
+        let pf_mgr = Arc::clone(&shared.read().port_forwards);
+        let noop: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let _ = pf_mgr
+            .start_with_command(
+                &tokio::runtime::Handle::current(),
+                &spec,
+                PortForwardRequest {
+                    context: None,
+                    namespace: "default".to_string(),
+                    pod: "api-0".to_string(),
+                    local_port: 19090,
+                    remote_port: 80,
+                    local_address: "127.0.0.1".to_string(),
+                },
+                &noop,
+            )
+            .expect("spawn child");
+        assert_eq!(pf_mgr.active_count(), 1);
+
+        let stats_cancel = {
+            let mut st = shared.write();
+            let modal = StatsModalState::open(
+                1,
+                ManagedTarget::Oci {
+                    runtime: ContainerRuntime::Docker,
+                    id: "c1".to_string(),
+                    name: "web".to_string(),
+                    state: ContainerState::Running,
+                },
+                DiscoverySource::Local,
+            );
+            let flag = Arc::clone(&modal.cancel);
+            st.stats_modal = Some(modal);
+            flag
+        };
+
+        host.deactivate_plugin(&id).unwrap();
+        assert_eq!(pf_mgr.active_count(), 0);
+        assert_eq!(pf_mgr.list(), Vec::new());
+        assert!(stats_cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(shared.read().stats_modal.is_none());
     }
 
     struct MockPluginRunner {

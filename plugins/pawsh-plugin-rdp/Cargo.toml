@@ -8,6 +8,7 @@ description = "High-performance pure-Rust RDP (MS-RDPBCGR / NLA CredSSP / MS-RDP
 
 [dependencies]
 async-trait.workspace = true
+base64.workspace = true
 bitflags.workspace = true
 bytes.workspace = true
 gpui-kit.workspace = true
@@ -28,13 +29,18 @@ ironrdp-tokio.workspace = true
 parking_lot.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true
+pawsh-ssh.workspace = true
 pawsh-ui.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 toml.workspace = true
 tracing.workspace = true
 uuid.workspace = true

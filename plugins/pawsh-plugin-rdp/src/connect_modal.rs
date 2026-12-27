@@ -33,6 +33,19 @@ pub fn render_rdp_connect_modal(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    render_rdp_connect_modal_with_notice(config, draft, focused_input, None, view, sink)
+}
+
+/// Renders the centered Z5 RDP Connection & Profile Manager modal with an optional
+/// OS Keychain warning banner (surfaced when background gateway password storage fails).
+pub fn render_rdp_connect_modal_with_notice(
+    config: &RdpPluginConfig,
+    draft: &RdpProfileDraft,
+    focused_input: Option<RdpInputFocus>,
+    gateway_keychain_error: Option<&str>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
     let ct = &view.theme.components;
     let motion = view.effective_motion();
 
@@ -130,6 +143,28 @@ pub fn render_rdp_connect_modal(
                 .motion(motion)
                 .on_click(move |w, cx| {
                     res_sink(ACTIONS.message(msg.clone()), w, cx);
+                }),
+        );
+    }
+
+    // --- Multi-Monitor Layout selector ---
+    let monitor_labels: [RdpKey; 4] = [
+        RdpKey::MonitorSingle,
+        RdpKey::MonitorDualHorizontal,
+        RdpKey::MonitorDualVertical,
+        RdpKey::MonitorCustom,
+    ];
+    let mut monitor_seg = div().w_full().flex().flex_wrap().gap(ui_rem(5.0));
+    for (idx, key) in monitor_labels.iter().enumerate() {
+        let mon_sink = Rc::clone(sink);
+        monitor_seg = monitor_seg.child(
+            Chip::new(("rdp-draft-monitor", idx), view.msg(*key), ct)
+                .active(draft.monitor_layout.index() == idx)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    mon_sink(ACTIONS.message(RdpUiMsg::SetDraftMonitorLayout(idx)), w, cx);
                 }),
         );
     }
@@ -349,7 +384,7 @@ pub fn render_rdp_connect_modal(
                     .motion(motion)
                     .on_click(move |w, cx| {
                         c_sink(
-                            ACTIONS.message(RdpUiMsg::ConnectProfile(p_conn.clone())),
+                            ACTIONS.message(RdpUiMsg::ConnectProfile(Box::new(p_conn.clone()))),
                             w,
                             cx,
                         );
@@ -367,6 +402,12 @@ pub fn render_rdp_connect_modal(
                                     ct,
                                 )
                                 .tone(Tone::Accent),
+                            );
+                        }
+                        if profile.gateway.enabled {
+                            trailing = trailing.child(
+                                Badge::new(view.msg(RdpKey::DialogGatewayBadge), ct)
+                                    .tone(Tone::Accent),
                             );
                         }
                         trailing
@@ -732,6 +773,11 @@ pub fn render_rdp_connect_modal(
     }
 
     modal = modal
+        .child(labeled_field(
+            view.msg(RdpKey::DialogFieldMonitorLayout),
+            monitor_seg,
+            ct,
+        ))
         .child(
             div()
                 .w_full()
@@ -806,7 +852,214 @@ pub fn render_rdp_connect_modal(
             ct,
             motion,
             sink,
+        ))
+        // 6. Drive Redirection (Sandboxed Local Folder)
+        .child(Divider::horizontal(ct))
+        .child(SectionHeader::new(view.msg(RdpKey::DialogSecDrive), ct))
+        .child(render_checkbox(
+            "rdp-draft-drive-enabled",
+            draft.drive_enabled,
+            view.msg(RdpKey::DialogToggleDriveEnabled),
+            RdpUiMsg::ToggleDraftDriveEnabled,
+            ct,
+            motion,
+            sink,
         ));
+
+    if draft.drive_enabled {
+        modal = modal
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(ui_rem(10.0))
+                    .child(div().flex_1().min_w(ui_rem(220.0)).child(render_text_field(
+                        view.msg(RdpKey::DialogFieldDrivePath),
+                        &draft.drive_local_path,
+                        view.msg(RdpKey::DialogPlaceholderDrivePath),
+                        RdpInputFocus::DraftDrivePath,
+                        focused_input,
+                        draft.validation_error == Some(RdpKey::ErrDrivePathRequired.key()),
+                        view,
+                        motion,
+                        sink,
+                    )))
+                    .child(
+                        div()
+                            .w(ui_rem(132.0))
+                            .flex_shrink_0()
+                            .child(render_text_field(
+                                view.msg(RdpKey::DialogFieldDriveShareName),
+                                &draft.drive_share_name,
+                                "Pawsh",
+                                RdpInputFocus::DraftDriveShareName,
+                                focused_input,
+                                false,
+                                view,
+                                motion,
+                                sink,
+                            )),
+                    ),
+            )
+            .child(render_checkbox(
+                "rdp-draft-drive-ro",
+                draft.drive_read_only,
+                view.msg(RdpKey::DialogToggleDriveReadOnly),
+                RdpUiMsg::ToggleDraftDriveReadOnly,
+                ct,
+                motion,
+                sink,
+            ))
+            .child(
+                div()
+                    .text_size(ui_rem(11.0))
+                    .text_color(ct.text_muted)
+                    .child(view.msg(RdpKey::DialogDriveSandboxNote)),
+            );
+    }
+
+    // 7. RD Gateway (HTTPS MS-TSGU + OS Keychain)
+    modal = modal
+        .child(Divider::horizontal(ct))
+        .child(SectionHeader::new(view.msg(RdpKey::DialogSecGateway), ct))
+        .child(render_checkbox(
+            "rdp-draft-gw-enabled",
+            draft.gateway_enabled,
+            view.msg(RdpKey::DialogToggleGatewayEnabled),
+            RdpUiMsg::ToggleDraftGatewayEnabled,
+            ct,
+            motion,
+            sink,
+        ));
+
+    if draft.gateway_enabled {
+        modal = modal
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(ui_rem(10.0))
+                    .child(div().flex_1().min_w(ui_rem(200.0)).child(render_text_field(
+                        view.msg(RdpKey::DialogFieldGatewayHost),
+                        &draft.gateway_host,
+                        view.msg(RdpKey::DialogPlaceholderGatewayHost),
+                        RdpInputFocus::DraftGatewayHost,
+                        focused_input,
+                        draft.validation_error == Some(RdpKey::ErrGatewayHostRequired.key()),
+                        view,
+                        motion,
+                        sink,
+                    )))
+                    .child(
+                        div()
+                            .w(ui_rem(104.0))
+                            .flex_shrink_0()
+                            .child(render_text_field(
+                                view.msg(RdpKey::DialogFieldGatewayPort),
+                                &draft.gateway_port,
+                                "443",
+                                RdpInputFocus::DraftGatewayPort,
+                                focused_input,
+                                draft.validation_error == Some(RdpKey::ErrGatewayPortInvalid.key()),
+                                view,
+                                motion,
+                                sink,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(ui_rem(10.0))
+                    .child(render_checkbox(
+                        "rdp-draft-gw-same-creds",
+                        draft.gateway_use_same_creds,
+                        view.msg(RdpKey::DialogToggleGatewaySameCreds),
+                        RdpUiMsg::ToggleDraftGatewaySameCreds,
+                        ct,
+                        motion,
+                        sink,
+                    ))
+                    .child(render_checkbox(
+                        "rdp-draft-gw-bypass-local",
+                        draft.gateway_bypass_local,
+                        view.msg(RdpKey::DialogToggleGatewayBypassLocal),
+                        RdpUiMsg::ToggleDraftGatewayBypassLocal,
+                        ct,
+                        motion,
+                        sink,
+                    )),
+            );
+
+        if !draft.gateway_use_same_creds {
+            modal =
+                modal
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .gap(ui_rem(10.0))
+                            .child(div().flex_1().min_w(ui_rem(180.0)).child(render_text_field(
+                                view.msg(RdpKey::DialogFieldGatewayUsername),
+                                &draft.gateway_username,
+                                view.msg(RdpKey::DialogPlaceholderUsername),
+                                RdpInputFocus::DraftGatewayUsername,
+                                focused_input,
+                                false,
+                                view,
+                                motion,
+                                sink,
+                            )))
+                            .child(div().w(ui_rem(156.0)).flex_shrink_0().child(
+                                render_text_field(
+                                    view.msg(RdpKey::DialogFieldGatewayDomain),
+                                    &draft.gateway_domain,
+                                    view.msg(RdpKey::DialogPlaceholderDomain),
+                                    RdpInputFocus::DraftGatewayDomain,
+                                    focused_input,
+                                    false,
+                                    view,
+                                    motion,
+                                    sink,
+                                ),
+                            )),
+                    )
+                    .child(render_secret_field(
+                        view.msg(RdpKey::DialogFieldGatewayPassword),
+                        &draft.gateway_password,
+                        draft.gateway_password_visible,
+                        view.msg(RdpKey::DialogPlaceholderGatewayPassword),
+                        RdpInputFocus::DraftGatewayPassword,
+                        focused_input,
+                        RdpUiMsg::ToggleDraftGatewayPasswordVisibility,
+                        view,
+                        motion,
+                        sink,
+                    ));
+        }
+
+        modal = modal.child(
+            div()
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .child(view.msg(RdpKey::DialogGatewayKeychainHint)),
+        );
+    }
+
+    if let Some(err_detail) = gateway_keychain_error {
+        let notice = RdpKey::notice_gateway_keychain_save_failed(err_detail)
+            .format_static(view.i18n.locale());
+        modal = modal.child(
+            Banner::new("rdp-gw-keychain-err", notice, ct)
+                .tone(Tone::Warning)
+                .motion(motion),
+        );
+    }
 
     if let Some(err_key) = draft.validation_error {
         modal = modal.child(

@@ -33,6 +33,9 @@ const MARKER_DOCKER_ERR: &str = "===PAWSH_CTR_DOCKER_ERR===";
 const MARKER_PODMAN_MISSING: &str = "===PAWSH_CTR_PODMAN_MISSING===";
 const MARKER_PODMAN_OK: &str = "===PAWSH_CTR_PODMAN_OK===";
 const MARKER_PODMAN_ERR: &str = "===PAWSH_CTR_PODMAN_ERR===";
+const MARKER_NERDCTL_MISSING: &str = "===PAWSH_CTR_NERDCTL_MISSING===";
+const MARKER_NERDCTL_OK: &str = "===PAWSH_CTR_NERDCTL_OK===";
+const MARKER_NERDCTL_ERR: &str = "===PAWSH_CTR_NERDCTL_ERR===";
 const MARKER_K8S_MISSING: &str = "===PAWSH_CTR_K8S_MISSING===";
 const MARKER_K8S_CFG_JSON: &str = "===PAWSH_CTR_K8S_CFG_JSON===";
 const MARKER_K8S_CFG_TEXT: &str = "===PAWSH_CTR_K8S_CFG_TEXT===";
@@ -51,6 +54,10 @@ pub struct DiscoverySnapshot {
     pub podman_error: Option<String>,
     pub podman_containers: Vec<ContainerInfo>,
 
+    pub nerdctl_available: bool,
+    pub nerdctl_error: Option<String>,
+    pub nerdctl_containers: Vec<ContainerInfo>,
+
     pub kubectl_available: bool,
     pub kubectl_error: Option<String>,
     pub kube_contexts: Vec<KubeContext>,
@@ -65,16 +72,20 @@ pub struct DiscoverySnapshot {
 }
 
 impl DiscoverySnapshot {
-    /// Returns all discovered Docker + Podman containers combined.
+    /// Returns all discovered Docker + Podman + nerdctl containers combined.
     pub fn all_containers(&self) -> impl Iterator<Item = &ContainerInfo> {
         self.docker_containers
             .iter()
             .chain(self.podman_containers.iter())
+            .chain(self.nerdctl_containers.iter())
     }
 
     /// Total number of discovered containers + pods.
     pub fn total_items(&self) -> usize {
-        self.docker_containers.len() + self.podman_containers.len() + self.kube_pods.len()
+        self.docker_containers.len()
+            + self.podman_containers.len()
+            + self.nerdctl_containers.len()
+            + self.kube_pods.len()
     }
 
     /// Returns `true` when every UI-visible field of `self` matches `other`, ignoring
@@ -86,6 +97,9 @@ impl DiscoverySnapshot {
             && self.podman_available == other.podman_available
             && self.podman_error == other.podman_error
             && self.podman_containers == other.podman_containers
+            && self.nerdctl_available == other.nerdctl_available
+            && self.nerdctl_error == other.nerdctl_error
+            && self.nerdctl_containers == other.nerdctl_containers
             && self.kubectl_available == other.kubectl_available
             && self.kubectl_error == other.kubectl_error
             && self.kube_contexts == other.kube_contexts
@@ -102,12 +116,16 @@ impl DiscoverySnapshot {
     pub fn apply_refresh(&mut self, mut incoming: Self) -> bool {
         incoming.refreshing = false;
 
-        let had_runtimes = self.docker_available || self.podman_available || self.kubectl_available;
+        let had_runtimes = self.docker_available
+            || self.podman_available
+            || self.nerdctl_available
+            || self.kubectl_available;
         let incoming_empty_with_remote_err = incoming.remote_error.is_some()
             && self.last_refreshed_epoch_secs.is_some()
             && had_runtimes
             && !incoming.docker_available
             && !incoming.podman_available
+            && !incoming.nerdctl_available
             && !incoming.kubectl_available;
 
         if incoming_empty_with_remote_err {
@@ -1012,15 +1030,17 @@ async fn discover_kubernetes(config: &ContainersPluginConfig) -> KubeDiscoveryOu
     }
 }
 
-/// Runs concurrent async discovery across Docker, Podman, and Kubernetes.
+/// Runs concurrent async discovery across Docker, Podman, nerdctl, and Kubernetes.
 pub async fn discover_all(config: &ContainersPluginConfig) -> DiscoverySnapshot {
     let (
         (docker_available, docker_error, docker_containers),
         (podman_available, podman_error, podman_containers),
+        (nerdctl_available, nerdctl_error, nerdctl_containers),
         kube,
     ) = tokio::join!(
         discover_runtime(ContainerRuntime::Docker, config.docker_binary.trim()),
         discover_runtime(ContainerRuntime::Podman, config.podman_binary.trim()),
+        discover_runtime(ContainerRuntime::Nerdctl, config.nerdctl_binary.trim()),
         discover_kubernetes(config),
     );
 
@@ -1036,6 +1056,9 @@ pub async fn discover_all(config: &ContainersPluginConfig) -> DiscoverySnapshot 
         podman_available,
         podman_error,
         podman_containers,
+        nerdctl_available,
+        nerdctl_error,
+        nerdctl_containers,
         kubectl_available: kube.available,
         kubectl_error: kube.error,
         kube_contexts: kube.contexts,
@@ -1054,8 +1077,18 @@ pub async fn discover_all(config: &ContainersPluginConfig) -> DiscoverySnapshot 
 /// single quotes inside the body so `bash`, `zsh`, `dash`, `fish`, and `csh` login shells
 /// execute it identically without premature variable or command-substitution expansion.
 pub fn build_remote_oci_probe_command(docker_bin: &str, podman_bin: &str) -> String {
+    build_remote_oci_probe_command_all(docker_bin, podman_bin, "nerdctl")
+}
+
+/// Builds a single-line POSIX remote probe inspecting Docker, Podman, and nerdctl containers.
+pub fn build_remote_oci_probe_command_all(
+    docker_bin: &str,
+    podman_bin: &str,
+    nerdctl_bin: &str,
+) -> String {
     let docker = remote_binary_name(docker_bin, "docker");
     let podman = remote_binary_name(podman_bin, "podman");
+    let nerdctl = remote_binary_name(nerdctl_bin, "nerdctl");
     format!(
         "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:/snap/bin:$HOME/.local/bin\"; export PATH; \
 if command -v \"$1\" >/dev/null 2>&1; then \
@@ -1073,9 +1106,18 @@ else \
 err=$(\"$2\" ps -a --format json 2>&1 >/dev/null); \
 printf \"{MARKER_PODMAN_ERR}\\n%s\\n\" \"$err\"; \
 fi; \
-else printf \"{MARKER_PODMAN_MISSING}\\n\"; fi' _ {} {}",
+else printf \"{MARKER_PODMAN_MISSING}\\n\"; fi; \
+if command -v \"$3\" >/dev/null 2>&1; then \
+if out=$(\"$3\" ps -a --format json 2>/dev/null); then \
+printf \"{MARKER_NERDCTL_OK}\\n%s\\n\" \"$out\"; \
+else \
+err=$(\"$3\" ps -a --format json 2>&1 >/dev/null); \
+printf \"{MARKER_NERDCTL_ERR}\\n%s\\n\" \"$err\"; \
+fi; \
+else printf \"{MARKER_NERDCTL_MISSING}\\n\"; fi' _ {} {} {}",
         shell_quote_posix(&docker),
-        shell_quote_posix(&podman)
+        shell_quote_posix(&podman),
+        shell_quote_posix(&nerdctl),
     )
 }
 
@@ -1148,6 +1190,9 @@ pub struct ParsedRemoteOciProbe {
     pub podman_available: bool,
     pub podman_error: Option<String>,
     pub podman_containers: Vec<ContainerInfo>,
+    pub nerdctl_available: bool,
+    pub nerdctl_error: Option<String>,
+    pub nerdctl_containers: Vec<ContainerInfo>,
 }
 
 /// Parses output emitted by [`build_remote_oci_probe_command`].
@@ -1167,6 +1212,12 @@ pub fn parse_remote_oci_probe(raw: &str) -> ParsedRemoteOciProbe {
         MARKER_PODMAN_OK,
         MARKER_PODMAN_ERR,
     );
+    let (nerdctl_available, nerdctl_error, nerdctl_containers) = parse_oci_section(
+        ContainerRuntime::Nerdctl,
+        &sections,
+        MARKER_NERDCTL_OK,
+        MARKER_NERDCTL_ERR,
+    );
 
     ParsedRemoteOciProbe {
         recognized,
@@ -1176,6 +1227,9 @@ pub fn parse_remote_oci_probe(raw: &str) -> ParsedRemoteOciProbe {
         podman_available,
         podman_error,
         podman_containers,
+        nerdctl_available,
+        nerdctl_error,
+        nerdctl_containers,
     }
 }
 
@@ -1274,6 +1328,9 @@ fn split_sentinel_sections(raw: &str) -> HashMap<&str, String> {
                 MARKER_PODMAN_MISSING => Some(MARKER_PODMAN_MISSING),
                 MARKER_PODMAN_OK => Some(MARKER_PODMAN_OK),
                 MARKER_PODMAN_ERR => Some(MARKER_PODMAN_ERR),
+                MARKER_NERDCTL_MISSING => Some(MARKER_NERDCTL_MISSING),
+                MARKER_NERDCTL_OK => Some(MARKER_NERDCTL_OK),
+                MARKER_NERDCTL_ERR => Some(MARKER_NERDCTL_ERR),
                 MARKER_K8S_MISSING => Some(MARKER_K8S_MISSING),
                 MARKER_K8S_CFG_JSON => Some(MARKER_K8S_CFG_JSON),
                 MARKER_K8S_CFG_TEXT => Some(MARKER_K8S_CFG_TEXT),
@@ -1328,7 +1385,11 @@ pub async fn discover_remote_all(
         };
     }
 
-    let oci_cmd = build_remote_oci_probe_command(&config.docker_binary, &config.podman_binary);
+    let oci_cmd = build_remote_oci_probe_command_all(
+        &config.docker_binary,
+        &config.podman_binary,
+        &config.nerdctl_binary,
+    );
     let k8s_ctx_cmd = build_remote_kube_contexts_command(&config.kubectl_binary);
 
     let (oci_res, mut k8s_ctx_res) = tokio::join!(
@@ -1363,6 +1424,9 @@ pub async fn discover_remote_all(
             snap.podman_available = parsed.podman_available;
             snap.podman_error = parsed.podman_error;
             snap.podman_containers = parsed.podman_containers;
+            snap.nerdctl_available = parsed.nerdctl_available;
+            snap.nerdctl_error = parsed.nerdctl_error;
+            snap.nerdctl_containers = parsed.nerdctl_containers;
         }
         Err(err) => {
             first_exec_error = Some(err.to_string());
@@ -1648,12 +1712,14 @@ CURRENT   NAME            CLUSTER         AUTHINFO        NAMESPACE
         let cfg = ContainersPluginConfig {
             docker_binary: "pawsh-nonexistent-docker-bin-9999".to_string(),
             podman_binary: "pawsh-nonexistent-podman-bin-9999".to_string(),
+            nerdctl_binary: "pawsh-nonexistent-nerdctl-bin-9999".to_string(),
             kubectl_binary: "pawsh-nonexistent-kubectl-bin-9999".to_string(),
             ..ContainersPluginConfig::default()
         };
         let snap = discover_all(&cfg).await;
         assert!(!snap.docker_available);
         assert!(!snap.podman_available);
+        assert!(!snap.nerdctl_available);
         assert!(!snap.kubectl_available);
         assert!(snap.docker_error.is_none());
         assert!(snap.podman_error.is_none());

@@ -192,6 +192,14 @@ pawsh_core::define_catalog! {
             en: "Authenticate",
             zh_cn: "验证并连接",
         },
+        AuthSchemeAppleArd => "auth.scheme_apple_ard" {
+            en: "Apple ARD (Diffie-Hellman)",
+            zh_cn: "Apple ARD（Diffie-Hellman）",
+        },
+        AuthSchemeMsLogon2 => "auth.scheme_mslogon2" {
+            en: "UltraVNC MS-Logon II",
+            zh_cn: "UltraVNC MS-Logon II",
+        },
         CertTitle => "cert.title" {
             en: "Verify VNC TLS Certificate",
             zh_cn: "验证 VNC TLS 证书",

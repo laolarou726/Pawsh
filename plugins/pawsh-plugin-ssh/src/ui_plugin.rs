@@ -9,6 +9,7 @@
 use crate::auth_modals::{
     render_auth_modal, render_hardware_key_touch_modal, render_host_key_modal,
 };
+use crate::folders::{collect_all_folder_paths, folder_ancestors, render_move_to_folder_modal};
 use crate::host_editor::render_host_editor_modal;
 use crate::host_importer::{ImportHostsField, render_host_importer_modal};
 use crate::i18n::{SshKey, localize};
@@ -17,6 +18,7 @@ use crate::key_manager::{
     KeyManagerTab, format_copy_id_outcome_banner, format_generate_success_banner,
     render_key_manager_modal, run_copy_id, run_generate_key_pair,
 };
+use crate::latency::{LatencyBadgeVariant, ensure_ssh_latency_monitor_task, render_latency_badge};
 use crate::plugin::{
     SshPluginConfig, SshSharedState, ensure_agents_probed_async, ensure_ssh_config_watcher_task,
     ssh_capabilities,
@@ -39,8 +41,8 @@ use crate::{
     CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_IMPORT_HOSTS, CMD_KEY_MANAGER, CMD_NEW_HOST,
     CMD_OPEN_SIDEBAR, CMD_RECONNECT, CMD_SYNC_SSH_CONFIG, CMD_TOGGLE_SIDEBAR, OVERLAY_AUTH,
     OVERLAY_HARDWARE_TOUCH, OVERLAY_HOST_EDITOR, OVERLAY_HOST_KEY, OVERLAY_IMPORT_HOSTS,
-    OVERLAY_KEY_MANAGER, OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TOTP_CODE, OVERLAY_TYPE_FILTER_MENU,
-    PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
+    OVERLAY_KEY_MANAGER, OVERLAY_MOVE_TO_FOLDER, OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TOTP_CODE,
+    OVERLAY_TYPE_FILTER_MENU, PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
 };
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, MouseButton,
@@ -843,7 +845,8 @@ impl SshUiPlugin {
             }
             InputOutcome::CancelHostEditor
             | InputOutcome::CloseKeyManager
-            | InputOutcome::CloseHostImporter => {
+            | InputOutcome::CloseHostImporter
+            | InputOutcome::CloseMoveToFolder => {
                 vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
             }
             InputOutcome::ConnectQuickTarget(raw) => {
@@ -881,6 +884,44 @@ impl SshUiPlugin {
                 self.handle_ssh_message(SshUiMessage::SubmitGenerateKeyPair)
             }
             InputOutcome::PreviewImport => self.handle_ssh_message(SshUiMessage::PreviewImport),
+            InputOutcome::ConfirmMoveToFolder => {
+                self.handle_ssh_message(SshUiMessage::ConfirmMoveToFolder)
+            }
+            InputOutcome::StepMoveFolderSuggestion(delta) => {
+                let folders = {
+                    let st = self.shared.read();
+                    collect_all_folder_paths(&st.saved_profiles)
+                };
+                let total = folders.len() + 1; // index 0 = Root, 1..=len = existing folders
+                let next_idx = match self.ui_state.move_to_folder.selected_index {
+                    None => {
+                        if delta < 0 {
+                            total.saturating_sub(1)
+                        } else {
+                            0
+                        }
+                    }
+                    Some(cur) => {
+                        if delta < 0 {
+                            if cur == 0 {
+                                total.saturating_sub(1)
+                            } else {
+                                cur - 1
+                            }
+                        } else {
+                            (cur + 1) % total
+                        }
+                    }
+                };
+                self.ui_state.move_to_folder.selected_index = Some(next_idx);
+                self.ui_state.move_to_folder.path_input = if next_idx == 0 {
+                    String::new()
+                } else {
+                    folders.get(next_idx - 1).cloned().unwrap_or_default()
+                };
+                self.ui_state.clear_selection(SshInputFocus::MoveFolderPath);
+                vec![HostAction::NotifyPluginUi]
+            }
         }
     }
 
@@ -1815,6 +1856,94 @@ impl SshUiPlugin {
                 self.ui_state.host_importer.banner = None;
                 vec![HostAction::NotifyPluginUi]
             }
+            SshUiMessage::SetLatencyEnabled(enabled) => {
+                {
+                    let mut st = self.shared.write();
+                    st.latency_settings.enabled = enabled;
+                    if !enabled {
+                        st.latency_tracker.clear();
+                    }
+                    st.bump_ui_revision();
+                }
+                ensure_ssh_latency_monitor_task(&self.shared);
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetLatencyIntervalSecs(secs) => {
+                {
+                    let mut st = self.shared.write();
+                    st.latency_settings.interval_secs = secs;
+                    st.latency_settings.normalize();
+                    st.latency_wake.notify_waiters();
+                }
+                ensure_ssh_latency_monitor_task(&self.shared);
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ProbeLatencyNow => {
+                self.shared.read().latency_wake.notify_waiters();
+                ensure_ssh_latency_monitor_task(&self.shared);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleFolderCollapsed(folder_path) => {
+                if !self.ui_state.collapsed_folders.remove(&folder_path) {
+                    self.ui_state.collapsed_folders.insert(folder_path);
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::MoveProfileToFolder { profile_id, folder } => {
+                let changed = self
+                    .shared
+                    .write()
+                    .move_profile_to_folder(&profile_id, folder.as_deref());
+                if let Some(ref dest) = folder {
+                    for ancestor in folder_ancestors(dest) {
+                        self.ui_state.collapsed_folders.remove(&ancestor);
+                    }
+                }
+                if changed {
+                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                } else {
+                    vec![HostAction::NotifyPluginUi]
+                }
+            }
+            SshUiMessage::OpenMoveToFolderModal(profile) => {
+                self.ui_state.open_move_to_folder(&profile);
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_MOVE_TO_FOLDER)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            SshUiMessage::SelectMoveToFolderTarget(target) => {
+                self.ui_state.move_to_folder.path_input = target.unwrap_or_default();
+                self.ui_state.move_to_folder.selected_index = None;
+                self.ui_state.clear_selection(SshInputFocus::MoveFolderPath);
+                self.handle_ssh_message(SshUiMessage::ConfirmMoveToFolder)
+            }
+            SshUiMessage::ConfirmMoveToFolder => {
+                let target_folder = self.ui_state.move_to_folder.resolved_target_folder();
+                let profile_id = self.ui_state.move_to_folder.profile_id.clone();
+                self.ui_state.close_move_to_folder();
+                let mut actions = vec![HostAction::CloseOverlay];
+                if let Some(pid) = profile_id {
+                    let changed = self
+                        .shared
+                        .write()
+                        .move_profile_to_folder(&pid, target_folder.as_deref());
+                    if let Some(ref dest) = target_folder {
+                        for ancestor in folder_ancestors(dest) {
+                            self.ui_state.collapsed_folders.remove(&ancestor);
+                        }
+                    }
+                    if changed {
+                        actions.push(self.persist_config_action());
+                    }
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                actions
+            }
+            SshUiMessage::CloseMoveToFolder => {
+                self.ui_state.close_move_to_folder();
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
         }
     }
 
@@ -1930,9 +2059,11 @@ impl SshUiPlugin {
             }
             HostEvent::SessionClosed { session_id } => {
                 let had_legacy = self.ui_state.legacy_sessions.remove(session_id);
-                let had_notice = self.ui_state.reconnect_notices.contains_key(session_id)
-                    || self.ui_state.session_warnings.contains_key(session_id)
-                    || had_legacy;
+                let had_latency = self.shared.write().latency_tracker.remove(*session_id);
+                let had_notice = had_legacy
+                    || had_latency
+                    || self.ui_state.reconnect_notices.contains_key(session_id)
+                    || self.ui_state.session_warnings.contains_key(session_id);
                 let save_default = self.save_by_default();
                 let (hk_changed, auth_changed, touch_cleared) = self
                     .ui_state
@@ -1960,15 +2091,30 @@ impl SshUiPlugin {
                 actions
             }
             HostEvent::SessionStateChanged { session_id, state } => {
-                if let ConnectionState::Failed { error } = state
-                    && self
-                        .ui_state
-                        .active_auth
-                        .as_ref()
-                        .is_some_and(|p| p.session_id == *session_id)
-                {
-                    self.ui_state.auth_error = Some(error.clone());
-                    return vec![HostAction::NotifyPluginUi];
+                match state {
+                    ConnectionState::Connected => {
+                        self.shared.read().latency_wake.notify_waiters();
+                        ensure_ssh_latency_monitor_task(&self.shared);
+                    }
+                    ConnectionState::Disconnected { .. }
+                    | ConnectionState::Failed { .. }
+                    | ConnectionState::Reconnecting { .. } => {
+                        let removed = self.shared.write().latency_tracker.remove(*session_id);
+                        if let ConnectionState::Failed { error } = state
+                            && self
+                                .ui_state
+                                .active_auth
+                                .as_ref()
+                                .is_some_and(|p| p.session_id == *session_id)
+                        {
+                            self.ui_state.auth_error = Some(error.clone());
+                            return vec![HostAction::NotifyPluginUi];
+                        }
+                        if removed {
+                            return vec![HostAction::NotifyPluginUi];
+                        }
+                    }
+                    ConnectionState::Connecting | ConnectionState::Authenticating => {}
                 }
                 Vec::new()
             }
@@ -2020,59 +2166,21 @@ impl SshUiPlugin {
             _ => Vec::new(),
         }
     }
-}
 
-impl UiPlugin for SshUiPlugin {
-    fn id(&self) -> PluginId {
-        PluginId::from(PLUGIN_ID)
-    }
-
-    fn capabilities(&self) -> PluginCapabilities {
-        ssh_capabilities()
-    }
-
-    fn priority(&self) -> i32 {
-        10
-    }
-
-    fn on_activate(
-        &mut self,
-        config: Option<&toml::Value>,
-        _config_root: &Path,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Vec<HostAction> {
-        let open = {
-            let mut st = self.shared.write();
-            if !st.active
-                && let Some(raw) = config
-            {
-                st.apply_config(SshPluginConfig::from_toml_value(Some(raw)));
-            }
-            st.sidebar_open
-        };
-        sync_windows_parent_hwnd(&self.shared, window);
-        self.sidebar_presence.set_immediate(open);
-        self.filter_cache.clear();
-        self.queue_vault_task(VaultTask::ProbeStatus);
-        self.flush_vault_tasks(window, cx);
-        self.ensure_ui_refresh_task(window, cx);
-        self.sync_ssh_config_watcher();
-        Vec::new()
-    }
-
-    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+    fn perform_deactivate(&mut self) -> Vec<HostAction> {
         let mut actions = Vec::new();
         let had_modal = self.ui_state.active_host_key.is_some()
             || self.ui_state.active_auth.is_some()
             || self.ui_state.active_hardware_touch.is_some()
             || self.ui_state.totp_viewer.is_open()
+            || self.ui_state.move_to_folder.profile_id.is_some()
             || matches!(
                 self.ui_state.focused_input,
                 Some(
                     SshInputFocus::HostDraft(_)
                         | SshInputFocus::KeyManager(_)
                         | SshInputFocus::ImportHosts(_)
+                        | SshInputFocus::MoveFolderPath
                 )
             );
 
@@ -2126,12 +2234,58 @@ impl UiPlugin for SshUiPlugin {
         self.ui_refresh_task = None;
         self.invalidate_totp_viewer_session();
         self.shared.read().notify_watcher();
+        self.shared.read().latency_wake.notify_waiters();
         self.ui_state.reset_all();
         self.pending_vault_tasks.clear();
         self.pending_bg_tasks.clear();
         self.filter_cache.clear();
         self.sidebar_presence.set_immediate(false);
         actions
+    }
+}
+
+impl UiPlugin for SshUiPlugin {
+    fn id(&self) -> PluginId {
+        PluginId::from(PLUGIN_ID)
+    }
+
+    fn capabilities(&self) -> PluginCapabilities {
+        ssh_capabilities()
+    }
+
+    fn priority(&self) -> i32 {
+        10
+    }
+
+    fn on_activate(
+        &mut self,
+        config: Option<&toml::Value>,
+        _config_root: &Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<HostAction> {
+        let open = {
+            let mut st = self.shared.write();
+            if !st.active
+                && let Some(raw) = config
+            {
+                st.apply_config(SshPluginConfig::from_toml_value(Some(raw)));
+            }
+            st.sidebar_open
+        };
+        sync_windows_parent_hwnd(&self.shared, window);
+        self.sidebar_presence.set_immediate(open);
+        self.filter_cache.clear();
+        self.queue_vault_task(VaultTask::ProbeStatus);
+        self.flush_vault_tasks(window, cx);
+        self.ensure_ui_refresh_task(window, cx);
+        self.sync_ssh_config_watcher();
+        ensure_ssh_latency_monitor_task(&self.shared);
+        Vec::new()
+    }
+
+    fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        self.perform_deactivate()
     }
 
     fn subscribed_events(&self) -> HookFlags {
@@ -2154,6 +2308,7 @@ impl UiPlugin for SshUiPlugin {
                     | OVERLAY_KEY_MANAGER
                     | OVERLAY_IMPORT_HOSTS
                     | OVERLAY_TOTP_CODE
+                    | OVERLAY_MOVE_TO_FOLDER
             )
         ) {
             return true;
@@ -2443,11 +2598,44 @@ impl UiPlugin for SshUiPlugin {
         if !self.shared.read().active || tab.transport_id != SSH_TRANSPORT_ID {
             return None;
         }
-        let sid = tab.focused_session_id?;
-        if !self.is_session_legacy(sid, view) {
-            return None;
+        let session_id = tab.focused_session_id?;
+        let legacy_badge = self
+            .is_session_legacy(session_id, view)
+            .then(|| render_legacy_compat_badge(view));
+        let latency_badge = (tab.connection_state == ConnectionState::Connected)
+            .then(|| {
+                let st = self.shared.read();
+                st.latency_settings
+                    .enabled
+                    .then(|| st.latency_tracker.get(session_id).cloned())
+                    .flatten()
+            })
+            .flatten()
+            .map(|sample| {
+                render_latency_badge(
+                    ("ssh-tab-rtt", tab.id.as_u64()),
+                    &sample,
+                    LatencyBadgeVariant::Tab,
+                    view,
+                    view.effective_motion(),
+                    None,
+                )
+            });
+        match (legacy_badge, latency_badge) {
+            (None, None) => None,
+            (Some(badge), None) | (None, Some(badge)) => Some(badge),
+            (Some(legacy), Some(latency)) => Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(ui_rem(4.0))
+                    .flex_shrink_0()
+                    .child(legacy)
+                    .child(latency)
+                    .into_any_element(),
+            ),
         }
-        Some(render_legacy_compat_badge(view))
     }
 
     fn render_sidebar(
@@ -2478,12 +2666,19 @@ impl UiPlugin for SshUiPlugin {
             &shared.imported_profiles,
         );
 
+        let latency_snapshot = if shared.latency_settings.enabled {
+            shared.latency_tracker.snapshot()
+        } else {
+            crate::latency::LatencyUiSnapshot::default()
+        };
+
         let panel = render_ssh_sidebar(
             target_width,
             &shared.saved_profiles,
             &shared.imported_profiles,
             &self.filter_cache,
             &self.ui_state,
+            &latency_snapshot,
             shared.ssh_config_sync.enabled,
             shared.ssh_config_sync_status.last_error.as_deref(),
             view,
@@ -2530,8 +2725,29 @@ impl UiPlugin for SshUiPlugin {
         let mut segments: Vec<AnyElement> = Vec::new();
         let mut actively_reconnecting = false;
 
-        if self.shared.read().active && self.is_session_legacy(session_id, view) {
+        let is_active = self.shared.read().active;
+        if is_active && self.is_session_legacy(session_id, view) {
             segments.push(render_legacy_compat_badge(view));
+        }
+
+        if is_active && session.connection_state == ConnectionState::Connected {
+            let maybe_sample = {
+                let st = self.shared.read();
+                st.latency_settings
+                    .enabled
+                    .then(|| st.latency_tracker.get(session_id).cloned())
+                    .flatten()
+            };
+            if let Some(sample) = maybe_sample {
+                segments.push(render_latency_badge(
+                    "ssh-statusbar-rtt",
+                    &sample,
+                    LatencyBadgeVariant::StatusBar,
+                    view,
+                    motion,
+                    Some(Rc::clone(sink)),
+                ));
+            }
         }
 
         if let Some(notice) = self.ui_state.reconnect_notices.get(&session_id) {
@@ -2850,6 +3066,15 @@ impl UiPlugin for SshUiPlugin {
                     "reconnect",
                     "keepalive",
                 ]),
+            SettingsSearchItem::new(TAB_SSH, SshKey::SettingsLatencyEnableTitle.key())
+                .with_section(SshKey::SettingsSecLatency.key())
+                .with_keywords([
+                    SshKey::SettingsLatencyIntervalTitle.key(),
+                    "latency",
+                    "ping",
+                    "rtt",
+                    "ms",
+                ]),
         ];
         if let Some(st) = self.shared.try_read() {
             items.push(
@@ -2892,6 +3117,7 @@ impl UiPlugin for SshUiPlugin {
             vault_status,
             discovered_agents,
             reconnect_policy,
+            latency_settings,
             sync_settings,
             sync_status,
         ) = {
@@ -2901,6 +3127,7 @@ impl UiPlugin for SshUiPlugin {
                 st.vault_status.clone(),
                 st.discovered_agents.clone(),
                 st.reconnect_policy,
+                st.latency_settings,
                 st.ssh_config_sync.clone(),
                 st.ssh_config_sync_status.clone(),
             )
@@ -2910,6 +3137,7 @@ impl UiPlugin for SshUiPlugin {
             &vault_status,
             &discovered_agents,
             &reconnect_policy,
+            latency_settings,
             &sync_settings,
             &sync_status,
             view,
@@ -2999,6 +3227,15 @@ impl UiPlugin for SshUiPlugin {
                 ))
             }
             OVERLAY_IMPORT_HOSTS => Some(render_host_importer_modal(&self.ui_state, view, sink)),
+            OVERLAY_MOVE_TO_FOLDER => {
+                let saved = self.shared.read().saved_profiles.clone();
+                Some(render_move_to_folder_modal(
+                    &self.ui_state,
+                    &saved,
+                    view,
+                    sink,
+                ))
+            }
             OVERLAY_NEW_CONNECTION_MENU => {
                 let stored_w = self.shared.read().sidebar_width;
                 let eff_w = compute_sidebar_width(stored_w, view.viewport_metrics());
@@ -4133,5 +4370,171 @@ mod tests {
                 "pawsh.serial.open_panel".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn nested_folder_move_drag_drop_keyboard_modal_and_config_migration() {
+        let (plugin, mut ui) = crate::create_plugin_pair();
+        let shared = Arc::clone(plugin.shared_state());
+
+        // Legacy flat `group` + slash/backslash paths normalize seamlessly on config load
+        let mut legacy = SshProfile::new("web-1", "10.0.0.10", "ubuntu");
+        legacy.group = Some("Prod".to_string());
+        let mut messy = SshProfile::new("db-1", "10.0.0.20", "postgres");
+        messy.group = Some("\\Prod\\\\EU/DB/".to_string());
+
+        let cfg = SshPluginConfig {
+            hosts: vec![legacy.clone(), messy],
+            ..SshPluginConfig::default()
+        };
+        let toml_val = cfg.to_toml_value();
+        let reloaded = SshPluginConfig::from_toml_value(Some(&toml_val));
+        assert_eq!(reloaded.hosts[0].group.as_deref(), Some("Prod"));
+        assert_eq!(reloaded.hosts[1].group.as_deref(), Some("Prod/EU/DB"));
+
+        shared.write().apply_config(reloaded);
+
+        // Collapse folder, then drag-and-drop move host into nested subfolder -> auto-expands ancestors
+        ui.handle_ssh_message(SshUiMessage::ToggleFolderCollapsed("Prod".to_string()));
+        ui.handle_ssh_message(SshUiMessage::ToggleFolderCollapsed("Prod/EU".to_string()));
+        assert!(ui.ui_state().collapsed_folders.contains("Prod"));
+        assert!(ui.ui_state().collapsed_folders.contains("Prod/EU"));
+
+        let actions = ui.handle_ssh_message(SshUiMessage::MoveProfileToFolder {
+            profile_id: legacy.id.clone(),
+            folder: Some("Prod/EU/Web".to_string()),
+        });
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(!ui.ui_state().collapsed_folders.contains("Prod"));
+        assert!(!ui.ui_state().collapsed_folders.contains("Prod/EU"));
+        assert_eq!(
+            shared
+                .read()
+                .find_profile(&legacy.id)
+                .unwrap()
+                .group
+                .as_deref(),
+            Some("Prod/EU/Web")
+        );
+
+        // Keyboard-accessible "Move to folder…" modal flow: open -> ArrowDown -> Enter -> Root/folder
+        let p_arc = shared.read().saved_profiles[0].clone();
+        let open_actions = ui.handle_ssh_message(SshUiMessage::OpenMoveToFolderModal(p_arc));
+        assert!(open_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_MOVE_TO_FOLDER
+        )));
+        assert_eq!(
+            ui.ui_state().focused_input,
+            Some(SshInputFocus::MoveFolderPath)
+        );
+
+        // Step selection down -> selects index 0 ("Root / No folder") and clears path_input
+        let down = Keystroke::parse("down").unwrap();
+        let step_outcome = ui
+            .ui_state_mut_for_test()
+            .handle_key_down(&down, Some(OVERLAY_MOVE_TO_FOLDER), true)
+            .unwrap();
+        let _ = ui.apply_input_outcome(step_outcome);
+        assert_eq!(ui.ui_state().move_to_folder.selected_index, Some(0));
+        assert_eq!(ui.ui_state().move_to_folder.path_input, "");
+
+        // Confirm via Enter moves host back to root (group = None) and closes overlay
+        let enter = Keystroke::parse("enter").unwrap();
+        let enter_outcome = ui
+            .ui_state_mut_for_test()
+            .handle_key_down(&enter, Some(OVERLAY_MOVE_TO_FOLDER), true)
+            .unwrap();
+        let confirm_actions = ui.apply_input_outcome(enter_outcome);
+        assert!(
+            confirm_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::CloseOverlay))
+        );
+        assert_eq!(shared.read().find_profile(&legacy.id).unwrap().group, None);
+    }
+
+    #[test]
+    fn latency_settings_toggle_and_session_lifecycle_cleanup() {
+        let (plugin, mut ui) = crate::create_plugin_pair();
+        let shared = Arc::clone(plugin.shared_state());
+        let sid = SessionId::new();
+        let pid = ProfileId::new();
+
+        shared
+            .write()
+            .latency_tracker
+            .record_success(sid, pid.clone(), Duration::from_millis(24));
+        assert_eq!(
+            shared
+                .read()
+                .latency_tracker
+                .get(sid)
+                .map(|s| s.last_rtt_ms),
+            Some(24)
+        );
+
+        // Changing interval clamps and persists
+        let actions = ui.handle_ssh_message(SshUiMessage::SetLatencyIntervalSecs(30));
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(shared.read().latency_settings.interval_secs, 30);
+
+        // Disabling latency clears active samples immediately
+        let _ = ui.handle_ssh_message(SshUiMessage::SetLatencyEnabled(false));
+        assert!(!shared.read().latency_settings.enabled);
+        assert!(shared.read().latency_tracker.is_empty());
+
+        // Re-enabling + disconnect/close removes stale sample cleanly
+        let _ = ui.handle_ssh_message(SshUiMessage::SetLatencyEnabled(true));
+        shared
+            .write()
+            .latency_tracker
+            .record_success(sid, pid, Duration::from_millis(148));
+        let _ = ui.process_host_event(&HostEvent::SessionStateChanged {
+            session_id: sid,
+            state: ConnectionState::Disconnected { reason: None },
+        });
+        assert!(shared.read().latency_tracker.get(sid).is_none());
+    }
+
+    #[test]
+    fn deactivate_closes_move_to_folder_modal_even_when_input_unfocused() {
+        let (plugin, mut ui) = crate::create_plugin_pair();
+        let shared = Arc::clone(plugin.shared_state());
+        let profile = SshProfile::new("prod-web", "10.0.0.10", "ubuntu");
+        let cfg = SshPluginConfig {
+            hosts: vec![profile],
+            ..SshPluginConfig::default()
+        };
+        shared.write().apply_config(cfg);
+
+        let p_arc = shared.read().saved_profiles[0].clone();
+        let open_actions = ui.handle_ssh_message(SshUiMessage::OpenMoveToFolderModal(p_arc));
+        assert!(open_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_MOVE_TO_FOLDER
+        )));
+        assert!(ui.ui_state().move_to_folder.profile_id.is_some());
+
+        // Simulate clicking outside the text input so `focused_input` is cleared while the modal is open.
+        let _ = ui.handle_ssh_message(SshUiMessage::FocusInput(None));
+        assert_eq!(ui.ui_state().focused_input, None);
+
+        let deactivate_actions = ui.perform_deactivate();
+        assert!(
+            deactivate_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::CloseOverlay)),
+            "hot-disable must emit CloseOverlay when Move-to-Folder modal is open even if unfocused"
+        );
+        assert!(ui.ui_state().move_to_folder.profile_id.is_none());
     }
 }

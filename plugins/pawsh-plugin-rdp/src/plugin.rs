@@ -141,6 +141,14 @@ pub struct RdpSharedState {
     pub config: RdpPluginConfig,
     /// Ephemeral credentials staged by the Connect modal and consumed once by the spawned session.
     pub launch_secrets: Mutex<PendingLaunchSecretStore>,
+    /// Ephemeral RD Gateway passwords staged by the Connect modal, keyed by normalized
+    /// `(host, port, username)` and zeroized on consume/cancel/deactivate.
+    pub gateway_launch_secrets: Mutex<HashMap<(String, u16, String), SecretString>>,
+    /// Most recent OS Keychain persistence error when storing an RD Gateway password.
+    pub last_gateway_keychain_error: Mutex<Option<String>>,
+    /// Monotonic generation counter for off-thread RD Gateway keychain writes so stale
+    /// completions cannot overwrite newer errors or repopulate after modal close/deactivate.
+    pub gateway_keychain_write_seq: AtomicU64,
     /// Queue of pending interactive prompts (credentials or TOFU certificate verification).
     pub prompt_queue: Mutex<VecDeque<ActiveRdpPrompt>>,
     /// Per-session live diagnostics surfaced inside `render_desktop_session_controls` & status bar.
@@ -170,6 +178,9 @@ impl Default for RdpSharedState {
             active: false,
             config: RdpPluginConfig::default(),
             launch_secrets: Mutex::new(PendingLaunchSecretStore::default()),
+            gateway_launch_secrets: Mutex::new(HashMap::new()),
+            last_gateway_keychain_error: Mutex::new(None),
+            gateway_keychain_write_seq: AtomicU64::new(0),
             prompt_queue: Mutex::new(VecDeque::new()),
             live_diagnostics: HashMap::new(),
             ssh_tunnel_provider: None,
@@ -260,8 +271,29 @@ impl RdpSharedState {
         removed
     }
 
+    /// Advances the RD Gateway keychain write generation and clears any surfaced error so
+    /// older in-flight background writes cannot clobber newer UI state.
+    pub fn invalidate_gateway_keychain_writes(&self) {
+        self.gateway_keychain_write_seq
+            .fetch_add(1, Ordering::AcqRel);
+        *self.last_gateway_keychain_error.lock() = None;
+    }
+
+    /// Records the outcome of RD Gateway keychain write `seq` only if no newer write, modal
+    /// close, or plugin deactivation has superseded it.
+    pub fn finish_gateway_keychain_write(&self, seq: u64, error: Option<String>) {
+        let mut guard = self.last_gateway_keychain_error.lock();
+        if self.gateway_keychain_write_seq.load(Ordering::Acquire) == seq {
+            *guard = error;
+            drop(guard);
+            self.bump_ui_revision();
+        }
+    }
+
     pub fn clear_ephemeral(&mut self) {
         self.launch_secrets.lock().clear();
+        self.gateway_launch_secrets.lock().clear();
+        self.invalidate_gateway_keychain_writes();
         self.prompt_queue.lock().clear();
         self.live_diagnostics.clear();
         self.bump_ui_revision();
@@ -550,7 +582,7 @@ mod tests {
             width: 1920,
             height: 1080,
             color_depth_bits: 32,
-            via_ssh_badge: None,
+            ..RdpSessionDiagnostics::default()
         };
         let actions = plugin.on_host_event(&HostEvent::SessionTransportEvent(
             RdpPluginEvent::DiagnosticsUpdated(diag.clone()).into_plugin_event(sid),

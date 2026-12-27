@@ -1786,6 +1786,7 @@ mod full_plugin_suite {
                     services: &services,
                 };
                 let sink = host_action_sink(|_, _, _| {});
+                let empty_latency = pawsh_plugin_ssh::LatencyUiSnapshot::default();
                 let mut root =
                     div()
                         .size_full()
@@ -1796,6 +1797,7 @@ mod full_plugin_suite {
                             &[],
                             &self.cache,
                             &self.ui_state,
+                            &empty_latency,
                             false,
                             None,
                             &view,
@@ -2346,12 +2348,14 @@ max_fuel = 1000
                     &[],
                     &sink,
                 );
+                let empty_latency = pawsh_plugin_ssh::LatencyUiSnapshot::default();
                 let sidebar = render_ssh_sidebar(
                     264.0,
                     &[],
                     &[],
                     &self.ssh_cache,
                     &self.ssh_state,
+                    &empty_latency,
                     false,
                     None,
                     &view,

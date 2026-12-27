@@ -4,7 +4,10 @@
 //! Security invariant: plaintext passwords are NEVER stored in [`RdpProfile`], [`RdpPluginConfig`],
 //! `config.toml`, or [`SessionTarget::payload`].
 
-use crate::{SCHEME_RDP, i18n::RdpKey};
+use crate::{
+    SCHEME_RDP, gateway::RdpGatewayConfig, i18n::RdpKey, multi_monitor::RdpMonitorLayoutMode,
+    rdpdr::RdpDriveRedirectConfig,
+};
 use pawsh_core::{
     DesktopClipboardMode, DesktopCursorMode, DesktopLiveSettings, DesktopQualityPreset,
     DesktopScalingMode, DesktopSize, MAX_DESKTOP_HEIGHT, MAX_DESKTOP_WIDTH, SessionTarget,
@@ -56,6 +59,7 @@ pub const EXTRA_PASSTHROUGH_SUPER: &str = "rdp.passthrough_super_key";
 pub const EXTRA_SERVER_CURSOR: &str = "rdp.server_cursor";
 pub const EXTRA_SUPPRESS_WHEN_HIDDEN: &str = "rdp.suppress_output_when_hidden";
 pub const EXTRA_RECONNECT_POLICY: &str = "rdp.reconnect_policy";
+pub const EXTRA_AUDIO_MUTED: &str = "rdp.audio_muted";
 
 /// RDP security protocol negotiation mode (`[RECONNECT]`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -591,27 +595,30 @@ pub enum RdpAudioMode {
     /// Do not play audio (`INFO_NOAUDIOPLAYBACK`).
     #[default]
     Disabled,
+    /// Redirect remote audio to the local Pawsh client via MS-RDPEA (`rdpsnd`).
+    PlayLocal,
     /// Leave audio playing on the remote host console (`INFO_REMOTECONSOLEAUDIO`).
     PlayOnServer,
 }
 
 impl RdpAudioMode {
-    pub const ALL: [Self; 2] = [Self::Disabled, Self::PlayOnServer];
+    pub const ALL: [Self; 3] = [Self::Disabled, Self::PlayLocal, Self::PlayOnServer];
 
     #[inline]
     pub const fn index(self) -> usize {
         match self {
             Self::Disabled => 0,
-            Self::PlayOnServer => 1,
+            Self::PlayLocal => 1,
+            Self::PlayOnServer => 2,
         }
     }
 
     #[inline]
     pub const fn from_index(idx: usize) -> Self {
-        if idx == 1 {
-            Self::PlayOnServer
-        } else {
-            Self::Disabled
+        match idx {
+            1 => Self::PlayLocal,
+            2 => Self::PlayOnServer,
+            _ => Self::Disabled,
         }
     }
 
@@ -619,6 +626,7 @@ impl RdpAudioMode {
     pub const fn message_key(self) -> RdpKey {
         match self {
             Self::Disabled => RdpKey::AudioDisabled,
+            Self::PlayLocal => RdpKey::AudioPlayLocal,
             Self::PlayOnServer => RdpKey::AudioPlayOnServer,
         }
     }
@@ -795,6 +803,8 @@ pub struct RdpProfile {
     pub suppress_output_when_hidden: bool,
     // --- Display ---
     pub resolution_mode: RdpResolutionMode,
+    #[serde(default)]
+    pub monitor_layout: RdpMonitorLayoutMode,
     pub dpi_scale_percent: u16,
     pub scaling_mode: DesktopScalingMode,
     pub color_depth: RdpColorDepth,
@@ -810,6 +820,12 @@ pub struct RdpProfile {
     pub clipboard_mode: DesktopClipboardMode,
     pub disable_clipboard_channel: bool,
     pub audio_mode: RdpAudioMode,
+    #[serde(default)]
+    pub audio_muted: bool,
+    #[serde(default)]
+    pub drive_redirect: RdpDriveRedirectConfig,
+    #[serde(default)]
+    pub gateway: RdpGatewayConfig,
     pub keyboard_mode: RdpKeyboardMode,
     pub passthrough_super_key: bool,
     pub view_only: bool,
@@ -840,6 +856,7 @@ impl Default for RdpProfile {
             reconnect_policy: RdpReconnectPolicy::Auto,
             suppress_output_when_hidden: true,
             resolution_mode: RdpResolutionMode::DynamicResize,
+            monitor_layout: RdpMonitorLayoutMode::Single,
             dpi_scale_percent: DEFAULT_DPI_SCALE_PERCENT,
             scaling_mode: DesktopScalingMode::Fit,
             color_depth: RdpColorDepth::Bits32,
@@ -853,6 +870,9 @@ impl Default for RdpProfile {
             clipboard_mode: DesktopClipboardMode::Bidirectional,
             disable_clipboard_channel: false,
             audio_mode: RdpAudioMode::Disabled,
+            audio_muted: false,
+            drive_redirect: RdpDriveRedirectConfig::default(),
+            gateway: RdpGatewayConfig::default(),
             keyboard_mode: RdpKeyboardMode::Auto,
             passthrough_super_key: true,
             view_only: false,
@@ -941,9 +961,11 @@ impl RdpProfile {
                 *name = trimmed.chars().take(15).collect();
             }
         }
+        self.drive_redirect.normalize();
+        self.gateway.normalize();
     }
 
-    /// Validates required host, port, and custom dimension bounds.
+    /// Validates required host, port, custom dimension bounds, drive redirect, gateway, and monitor layout.
     pub fn validate(&self) -> Result<(), RdpConfigError> {
         let host = self.host.trim();
         if host.is_empty() {
@@ -960,6 +982,17 @@ impl RdpProfile {
                 || !(MIN_RDP_DIMENSION..=MAX_RDP_HEIGHT).contains(&height))
         {
             return Err(RdpConfigError::InvalidDimensions { width, height });
+        }
+        if let Err(err) = self.drive_redirect.validate() {
+            return Err(RdpConfigError::InvalidDriveRedirect(err.to_string()));
+        }
+        if let Err(err) = self.gateway.validate() {
+            return Err(RdpConfigError::InvalidGateway(err.to_string()));
+        }
+        if let RdpMonitorLayoutMode::Custom { ref monitors } = self.monitor_layout
+            && let Err(err) = crate::multi_monitor::validate_monitor_specs(monitors)
+        {
+            return Err(RdpConfigError::InvalidMonitorLayout(err.to_string()));
         }
         Ok(())
     }
@@ -999,6 +1032,10 @@ impl RdpProfile {
         extra.insert(
             EXTRA_RECONNECT_POLICY.to_string(),
             serde_json::Value::String(self.reconnect_policy.as_str().to_string()),
+        );
+        extra.insert(
+            EXTRA_AUDIO_MUTED.to_string(),
+            serde_json::Value::Bool(self.audio_muted),
         );
 
         let quality_preset = match self.network_preset {
@@ -1101,6 +1138,7 @@ pub struct RdpLiveRuntimeSettings {
     pub suppress_output_when_hidden: bool,
     pub reconnect_policy: RdpReconnectPolicy,
     pub scroll_speed_percent: u16,
+    pub audio_muted: bool,
 }
 
 impl RdpLiveRuntimeSettings {
@@ -1144,6 +1182,12 @@ impl RdpLiveRuntimeSettings {
             .and_then(RdpReconnectPolicy::parse)
             .unwrap_or(fallback.reconnect_policy);
 
+        let audio_muted = live
+            .protocol_extra
+            .get(EXTRA_AUDIO_MUTED)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(fallback.audio_muted);
+
         let target_fps = if live.target_fps == 0 {
             0
         } else {
@@ -1162,6 +1206,7 @@ impl RdpLiveRuntimeSettings {
             suppress_output_when_hidden,
             reconnect_policy,
             scroll_speed_percent: live.scroll_speed_percent.clamp(25, 400),
+            audio_muted,
         }
     }
 }
@@ -1343,6 +1388,12 @@ pub enum RdpConfigError {
     InvalidQueryParam { key: String, value: String },
     #[error("unrecognized RDP target '{0}'")]
     InvalidUri(String),
+    #[error("invalid drive redirection setting: {0}")]
+    InvalidDriveRedirect(String),
+    #[error("invalid RD Gateway setting: {0}")]
+    InvalidGateway(String),
+    #[error("invalid multi-monitor layout: {0}")]
+    InvalidMonitorLayout(String),
 }
 
 /// Parses `rdp://[domain\]user@host[:3389][?...]`, `rdp host[:port]`, `rdp user@host[:port]`,
@@ -1707,5 +1758,36 @@ mod tests {
         assert_eq!(clamp_rdp_dimensions(1365, 768), (1364, 768));
         assert_eq!(clamp_rdp_dimensions(100, 100), (200, 200));
         assert_eq!(clamp_rdp_dimensions(9999, 9999), (8192, 4320));
+    }
+
+    #[test]
+    fn legacy_pre_p46_toml_profiles_deserialize_with_safe_defaults() {
+        let legacy_toml: toml::Value = toml::from_str(
+            r#"
+            default_audio_mode = "play_on_server"
+
+            [[profiles]]
+            id = "legacy-1"
+            name = "Legacy Win Box"
+            host = "10.0.0.42"
+            port = 3389
+            audio_mode = "disabled"
+            "#,
+        )
+        .expect("parse legacy toml");
+
+        let cfg = RdpPluginConfig::from_toml_value(Some(&legacy_toml));
+        assert_eq!(cfg.default_audio_mode, RdpAudioMode::PlayOnServer);
+        assert_eq!(cfg.profiles.len(), 1);
+        let p = &cfg.profiles[0];
+        assert_eq!(p.audio_mode, RdpAudioMode::Disabled);
+        assert!(!p.audio_muted);
+        assert!(!p.drive_redirect.enabled);
+        assert!(p.drive_redirect.read_only);
+        assert!(!p.gateway.enabled);
+        assert_eq!(p.gateway.port, crate::gateway::DEFAULT_RDG_PORT);
+        assert!(p.gateway.use_same_credentials);
+        assert!(p.gateway.bypass_for_local);
+        assert_eq!(p.monitor_layout, RdpMonitorLayoutMode::Single);
     }
 }

@@ -5,31 +5,50 @@
 
 pub mod config;
 pub mod connect_modal;
+pub mod gateway;
 pub mod i18n;
 pub mod live_controls;
+pub mod multi_monitor;
 pub mod plugin;
 pub mod prompt_modal;
 pub mod quick_connect;
 pub mod rdp;
+pub mod rdpdr;
+pub mod rdpsnd;
 pub mod settings_tab;
 pub mod ui_plugin;
 pub mod via_ssh;
 
 pub use config::{
     DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_DPI_SCALE_PERCENT, DEFAULT_RDP_PORT, DEFAULT_TARGET_FPS,
-    DPI_SCALE_PRESETS, FPS_PRESETS, RdpAudioMode, RdpBulkCompression, RdpColorDepth,
-    RdpConfigError, RdpExperienceFlags, RdpGraphicsPipeline, RdpKeyboardMode, RdpKnownHost,
-    RdpLiveRuntimeSettings, RdpNetworkPreset, RdpPluginConfig, RdpProfile, RdpReconnectPolicy,
-    RdpResolutionMode, RdpResolutionPreset, RdpSecurityProtocol, RdpTlsCertPolicy,
-    clamp_rdp_dimensions, parse_rdp_uri,
+    DPI_SCALE_PRESETS, EXTRA_AUDIO_MUTED, FPS_PRESETS, RdpAudioMode, RdpBulkCompression,
+    RdpColorDepth, RdpConfigError, RdpExperienceFlags, RdpGraphicsPipeline, RdpKeyboardMode,
+    RdpKnownHost, RdpLiveRuntimeSettings, RdpNetworkPreset, RdpPluginConfig, RdpProfile,
+    RdpReconnectPolicy, RdpResolutionMode, RdpResolutionPreset, RdpSecurityProtocol,
+    RdpTlsCertPolicy, clamp_rdp_dimensions, parse_rdp_uri,
+};
+pub use gateway::{
+    DEFAULT_RDG_PORT, RdgConnectParams, RdgCredentialVault, RdgError, RdgTunnelStream,
+    RdpGatewayConfig, TsguPacket, gateway_credential_key, gateway_launch_secret_key,
 };
 pub use i18n::{RdpCmdKey, RdpKey};
+pub use multi_monitor::{
+    MAX_RDP_MONITORS, MonitorDef, RdpMonitorLayoutError, RdpMonitorLayoutMode, RdpMonitorSpec,
+};
 pub use plugin::{
     ActiveRdpPrompt, RdpCredentialSubmission, RdpPlugin, RdpSharedState, rdp_capabilities,
 };
 pub use quick_connect::RdpQuickConnectProvider;
 pub use rdp::session::{RdpPluginEvent, RdpSession, RdpSessionDiagnostics, RdpSessionProvider};
 pub use rdp::tls::{TlsCertPromptInfo, TlsTrustDecision};
+pub use rdpdr::{
+    DEFAULT_DRIVE_SHARE_NAME, MAX_RDPDR_IO_CHUNK_BYTES, PawshRdpdrProcessor,
+    RdpDriveRedirectConfig, RdpdrError, RdpdrSharedState, SandboxedDriveRoot,
+};
+pub use rdpsnd::{
+    AudioFormat, AudioSink, AudioSinkStats, BufferedAudioSink, NullAudioSink, PawshRdpsndProcessor,
+    PcmAudioFrame, RdpAudioShared, RdpsndError, RdpsndPdu,
+};
 pub use ui_plugin::{RdpInputFocus, RdpProfileDraft, RdpPromptInputState, RdpUiMsg, RdpUiPlugin};
 
 use parking_lot::RwLock;

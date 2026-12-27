@@ -2,7 +2,7 @@
 //! `pawsh.containers` (Docker, Podman, and Kubernetes).
 
 use crate::i18n::ContainersKey;
-use crate::{SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
+use crate::{SCHEME_DOCKER, SCHEME_K8S, SCHEME_NERDCTL, SCHEME_PODMAN};
 use pawsh_core::{SessionId, SessionTarget, TransportError};
 use pawsh_ui::IconName;
 use serde::{Deserialize, Serialize};
@@ -72,6 +72,7 @@ pub struct RemoteKubeSelection {
 pub enum ContainerRuntime {
     Docker,
     Podman,
+    Nerdctl,
 }
 
 impl ContainerRuntime {
@@ -81,6 +82,7 @@ impl ContainerRuntime {
         match self {
             Self::Docker => SCHEME_DOCKER,
             Self::Podman => SCHEME_PODMAN,
+            Self::Nerdctl => SCHEME_NERDCTL,
         }
     }
 
@@ -90,6 +92,7 @@ impl ContainerRuntime {
         match self {
             Self::Docker => "docker",
             Self::Podman => "podman",
+            Self::Nerdctl => "nerdctl",
         }
     }
 
@@ -99,6 +102,7 @@ impl ContainerRuntime {
         match self {
             Self::Docker => "Docker",
             Self::Podman => "Podman",
+            Self::Nerdctl => "nerdctl",
         }
     }
 }
@@ -784,11 +788,11 @@ pub fn parse_container_uri(raw: &str) -> Result<ContainerTargetSpec, String> {
     }
 
     match scheme.as_str() {
-        SCHEME_DOCKER | SCHEME_PODMAN => {
-            let runtime = if scheme == SCHEME_DOCKER {
-                ContainerRuntime::Docker
-            } else {
-                ContainerRuntime::Podman
+        SCHEME_DOCKER | SCHEME_PODMAN | SCHEME_NERDCTL => {
+            let runtime = match scheme.as_str() {
+                SCHEME_DOCKER => ContainerRuntime::Docker,
+                SCHEME_PODMAN => ContainerRuntime::Podman,
+                _ => ContainerRuntime::Nerdctl,
             };
             let (user_prefix, after_user) = match path_part.split_once('@') {
                 Some((u, r)) if !u.trim().is_empty() => (Some(percent_decode(u.trim())), r),
@@ -901,6 +905,7 @@ pub struct ContainersPluginConfig {
     pub sidebar_width: f32,
     pub docker_binary: String,
     pub podman_binary: String,
+    pub nerdctl_binary: String,
     pub kubectl_binary: String,
     pub default_shell: String,
     pub fallback_shell: String,
@@ -927,6 +932,7 @@ impl Default for ContainersPluginConfig {
             sidebar_width: 280.0,
             docker_binary: "docker".to_string(),
             podman_binary: "podman".to_string(),
+            nerdctl_binary: "nerdctl".to_string(),
             kubectl_binary: "kubectl".to_string(),
             default_shell: "/bin/bash".to_string(),
             fallback_shell: "/bin/sh".to_string(),
@@ -961,6 +967,9 @@ impl ContainersPluginConfig {
         if self.podman_binary.trim().is_empty() {
             self.podman_binary = "podman".to_string();
         }
+        if self.nerdctl_binary.trim().is_empty() {
+            self.nerdctl_binary = "nerdctl".to_string();
+        }
         if self.kubectl_binary.trim().is_empty() {
             self.kubectl_binary = "kubectl".to_string();
         }
@@ -985,6 +994,7 @@ impl ContainersPluginConfig {
         match runtime {
             ContainerRuntime::Docker => self.docker_binary.trim(),
             ContainerRuntime::Podman => self.podman_binary.trim(),
+            ContainerRuntime::Nerdctl => self.nerdctl_binary.trim(),
         }
     }
 }

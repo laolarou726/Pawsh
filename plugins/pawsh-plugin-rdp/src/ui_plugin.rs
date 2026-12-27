@@ -8,19 +8,24 @@
 //! - Active-session RDP status badge in the bottom status bar
 
 use crate::config::{
-    DEFAULT_RDP_PORT, EXTRA_DPI_SCALE_PERCENT, EXTRA_KEYBOARD_MODE, EXTRA_PASSTHROUGH_SUPER,
-    EXTRA_RECONNECT_POLICY, EXTRA_SERVER_CURSOR, EXTRA_SUPPRESS_WHEN_HIDDEN, MAX_RDP_HEIGHT,
-    MAX_RDP_WIDTH, MIN_RDP_DIMENSION, RdpAudioMode, RdpBulkCompression, RdpColorDepth,
-    RdpExperienceFlags, RdpGraphicsPipeline, RdpKeyboardMode, RdpNetworkPreset, RdpPluginConfig,
-    RdpProfile, RdpReconnectPolicy, RdpResolutionMode, RdpResolutionPreset, RdpSecurityProtocol,
-    RdpTlsCertPolicy, clamp_rdp_dimensions,
+    DEFAULT_RDP_PORT, EXTRA_AUDIO_MUTED, EXTRA_DPI_SCALE_PERCENT, EXTRA_KEYBOARD_MODE,
+    EXTRA_PASSTHROUGH_SUPER, EXTRA_RECONNECT_POLICY, EXTRA_SERVER_CURSOR,
+    EXTRA_SUPPRESS_WHEN_HIDDEN, MAX_RDP_HEIGHT, MAX_RDP_WIDTH, MIN_RDP_DIMENSION, RdpAudioMode,
+    RdpBulkCompression, RdpColorDepth, RdpExperienceFlags, RdpGraphicsPipeline, RdpKeyboardMode,
+    RdpNetworkPreset, RdpPluginConfig, RdpProfile, RdpReconnectPolicy, RdpResolutionMode,
+    RdpResolutionPreset, RdpSecurityProtocol, RdpTlsCertPolicy, clamp_rdp_dimensions,
 };
-use crate::connect_modal::render_rdp_connect_modal;
+use crate::connect_modal::render_rdp_connect_modal_with_notice;
+use crate::gateway::{
+    DEFAULT_RDG_PORT, RdgCredentialVault, RdpGatewayConfig, gateway_launch_secret_key,
+};
 use crate::i18n::RdpKey;
 use crate::live_controls::render_rdp_live_controls;
+use crate::multi_monitor::RdpMonitorLayoutMode;
 use crate::plugin::{ActiveRdpPrompt, RdpCredentialSubmission, RdpSharedState, rdp_capabilities};
 use crate::prompt_modal::render_rdp_prompt_modal;
 use crate::rdp::tls::TlsTrustDecision;
+use crate::rdpdr::{DEFAULT_DRIVE_SHARE_NAME, RdpDriveRedirectConfig};
 use crate::settings_tab::render_rdp_settings_tab;
 use crate::{
     CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, CMD_OPEN_CONNECT, CMD_SETTINGS,
@@ -50,26 +55,6 @@ use uuid::Uuid;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
-const DRAFT_FIELDS: &[RdpInputFocus] = &[
-    RdpInputFocus::DraftHost,
-    RdpInputFocus::DraftPort,
-    RdpInputFocus::DraftUsername,
-    RdpInputFocus::DraftDomain,
-    RdpInputFocus::DraftPassword,
-    RdpInputFocus::DraftName,
-];
-
-const DRAFT_FIELDS_CUSTOM_RES: &[RdpInputFocus] = &[
-    RdpInputFocus::DraftHost,
-    RdpInputFocus::DraftPort,
-    RdpInputFocus::DraftUsername,
-    RdpInputFocus::DraftDomain,
-    RdpInputFocus::DraftPassword,
-    RdpInputFocus::DraftName,
-    RdpInputFocus::DraftCustomWidth,
-    RdpInputFocus::DraftCustomHeight,
-];
-
 const PROMPT_FIELDS: &[RdpInputFocus] = &[
     RdpInputFocus::PromptUsername,
     RdpInputFocus::PromptDomain,
@@ -87,6 +72,13 @@ pub enum RdpInputFocus {
     DraftPassword,
     DraftCustomWidth,
     DraftCustomHeight,
+    DraftDrivePath,
+    DraftDriveShareName,
+    DraftGatewayHost,
+    DraftGatewayPort,
+    DraftGatewayUsername,
+    DraftGatewayDomain,
+    DraftGatewayPassword,
     PromptUsername,
     PromptDomain,
     PromptPassword,
@@ -103,6 +95,13 @@ impl RdpInputFocus {
             Self::DraftPassword => "rdp-field-password",
             Self::DraftCustomWidth => "rdp-field-custom-w",
             Self::DraftCustomHeight => "rdp-field-custom-h",
+            Self::DraftDrivePath => "rdp-field-drive-path",
+            Self::DraftDriveShareName => "rdp-field-drive-share",
+            Self::DraftGatewayHost => "rdp-field-gw-host",
+            Self::DraftGatewayPort => "rdp-field-gw-port",
+            Self::DraftGatewayUsername => "rdp-field-gw-user",
+            Self::DraftGatewayDomain => "rdp-field-gw-domain",
+            Self::DraftGatewayPassword => "rdp-field-gw-pass",
             Self::PromptUsername => "rdp-prompt-username",
             Self::PromptDomain => "rdp-prompt-domain",
             Self::PromptPassword => "rdp-prompt-password",
@@ -110,7 +109,10 @@ impl RdpInputFocus {
     }
 
     pub const fn is_secret(self) -> bool {
-        matches!(self, Self::DraftPassword | Self::PromptPassword)
+        matches!(
+            self,
+            Self::DraftPassword | Self::DraftGatewayPassword | Self::PromptPassword
+        )
     }
 
     pub const fn next_draft(self, include_custom_res: bool) -> Self {
@@ -129,6 +131,13 @@ impl RdpInputFocus {
             }
             Self::DraftCustomWidth => Self::DraftCustomHeight,
             Self::DraftCustomHeight
+            | Self::DraftDrivePath
+            | Self::DraftDriveShareName
+            | Self::DraftGatewayHost
+            | Self::DraftGatewayPort
+            | Self::DraftGatewayUsername
+            | Self::DraftGatewayDomain
+            | Self::DraftGatewayPassword
             | Self::PromptUsername
             | Self::PromptDomain
             | Self::PromptPassword => Self::DraftHost,
@@ -163,6 +172,7 @@ pub struct RdpProfileDraft {
     pub security_protocol: RdpSecurityProtocol,
     pub tls_cert_policy: RdpTlsCertPolicy,
     pub resolution_mode: RdpResolutionMode,
+    pub monitor_layout: RdpMonitorLayoutMode,
     pub custom_width: TextEditState,
     pub custom_height: TextEditState,
     pub dpi_scale_percent: u16,
@@ -177,6 +187,22 @@ pub struct RdpProfileDraft {
     pub audio_mode: RdpAudioMode,
     pub keyboard_mode: RdpKeyboardMode,
     pub view_only: bool,
+    // --- Drive Redirection ---
+    pub drive_enabled: bool,
+    pub drive_local_path: TextEditState,
+    pub drive_share_name: TextEditState,
+    pub drive_read_only: bool,
+    // --- RD Gateway ---
+    pub gateway_enabled: bool,
+    pub gateway_host: TextEditState,
+    pub gateway_port: TextEditState,
+    pub gateway_username: TextEditState,
+    pub gateway_domain: TextEditState,
+    /// Ephemeral RD Gateway password (stored only in OS Keychain, redacted in Debug, zeroized on drop).
+    pub gateway_password: TextEditState,
+    pub gateway_password_visible: bool,
+    pub gateway_use_same_creds: bool,
+    pub gateway_bypass_local: bool,
     pub favorite: bool,
     pub validation_error: Option<&'static str>,
 }
@@ -188,6 +214,8 @@ impl std::fmt::Debug for RdpProfileDraft {
             .field("host", &self.host.text())
             .field("port", &self.port.text())
             .field("password", &"<redacted>")
+            .field("gateway_host", &self.gateway_host.text())
+            .field("gateway_password", &"<redacted>")
             .finish_non_exhaustive()
     }
 }
@@ -224,6 +252,7 @@ impl RdpProfileDraft {
             security_protocol: cfg.default_security_protocol,
             tls_cert_policy: cfg.default_tls_cert_policy,
             resolution_mode: cfg.default_resolution_mode,
+            monitor_layout: RdpMonitorLayoutMode::Single,
             custom_width: TextEditState::new(cw.to_string()),
             custom_height: TextEditState::new(ch.to_string()),
             dpi_scale_percent: cfg.default_dpi_scale_percent,
@@ -238,6 +267,19 @@ impl RdpProfileDraft {
             audio_mode: cfg.default_audio_mode,
             keyboard_mode: cfg.default_keyboard_mode,
             view_only: false,
+            drive_enabled: false,
+            drive_local_path: TextEditState::default(),
+            drive_share_name: TextEditState::new(DEFAULT_DRIVE_SHARE_NAME.to_string()),
+            drive_read_only: true,
+            gateway_enabled: false,
+            gateway_host: TextEditState::default(),
+            gateway_port: TextEditState::new(DEFAULT_RDG_PORT.to_string()),
+            gateway_username: TextEditState::default(),
+            gateway_domain: TextEditState::default(),
+            gateway_password: TextEditState::default(),
+            gateway_password_visible: false,
+            gateway_use_same_creds: true,
+            gateway_bypass_local: true,
             favorite: false,
             validation_error: None,
         }
@@ -257,6 +299,7 @@ impl RdpProfileDraft {
         self.security_protocol = profile.security_protocol;
         self.tls_cert_policy = profile.tls_cert_policy;
         self.resolution_mode = profile.resolution_mode;
+        self.monitor_layout = profile.monitor_layout.clone();
         let (cw, ch) = match profile.resolution_mode {
             RdpResolutionMode::Custom { width, height } => (width, height),
             RdpResolutionMode::Preset { preset } => preset.dimensions(),
@@ -276,14 +319,73 @@ impl RdpProfileDraft {
         self.audio_mode = profile.audio_mode;
         self.keyboard_mode = profile.keyboard_mode;
         self.view_only = profile.view_only;
+        self.drive_enabled = profile.drive_redirect.enabled;
+        self.drive_local_path
+            .set_text(profile.drive_redirect.local_path.clone());
+        self.drive_share_name
+            .set_text(profile.drive_redirect.share_name.clone());
+        self.drive_read_only = profile.drive_redirect.read_only;
+        self.gateway_enabled = profile.gateway.enabled;
+        self.gateway_host.set_text(profile.gateway.host.clone());
+        self.gateway_port.set_text(profile.gateway.port.to_string());
+        self.gateway_username
+            .set_text(profile.gateway.username.clone().unwrap_or_default());
+        self.gateway_domain
+            .set_text(profile.gateway.domain.clone().unwrap_or_default());
+        self.gateway_use_same_creds = profile.gateway.use_same_credentials;
+        self.gateway_bypass_local = profile.gateway.bypass_for_local;
         self.favorite = profile.favorite;
         self.validation_error = None;
     }
 
-    /// Volatile-zeroizes and clears the transient password buffer.
+    /// Volatile-zeroizes and clears all transient password buffers (RDP & RD Gateway).
     pub fn clear_secret(&mut self) {
         self.password.zeroize_and_clear();
         self.password_visible = false;
+        self.gateway_password.zeroize_and_clear();
+        self.gateway_password_visible = false;
+    }
+
+    /// Extracts an ephemeral RD Gateway password if typed, immediately wiping the input buffer.
+    pub fn take_gateway_password(&mut self) -> Option<SecretString> {
+        let pwd = self.gateway_password.text();
+        if pwd.is_empty() {
+            return None;
+        }
+        let secret = SecretString::new(pwd.to_string());
+        self.gateway_password.zeroize_and_clear();
+        self.gateway_password_visible = false;
+        Some(secret)
+    }
+
+    /// Returns the ordered slice of currently visible text input focus targets for Tab cycling.
+    pub fn active_focus_fields(&self) -> Vec<RdpInputFocus> {
+        let mut fields = vec![
+            RdpInputFocus::DraftHost,
+            RdpInputFocus::DraftPort,
+            RdpInputFocus::DraftUsername,
+            RdpInputFocus::DraftDomain,
+            RdpInputFocus::DraftPassword,
+            RdpInputFocus::DraftName,
+        ];
+        if matches!(self.resolution_mode, RdpResolutionMode::Custom { .. }) {
+            fields.push(RdpInputFocus::DraftCustomWidth);
+            fields.push(RdpInputFocus::DraftCustomHeight);
+        }
+        if self.drive_enabled {
+            fields.push(RdpInputFocus::DraftDrivePath);
+            fields.push(RdpInputFocus::DraftDriveShareName);
+        }
+        if self.gateway_enabled {
+            fields.push(RdpInputFocus::DraftGatewayHost);
+            fields.push(RdpInputFocus::DraftGatewayPort);
+            if !self.gateway_use_same_creds {
+                fields.push(RdpInputFocus::DraftGatewayUsername);
+                fields.push(RdpInputFocus::DraftGatewayDomain);
+                fields.push(RdpInputFocus::DraftGatewayPassword);
+            }
+        }
+        fields
     }
 
     /// Extracts an ephemeral [`RdpCredentialSubmission`] if a non-empty password was typed,
@@ -368,6 +470,76 @@ impl RdpProfileDraft {
             (!t.is_empty()).then(|| t.to_string())
         };
 
+        let drive_redirect = {
+            let mut cfg = RdpDriveRedirectConfig {
+                enabled: self.drive_enabled,
+                local_path: self.drive_local_path.text().trim().to_string(),
+                share_name: self.drive_share_name.text().trim().to_string(),
+                read_only: self.drive_read_only,
+            };
+            cfg.normalize();
+            if cfg.validate().is_err() {
+                let key = RdpKey::ErrDrivePathRequired.key();
+                self.validation_error = Some(key);
+                return Err(key);
+            }
+            cfg
+        };
+
+        let gateway = if self.gateway_enabled {
+            let gw_host = self.gateway_host.text().trim().to_string();
+            if gw_host.is_empty() || gw_host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                let key = RdpKey::ErrGatewayHostRequired.key();
+                self.validation_error = Some(key);
+                return Err(key);
+            }
+            let gw_port = self
+                .gateway_port
+                .text()
+                .trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p > 0)
+                .ok_or(RdpKey::ErrGatewayPortInvalid.key())
+                .inspect_err(|err| self.validation_error = Some(*err))?;
+            let mut gw = RdpGatewayConfig {
+                enabled: true,
+                host: gw_host,
+                port: gw_port,
+                username: opt_str(&self.gateway_username),
+                domain: opt_str(&self.gateway_domain),
+                use_same_credentials: self.gateway_use_same_creds,
+                bypass_for_local: self.gateway_bypass_local,
+            };
+            gw.normalize();
+            gw
+        } else {
+            RdpGatewayConfig {
+                enabled: false,
+                host: self.gateway_host.text().trim().to_string(),
+                port: self
+                    .gateway_port
+                    .text()
+                    .trim()
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|&p| p > 0)
+                    .unwrap_or(DEFAULT_RDG_PORT),
+                username: opt_str(&self.gateway_username),
+                domain: opt_str(&self.gateway_domain),
+                use_same_credentials: self.gateway_use_same_creds,
+                bypass_for_local: self.gateway_bypass_local,
+            }
+        };
+
+        if let RdpMonitorLayoutMode::Custom { ref monitors } = self.monitor_layout
+            && crate::multi_monitor::validate_monitor_specs(monitors).is_err()
+        {
+            let key = RdpKey::ErrMonitorLayoutInvalid.key();
+            self.validation_error = Some(key);
+            return Err(key);
+        }
+
         let mut profile = self
             .editing_id
             .as_deref()
@@ -387,6 +559,7 @@ impl RdpProfileDraft {
         profile.security_protocol = self.security_protocol;
         profile.tls_cert_policy = self.tls_cert_policy;
         profile.resolution_mode = resolution_mode;
+        profile.monitor_layout = self.monitor_layout.clone();
         profile.dpi_scale_percent = self.dpi_scale_percent;
         profile.color_depth = self.color_depth;
         profile.network_preset = self.network_preset;
@@ -398,6 +571,8 @@ impl RdpProfileDraft {
         profile.experience = self.experience;
         profile.clipboard_mode = self.clipboard_mode;
         profile.audio_mode = self.audio_mode;
+        profile.drive_redirect = drive_redirect;
+        profile.gateway = gateway;
         profile.keyboard_mode = self.keyboard_mode;
         profile.view_only = self.view_only;
         profile.favorite = self.favorite;
@@ -451,6 +626,7 @@ pub enum RdpUiMsg {
     SetDraftResolutionDynamic,
     SetDraftResolutionPreset(RdpResolutionPreset),
     SetDraftResolutionCustom,
+    SetDraftMonitorLayout(usize),
     SetDraftDpiScale(u16),
     SetDraftColorDepth(RdpColorDepth),
     SetDraftNetworkPreset(RdpNetworkPreset),
@@ -462,6 +638,12 @@ pub enum RdpUiMsg {
     SetDraftKeyboard(RdpKeyboardMode),
     ToggleDraftBitmapCaching,
     ToggleDraftViewOnly,
+    ToggleDraftDriveEnabled,
+    ToggleDraftDriveReadOnly,
+    ToggleDraftGatewayEnabled,
+    ToggleDraftGatewaySameCreds,
+    ToggleDraftGatewayBypassLocal,
+    ToggleDraftGatewayPasswordVisibility,
     ToggleDraftExpWallpaper,
     ToggleDraftExpFullWindowDrag,
     ToggleDraftExpMenuAnimations,
@@ -472,7 +654,7 @@ pub enum RdpUiMsg {
         connect: bool,
     },
     ConnectDraft,
-    ConnectProfile(RdpProfile),
+    ConnectProfile(Box<RdpProfile>),
     EditProfile(String),
     DeleteProfile(String),
     ToggleFavorite(String),
@@ -511,6 +693,7 @@ pub enum RdpUiMsg {
 /// GPUI foreground-thread UI plugin companion to [`crate::RdpPlugin`].
 pub struct RdpUiPlugin {
     shared: Arc<RwLock<RdpSharedState>>,
+    gateway_vault: RdgCredentialVault,
     pub draft: RdpProfileDraft,
     pub prompt_input: RdpPromptInputState,
     pub focused_input: Option<RdpInputFocus>,
@@ -521,9 +704,110 @@ impl RdpUiPlugin {
         let draft = RdpProfileDraft::from_defaults(&shared.read().config);
         Self {
             shared,
+            gateway_vault: RdgCredentialVault::system(),
             draft,
             prompt_input: RdpPromptInputState::default(),
             focused_input: None,
+        }
+    }
+
+    /// Injects a custom [`RdgCredentialVault`] (used in tests to avoid host OS keychain prompts).
+    pub fn with_gateway_vault(mut self, vault: RdgCredentialVault) -> Self {
+        self.gateway_vault = vault;
+        self
+    }
+
+    /// Returns the most recent OS Keychain error recorded while persisting an RD Gateway password.
+    pub fn last_gateway_keychain_error(&self) -> Option<String> {
+        self.shared
+            .read()
+            .last_gateway_keychain_error
+            .lock()
+            .clone()
+    }
+
+    fn should_stage_gateway_secret(profile: &RdpProfile) -> bool {
+        profile.via_ssh_host_id.is_none()
+            && profile.gateway.is_active_for(&profile.host)
+            && !profile.gateway.use_same_credentials
+    }
+
+    fn persist_gateway_password_off_thread(
+        &self,
+        gateway: &RdpGatewayConfig,
+        secret: SecretString,
+    ) {
+        if !gateway.enabled || gateway.use_same_credentials || secret.is_empty() {
+            return;
+        }
+        let seq = self
+            .shared
+            .read()
+            .gateway_keychain_write_seq
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        let shared = Arc::clone(&self.shared);
+        let vault = self.gateway_vault.clone();
+        let host = gateway.host.clone();
+        let port = gateway.port;
+        let user = gateway.username.clone().unwrap_or_default();
+        let host_for_err = host.clone();
+        let user_for_err = user.clone();
+        // Never block the GPUI foreground thread on OS keychain I/O.
+        if let Err(err) = std::thread::Builder::new()
+            .name("pawsh-rdg-vault".to_string())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(err) => {
+                        let detail = err.to_string();
+                        tracing::warn!(
+                            gateway = %host,
+                            port,
+                            user = %user,
+                            error = %detail,
+                            "failed to initialize Tokio runtime for RD Gateway keychain persistence"
+                        );
+                        shared
+                            .read()
+                            .finish_gateway_keychain_write(seq, Some(detail));
+                        return;
+                    }
+                };
+                match rt.block_on(vault.store_password(&host, port, &user, &secret)) {
+                    Ok(()) => {
+                        shared.read().finish_gateway_keychain_write(seq, None);
+                    }
+                    Err(err) => {
+                        let detail = err.to_string();
+                        tracing::warn!(
+                            gateway = %host,
+                            port,
+                            user = %user,
+                            error = %detail,
+                            "failed to store RD Gateway password in OS keychain"
+                        );
+                        shared
+                            .read()
+                            .finish_gateway_keychain_write(seq, Some(detail));
+                    }
+                }
+            })
+        {
+            let detail = err.to_string();
+            tracing::warn!(
+                gateway = %host_for_err,
+                port,
+                user = %user_for_err,
+                error = %detail,
+                "failed to spawn RD Gateway keychain persistence thread"
+            );
+            self.shared
+                .read()
+                .finish_gateway_keychain_write(seq, Some(detail));
         }
     }
 
@@ -537,6 +821,13 @@ impl RdpUiPlugin {
             RdpInputFocus::DraftPassword => Some(&mut self.draft.password),
             RdpInputFocus::DraftCustomWidth => Some(&mut self.draft.custom_width),
             RdpInputFocus::DraftCustomHeight => Some(&mut self.draft.custom_height),
+            RdpInputFocus::DraftDrivePath => Some(&mut self.draft.drive_local_path),
+            RdpInputFocus::DraftDriveShareName => Some(&mut self.draft.drive_share_name),
+            RdpInputFocus::DraftGatewayHost => Some(&mut self.draft.gateway_host),
+            RdpInputFocus::DraftGatewayPort => Some(&mut self.draft.gateway_port),
+            RdpInputFocus::DraftGatewayUsername => Some(&mut self.draft.gateway_username),
+            RdpInputFocus::DraftGatewayDomain => Some(&mut self.draft.gateway_domain),
+            RdpInputFocus::DraftGatewayPassword => Some(&mut self.draft.gateway_password),
             RdpInputFocus::PromptUsername => Some(&mut self.prompt_input.username),
             RdpInputFocus::PromptDomain => Some(&mut self.prompt_input.domain),
             RdpInputFocus::PromptPassword => Some(&mut self.prompt_input.password),
@@ -553,6 +844,13 @@ impl RdpUiPlugin {
             RdpInputFocus::DraftPassword => Some(&self.draft.password),
             RdpInputFocus::DraftCustomWidth => Some(&self.draft.custom_width),
             RdpInputFocus::DraftCustomHeight => Some(&self.draft.custom_height),
+            RdpInputFocus::DraftDrivePath => Some(&self.draft.drive_local_path),
+            RdpInputFocus::DraftDriveShareName => Some(&self.draft.drive_share_name),
+            RdpInputFocus::DraftGatewayHost => Some(&self.draft.gateway_host),
+            RdpInputFocus::DraftGatewayPort => Some(&self.draft.gateway_port),
+            RdpInputFocus::DraftGatewayUsername => Some(&self.draft.gateway_username),
+            RdpInputFocus::DraftGatewayDomain => Some(&self.draft.gateway_domain),
+            RdpInputFocus::DraftGatewayPassword => Some(&self.draft.gateway_password),
             RdpInputFocus::PromptUsername => Some(&self.prompt_input.username),
             RdpInputFocus::PromptDomain => Some(&self.prompt_input.domain),
             RdpInputFocus::PromptPassword => Some(&self.prompt_input.password),
@@ -628,6 +926,7 @@ impl RdpUiPlugin {
             }
             RdpUiMsg::CloseConnectModal => {
                 self.draft.clear_secret();
+                self.shared.read().invalidate_gateway_keychain_writes();
                 self.focused_input = None;
                 vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
             }
@@ -703,6 +1002,16 @@ impl RdpUiPlugin {
                 };
                 vec![HostAction::NotifyPluginUi]
             }
+            RdpUiMsg::SetDraftMonitorLayout(idx) => {
+                let (w, h) = match self.draft.resolution_mode {
+                    RdpResolutionMode::Preset { preset } => preset.dimensions(),
+                    RdpResolutionMode::Custom { width, height } => (width, height),
+                    RdpResolutionMode::DynamicResize => (1920, 1080),
+                };
+                self.draft.monitor_layout =
+                    RdpMonitorLayoutMode::from_index(idx, w, h, self.draft.dpi_scale_percent);
+                vec![HostAction::NotifyPluginUi]
+            }
             RdpUiMsg::SetDraftDpiScale(dpi) => {
                 self.draft.dpi_scale_percent = dpi.clamp(100, 500);
                 vec![HostAction::NotifyPluginUi]
@@ -750,6 +1059,36 @@ impl RdpUiPlugin {
                 self.draft.view_only = !self.draft.view_only;
                 vec![HostAction::NotifyPluginUi]
             }
+            RdpUiMsg::ToggleDraftDriveEnabled => {
+                self.draft.drive_enabled = !self.draft.drive_enabled;
+                self.draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            RdpUiMsg::ToggleDraftDriveReadOnly => {
+                self.draft.drive_read_only = !self.draft.drive_read_only;
+                vec![HostAction::NotifyPluginUi]
+            }
+            RdpUiMsg::ToggleDraftGatewayEnabled => {
+                self.draft.gateway_enabled = !self.draft.gateway_enabled;
+                self.draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            RdpUiMsg::ToggleDraftGatewaySameCreds => {
+                self.draft.gateway_use_same_creds = !self.draft.gateway_use_same_creds;
+                if self.draft.gateway_use_same_creds {
+                    self.draft.gateway_password.zeroize_and_clear();
+                    self.draft.gateway_password_visible = false;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            RdpUiMsg::ToggleDraftGatewayBypassLocal => {
+                self.draft.gateway_bypass_local = !self.draft.gateway_bypass_local;
+                vec![HostAction::NotifyPluginUi]
+            }
+            RdpUiMsg::ToggleDraftGatewayPasswordVisibility => {
+                self.draft.gateway_password_visible = !self.draft.gateway_password_visible;
+                vec![HostAction::NotifyPluginUi]
+            }
             RdpUiMsg::ToggleDraftExpWallpaper => {
                 self.draft.experience.show_wallpaper = !self.draft.experience.show_wallpaper;
                 self.draft.network_preset = RdpNetworkPreset::Custom;
@@ -785,6 +1124,24 @@ impl RdpUiPlugin {
                 let defaults = self.shared.read().config.clone();
                 match self.draft.build_profile(&defaults) {
                     Ok(profile) => {
+                        if let Some(gw_pwd) = self.draft.take_gateway_password()
+                            && profile.gateway.enabled
+                            && !profile.gateway.use_same_credentials
+                        {
+                            if Self::should_stage_gateway_secret(&profile) {
+                                let key = gateway_launch_secret_key(
+                                    &profile.gateway.host,
+                                    profile.gateway.port,
+                                    profile.gateway.username.as_deref().unwrap_or_default(),
+                                );
+                                self.shared
+                                    .read()
+                                    .gateway_launch_secrets
+                                    .lock()
+                                    .insert(key, gw_pwd.clone());
+                            }
+                            self.persist_gateway_password_off_thread(&profile.gateway, gw_pwd);
+                        }
                         if let Some(creds) = self.draft.take_launch_credentials() {
                             self.shared
                                 .read()
@@ -810,6 +1167,24 @@ impl RdpUiPlugin {
                         let target = profile.to_session_target();
                         let ep = profile.endpoint_string();
                         let saved_id = profile.id.clone();
+                        if let Some(gw_pwd) = self.draft.take_gateway_password()
+                            && profile.gateway.enabled
+                            && !profile.gateway.use_same_credentials
+                        {
+                            if connect && Self::should_stage_gateway_secret(&profile) {
+                                let key = gateway_launch_secret_key(
+                                    &profile.gateway.host,
+                                    profile.gateway.port,
+                                    profile.gateway.username.as_deref().unwrap_or_default(),
+                                );
+                                self.shared
+                                    .read()
+                                    .gateway_launch_secrets
+                                    .lock()
+                                    .insert(key, gw_pwd.clone());
+                            }
+                            self.persist_gateway_password_off_thread(&profile.gateway, gw_pwd);
+                        }
                         if connect && let Some(creds) = self.draft.take_launch_credentials() {
                             self.shared.read().launch_secrets.lock().push(&ep, creds);
                         } else {
@@ -1132,24 +1507,19 @@ impl UiPlugin for RdpUiPlugin {
         let overlay = view.active_overlay.map(OverlayId::as_str)?;
         if overlay == OVERLAY_RDP_CONNECT {
             let masked = self.focused_input.is_some_and(RdpInputFocus::is_secret);
-            let custom_res = matches!(self.draft.resolution_mode, RdpResolutionMode::Custom { .. });
-            let fields = if custom_res {
-                DRAFT_FIELDS_CUSTOM_RES
-            } else {
-                DRAFT_FIELDS
-            };
+            let fields = self.draft.active_focus_fields();
             let edit = self.focused_edit_mut();
             return match FormKeyDispatch::dispatch_keystroke(keystroke, edit, masked, cx) {
                 FormKeyAction::Dismiss => Some(self.process_message(RdpUiMsg::CloseConnectModal)),
                 FormKeyAction::Submit => Some(self.process_message(RdpUiMsg::ConnectDraft)),
                 FormKeyAction::FocusNext => {
                     self.focused_input =
-                        FormKeyDispatch::cycle_focus(fields, self.focused_input, false);
+                        FormKeyDispatch::cycle_focus(&fields, self.focused_input, false);
                     Some(vec![HostAction::NotifyPluginUi])
                 }
                 FormKeyAction::FocusPrev => {
                     self.focused_input =
-                        FormKeyDispatch::cycle_focus(fields, self.focused_input, true);
+                        FormKeyDispatch::cycle_focus(&fields, self.focused_input, true);
                     Some(vec![HostAction::NotifyPluginUi])
                 }
                 FormKeyAction::Edited(
@@ -1249,10 +1619,12 @@ impl UiPlugin for RdpUiPlugin {
         match overlay_id.as_str() {
             OVERLAY_RDP_CONNECT => {
                 let config = self.shared.read().config.clone();
-                Some(render_rdp_connect_modal(
+                let gw_keychain_err = self.last_gateway_keychain_error();
+                Some(render_rdp_connect_modal_with_notice(
                     &config,
                     &self.draft,
                     self.focused_input,
+                    gw_keychain_err.as_deref(),
                     view,
                     sink,
                 ))
@@ -1353,6 +1725,9 @@ impl UiPlugin for RdpUiPlugin {
             if let Some(tunnel_badge) = d.via_ssh_badge {
                 pill = pill.child(Badge::new(tunnel_badge, ct).tone(Tone::Accent));
             }
+            if let Some(gw_badge) = d.gateway_badge {
+                pill = pill.child(Badge::new(gw_badge, ct).tone(Tone::Accent));
+            }
             pill = pill
                 .child(Badge::new(d.active_codec, ct).tone(Tone::Accent))
                 .child(Badge::new(d.security_label, ct).tone(Tone::Neutral));
@@ -1449,7 +1824,11 @@ pub fn live_extra_reconnect(live: &DesktopLiveSettings) -> RdpReconnectPolicy {
 }
 
 #[allow(dead_code, reason = "ensures extra key constants stay referenced")]
-const _EXTRA_KEYS: [&str; 2] = [EXTRA_SERVER_CURSOR, EXTRA_SUPPRESS_WHEN_HIDDEN];
+const _EXTRA_KEYS: [&str; 3] = [
+    EXTRA_SERVER_CURSOR,
+    EXTRA_SUPPRESS_WHEN_HIDDEN,
+    EXTRA_AUDIO_MUTED,
+];
 
 #[cfg(test)]
 mod tests {
@@ -1907,5 +2286,281 @@ mod tests {
             assert!(ui.draft.editing_id.is_none());
         })
         .unwrap();
+    }
+
+    #[test]
+    fn draft_advanced_controls_drive_gateway_audio_multimon_and_keychain_secret_hygiene() {
+        use pawsh_ssh::credentials::{CredentialStore, InMemoryCredentialStore};
+
+        let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let mem_store = Arc::new(InMemoryCredentialStore::new());
+        let vault =
+            RdgCredentialVault::with_store(Arc::clone(&mem_store) as Arc<dyn CredentialStore>);
+        let mut ui = RdpUiPlugin::new(Arc::clone(&shared)).with_gateway_vault(vault);
+
+        ui.draft.name.set_text("Corp VDI".to_string());
+        ui.draft.host.set_text("vdi.corp.example.com".to_string());
+        ui.draft.port.set_text("3389".to_string());
+
+        // Enable PlayLocal audio + DualHorizontal multi-monitor.
+        let _ = ui.process_message(RdpUiMsg::SetDraftAudio(RdpAudioMode::PlayLocal));
+        let _ = ui.process_message(RdpUiMsg::SetDraftMonitorLayout(1));
+        assert_eq!(ui.draft.audio_mode, RdpAudioMode::PlayLocal);
+        assert_eq!(
+            ui.draft.monitor_layout,
+            RdpMonitorLayoutMode::DualHorizontal
+        );
+
+        // Enable Drive Redirection — missing path triggers validation error.
+        let _ = ui.process_message(RdpUiMsg::ToggleDraftDriveEnabled);
+        let _ = ui.process_message(RdpUiMsg::SaveDraft { connect: false });
+        assert_eq!(
+            ui.draft.validation_error,
+            Some(RdpKey::ErrDrivePathRequired.key())
+        );
+        ui.draft.drive_local_path.set_text("/tmp".to_string());
+        ui.draft.drive_share_name.set_text("WorkDir".to_string());
+
+        // Enable RD Gateway with separate credentials — missing host triggers validation error.
+        let _ = ui.process_message(RdpUiMsg::ToggleDraftGatewayEnabled);
+        let _ = ui.process_message(RdpUiMsg::ToggleDraftGatewaySameCreds);
+        let _ = ui.process_message(RdpUiMsg::SaveDraft { connect: false });
+        assert_eq!(
+            ui.draft.validation_error,
+            Some(RdpKey::ErrGatewayHostRequired.key())
+        );
+
+        ui.draft
+            .gateway_host
+            .set_text("rdg.corp.example.com".to_string());
+        ui.draft.gateway_port.set_text("443".to_string());
+        ui.draft.gateway_username.set_text("gw-alice".to_string());
+        ui.draft.gateway_domain.set_text("CORP".to_string());
+        ui.draft
+            .gateway_password
+            .set_text("UltraSecretGwPwd!77".to_string());
+
+        // Debug redacts gateway password & copy blocks masked secret field.
+        let dbg = format!("{:?}", ui.draft);
+        assert!(!dbg.contains("UltraSecretGwPwd!77"));
+        ui.focused_input = Some(RdpInputFocus::DraftGatewayPassword);
+        assert_eq!(ui.copy_focused_text(), Some(String::new()));
+
+        // SaveDraft persists profile WITHOUT gateway password in TOML, clears draft buffer,
+        // and stores gateway password strictly in the injected CredentialStore.
+        let _ = ui.process_message(RdpUiMsg::SaveDraft { connect: false });
+        assert!(ui.draft.validation_error.is_none());
+        assert_eq!(ui.draft.gateway_password.text(), "");
+        let toml_str = toml::to_string(&shared.read().config.to_toml_value()).expect("toml");
+        assert!(!toml_str.contains("UltraSecretGwPwd!77"));
+        assert!(toml_str.contains("rdg.corp.example.com"));
+        assert!(toml_str.contains("play_local"));
+        assert!(toml_str.contains("dual_horizontal"));
+
+        // Verify background keychain store completed cleanly.
+        let key = crate::gateway::gateway_credential_key("rdg.corp.example.com", 443, "gw-alice");
+        let mut found = None;
+        for _ in 0..50 {
+            if let Some(secret) = mem_store.peek_sync(&key) {
+                found = Some(secret);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            found.as_ref().map(pawsh_ssh::SecretString::expose),
+            Some("UltraSecretGwPwd!77")
+        );
+
+        // Live mute toggle patches EXTRA_AUDIO_MUTED cleanly.
+        let sid = SessionId::new();
+        let mute_actions = ui.process_message(RdpUiMsg::PatchLiveExtra {
+            session_id: sid,
+            base: DesktopLiveSettings::default(),
+            key: EXTRA_AUDIO_MUTED,
+            value: serde_json::Value::Bool(true),
+        });
+        let updated = mute_actions.iter().find_map(|a| match a {
+            HostAction::UpdateDesktopLiveSettings { settings, .. } => Some(settings),
+            _ => None,
+        });
+        assert!(live_extra_bool(
+            updated.expect("live settings"),
+            EXTRA_AUDIO_MUTED,
+            false
+        ));
+    }
+
+    #[test]
+    fn gateway_launch_secrets_isolated_by_username_skipped_when_bypassed_and_surfaces_keychain_errors()
+     {
+        use async_trait::async_trait;
+        use pawsh_ssh::credentials::{
+            CredentialBackendKind, CredentialError, CredentialKey, CredentialReadOptions,
+            CredentialStore, InMemoryCredentialStore, SecretString as SshSecretString, VaultStatus,
+        };
+
+        struct FailingCredentialStore;
+
+        #[async_trait]
+        impl CredentialStore for FailingCredentialStore {
+            fn backend_kind(&self) -> CredentialBackendKind {
+                CredentialBackendKind::InMemory
+            }
+            fn backend_name(&self) -> &'static str {
+                "failing-test-store"
+            }
+            async fn probe_status(&self) -> VaultStatus {
+                VaultStatus {
+                    backend: CredentialBackendKind::InMemory,
+                    display_name: "failing-test-store".to_string(),
+                    detail: "locked".to_string(),
+                    available: false,
+                    user_verification_available: false,
+                }
+            }
+            async fn get(
+                &self,
+                _key: &CredentialKey,
+                _opts: &CredentialReadOptions,
+            ) -> Result<Option<SshSecretString>, CredentialError> {
+                Err(CredentialError::Backend("keychain locked".to_string()))
+            }
+            async fn store(
+                &self,
+                _key: &CredentialKey,
+                _secret: &SshSecretString,
+            ) -> Result<(), CredentialError> {
+                Err(CredentialError::Backend(
+                    "keychain write denied".to_string(),
+                ))
+            }
+            async fn delete(&self, _key: &CredentialKey) -> Result<(), CredentialError> {
+                Ok(())
+            }
+            async fn has(&self, _key: &CredentialKey) -> Result<bool, CredentialError> {
+                Ok(false)
+            }
+        }
+
+        let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let mem = Arc::new(InMemoryCredentialStore::new());
+        let vault = RdgCredentialVault::with_store(Arc::clone(&mem) as Arc<dyn CredentialStore>);
+        let mut ui = RdpUiPlugin::new(Arc::clone(&shared)).with_gateway_vault(vault);
+
+        // 1. Two profiles targeting the same gateway host:port with different usernames isolate secrets.
+        for (user, pwd) in [("alice", "AlicePwd!1"), ("bob", "BobPwd!2")] {
+            ui.draft.host.set_text("prod.corp.example.com");
+            ui.draft.port.set_text("3389");
+            ui.draft.via_ssh_host_id = None;
+            ui.draft.gateway_enabled = true;
+            ui.draft.gateway_use_same_creds = false;
+            ui.draft.gateway_bypass_local = true;
+            ui.draft.gateway_host.set_text("rdg.corp.example.com");
+            ui.draft.gateway_port.set_text("443");
+            ui.draft.gateway_username.set_text(user);
+            ui.draft.gateway_password.set_text(pwd);
+            let _ = ui.process_message(RdpUiMsg::ConnectDraft);
+        }
+
+        let key_alice = gateway_launch_secret_key("rdg.corp.example.com", 443, "alice");
+        let key_bob = gateway_launch_secret_key("rdg.corp.example.com", 443, "bob");
+        {
+            let st = shared.read();
+            let staged = st.gateway_launch_secrets.lock();
+            assert_eq!(staged.len(), 2);
+            assert_eq!(
+                staged.get(&key_alice).map(SecretString::expose),
+                Some("AlicePwd!1")
+            );
+            assert_eq!(
+                staged.get(&key_bob).map(SecretString::expose),
+                Some("BobPwd!2")
+            );
+        }
+
+        // 2. Gateway bypassed for local address MUST NOT stage a gateway launch secret.
+        shared.read().gateway_launch_secrets.lock().clear();
+        ui.draft.host.set_text("127.0.0.1");
+        ui.draft.port.set_text("3389");
+        ui.draft.via_ssh_host_id = None;
+        ui.draft.gateway_enabled = true;
+        ui.draft.gateway_use_same_creds = false;
+        ui.draft.gateway_bypass_local = true;
+        ui.draft.gateway_host.set_text("rdg.corp.example.com");
+        ui.draft.gateway_port.set_text("443");
+        ui.draft.gateway_username.set_text("localuser");
+        ui.draft.gateway_password.set_text("ShouldNotStageLocal");
+        let _ = ui.process_message(RdpUiMsg::ConnectDraft);
+        assert!(
+            shared.read().gateway_launch_secrets.lock().is_empty(),
+            "bypassed local target must not stage gateway secret"
+        );
+
+        // 3. Gateway overridden by via_ssh_host_id MUST NOT stage a gateway launch secret.
+        ui.draft.host.set_text("prod.corp.example.com");
+        ui.draft.via_ssh_host_id = Some("bastion-1".to_string());
+        ui.draft.gateway_enabled = true;
+        ui.draft.gateway_use_same_creds = false;
+        ui.draft.gateway_username.set_text("sshuser");
+        ui.draft.gateway_password.set_text("ShouldNotStageViaSsh");
+        let _ = ui.process_message(RdpUiMsg::ConnectDraft);
+        assert!(
+            shared.read().gateway_launch_secrets.lock().is_empty(),
+            "via-SSH target must not stage gateway secret"
+        );
+
+        // 4. Failing OS Keychain surfaces error state instead of silently swallowing it.
+        let failing_vault = RdgCredentialVault::with_store(Arc::new(FailingCredentialStore));
+        let mut ui_fail = RdpUiPlugin::new(Arc::clone(&shared)).with_gateway_vault(failing_vault);
+        ui_fail.draft.host.set_text("prod.corp.example.com");
+        ui_fail.draft.port.set_text("3389");
+        ui_fail.draft.gateway_enabled = true;
+        ui_fail.draft.gateway_use_same_creds = false;
+        ui_fail.draft.gateway_host.set_text("rdg.corp.example.com");
+        ui_fail.draft.gateway_port.set_text("443");
+        ui_fail.draft.gateway_username.set_text("failuser");
+        ui_fail.draft.gateway_password.set_text("SecretToFailSave");
+        let _ = ui_fail.process_message(RdpUiMsg::SaveDraft { connect: false });
+
+        let mut surfaced = None;
+        for _ in 0..50 {
+            if let Some(err) = ui_fail.last_gateway_keychain_error() {
+                surfaced = Some(err);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            surfaced
+                .as_deref()
+                .is_some_and(|e| e.contains("keychain write denied")),
+            "expected keychain write failure to surface, got {surfaced:?}"
+        );
+
+        // 5. Out-of-order stale completions cannot clear a newer error or repopulate after close.
+        let latest_seq = shared
+            .read()
+            .gateway_keychain_write_seq
+            .load(std::sync::atomic::Ordering::Acquire);
+        shared
+            .read()
+            .finish_gateway_keychain_write(latest_seq.saturating_sub(1), None);
+        assert!(
+            ui_fail
+                .last_gateway_keychain_error()
+                .as_deref()
+                .is_some_and(|e| e.contains("keychain write denied")),
+            "stale Ok completion must not clear a newer keychain error"
+        );
+        let _ = ui_fail.process_message(RdpUiMsg::CloseConnectModal);
+        assert!(ui_fail.last_gateway_keychain_error().is_none());
+        shared
+            .read()
+            .finish_gateway_keychain_write(latest_seq, Some("late error".to_string()));
+        assert!(
+            ui_fail.last_gateway_keychain_error().is_none(),
+            "stale error completion after CloseConnectModal must be ignored"
+        );
     }
 }

@@ -4,10 +4,15 @@
 
 use crate::SCHEME_RDP;
 use crate::config::{
-    RdpGraphicsPipeline, RdpLiveRuntimeSettings, RdpProfile, RdpReconnectPolicy,
-    RdpSecurityProtocol, clamp_rdp_dimensions,
+    RdpAudioMode, RdpGraphicsPipeline, RdpLiveRuntimeSettings, RdpProfile, RdpReconnectPolicy,
+    RdpSecurityProtocol, RdpTlsCertPolicy, clamp_rdp_dimensions,
+};
+use crate::gateway::{
+    RdgConnectParams, RdgCredentialVault, RdgError, RdgTunnelStream, connect_rdg_tls_tunnel,
+    gateway_launch_secret_key,
 };
 use crate::i18n::RdpKey;
+use crate::multi_monitor::build_display_control_layout;
 use crate::plugin::{ActiveRdpPrompt, RdpCredentialSubmission, RdpSharedState};
 use crate::rdp::cliprdr::{PawshCliprdrBackend, RdpClipboardShared};
 use crate::rdp::connector_cfg::build_connector_config;
@@ -21,6 +26,10 @@ use crate::rdp::telemetry::RdpTelemetryTracker;
 use crate::rdp::tls::{
     RdpTlsError, TlsCertPromptInfo, TlsTrustDecision, upgrade_rdp_tls_nonblocking,
 };
+use crate::rdpdr::{
+    PawshRdpdrProcessor, RdpdrSharedState, SandboxedDriveRoot, run_rdpdr_io_worker,
+};
+use crate::rdpsnd::{PawshRdpsndProcessor, RdpAudioShared};
 use ironrdp_cliprdr::CliprdrClient;
 use ironrdp_cliprdr::backend::ClipboardMessage;
 use ironrdp_connector::connection_activation::ConnectionActivationState;
@@ -35,6 +44,7 @@ use ironrdp_dvc::DrdynvcClient;
 use ironrdp_pdu::nego::SecurityProtocol;
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, DrawingOrdersConfig};
+use ironrdp_svc::{SvcMessage, SvcProcessorMessages};
 use ironrdp_tls::TlsStream;
 use ironrdp_tokio::{
     FramedWrite as _, NetworkClient, TokioFramed, connect_begin, connect_finalize,
@@ -52,6 +62,7 @@ use pawsh_plugin_api::{
     DesktopSessionProvider, EphemeralTunnelHandle, EphemeralTunnelRequest, SshJumpTunnelError,
 };
 use std::io;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -61,6 +72,7 @@ use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, mpsc, oneshot};
+use tokio_rustls::client::TlsStream as TokioTlsStream;
 
 /// Plugin event kind emitted by [`RdpSession`] on `SessionControlEvent::PluginEvent`.
 pub const RDP_EVENT_KIND: &str = "rdp.event";
@@ -100,11 +112,16 @@ pub struct RdpSessionDiagnostics {
     pub disp_ready: bool,
     pub cliprdr_ready: bool,
     pub egfx_active: bool,
+    pub rdpsnd_ready: bool,
+    pub audio_muted: bool,
+    pub rdpdr_ready: bool,
     pub width: u32,
     pub height: u32,
     pub color_depth_bits: u8,
     /// Optional active SSH jump-tunnel badge (`"via <ssh-host> -> 127.0.0.1:<port>"`).
     pub via_ssh_badge: Option<String>,
+    /// Optional active RD Gateway badge (`"RDG <gateway-host>:<port>"`).
+    pub gateway_badge: Option<String>,
 }
 
 /// Plugin-private events emitted over `SessionControlEvent::PluginEvent` (strictly secret-free).
@@ -174,10 +191,66 @@ fn unpack_pointer_move(packed: u64) -> Option<DesktopInputEvent> {
     })
 }
 
-/// Unified async stream supporting both Enhanced Security (TLS/NLA) and opt-in legacy Standard RDP.
+/// Underlying network transport carrying the RDP byte stream (direct TCP/SSH-tunnel or HTTPS RD Gateway).
+enum BaseTransport {
+    Tcp(TcpStream),
+    Gateway(Box<RdgTunnelStream<TokioTlsStream<TcpStream>>>),
+}
+
+impl BaseTransport {
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        match self {
+            Self::Tcp(s) => s.local_addr(),
+            Self::Gateway(g) => Ok(g.local_addr()),
+        }
+    }
+}
+
+impl AsyncRead for BaseTransport {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Gateway(g) => Pin::new(g.as_mut()).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for BaseTransport {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Gateway(g) => Pin::new(g.as_mut()).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
+            Self::Gateway(g) => Pin::new(g.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Gateway(g) => Pin::new(g.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
+/// Unified async stream supporting both Enhanced Security (TLS/NLA) and opt-in legacy Standard RDP,
+/// over either a direct TCP socket or an HTTPS RD Gateway tunnel.
 enum RdpStream {
-    Plain(TcpStream),
-    Tls(Box<TlsStream<TcpStream>>),
+    Plain(BaseTransport),
+    Tls(Box<TlsStream<BaseTransport>>),
 }
 
 impl AsyncRead for RdpStream {
@@ -277,6 +350,7 @@ pub struct RdpSession {
     move_notify: Arc<Notify>,
     started: AtomicBool,
     closed: Arc<AtomicBool>,
+    gateway_secret_consumed: Arc<AtomicBool>,
 }
 
 impl RdpSession {
@@ -297,6 +371,7 @@ impl RdpSession {
             move_notify: Arc::new(Notify::new()),
             started: AtomicBool::new(false),
             closed: Arc::new(AtomicBool::new(false)),
+            gateway_secret_consumed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -365,9 +440,12 @@ impl DesktopSession for RdpSession {
             ));
         }
 
-        self.profile
-            .validate()
-            .map_err(|err| TransportError::ConnectionFailed(err.to_string()))?;
+        if let Err(err) = self.profile.validate() {
+            if !self.gateway_secret_consumed.swap(true, Ordering::AcqRel) {
+                clear_staged_gateway_secret(&self.shared, &self.profile);
+            }
+            return Err(TransportError::ConnectionFailed(err.to_string()));
+        }
 
         let (init_w, init_h) = self
             .profile
@@ -399,6 +477,7 @@ impl DesktopSession for RdpSession {
             pending_move: Arc::clone(&self.pending_move),
             move_notify: Arc::clone(&self.move_notify),
             closed: Arc::clone(&self.closed),
+            gateway_secret_consumed: Arc::clone(&self.gateway_secret_consumed),
         };
 
         // Run each RDP session's I/O + software codec pipeline (RemoteFX/ClearCodec/Planar/ZGFX)
@@ -475,6 +554,9 @@ impl DesktopSession for RdpSession {
 
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        if !self.gateway_secret_consumed.swap(true, Ordering::AcqRel) {
+            clear_staged_gateway_secret(&self.shared, &self.profile);
+        }
         self.shared
             .read()
             .cancel_prompts_for_session(self.session_id);
@@ -506,6 +588,33 @@ struct WorkerBootstrap {
     pending_move: Arc<AtomicU64>,
     move_notify: Arc<Notify>,
     closed: Arc<AtomicBool>,
+    gateway_secret_consumed: Arc<AtomicBool>,
+}
+
+fn clear_staged_gateway_secret(shared: &Arc<RwLock<RdpSharedState>>, profile: &RdpProfile) {
+    let gw = &profile.gateway;
+    if gw.enabled && !gw.use_same_credentials && !gw.host.trim().is_empty() {
+        let key = gateway_launch_secret_key(
+            &gw.host,
+            gw.port,
+            gw.username.as_deref().unwrap_or_default(),
+        );
+        shared.read().gateway_launch_secrets.lock().remove(&key);
+    }
+}
+
+struct StagedGatewaySecretGuard {
+    shared: Arc<RwLock<RdpSharedState>>,
+    profile: RdpProfile,
+    consumed: Arc<AtomicBool>,
+}
+
+impl Drop for StagedGatewaySecretGuard {
+    fn drop(&mut self) {
+        if !self.consumed.swap(true, Ordering::AcqRel) {
+            clear_staged_gateway_secret(&self.shared, &self.profile);
+        }
+    }
 }
 
 enum SessionLoopOutcome {
@@ -516,6 +625,11 @@ enum SessionLoopOutcome {
 }
 
 async fn run_rdp_session_supervisor(mut ctx: WorkerBootstrap) {
+    let _gw_secret_guard = StagedGatewaySecretGuard {
+        shared: Arc::clone(&ctx.shared),
+        profile: ctx.profile.clone(),
+        consumed: Arc::clone(&ctx.gateway_secret_consumed),
+    };
     let endpoint = ctx.profile.endpoint_string();
     tracing::info!(
         session_id = %ctx.session_id,
@@ -816,6 +930,109 @@ async fn run_single_rdp_connection(
         .as_ref()
         .map(EphemeralTunnelHandle::status_badge_label);
 
+    let use_gateway =
+        active_tunnel.is_none() && ctx.profile.gateway.is_active_for(&ctx.profile.host);
+    let gateway_badge =
+        use_gateway.then(|| format!("RDG {}", ctx.profile.gateway.endpoint_string()));
+
+    // Prepare sandboxed local drive root asynchronously off the UI thread when drive redirection is enabled.
+    let sandboxed_drive: Option<SandboxedDriveRoot> = if ctx.profile.drive_redirect.enabled {
+        let drive_cfg = ctx.profile.drive_redirect.clone();
+        match tokio::task::spawn_blocking(move || {
+            SandboxedDriveRoot::open(
+                &drive_cfg.local_path,
+                drive_cfg.read_only,
+                &drive_cfg.share_name,
+            )
+        })
+        .await
+        {
+            Ok(Ok(root)) => Some(root),
+            Ok(Err(err)) => {
+                let detail = err.to_string();
+                let msg = RdpKey::notice_drive_redirect_skipped(&detail)
+                    .format_static(pawsh_core::current_locale());
+                tracing::warn!(session_id = %ctx.session_id, error = %detail, "RDP drive redirection skipped");
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        msg, 6_500,
+                    )));
+                None
+            }
+            Err(err) => {
+                tracing::warn!(session_id = %ctx.session_id, error = %err, "drive root setup task failed");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // Resolve RD Gateway parameters & OS Keychain password once before dialing.
+    let mut gateway_params: Option<RdgConnectParams> = if use_gateway {
+        let gw = &ctx.profile.gateway;
+        let gw_ep = gw.endpoint_string();
+        let (gw_user, gw_domain, gw_pass) = if gw.use_same_credentials {
+            ctx.gateway_secret_consumed.store(true, Ordering::Release);
+            (username.clone(), domain.clone(), password.clone())
+        } else {
+            let u = gw.username.clone().unwrap_or_default();
+            let d = gw.domain.clone();
+            let key = gateway_launch_secret_key(&gw.host, gw.port, &u);
+            let staged = ctx.shared.read().gateway_launch_secrets.lock().remove(&key);
+            ctx.gateway_secret_consumed.store(true, Ordering::Release);
+            let resolved_pwd = if let Some(p) = staged {
+                p
+            } else {
+                let vault = RdgCredentialVault::system();
+                match vault.get_password(&gw.host, gw.port, &u, false).await {
+                    Ok(Some(secret)) => secret,
+                    Ok(None) => SecretString::new(String::new()),
+                    Err(err) => {
+                        let detail = err.to_string();
+                        tracing::warn!(
+                            session_id = %ctx.session_id,
+                            gateway = %gw_ep,
+                            user = %u,
+                            error = %detail,
+                            "failed to load RD Gateway password from OS keychain"
+                        );
+                        let notice = RdpKey::notice_gateway_keychain_load_failed(&detail)
+                            .format_static(pawsh_core::current_locale());
+                        let _ = ctx.control_tx.send(SessionControlEvent::Notice(
+                            SessionNotice::warning(notice, 6_500),
+                        ));
+                        SecretString::new(String::new())
+                    }
+                }
+            };
+            (u, d, resolved_pwd)
+        };
+        let client_name = ctx
+            .profile
+            .client_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("pawsh")
+            .to_string();
+        Some(RdgConnectParams {
+            gateway_host: gw.host.clone(),
+            gateway_port: gw.port,
+            target_host: ctx.profile.host.clone(),
+            target_port: ctx.profile.port,
+            client_name,
+            username: gw_user,
+            domain: gw_domain,
+            password: gw_pass,
+            connect_timeout: timeout_dur,
+        })
+    } else {
+        ctx.gateway_secret_consumed.store(true, Ordering::Release);
+        None
+    };
+
     // At most 2 attempts: round 0 connects and upgrades TLS without blocking any Tokio thread;
     // if an unpinned/mismatched TOFU certificate requires interactive user approval, round 0
     // awaits the async oneshot prompt (with timeout + cancellation) and round 1 reconnects
@@ -830,33 +1047,72 @@ async fn run_single_rdp_connection(
         egfx_telemetry,
         mut clip_rx,
         clip_shared,
+        audio_shared,
+        rdpdr_shared,
+        mut rdpdr_resp_rx,
+        _rdpdr_worker_handle,
     ) = {
         let mut established = None;
         let mut pending_save_fp: Option<String> = None;
         for tls_round in 0..2 {
-            let connect_res = tokio::select! {
-                biased;
-                () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
-                    return SessionLoopOutcome::ClosedByUser;
+            let base_transport = if let Some(gw_params) =
+                if tls_round > 0 || ctx.profile.tls_cert_policy != RdpTlsCertPolicy::Tofu {
+                    gateway_params.take()
+                } else {
+                    gateway_params.clone()
+                } {
+                let gw_ep = ctx.profile.gateway.endpoint_string();
+                let pinned_gw_fp = ctx
+                    .shared
+                    .read()
+                    .config
+                    .lookup_known_host(&gw_ep)
+                    .map(ToString::to_string);
+                let gw_res = tokio::select! {
+                    biased;
+                    () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
+                        drop(gw_params);
+                        drop(gateway_params);
+                        return SessionLoopOutcome::ClosedByUser;
+                    }
+                    res = connect_rdg_tls_tunnel(&gw_params, ctx.profile.tls_cert_policy, pinned_gw_fp) => res,
+                };
+                // Immediately zeroize and drop the dialed RD Gateway credentials.
+                drop(gw_params);
+                match gw_res {
+                    Ok(tunnel) => BaseTransport::Gateway(Box::new(tunnel)),
+                    Err(err) => {
+                        drop(gateway_params);
+                        return classify_rdg_error(&gw_ep, &err);
+                    }
                 }
-                res = tokio::time::timeout(timeout_dur, TcpStream::connect(dial_endpoint.clone())) => res,
+            } else {
+                let connect_res = tokio::select! {
+                    biased;
+                    () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
+                        return SessionLoopOutcome::ClosedByUser;
+                    }
+                    res = tokio::time::timeout(timeout_dur, TcpStream::connect(dial_endpoint.clone())) => res,
+                };
+                let tcp_stream = match connect_res {
+                    Ok(Ok(stream)) => stream,
+                    Ok(Err(err)) => {
+                        return SessionLoopOutcome::TransportLost(format!(
+                            "TCP connect to {endpoint} failed: {err}"
+                        ));
+                    }
+                    Err(_) => {
+                        return SessionLoopOutcome::TransportLost(format!(
+                            "connection to {endpoint} timed out after {}s",
+                            timeout_dur.as_secs()
+                        ));
+                    }
+                };
+                let _ = tcp_stream.set_nodelay(true);
+                BaseTransport::Tcp(tcp_stream)
             };
-            let tcp_stream = match connect_res {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(err)) => {
-                    return SessionLoopOutcome::TransportLost(format!(
-                        "TCP connect to {endpoint} failed: {err}"
-                    ));
-                }
-                Err(_) => {
-                    return SessionLoopOutcome::TransportLost(format!(
-                        "connection to {endpoint} timed out after {}s",
-                        timeout_dur.as_secs()
-                    ));
-                }
-            };
-            let _ = tcp_stream.set_nodelay(true);
-            let client_addr = match tcp_stream.local_addr() {
+
+            let client_addr = match base_transport.local_addr() {
                 Ok(addr) => addr,
                 Err(err) => {
                     return SessionLoopOutcome::TransportLost(format!(
@@ -872,6 +1128,7 @@ async fn run_single_rdp_connection(
                 &password,
                 *current_viewport,
             );
+            let connector_client_name = connector_cfg.client_name.clone();
 
             let egfx_telemetry = Arc::new(EgfxTelemetryHandle::new());
             let (clip_tx, clip_rx) = mpsc::unbounded_channel::<ClipboardMessage>();
@@ -914,8 +1171,42 @@ async fn run_single_rdp_connection(
                 connector = connector.with_static_channel(clip_client);
             }
 
+            // Register pure-Rust MS-RDPEA (`rdpsnd`) static virtual channel for PlayLocal audio.
+            let audio_shared = if ctx.profile.audio_mode == RdpAudioMode::PlayLocal {
+                let shared_audio =
+                    Arc::new(RdpAudioShared::with_default_buffered_sink(live.audio_muted));
+                connector = connector
+                    .with_static_channel(PawshRdpsndProcessor::new(Arc::clone(&shared_audio)));
+                Some(shared_audio)
+            } else {
+                None
+            };
+
+            // Register pure-Rust MS-RDPEFS (`rdpdr`) static virtual channel for sandboxed drive redirection.
+            let (rdpdr_shared, rdpdr_resp_rx, rdpdr_worker_handle) =
+                if let Some(ref root) = sandboxed_drive {
+                    let shared_drive = Arc::new(RdpdrSharedState::new());
+                    let (io_tx, io_rx) = mpsc::unbounded_channel();
+                    let (resp_tx, resp_rx) = mpsc::unbounded_channel::<SvcMessage>();
+                    let worker = tokio::spawn(run_rdpdr_io_worker(
+                        root.clone(),
+                        Arc::clone(&shared_drive),
+                        io_rx,
+                        resp_tx,
+                    ));
+                    connector = connector.with_static_channel(PawshRdpdrProcessor::new(
+                        connector_client_name,
+                        &ctx.profile.drive_redirect,
+                        Arc::clone(&shared_drive),
+                        io_tx,
+                    ));
+                    (Some(shared_drive), Some(resp_rx), Some(worker))
+                } else {
+                    (None, None, None)
+                };
+
             // Stage 1: X.224 Negotiation (`connect_begin`).
-            let mut framed_plain = TokioFramed::new(tcp_stream);
+            let mut framed_plain = TokioFramed::new(base_transport);
             let should_upgrade = tokio::select! {
                 biased;
                 () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
@@ -933,18 +1224,22 @@ async fn run_single_rdp_connection(
                     if selected_protocol.is_standard_rdp_security()
             );
 
-            let (raw_tcp, leftover) = framed_plain.into_inner();
+            let (raw_transport, leftover) = framed_plain.into_inner();
             if selected_is_standard_rdp {
                 established = Some((
                     connector,
                     should_upgrade,
-                    TokioFramed::new_with_leftover(RdpStream::Plain(raw_tcp), leftover),
+                    TokioFramed::new_with_leftover(RdpStream::Plain(raw_transport), leftover),
                     Vec::new(),
                     None,
                     None,
                     egfx_telemetry,
                     clip_rx,
                     clip_shared,
+                    audio_shared,
+                    rdpdr_shared,
+                    rdpdr_resp_rx,
+                    rdpdr_worker_handle,
                 ));
                 break;
             }
@@ -963,7 +1258,7 @@ async fn run_single_rdp_connection(
                     return SessionLoopOutcome::ClosedByUser;
                 }
                 res = upgrade_rdp_tls_nonblocking(
-                    raw_tcp,
+                    raw_transport,
                     ctx.profile.host.clone(),
                     endpoint.clone(),
                     ctx.profile.tls_cert_policy,
@@ -995,6 +1290,10 @@ async fn run_single_rdp_connection(
                         egfx_telemetry,
                         clip_rx,
                         clip_shared,
+                        audio_shared,
+                        rdpdr_shared,
+                        rdpdr_resp_rx,
+                        rdpdr_worker_handle,
                     ));
                     break;
                 }
@@ -1046,7 +1345,8 @@ async fn run_single_rdp_connection(
                 }
             }
         }
-        // Zeroize temporary password immediately after TLS/connector setup completes.
+        // Zeroize temporary RDP and RD Gateway passwords immediately after tunnel/TLS setup.
+        drop(gateway_params);
         drop(password);
         match established {
             Some(v) => v,
@@ -1169,7 +1469,11 @@ async fn run_single_rdp_connection(
         disp_ready,
         cliprdr_ready,
         egfx_active,
+        audio_shared.as_ref().is_some_and(|a| a.is_ready()),
+        live.audio_muted,
+        rdpdr_shared.as_ref().is_some_and(|d| d.is_ready()),
         via_ssh_badge.as_deref(),
+        gateway_badge.as_deref(),
     );
 
     // Split framed stream for clean read/write concurrency inside select!.
@@ -1239,6 +1543,9 @@ async fn run_single_rdp_connection(
                             } else {
                                 live.clipboard_mode
                             });
+                            if let Some(ref audio) = audio_shared {
+                                audio.set_muted(live.audio_muted);
+                            }
                             if fps_changed {
                                 min_commit_period = frame_commit_period(live.target_fps);
                             }
@@ -1431,6 +1738,25 @@ async fn run_single_rdp_connection(
                 }
             }
 
+            // 2c. Outbound MS-RDPEFS (`rdpdr`) async I/O completions from the off-thread filesystem worker.
+            maybe_rdpdr = async {
+                match rdpdr_resp_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(svc_msg) = maybe_rdpdr
+                    && let Ok(frame) = active_stage.process_svc_processor_messages(
+                        SvcProcessorMessages::<PawshRdpdrProcessor>::new(vec![svc_msg]),
+                    )
+                {
+                    telemetry.record_tx(frame.len());
+                    if let Err(err) = framed_write.write_all(&frame).await {
+                        return SessionLoopOutcome::TransportLost(format!("rdpdr write failed: {err}"));
+                    }
+                }
+            }
+
             // 3. Inbound RDP PDU read & decode into native BGRA8 DecodedImage.
             pdu_res = framed_read.read_pdu() => {
                 let (action, payload) = match pdu_res {
@@ -1584,19 +1910,31 @@ async fn run_single_rdp_connection(
                             u16::try_from(req_size.height).unwrap_or(720),
                         );
                         let dpi = live.dpi_scale_percent.clamp(100, 500);
-                        if (w, h, dpi) != last_sent_resize
-                            && let Some(Ok(frame)) = active_stage.encode_resize(
-                                u32::from(w),
-                                u32::from(h),
-                                Some(u32::from(dpi)),
-                                None,
-                            )
-                        {
-                            telemetry.record_tx(frame.len());
-                            if let Err(err) = framed_write.write_all(&frame).await {
-                                return SessionLoopOutcome::TransportLost(format!("DISP resize write failed: {err}"));
+                        if (w, h, dpi) != last_sent_resize {
+                            let encoded_disp = if ctx.profile.monitor_layout.is_multi_monitor() {
+                                ctx.profile
+                                    .monitor_layout
+                                    .resolve_monitors(w, h, dpi)
+                                    .ok()
+                                    .and_then(|mons| build_display_control_layout(&mons).ok())
+                                    .and_then(|layout| active_stage.encode_monitor_layout(&layout))
+                            } else {
+                                active_stage.encode_resize(
+                                    u32::from(w),
+                                    u32::from(h),
+                                    Some(u32::from(dpi)),
+                                    None,
+                                )
+                            };
+                            if let Some(Ok(frame)) = encoded_disp {
+                                telemetry.record_tx(frame.len());
+                                if let Err(err) = framed_write.write_all(&frame).await {
+                                    return SessionLoopOutcome::TransportLost(format!(
+                                        "DISP resize write failed: {err}"
+                                    ));
+                                }
+                                last_sent_resize = (w, h, dpi);
                             }
-                            last_sent_resize = (w, h, dpi);
                         }
                     }
                 }
@@ -1615,7 +1953,11 @@ async fn run_single_rdp_connection(
                         active_stage.display_control_ready().unwrap_or(false),
                         clip_shared.is_ready(),
                         egfx_telemetry.is_active(),
+                        audio_shared.as_ref().is_some_and(|a| a.is_ready()),
+                        live.audio_muted,
+                        rdpdr_shared.as_ref().is_some_and(|d| d.is_ready()),
                         via_ssh_badge.as_deref(),
+                        gateway_badge.as_deref(),
                     );
                 }
             }
@@ -1846,6 +2188,29 @@ fn frame_commit_period(target_fps: u16) -> Duration {
     }
 }
 
+/// Returns `true` when an RD Gateway error is non-transient and MUST NOT trigger automatic
+/// reconnect loops (preventing Active Directory account lockouts on bad credentials and pointless
+/// retry storms on certificate/config/policy rejections).
+pub(crate) fn is_fatal_rdg_error(err: &RdgError) -> bool {
+    match err {
+        RdgError::Unauthorized { .. }
+        | RdgError::Tls(_)
+        | RdgError::InvalidConfig(_)
+        | RdgError::ServerRejected { .. } => true,
+        RdgError::Http { status, .. } => !(500..=599).contains(status),
+        RdgError::Io(_) | RdgError::Protocol(_) => false,
+    }
+}
+
+fn classify_rdg_error(gw_ep: &str, err: &RdgError) -> SessionLoopOutcome {
+    let msg = format!("RD Gateway connection via {gw_ep} failed: {err}");
+    if is_fatal_rdg_error(err) {
+        SessionLoopOutcome::Fatal(msg)
+    } else {
+        SessionLoopOutcome::TransportLost(msg)
+    }
+}
+
 fn classify_connector_error(err: &ConnectorError) -> SessionLoopOutcome {
     use ironrdp_connector::ConnectorErrorKind;
 
@@ -1891,7 +2256,11 @@ fn emit_diagnostics(
     disp_ready: bool,
     cliprdr_ready: bool,
     egfx_active: bool,
+    rdpsnd_ready: bool,
+    audio_muted: bool,
+    rdpdr_ready: bool,
     via_ssh_badge: Option<&str>,
+    gateway_badge: Option<&str>,
 ) {
     let snap = telemetry.snapshot();
     let diag = RdpSessionDiagnostics {
@@ -1902,10 +2271,14 @@ fn emit_diagnostics(
         disp_ready,
         cliprdr_ready,
         egfx_active,
+        rdpsnd_ready,
+        audio_muted,
+        rdpdr_ready,
         width: snap.framebuffer_width,
         height: snap.framebuffer_height,
         color_depth_bits: snap.color_depth_bits,
         via_ssh_badge: via_ssh_badge.map(ToString::to_string),
+        gateway_badge: gateway_badge.map(ToString::to_string),
     };
     let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
         RdpPluginEvent::DiagnosticsUpdated(diag).into_plugin_event(ctx.session_id),
@@ -2305,5 +2678,126 @@ mod tests {
         let generation = back.commit_to(&fb);
         assert!(generation >= 1);
         assert_eq!(fb.frame_generation(), generation);
+    }
+
+    #[test]
+    fn rdg_error_classification_prevents_retry_lockout_on_non_transient_errors() {
+        // Non-transient auth / TLS / config / policy rejections MUST be Fatal (zero auto-retry).
+        for fatal in [
+            RdgError::Unauthorized { status: 401 },
+            RdgError::Unauthorized { status: 403 },
+            RdgError::Tls("untrusted certificate".to_string()),
+            RdgError::InvalidConfig("missing gateway host".to_string()),
+            RdgError::ServerRejected {
+                stage: "tunnel_authorize",
+                code: 0x8007_0005,
+            },
+            RdgError::Http {
+                status: 404,
+                detail: "Not Found".to_string(),
+            },
+        ] {
+            assert!(
+                is_fatal_rdg_error(&fatal),
+                "expected {fatal:?} to be classified as fatal"
+            );
+            assert!(
+                matches!(
+                    classify_rdg_error("rdg.corp.example.com:443", &fatal),
+                    SessionLoopOutcome::Fatal(_)
+                ),
+                "expected {fatal:?} to map to SessionLoopOutcome::Fatal"
+            );
+        }
+
+        // Transient I/O, timeout, and 5xx gateway errors remain retryable TransportLost.
+        for transient in [
+            RdgError::Io(io::Error::new(io::ErrorKind::TimedOut, "RDG TCP timed out")),
+            RdgError::Io(io::Error::new(
+                io::ErrorKind::ConnectionReset,
+                "connection reset",
+            )),
+            RdgError::Http {
+                status: 503,
+                detail: "Service Unavailable".to_string(),
+            },
+        ] {
+            assert!(
+                !is_fatal_rdg_error(&transient),
+                "expected {transient:?} to be classified as transient"
+            );
+            assert!(
+                matches!(
+                    classify_rdg_error("rdg.corp.example.com:443", &transient),
+                    SessionLoopOutcome::TransportLost(_)
+                ),
+                "expected {transient:?} to map to SessionLoopOutcome::TransportLost"
+            );
+        }
+    }
+
+    #[test]
+    fn staged_gateway_secret_cleared_on_cancel_and_isolated_by_username() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build tokio runtime");
+
+        let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let key_alice = gateway_launch_secret_key("rdg.corp.example.com", 443, "alice");
+        let key_bob = gateway_launch_secret_key("rdg.corp.example.com", 443, "bob");
+        {
+            let st = shared.read();
+            let mut map = st.gateway_launch_secrets.lock();
+            map.insert(key_alice.clone(), SecretString::new("AliceGwSecret!"));
+            map.insert(key_bob.clone(), SecretString::new("BobGwSecret!"));
+        }
+
+        let mut prof_alice = RdpProfile::new("prod.corp.example.com", 3389);
+        prof_alice.security_protocol = RdpSecurityProtocol::Nla;
+        prof_alice.gateway.enabled = true;
+        prof_alice.gateway.host = "rdg.corp.example.com".to_string();
+        prof_alice.gateway.port = 443;
+        prof_alice.gateway.use_same_credentials = false;
+        prof_alice.gateway.username = Some("alice".to_string());
+
+        let mut sess = RdpSession::new(SessionId::new(), prof_alice, Arc::clone(&shared));
+        let mut streams = sess
+            .start(rt.handle(), DesktopSize::new(1280, 720, 100))
+            .expect("start session");
+
+        rt.block_on(async {
+            // Wait for initial NLA prompt, then cancel the connect attempt before RDG dialing.
+            for _ in 0..8 {
+                if let Ok(Some(SessionControlEvent::PluginEvent(_))) =
+                    tokio::time::timeout(Duration::from_secs(2), streams.control_rx.recv()).await
+                {
+                    break;
+                }
+            }
+            sess.close();
+            for _ in 0..8 {
+                if let Ok(Some(SessionControlEvent::StateChanged(
+                    ConnectionState::Disconnected { .. },
+                ))) =
+                    tokio::time::timeout(Duration::from_secs(2), streams.control_rx.recv()).await
+                {
+                    break;
+                }
+            }
+        });
+
+        let st = shared.read();
+        let map = st.gateway_launch_secrets.lock();
+        assert!(
+            !map.contains_key(&key_alice),
+            "cancelled connect attempt must clear its staged gateway secret"
+        );
+        assert_eq!(
+            map.get(&key_bob).map(SecretString::expose),
+            Some("BobGwSecret!"),
+            "sibling username staged secret must remain isolated"
+        );
     }
 }

@@ -95,6 +95,62 @@ define_catalog! {
             en: "Unlimited",
             zh_cn: "无限",
         },
+        SettingsSecLatency => "settings.sec_latency" {
+            en: "LIVE LATENCY",
+            zh_cn: "实时延迟",
+        },
+        SettingsLatencyEnableTitle => "settings.latency_enable_title" {
+            en: "Show Live Latency Badge",
+            zh_cn: "显示实时延迟徽章",
+        },
+        SettingsLatencyIntervalTitle => "settings.latency_interval_title" {
+            en: "Ping Interval",
+            zh_cn: "测速间隔",
+        },
+        LatencyBadgeTimeout => "latency.badge_timeout" {
+            en: "timeout",
+            zh_cn: "超时",
+        },
+        LatencyTooltipStats => "latency.tooltip_stats" (fn latency_tooltip_stats(last, avg, min, max)) {
+            en: "SSH RTT: {last} ms (avg {avg} ms · min {min} ms · max {max} ms) — click to ping",
+            zh_cn: "SSH 延迟：{last} ms（平均 {avg} ms · 最小 {min} ms · 最大 {max} ms）— 点击立即测速",
+        },
+        LatencyTooltipTimeout => "latency.tooltip_timeout" {
+            en: "SSH ping timed out — click to retry",
+            zh_cn: "SSH 测速超时 — 点击重试",
+        },
+        TooltipMoveToFolder => "tooltip.move_to_folder" {
+            en: "Move to folder…",
+            zh_cn: "移动到文件夹…",
+        },
+        MoveFolderTitle => "folders.move_title" {
+            en: "Move Host to Folder",
+            zh_cn: "将主机移动到文件夹",
+        },
+        MoveFolderSubtitle => "folders.move_subtitle" (fn move_folder_subtitle(host)) {
+            en: "Choose a folder or enter a nested path for {host}",
+            zh_cn: "为 {host} 选择文件夹或输入嵌套路径",
+        },
+        MoveFolderPlaceholder => "folders.move_placeholder" {
+            en: "e.g. Prod/EU/DB (blank for root)",
+            zh_cn: "例如：Prod/EU/DB（留空移至根目录）",
+        },
+        MoveFolderDestinationLabel => "folders.move_destination" {
+            en: "Destination:",
+            zh_cn: "目标路径：",
+        },
+        MoveFolderRootOption => "folders.move_root_option" {
+            en: "No folder (Root)",
+            zh_cn: "无文件夹（根目录）",
+        },
+        MoveFolderConfirm => "folders.move_confirm" {
+            en: "Move",
+            zh_cn: "移动",
+        },
+        MoveFolderKeyboardHint => "folders.move_keyboard_hint" {
+            en: "↑↓ choose · ↵ Move · Esc Cancel",
+            zh_cn: "↑↓ 选择 · ↵ 移动 · Esc 取消",
+        },
         SettingsSecSync => "settings.sec_sync" {
             en: "SSH CONFIG SYNC",
             zh_cn: "SSH 配置同步",

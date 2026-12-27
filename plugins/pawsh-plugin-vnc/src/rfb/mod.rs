@@ -3,7 +3,8 @@
 //! Supports:
 //! - Protocol versions: RFB 3.8 (primary), 3.7, 3.3 fallback
 //! - Security: None (1), VNC Auth DES (2), VeNCrypt v0.2 (19: X509Vnc, X509None, X509Plain,
-//!   TLSVnc, TLSNone, Plain), plus direct TLS wrapper (`vncs://`)
+//!   TLSVnc, TLSNone, Plain), Apple ARD Diffie-Hellman (30), UltraVNC MS-Logon II (113),
+//!   plus direct TLS wrapper (`vncs://`)
 //! - Encodings: Tight (7: Fill, JPEG via `zune-jpeg` SIMD, Copy/Palette/Gradient + 4 zlib streams),
 //!   ZRLE (16), TRLE (15), Zlib (6), Hextile (5), CopyRect (1), RRE (2), Raw (0)
 //! - Pseudo-encodings: Tight Compression (0..=9), Tight JPEG Quality (0..=9), DesktopSize (-223),
@@ -14,10 +15,12 @@
 //! - Hot-path guarantees: zero-allocation steady-state decode directly into GPUI-native
 //!   straight-alpha BGRA8, Fence-synchronized live `SetPixelFormat`, strict DoS payload bounds.
 
+pub mod ard_auth;
 pub mod auth;
 pub mod cursor;
 pub mod damage;
 pub mod encodings;
+pub mod mslogon2;
 pub mod pixel;
 pub mod session;
 pub mod telemetry;
@@ -179,12 +182,16 @@ pub mod ext_clipboard {
     pub const ACTION_PROVIDE: u32 = 1 << 28;
 }
 
-/// Standard RFB security types (RFC 6143 + VeNCrypt).
+/// Standard RFB security types (RFC 6143 + VeNCrypt + Apple ARD + UltraVNC MS-Logon II).
 pub mod security_type {
     pub const INVALID: u8 = 0;
     pub const NONE: u8 = 1;
     pub const VNC_AUTH: u8 = 2;
     pub const VENCRYPT: u8 = 19;
+    /// Apple Remote Desktop / macOS Screen Sharing Diffie-Hellman + AES-128-ECB (`30`).
+    pub const APPLE_DH: u8 = 30;
+    /// UltraVNC MS-Logon II 64-bit Diffie-Hellman + DES-CBC (`113`).
+    pub const MS_LOGON_II: u8 = 113;
 }
 
 /// VeNCrypt 0.2 sub-type identifiers (big-endian `u32`).

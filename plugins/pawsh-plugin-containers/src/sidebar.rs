@@ -1,10 +1,14 @@
 //! Bilingual Docker, Podman & Kubernetes Containers sidebar panel.
 
+use crate::actions::{ActionFeedback, ContainerAction, ManagedTarget};
 use crate::discovery::DiscoverySnapshot;
 use crate::i18n::ContainersKey;
 use crate::model::{
     ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainerTargetSpec,
     ContainersPluginConfig, DiscoverySource, KubePodInfo, KubePodPhase, RemoteSessionRef,
+};
+use crate::port_forward::{
+    PortForwardEntry, parse_published_ports, render_active_port_forwards_panel,
 };
 use crate::ui_plugin::{ACTIONS, ContainersRuntimeFilter, ContainersUiMsg, ContainersUiState};
 use gpui_kit::{
@@ -23,8 +27,15 @@ use pawsh_ui::{
     HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme, WorkspaceRenderView,
     render_icon,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+
+/// Read-only management & port-forward state rendered inside the Containers sidebar.
+pub struct SidebarActionContext<'a> {
+    pub feedback: Option<&'a ActionFeedback>,
+    pub in_flight_actions: &'a HashSet<String>,
+    pub port_forwards: &'a [PortForwardEntry],
+}
 
 fn has_open_session_in_window<S: std::hash::BuildHasher>(
     spec: &ContainerTargetSpec,
@@ -41,7 +52,7 @@ fn has_open_session_in_window<S: std::hash::BuildHasher>(
 /// Renders the collapsible Containers sidebar panel.
 #[allow(
     clippy::too_many_arguments,
-    reason = "sidebar renderer accepts config, snapshot, source state, remote sessions, kube selection, open sessions, UI state, view, and sink"
+    reason = "sidebar renderer accepts config, snapshot, source state, remote sessions, kube selection, open sessions, action context, UI state, view, and sink"
 )]
 pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
     config: &ContainersPluginConfig,
@@ -51,6 +62,7 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
     available_remote_sessions: &[RemoteSessionRef],
     kube_selection: &(Option<String>, Option<String>, bool),
     open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
+    action_ctx: &SidebarActionContext<'_>,
     ui_state: &ContainersUiState,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -167,7 +179,13 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
         clear_sink(ACTIONS.message(ContainersUiMsg::ClearSearch), window, cx);
     });
 
-    let filter_chips = render_runtime_filter_chips(ui_state.runtime_filter, view, motion, sink);
+    let filter_chips = render_runtime_filter_chips(
+        ui_state.runtime_filter,
+        snapshot.nerdctl_available,
+        view,
+        motion,
+        sink,
+    );
 
     let show_source_switcher = config.remote_discovery_enabled
         && (!available_remote_sessions.is_empty() || active_source.is_remote());
@@ -210,6 +228,31 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
         .flex_col()
         .gap(px(12.0));
 
+    if let Some(feedback) = action_ctx.feedback {
+        let dismiss_sink = Rc::clone(sink);
+        scroll = scroll.child(
+            div().px(px(8.0)).child(
+                Banner::new("containers-action-feedback", feedback.message.clone(), ct)
+                    .tone(feedback.tone.into_ui_tone())
+                    .dismiss(IconName::Close, move |w, cx| {
+                        dismiss_sink(ACTIONS.message(ContainersUiMsg::DismissFeedback), w, cx);
+                    })
+                    .dismiss_tooltip(view.msg(CoreKey::CommonClose))
+                    .motion(motion),
+            ),
+        );
+    }
+
+    if !action_ctx.port_forwards.is_empty() {
+        scroll = scroll.child(render_active_port_forwards_panel(
+            action_ctx.port_forwards,
+            view,
+            theme,
+            motion,
+            sink,
+        ));
+    }
+
     if let Some(err) = snapshot.remote_error.as_deref() {
         scroll = scroll.child(
             div().px(px(8.0)).child(
@@ -231,8 +274,10 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
         );
     }
 
-    let none_available =
-        !snapshot.docker_available && !snapshot.podman_available && !snapshot.kubectl_available;
+    let none_available = !snapshot.docker_available
+        && !snapshot.podman_available
+        && !snapshot.nerdctl_available
+        && !snapshot.kubectl_available;
 
     if none_available && snapshot.last_refreshed_epoch_secs.is_some() {
         let retry_sink = Rc::clone(sink);
@@ -274,6 +319,10 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
             ui_state.runtime_filter,
             ContainersRuntimeFilter::All | ContainersRuntimeFilter::Podman
         );
+        let show_nerdctl = matches!(
+            ui_state.runtime_filter,
+            ContainersRuntimeFilter::All | ContainersRuntimeFilter::Nerdctl
+        );
         let show_k8s = matches!(
             ui_state.runtime_filter,
             ContainersRuntimeFilter::All | ContainersRuntimeFilter::Kubernetes
@@ -299,8 +348,9 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
                 snapshot.docker_error.as_deref(),
                 &filtered,
                 config,
-                remote_ref,
+                active_source,
                 open_sessions,
+                action_ctx.in_flight_actions,
                 view,
                 theme,
                 motion,
@@ -326,8 +376,37 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
                 snapshot.podman_error.as_deref(),
                 &filtered,
                 config,
-                remote_ref,
+                active_source,
                 open_sessions,
+                action_ctx.in_flight_actions,
+                view,
+                theme,
+                motion,
+                sink,
+            ));
+        }
+
+        if show_nerdctl
+            && (snapshot.nerdctl_available
+                || ui_state.runtime_filter == ContainersRuntimeFilter::Nerdctl)
+        {
+            let filtered = filter_containers(
+                &snapshot.nerdctl_containers,
+                &query_lower,
+                config.show_stopped_containers,
+            );
+            if !filtered.is_empty() {
+                matched_any = true;
+            }
+            scroll = scroll.child(render_runtime_section(
+                ContainerRuntime::Nerdctl,
+                snapshot.nerdctl_available,
+                snapshot.nerdctl_error.as_deref(),
+                &filtered,
+                config,
+                active_source,
+                open_sessions,
+                action_ctx.in_flight_actions,
                 view,
                 theme,
                 motion,
@@ -347,9 +426,10 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
                 snapshot,
                 &filtered_pods,
                 config,
-                remote_ref,
+                active_source,
                 kube_selection,
                 open_sessions,
+                action_ctx,
                 view,
                 theme,
                 motion,
@@ -470,12 +550,13 @@ fn render_source_switcher(
 
 fn render_runtime_filter_chips(
     active: ContainersRuntimeFilter,
+    nerdctl_available: bool,
     view: &WorkspaceRenderView<'_>,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
-    let items = [
+    let mut items = vec![
         (
             ContainersRuntimeFilter::All,
             ContainersKey::SidebarFilterAll,
@@ -488,11 +569,17 @@ fn render_runtime_filter_chips(
             ContainersRuntimeFilter::Podman,
             ContainersKey::SidebarFilterPodman,
         ),
-        (
-            ContainersRuntimeFilter::Kubernetes,
-            ContainersKey::SidebarFilterK8s,
-        ),
     ];
+    if nerdctl_available || active == ContainersRuntimeFilter::Nerdctl {
+        items.push((
+            ContainersRuntimeFilter::Nerdctl,
+            ContainersKey::SidebarFilterNerdctl,
+        ));
+    }
+    items.push((
+        ContainersRuntimeFilter::Kubernetes,
+        ContainersKey::SidebarFilterK8s,
+    ));
 
     let mut row = div()
         .flex()
@@ -561,7 +648,7 @@ fn filter_pods<'a>(pods: &'a [KubePodInfo], query_lower: &str) -> Vec<&'a KubePo
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "runtime section renderer accepts runtime metadata, error state, containers, config, remote ref, open sessions, view, theme, motion, and sink"
+    reason = "runtime section renderer accepts runtime metadata, error state, containers, config, active source, open sessions, in-flight actions, view, theme, motion, and sink"
 )]
 fn render_runtime_section<S: std::hash::BuildHasher>(
     runtime: ContainerRuntime,
@@ -569,17 +656,20 @@ fn render_runtime_section<S: std::hash::BuildHasher>(
     error: Option<&str>,
     containers: &[&ContainerInfo],
     config: &ContainersPluginConfig,
-    remote_ref: Option<&RemoteSessionRef>,
+    active_source: &DiscoverySource,
     open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
+    in_flight_actions: &HashSet<String>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
+    let remote_ref = active_source.remote_ref();
     let header_key = match runtime {
         ContainerRuntime::Docker => ContainersKey::SidebarSectionDocker,
         ContainerRuntime::Podman => ContainersKey::SidebarSectionPodman,
+        ContainerRuntime::Nerdctl => ContainersKey::SidebarSectionNerdctl,
     };
 
     let mut sec = div()
@@ -670,8 +760,9 @@ fn render_runtime_section<S: std::hash::BuildHasher>(
                 container,
                 row_idx,
                 config,
-                remote_ref,
+                active_source,
                 open_sessions,
+                in_flight_actions,
                 view,
                 theme,
                 motion,
@@ -686,14 +777,15 @@ fn render_runtime_section<S: std::hash::BuildHasher>(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "container row renderer accepts container info, index, config, remote ref, open sessions, view, theme, motion, and sink"
+    reason = "container row renderer accepts container info, index, config, active source, open sessions, in-flight actions, view, theme, motion, and sink"
 )]
 fn render_container_row<S: std::hash::BuildHasher>(
     container: &ContainerInfo,
     row_idx: usize,
     config: &ContainersPluginConfig,
-    remote_ref: Option<&RemoteSessionRef>,
+    active_source: &DiscoverySource,
     open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
+    in_flight_actions: &HashSet<String>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -703,6 +795,10 @@ fn render_container_row<S: std::hash::BuildHasher>(
     let tone = container_state_tone(container.state);
     let state_label = view.msg(container.state.message_key());
     let elem_id = (container.runtime as usize) * 10_000 + row_idx;
+    let remote_ref = active_source.remote_ref();
+    let target = ManagedTarget::from_container(container);
+    let is_busy = in_flight_actions.contains(&target.unique_key(active_source));
+    let published_ports = parse_published_ports(&container.ports);
 
     let exec_spec =
         container.to_target_spec_for_source(ContainerSessionMode::Exec, config, remote_ref);
@@ -717,17 +813,21 @@ fn render_container_row<S: std::hash::BuildHasher>(
     let logs_sink = Rc::clone(sink);
 
     let mut actions = div()
-        .flex_shrink_0()
+        .w_full()
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
+        .justify_between()
         .gap(px(4.0))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+    let mut primary_btns = div().flex().flex_row().items_center().gap(px(4.0));
 
     let split_enabled = view.is_plugin_active("pawsh.split_panes");
 
     if container.state.is_running() {
-        actions = actions.child(
+        primary_btns = primary_btns.child(
             Button::new(
                 ("ctr-exec", elem_id),
                 view.msg(ContainersKey::SidebarActionExec),
@@ -753,7 +853,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
             }),
         );
         if split_enabled {
-            actions = actions.child(
+            primary_btns = primary_btns.child(
                 IconButton::new(("ctr-split", elem_id), IconName::SplitHorizontal, ct)
                     .variant(ButtonVariant::Ghost)
                     .box_size(20.0)
@@ -775,7 +875,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
         }
     }
 
-    actions = actions.child(
+    primary_btns = primary_btns.child(
         Button::new(
             ("ctr-logs", elem_id),
             view.msg(ContainersKey::SidebarActionLogs),
@@ -800,13 +900,193 @@ fn render_container_row<S: std::hash::BuildHasher>(
         }),
     );
 
+    let mut mgmt_btns = div().flex().flex_row().items_center().gap(px(2.0));
+
+    if container.state.is_running() {
+        let stop_sink = Rc::clone(sink);
+        let stop_target = target.clone();
+        let stop_source = active_source.clone();
+        let restart_sink = Rc::clone(sink);
+        let restart_target = target.clone();
+        let restart_source = active_source.clone();
+
+        mgmt_btns = mgmt_btns
+            .child(
+                IconButton::new(("ctr-stop", elem_id), IconName::Square, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(20.0)
+                    .icon_size(12.0)
+                    .disabled(is_busy)
+                    .tooltip(view.msg(ContainersKey::ActionStop))
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        cx.stop_propagation();
+                        stop_sink(
+                            ACTIONS.message(ContainersUiMsg::ExecuteAction {
+                                target: stop_target.clone(),
+                                action: ContainerAction::Stop,
+                                source: stop_source.clone(),
+                            }),
+                            w,
+                            cx,
+                        );
+                    }),
+            )
+            .child(
+                IconButton::new(("ctr-restart", elem_id), IconName::RotateCcw, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(20.0)
+                    .icon_size(12.0)
+                    .disabled(is_busy)
+                    .tooltip(view.msg(ContainersKey::ActionRestart))
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        cx.stop_propagation();
+                        restart_sink(
+                            ACTIONS.message(ContainersUiMsg::ExecuteAction {
+                                target: restart_target.clone(),
+                                action: ContainerAction::Restart,
+                                source: restart_source.clone(),
+                            }),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+    } else {
+        let start_sink = Rc::clone(sink);
+        let start_target = target.clone();
+        let start_source = active_source.clone();
+        mgmt_btns = mgmt_btns.child(
+            IconButton::new(("ctr-start", elem_id), IconName::Play, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .disabled(is_busy)
+                .tooltip(view.msg(ContainersKey::ActionStart))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    start_sink(
+                        ACTIONS.message(ContainersUiMsg::ExecuteAction {
+                            target: start_target.clone(),
+                            action: ContainerAction::Start,
+                            source: start_source.clone(),
+                        }),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    let stats_sink = Rc::clone(sink);
+    let stats_target = target.clone();
+    let stats_source = active_source.clone();
+    let inspect_sink = Rc::clone(sink);
+    let inspect_target = target.clone();
+    let inspect_source = active_source.clone();
+    let rm_sink = Rc::clone(sink);
+    let rm_target = target.clone();
+    let rm_source = active_source.clone();
+
+    mgmt_btns = mgmt_btns
+        .child(
+            IconButton::new(("ctr-stats", elem_id), IconName::Activity, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .tooltip(view.msg(ContainersKey::ActionStats))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    stats_sink(
+                        ACTIONS.message(ContainersUiMsg::OpenStats {
+                            target: stats_target.clone(),
+                            source: stats_source.clone(),
+                        }),
+                        w,
+                        cx,
+                    );
+                }),
+        )
+        .child(
+            IconButton::new(("ctr-inspect", elem_id), IconName::Info, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .tooltip(view.msg(ContainersKey::ActionInspect))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    inspect_sink(
+                        ACTIONS.message(ContainersUiMsg::OpenInspect {
+                            target: inspect_target.clone(),
+                            source: inspect_source.clone(),
+                        }),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+
+    if !published_ports.is_empty() {
+        let ports_sink = Rc::clone(sink);
+        let ports_target = target.clone();
+        let ports_source = active_source.clone();
+        let ports_list = published_ports.clone();
+        mgmt_btns = mgmt_btns.child(
+            IconButton::new(("ctr-ports", elem_id), IconName::Globe, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .tooltip(view.msg(ContainersKey::ActionPorts))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    ports_sink(
+                        ACTIONS.message(ContainersUiMsg::OpenPortsModal {
+                            target: ports_target.clone(),
+                            source: ports_source.clone(),
+                            published_ports: ports_list.clone(),
+                        }),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+    }
+
+    mgmt_btns = mgmt_btns.child(
+        IconButton::new(("ctr-remove", elem_id), IconName::Trash, ct)
+            .variant(ButtonVariant::Ghost)
+            .box_size(20.0)
+            .icon_size(12.0)
+            .disabled(is_busy)
+            .tooltip(view.msg(ContainersKey::ActionRemove))
+            .motion(motion)
+            .on_click(move |w, cx| {
+                cx.stop_propagation();
+                rm_sink(
+                    ACTIONS.message(ContainersUiMsg::PromptRemove {
+                        target: rm_target.clone(),
+                        source: rm_source.clone(),
+                    }),
+                    w,
+                    cx,
+                );
+            }),
+    );
+
+    actions = actions.child(primary_btns).child(mgmt_btns);
+
     let subtitle = if container.image.is_empty() {
         container.short_id.clone()
     } else {
         format!("{} · {}", container.image, container.short_id)
     };
 
-    div()
+    let mut card = div()
         .id(("container-card", elem_id))
         .mx(ui_rem(8.0))
         .px(ui_rem(8.0))
@@ -854,49 +1134,124 @@ fn render_container_row<S: std::hash::BuildHasher>(
                 .text_color(theme.text_muted)
                 .truncate()
                 .child(subtitle),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(ui_rem(10.0))
-                        .text_color(theme.text_muted)
-                        .truncate()
-                        .child(if let Some(first_port) = container.ports.first() {
-                            first_port.clone()
-                        } else {
-                            container.status.clone()
+        );
+
+    if let Some(first_port) = published_ports.first() {
+        let port_label = if published_ports.len() > 1 {
+            format!(
+                "{} (+{})",
+                first_port.compact_label(),
+                published_ports.len() - 1
+            )
+        } else {
+            first_port.compact_label()
+        };
+        let chip_sink = Rc::clone(sink);
+        let chip_target = target;
+        let chip_source = active_source.clone();
+        let chip_ports = published_ports.clone();
+        let copy_sink = Rc::clone(sink);
+        let copy_url = first_port.browser_url();
+        let open_sink = Rc::clone(sink);
+        let open_url = first_port.browser_url();
+
+        let mut port_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(4.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Chip::new(("ctr-port-chip", elem_id), port_label, ct)
+                    .size(ControlSize::Xs)
+                    .tone(Tone::Accent)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        cx.stop_propagation();
+                        chip_sink(
+                            ACTIONS.message(ContainersUiMsg::OpenPortsModal {
+                                target: chip_target.clone(),
+                                source: chip_source.clone(),
+                                published_ports: chip_ports.clone(),
+                            }),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        let mut quick_port_btns = div().flex().flex_row().items_center().gap(px(2.0)).child(
+            IconButton::new(("ctr-port-copy", elem_id), IconName::Copy, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(18.0)
+                .icon_size(11.0)
+                .tooltip(view.msg(ContainersKey::ActionCopyUrl))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    copy_sink(
+                        ACTIONS.message(ContainersUiMsg::CopyText {
+                            text: copy_url.clone(),
+                            label: copy_url.clone(),
                         }),
-                )
-                .child(actions),
-        )
-        .into_any_element()
+                        w,
+                        cx,
+                    );
+                }),
+        );
+        if first_port.is_tcp() {
+            quick_port_btns = quick_port_btns.child(
+                IconButton::new(("ctr-port-open-quick", elem_id), IconName::ExternalLink, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(18.0)
+                    .icon_size(11.0)
+                    .tooltip(view.msg(ContainersKey::ActionOpenBrowser))
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        cx.stop_propagation();
+                        open_sink(
+                            ACTIONS.message(ContainersUiMsg::OpenExternalUrl(open_url.clone())),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+        port_row = port_row.child(quick_port_btns);
+        card = card.child(port_row);
+    } else if !container.status.is_empty() {
+        card = card.child(
+            div()
+                .min_w_0()
+                .text_size(ui_rem(10.0))
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(container.status.clone()),
+        );
+    }
+
+    card.child(actions).into_any_element()
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "Kubernetes section renderer accepts snapshot, pods, config, remote ref, selection, open sessions, view, theme, motion, and sink"
+    reason = "Kubernetes section renderer accepts snapshot, pods, config, active source, selection, open sessions, action context, view, theme, motion, and sink"
 )]
 fn render_kubernetes_section<S: std::hash::BuildHasher>(
     snapshot: &DiscoverySnapshot,
     pods: &[&KubePodInfo],
     config: &ContainersPluginConfig,
-    remote_ref: Option<&RemoteSessionRef>,
+    active_source: &DiscoverySource,
     kube_selection: &(Option<String>, Option<String>, bool),
     open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
+    action_ctx: &SidebarActionContext<'_>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &theme.components;
+    let remote_ref = active_source.remote_ref();
     let mut sec = div().flex().flex_col().gap(px(6.0)).child(
         div().px(px(10.0)).child(
             SectionHeader::new(view.msg(ContainersKey::SidebarSectionK8s), ct)
@@ -1063,8 +1418,9 @@ fn render_kubernetes_section<S: std::hash::BuildHasher>(
             pod,
             idx,
             config,
-            remote_ref,
+            active_source,
             open_sessions,
+            action_ctx,
             view,
             theme,
             motion,
@@ -1077,14 +1433,15 @@ fn render_kubernetes_section<S: std::hash::BuildHasher>(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "pod card renderer accepts pod info, index, config, remote ref, open sessions, view, theme, motion, and sink"
+    reason = "pod card renderer accepts pod info, index, config, active source, open sessions, action context, view, theme, motion, and sink"
 )]
 fn render_pod_card<S: std::hash::BuildHasher>(
     pod: &KubePodInfo,
     pod_idx: usize,
     config: &ContainersPluginConfig,
-    remote_ref: Option<&RemoteSessionRef>,
+    active_source: &DiscoverySource,
     open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
+    action_ctx: &SidebarActionContext<'_>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -1093,6 +1450,137 @@ fn render_pod_card<S: std::hash::BuildHasher>(
     let ct = &theme.components;
     let tone = pod_phase_tone(pod.phase);
     let badge_text = format!("{} {}", view.msg(pod.phase.message_key()), pod.ready);
+    let remote_ref = active_source.remote_ref();
+    let target = ManagedTarget::from_pod(pod);
+    let is_busy = action_ctx
+        .in_flight_actions
+        .contains(&target.unique_key(active_source));
+    let pod_ctx = (!pod.context.trim().is_empty()).then_some(pod.context.as_str());
+    let active_pf_count = action_ctx
+        .port_forwards
+        .iter()
+        .filter(|pf| {
+            pf.state.is_running()
+                && pf.context.as_deref() == pod_ctx
+                && pf.namespace == pod.namespace
+                && pf.pod == pod.pod
+        })
+        .count();
+
+    let pf_sink = Rc::clone(sink);
+    let pf_target = target.clone();
+    let pf_source = active_source.clone();
+    let stats_sink = Rc::clone(sink);
+    let stats_target = target.clone();
+    let stats_source = active_source.clone();
+    let inspect_sink = Rc::clone(sink);
+    let inspect_target = target.clone();
+    let inspect_source = active_source.clone();
+    let del_sink = Rc::clone(sink);
+    let del_target = target;
+    let del_source = active_source.clone();
+
+    let pod_mgmt_btns = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            IconButton::new(("pod-pf", pod_idx), IconName::Route, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .active(active_pf_count > 0)
+                .tooltip(view.msg(ContainersKey::ActionPortForward))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    pf_sink(
+                        ACTIONS.message(ContainersUiMsg::OpenPortsModal {
+                            target: pf_target.clone(),
+                            source: pf_source.clone(),
+                            published_ports: Vec::new(),
+                        }),
+                        w,
+                        cx,
+                    );
+                }),
+        )
+        .child(
+            IconButton::new(("pod-stats", pod_idx), IconName::Activity, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .tooltip(view.msg(ContainersKey::ActionStats))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    stats_sink(
+                        ACTIONS.message(ContainersUiMsg::OpenStats {
+                            target: stats_target.clone(),
+                            source: stats_source.clone(),
+                        }),
+                        w,
+                        cx,
+                    );
+                }),
+        )
+        .child(
+            IconButton::new(("pod-inspect", pod_idx), IconName::Info, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .tooltip(view.msg(ContainersKey::ActionInspect))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    inspect_sink(
+                        ACTIONS.message(ContainersUiMsg::OpenInspect {
+                            target: inspect_target.clone(),
+                            source: inspect_source.clone(),
+                        }),
+                        w,
+                        cx,
+                    );
+                }),
+        )
+        .child(
+            IconButton::new(("pod-delete", pod_idx), IconName::Trash, ct)
+                .variant(ButtonVariant::Ghost)
+                .box_size(20.0)
+                .icon_size(12.0)
+                .disabled(is_busy)
+                .tooltip(view.msg(ContainersKey::ActionDeletePod))
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    cx.stop_propagation();
+                    del_sink(
+                        ACTIONS.message(ContainersUiMsg::PromptRemove {
+                            target: del_target.clone(),
+                            source: del_source.clone(),
+                        }),
+                        w,
+                        cx,
+                    );
+                }),
+        );
+
+    let mut badges_row = div()
+        .flex_shrink_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.0));
+    if active_pf_count > 0 {
+        badges_row = badges_row.child(
+            Badge::new(format!("{active_pf_count}"), ct)
+                .tone(Tone::Accent)
+                .icon(IconName::Route)
+                .size(ControlSize::Xs),
+        );
+    }
+    badges_row = badges_row.child(Badge::new(badge_text, ct).tone(tone));
 
     let mut card = div()
         .id(("k8s-pod-card", pod_idx))
@@ -1133,7 +1621,7 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                                 .child(pod.pod.clone()),
                         ),
                 )
-                .child(Badge::new(badge_text, ct).tone(tone)),
+                .child(badges_row),
         )
         .child(
             div()
@@ -1163,60 +1651,83 @@ fn render_pod_card<S: std::hash::BuildHasher>(
         let logs_sink = Rc::clone(sink);
         card = card.child(
             div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            Button::new(
+                                ("pod-exec", pod_idx),
+                                view.msg(ContainersKey::SidebarActionExec),
+                                ct,
+                            )
+                            .variant(ButtonVariant::Subtle)
+                            .size(ControlSize::Xs)
+                            .icon(IconName::Terminal)
+                            .selected(exec_open)
+                            .tooltip(view.msg(if exec_open {
+                                ContainersKey::TooltipSwitchExecShell
+                            } else {
+                                ContainersKey::TooltipExecShell
+                            }))
+                            .motion(motion)
+                            .on_click(move |window, cx| {
+                                exec_sink(
+                                    ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(
+                                        exec_spec.clone(),
+                                    )),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        )
+                        .child(
+                            Button::new(
+                                ("pod-logs", pod_idx),
+                                view.msg(ContainersKey::SidebarActionLogs),
+                                ct,
+                            )
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Xs)
+                            .selected(logs_open)
+                            .tooltip(view.msg(if logs_open {
+                                ContainersKey::TooltipSwitchLogs
+                            } else {
+                                ContainersKey::TooltipStreamLogs
+                            }))
+                            .motion(motion)
+                            .on_click(move |window, cx| {
+                                logs_sink(
+                                    ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(
+                                        logs_spec.clone(),
+                                    )),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+                .child(pod_mgmt_btns),
+        );
+    } else {
+        card = card.child(
+            div()
+                .w_full()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_end()
-                .gap(px(4.0))
-                .child(
-                    Button::new(
-                        ("pod-exec", pod_idx),
-                        view.msg(ContainersKey::SidebarActionExec),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Xs)
-                    .icon(IconName::Terminal)
-                    .selected(exec_open)
-                    .tooltip(view.msg(if exec_open {
-                        ContainersKey::TooltipSwitchExecShell
-                    } else {
-                        ContainersKey::TooltipExecShell
-                    }))
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        exec_sink(
-                            ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(exec_spec.clone())),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    Button::new(
-                        ("pod-logs", pod_idx),
-                        view.msg(ContainersKey::SidebarActionLogs),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .selected(logs_open)
-                    .tooltip(view.msg(if logs_open {
-                        ContainersKey::TooltipSwitchLogs
-                    } else {
-                        ContainersKey::TooltipStreamLogs
-                    }))
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        logs_sink(
-                            ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(logs_spec.clone())),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
+                .child(pod_mgmt_btns),
         );
-    } else {
         // Multi-container pod: explicit per-container Exec & Logs controls
         for (c_idx, cname) in pod.containers.iter().enumerate() {
             let exec_spec = pod.to_target_spec_for_source(

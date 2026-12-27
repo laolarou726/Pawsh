@@ -5,11 +5,13 @@
 
 pub mod auth_modals;
 pub mod ephemeral_tunnel;
+pub mod folders;
 pub mod host_appearance;
 pub mod host_editor;
 pub mod host_importer;
 pub mod i18n;
 pub mod key_manager;
+pub mod latency;
 pub mod plugin;
 pub mod quick_connect;
 pub mod session_banner;
@@ -20,6 +22,12 @@ pub mod totp_ui;
 pub mod ui_plugin;
 
 pub use ephemeral_tunnel::SshEphemeralTunnelProvider;
+pub use folders::{
+    FolderTreeNode, MAX_FOLDER_DEPTH, MAX_FOLDER_SEGMENT_LEN, MoveToFolderState,
+    SavedHostsFolderTree, SshHostDragPayload, build_folder_tree, collect_all_folder_paths,
+    folder_ancestors, folder_leaf_name, migrate_profile_group, normalize_folder_path,
+    normalize_optional_folder_path,
+};
 pub use host_importer::{
     DuplicatePolicy, HostImporterUiState, ImportBanner, ImportFormatChoice, ImportHostsField,
     ImportInputMode, ImportMergeSummary, ImportPreviewEntry,
@@ -27,6 +35,13 @@ pub use host_importer::{
 pub use key_manager::{
     CopyIdTarget, GenerateKeyRequest, KeyManagerBanner, KeyManagerBannerTone, KeyManagerField,
     KeyManagerRuntime, KeyManagerTab, KeyManagerUiState, default_ssh_dir,
+};
+pub use latency::{
+    DEFAULT_LATENCY_INTERVAL_SECS, DEFAULT_LATENCY_TIMEOUT_MS, LATENCY_ELEVATED_MAX_MS,
+    LATENCY_GOOD_THRESHOLD_MS, LATENCY_INTERVAL_PRESETS, LatencyBadgeColors, LatencyBadgeVariant,
+    LatencyTier, LatencyUiSnapshot, SessionLatencySample, SshLatencySettings, SshLatencyTracker,
+    ensure_ssh_latency_monitor_task, format_rtt_ms, render_latency_badge,
+    resolve_latency_badge_colors,
 };
 pub use pawsh_ssh;
 pub use plugin::{
@@ -79,6 +94,9 @@ pub const OVERLAY_KEY_MANAGER: &str = "pawsh.ssh.key_manager";
 
 /// Overlay ID for the Competitor SSH Host Importer Z5 modal.
 pub const OVERLAY_IMPORT_HOSTS: &str = "pawsh.ssh.import_hosts";
+
+/// Overlay ID for the keyboard-accessible "Move to folder…" Z5 modal.
+pub const OVERLAY_MOVE_TO_FOLDER: &str = "pawsh.ssh.move_to_folder";
 
 /// Popover ID for the dynamic multi-protocol "New Connection" submenu anchored to the sidebar `+` button.
 pub const OVERLAY_NEW_CONNECTION_MENU: &str = "pawsh.ssh.new_connection_menu";

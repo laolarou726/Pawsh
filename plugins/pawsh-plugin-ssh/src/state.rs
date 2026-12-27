@@ -1,6 +1,7 @@
 //! Interactive UI state, Add/Edit Host draft validation, cached sidebar filtering/sorting,
 //! and GPUI keyboard/paste input routing for `pawsh-plugin-ssh`.
 
+use crate::folders::{MoveToFolderState, normalize_folder_path};
 use crate::host_importer::{
     DuplicatePolicy, HostImporterUiState, ImportFormatChoice, ImportHostsField, ImportInputMode,
 };
@@ -36,6 +37,7 @@ pub enum SshInputFocus {
     AuthSecret,
     KeyManager(KeyManagerField),
     ImportHosts(ImportHostsField),
+    MoveFolderPath,
 }
 
 /// Editable text fields in the Add / Edit SSH Host modal.
@@ -290,6 +292,19 @@ pub enum SshUiMessage {
     SetImportDuplicatePolicy(DuplicatePolicy),
     CommitHostImport,
     DismissImportBanner,
+    // P4.6 Live SSH Latency & Nested Host Folders
+    SetLatencyEnabled(bool),
+    SetLatencyIntervalSecs(u64),
+    ProbeLatencyNow,
+    ToggleFolderCollapsed(String),
+    MoveProfileToFolder {
+        profile_id: ProfileId,
+        folder: Option<String>,
+    },
+    OpenMoveToFolderModal(Arc<SshProfile>),
+    SelectMoveToFolderTarget(Option<String>),
+    ConfirmMoveToFolder,
+    CloseMoveToFolder,
 }
 
 /// Editable draft state for the Add / Edit SSH Host modal.
@@ -1343,14 +1358,7 @@ impl HostEditorDraft {
         profile.notes.clone_from(&self.preserved_notes);
         profile.environment = environment;
         profile.appearance = self.appearance.to_overrides();
-        profile.group = {
-            let g = self.group.trim();
-            if g.is_empty() {
-                None
-            } else {
-                Some(g.to_string())
-            }
-        };
+        profile.group = normalize_folder_path(&self.group);
         profile.favorite = self.favorite;
         profile.color_tag.clone_from(&self.color_tag);
         profile.jump_host = {
@@ -1812,6 +1820,10 @@ pub struct SshUiState {
     pub sidebar_type_filter: Option<String>,
     /// Section identifiers currently collapsed in the left connections sidebar.
     pub collapsed_sections: HashSet<String>,
+    /// Nested saved-host folder paths currently collapsed in the SSH sidebar.
+    pub collapsed_folders: HashSet<String>,
+    /// Keyboard-accessible "Move to folder…" modal state.
+    pub move_to_folder: MoveToFolderState,
     pub host_draft: HostEditorDraft,
     pub auth_input: String,
     pub auth_secret_visible: bool,
@@ -1883,6 +1895,12 @@ pub enum InputOutcome {
     CloseHostImporter,
     /// Trigger Preview in the Competitor Host Importer modal (Enter on Path / Ctrl+Enter on Paste).
     PreviewImport,
+    /// Confirm the active "Move to folder…" modal target.
+    ConfirmMoveToFolder,
+    /// Cancel and close the "Move to folder…" modal.
+    CloseMoveToFolder,
+    /// Move selection up (`-1`) or down (`+1`) in the "Move to folder…" suggestion list.
+    StepMoveFolderSuggestion(isize),
 }
 
 impl SshUiState {
@@ -2069,6 +2087,20 @@ impl SshUiState {
             .retain(|focus, _| !matches!(focus, SshInputFocus::ImportHosts(_)));
     }
 
+    pub fn open_move_to_folder(&mut self, profile: &SshProfile) {
+        self.move_to_folder.open_for_profile(profile);
+        self.clear_selection(SshInputFocus::MoveFolderPath);
+        self.focused_input = Some(SshInputFocus::MoveFolderPath);
+    }
+
+    pub fn close_move_to_folder(&mut self) {
+        if self.focused_input == Some(SshInputFocus::MoveFolderPath) {
+            self.focused_input = None;
+        }
+        self.clear_selection(SshInputFocus::MoveFolderPath);
+        self.move_to_folder.clear();
+    }
+
     /// Removes all active/queued prompts and notices associated with a closed session.
     /// Returns `(active_host_key_changed, active_auth_changed, hardware_touch_cleared)`.
     pub fn purge_session_prompts(
@@ -2125,6 +2157,8 @@ impl SshUiState {
         self.sidebar_filter.shrink_to_fit();
         self.sidebar_type_filter = None;
         self.collapsed_sections.clear();
+        self.collapsed_folders.clear();
+        self.move_to_folder.clear();
         self.host_draft.zeroize_secret();
         self.host_draft = HostEditorDraft::new_blank();
         self.auth_input.zeroize();
@@ -2165,6 +2199,7 @@ impl SshUiState {
             SshInputFocus::AuthSecret => &self.auth_input,
             SshInputFocus::KeyManager(field) => self.key_manager.field_value(field),
             SshInputFocus::ImportHosts(field) => self.host_importer.field_value(field),
+            SshInputFocus::MoveFolderPath => &self.move_to_folder.path_input,
         }
     }
 
@@ -2306,6 +2341,10 @@ impl SshUiState {
                     *self.host_importer.field_value_mut(field) = edit.text().to_string();
                     self.host_importer.error = None;
                 }
+                SshInputFocus::MoveFolderPath => {
+                    self.move_to_folder.path_input = edit.text().to_string();
+                    self.move_to_folder.selected_index = None;
+                }
             }
         }
         self.input_selections.insert(
@@ -2346,6 +2385,9 @@ impl SshUiState {
                 Some(focus @ SshInputFocus::ImportHosts(_)) => focus,
                 _ => SshInputFocus::ImportHosts(self.host_importer.active_field()),
             });
+        }
+        if active_overlay == Some(crate::OVERLAY_MOVE_TO_FOLDER) {
+            return Some(SshInputFocus::MoveFolderPath);
         }
         if active_overlay.is_none()
             && sidebar_visible
@@ -2598,6 +2640,26 @@ impl SshUiState {
             return Some(InputOutcome::Repaint);
         }
 
+        // 3d. Keyboard-accessible "Move to folder…" modal captures all keys while open.
+        if active_overlay == Some(crate::OVERLAY_MOVE_TO_FOLDER) {
+            self.focused_input = Some(SshInputFocus::MoveFolderPath);
+            if key == "escape" {
+                self.close_move_to_folder();
+                return Some(InputOutcome::CloseMoveToFolder);
+            }
+            if key == "enter" {
+                return Some(InputOutcome::ConfirmMoveToFolder);
+            }
+            if key == "up" {
+                return Some(InputOutcome::StepMoveFolderSuggestion(-1));
+            }
+            if key == "down" {
+                return Some(InputOutcome::StepMoveFolderSuggestion(1));
+            }
+            let _ = self.apply_keystroke_to_focus(SshInputFocus::MoveFolderPath, keystroke, cx);
+            return Some(InputOutcome::Repaint);
+        }
+
         // 4. Sidebar filter input (only when no other modal is open and sidebar is visible).
         if active_overlay.is_none()
             && sidebar_visible
@@ -2680,6 +2742,11 @@ impl SshUiState {
             return self.insert_text_at_focus(focus, &sanitized);
         }
 
+        if active_overlay == Some(crate::OVERLAY_MOVE_TO_FOLDER) {
+            self.focused_input = Some(SshInputFocus::MoveFolderPath);
+            return self.insert_text_at_focus(SshInputFocus::MoveFolderPath, &sanitized);
+        }
+
         if active_overlay.is_none()
             && sidebar_visible
             && self.focused_input == Some(SshInputFocus::SidebarFilter)
@@ -2700,6 +2767,11 @@ impl SshUiState {
         let sanitized: String = text.chars().filter(|c| !c.is_control()).collect();
         if sanitized.is_empty() {
             return false;
+        }
+
+        if active_overlay == Some(crate::OVERLAY_MOVE_TO_FOLDER) {
+            self.focused_input = Some(SshInputFocus::MoveFolderPath);
+            return self.insert_text_at_focus(SshInputFocus::MoveFolderPath, &sanitized);
         }
 
         if active_overlay == Some(crate::OVERLAY_AUTH) {

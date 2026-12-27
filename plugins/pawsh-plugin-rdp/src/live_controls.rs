@@ -3,9 +3,9 @@
 
 use crate::PLUGIN_ID;
 use crate::config::{
-    DPI_SCALE_PRESETS, EXTRA_DPI_SCALE_PERCENT, EXTRA_KEYBOARD_MODE, EXTRA_PASSTHROUGH_SUPER,
-    EXTRA_RECONNECT_POLICY, EXTRA_SERVER_CURSOR, EXTRA_SUPPRESS_WHEN_HIDDEN, RdpKeyboardMode,
-    RdpReconnectPolicy,
+    DPI_SCALE_PRESETS, EXTRA_AUDIO_MUTED, EXTRA_DPI_SCALE_PERCENT, EXTRA_KEYBOARD_MODE,
+    EXTRA_PASSTHROUGH_SUPER, EXTRA_RECONNECT_POLICY, EXTRA_SERVER_CURSOR,
+    EXTRA_SUPPRESS_WHEN_HIDDEN, RdpKeyboardMode, RdpReconnectPolicy,
 };
 use crate::i18n::RdpKey;
 use crate::rdp::session::RdpSessionDiagnostics;
@@ -39,6 +39,7 @@ pub fn render_rdp_live_controls(
     let super_pass = live_extra_bool(live, EXTRA_PASSTHROUGH_SUPER, live.capture_all_keys);
     let server_cursor = live_extra_bool(live, EXTRA_SERVER_CURSOR, true);
     let suppress_hidden = live_extra_bool(live, EXTRA_SUPPRESS_WHEN_HIDDEN, true);
+    let audio_muted = live_extra_bool(live, EXTRA_AUDIO_MUTED, false);
     let reconnect_policy = live_extra_reconnect(live);
     let disp_ready = diag.is_some_and(|d| d.disp_ready);
 
@@ -138,6 +139,8 @@ pub fn render_rdp_live_controls(
     let cur_sink = Rc::clone(sink);
     let hid_base = live.clone();
     let hid_sink = Rc::clone(sink);
+    let mute_base = live.clone();
+    let mute_sink = Rc::clone(sink);
 
     let mut dpi_row = SettingRow::new("rdp-live-dpi-row", view.msg(RdpKey::LiveDpiScale), ct)
         .stacked(true)
@@ -167,6 +170,9 @@ pub fn render_rdp_live_controls(
             diag_badges =
                 diag_badges.child(Badge::new(tunnel_badge.clone(), ct).tone(Tone::Accent));
         }
+        if let Some(ref gw_badge) = d.gateway_badge {
+            diag_badges = diag_badges.child(Badge::new(gw_badge.clone(), ct).tone(Tone::Accent));
+        }
         if d.egfx_active {
             diag_badges = diag_badges
                 .child(Badge::new(view.msg(RdpKey::LiveEgfxActive), ct).tone(Tone::Success));
@@ -178,6 +184,18 @@ pub fn render_rdp_live_controls(
         if d.cliprdr_ready {
             diag_badges = diag_badges
                 .child(Badge::new(view.msg(RdpKey::LiveClipReady), ct).tone(Tone::Success));
+        }
+        if d.rdpsnd_ready {
+            diag_badges = diag_badges
+                .child(Badge::new(view.msg(RdpKey::LiveAudioReady), ct).tone(Tone::Success));
+        }
+        if d.audio_muted {
+            diag_badges = diag_badges
+                .child(Badge::new(view.msg(RdpKey::LiveAudioMutedBadge), ct).tone(Tone::Warning));
+        }
+        if d.rdpdr_ready {
+            diag_badges = diag_badges
+                .child(Badge::new(view.msg(RdpKey::LiveDriveReady), ct).tone(Tone::Success));
         }
     }
 
@@ -262,6 +280,30 @@ pub fn render_rdp_live_controls(
                                     base: hid_base.clone(),
                                     key: EXTRA_SUPPRESS_WHEN_HIDDEN,
                                     value: serde_json::Value::Bool(!suppress_hidden),
+                                },
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    ToggleRow::new(
+                        "rdp-live-audio-mute",
+                        view.msg(RdpKey::LiveAudioMuted),
+                        audio_muted,
+                        ct,
+                    )
+                    .motion(motion)
+                    .on_toggle(move |w, cx| {
+                        mute_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                RdpUiMsg::PatchLiveExtra {
+                                    session_id,
+                                    base: mute_base.clone(),
+                                    key: EXTRA_AUDIO_MUTED,
+                                    value: serde_json::Value::Bool(!audio_muted),
                                 },
                             ),
                             w,

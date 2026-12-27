@@ -3,10 +3,16 @@
 //! - `VncAuth` (2): pure-Rust DES-ECB challenge-response with bit-reversed 8-byte key (`des` + `zeroize`)
 //! - `VeNCrypt` (19, v0.2): `X509Vnc` (261), `X509Plain` (262), `X509None` (260),
 //!   `TLSVnc` (258), `TLSNone` (257), `Plain` (256)
+//! - `Apple ARD` (30): pure-Rust Diffie-Hellman + MD5 + AES-128-ECB (`ard_auth`)
+//! - `MS-Logon II` (113): pure-Rust 64-bit Diffie-Hellman + DES-CBC (`mslogon2`)
 //!
-//! All credentials and intermediate DES key/challenge buffers are strictly zeroized on drop.
+//! All credentials and intermediate key/challenge buffers are strictly zeroized on drop.
 
 use crate::config::{VncSecurityMode, VncTlsCertPolicy};
+use crate::rfb::ard_auth::{compute_ard_response, read_ard_params, write_ard_response};
+use crate::rfb::mslogon2::{
+    compute_mslogon2_response, read_mslogon2_params, write_mslogon2_response,
+};
 use crate::rfb::tls::{PeerCertInfo, VncStream, upgrade_tcp_to_tls};
 use crate::rfb::wire::{read_bounded_string, read_u8, read_u32_be};
 use crate::rfb::{MAX_REASON_STRING_BYTES, RfbError, RfbVersion, security_type, vencrypt_subtype};
@@ -132,15 +138,19 @@ pub const fn is_vencrypt_subtype_encrypted(subtype: u32) -> bool {
     )
 }
 
-/// Returns `true` if the negotiated security scheme transmits authentication credentials over
-/// an unencrypted transport.
+/// Returns `true` if the negotiated security scheme runs without TLS transport encryption
+/// (`VncAuth`, `Apple ARD`, `MS-Logon II`, or `VeNCrypt Plain` over plaintext TCP).
+///
+/// Although Apple ARD (DH + AES-128) and UltraVNC MS-Logon II (64-bit DH + DES-CBC) protect the
+/// credential exchange itself, neither authenticates the server against MITM nor encrypts the
+/// subsequent RFB session; therefore plaintext negotiation is gated by the insecure-auth prompt.
 #[inline]
 pub const fn is_cleartext_auth(sec_type: u8, vencrypt_sub: Option<u32>, already_tls: bool) -> bool {
     if already_tls {
         return false;
     }
     match sec_type {
-        security_type::VNC_AUTH => true,
+        security_type::VNC_AUTH | security_type::APPLE_DH | security_type::MS_LOGON_II => true,
         security_type::VENCRYPT => match vencrypt_sub {
             Some(sub) => !is_vencrypt_subtype_encrypted(sub),
             None => false,
@@ -235,9 +245,16 @@ pub async fn negotiate_security<P: SecurityPrompter>(
     let offered = read_offered_security_types(&mut stream, version).await?;
     let chosen = select_security_type(&offered, config.security_mode, already_tls)?;
 
-    // Gate unencrypted VncAuth BEFORE committing on the wire or requesting credentials!
+    // Gate unencrypted authentication schemes (VncAuth, Apple ARD, MS-Logon II) BEFORE
+    // committing on the wire or requesting credentials!
     let insecure_auth_approved = if is_cleartext_auth(chosen, None, already_tls) {
-        guard_cleartext_auth(&endpoint, "VNC Auth", &config, prompter).await?
+        let scheme_label = match chosen {
+            security_type::VNC_AUTH => "VNC Auth",
+            security_type::APPLE_DH => "Apple ARD",
+            security_type::MS_LOGON_II => "MS-Logon II",
+            _ => "Unencrypted VNC",
+        };
+        guard_cleartext_auth(&endpoint, scheme_label, &config, prompter).await?
     } else {
         false
     };
@@ -275,6 +292,46 @@ pub async fn negotiate_security<P: SecurityPrompter>(
         }
         security_type::VENCRYPT => {
             negotiate_vencrypt(stream, version, &endpoint, &config, prompter).await
+        }
+        security_type::APPLE_DH => {
+            let label = if already_tls {
+                "TLS+Apple ARD"
+            } else {
+                "Apple ARD"
+            };
+            if !already_tls {
+                tracing::warn!(
+                    %endpoint,
+                    "authenticating via Apple ARD (DH+AES-128) without TLS transport encryption"
+                );
+            }
+            perform_apple_ard_auth(&mut stream, &endpoint, label, version, prompter).await?;
+            Ok(SecurityHandshakeOutcome {
+                stream,
+                security_label: label,
+                encrypted: already_tls,
+                insecure_auth_approved,
+            })
+        }
+        security_type::MS_LOGON_II => {
+            let label = if already_tls {
+                "TLS+MS-Logon II"
+            } else {
+                "MS-Logon II"
+            };
+            if !already_tls {
+                tracing::warn!(
+                    %endpoint,
+                    "authenticating via legacy UltraVNC MS-Logon II (64-bit DH+DES-CBC) without TLS transport encryption"
+                );
+            }
+            perform_mslogon2_auth(&mut stream, &endpoint, label, version, prompter).await?;
+            Ok(SecurityHandshakeOutcome {
+                stream,
+                security_label: label,
+                encrypted: already_tls,
+                insecure_auth_approved,
+            })
         }
         other => Err(RfbError::NoSupportedSecurity(vec![other])),
     }
@@ -400,6 +457,10 @@ fn select_security_type(
         | VncSecurityMode::RequireTls => {
             if !already_tls && has(security_type::VENCRYPT) {
                 Some(security_type::VENCRYPT)
+            } else if has(security_type::APPLE_DH) {
+                Some(security_type::APPLE_DH)
+            } else if has(security_type::MS_LOGON_II) {
+                Some(security_type::MS_LOGON_II)
             } else if has(security_type::VNC_AUTH) {
                 Some(security_type::VNC_AUTH)
             } else if has(security_type::NONE) {
@@ -624,6 +685,44 @@ async fn perform_vencrypt_plain_auth<P: SecurityPrompter>(
 
     stream.write_all(&wire).await?;
     stream.flush().await?;
+
+    read_security_result(stream, version).await
+}
+
+async fn perform_apple_ard_auth<P: SecurityPrompter>(
+    stream: &mut VncStream,
+    endpoint: &str,
+    scheme_label: &'static str,
+    version: RfbVersion,
+    prompter: &P,
+) -> Result<(), RfbError> {
+    // Validate server DH parameters BEFORE prompting the user for credentials.
+    let params = read_ard_params(stream).await?;
+    let creds = prompter
+        .request_credentials(endpoint, scheme_label, true)
+        .await?;
+    let username = creds.username.as_deref().unwrap_or("");
+    let response = compute_ard_response(&params, username, &creds.password)?;
+    write_ard_response(stream, &response).await?;
+
+    read_security_result(stream, version).await
+}
+
+async fn perform_mslogon2_auth<P: SecurityPrompter>(
+    stream: &mut VncStream,
+    endpoint: &str,
+    scheme_label: &'static str,
+    version: RfbVersion,
+    prompter: &P,
+) -> Result<(), RfbError> {
+    // Validate server 64-bit DH parameters BEFORE prompting the user for credentials.
+    let params = read_mslogon2_params(stream).await?;
+    let creds = prompter
+        .request_credentials(endpoint, scheme_label, true)
+        .await?;
+    let username = creds.username.as_deref().unwrap_or("");
+    let response = compute_mslogon2_response(params, username, &creds.password)?;
+    write_mslogon2_response(stream, &response).await?;
 
     read_security_result(stream, version).await
 }
@@ -1231,6 +1330,363 @@ mod tests {
                     .confirm_calls
                     .load(std::sync::atomic::Ordering::Acquire),
                 expect_confirm
+            );
+            server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn vencrypt_beats_ard_and_mslogon2_and_require_tls_rejects_them_over_plain_tcp() {
+        // VeNCrypt MUST remain top priority in Auto/PreferTls mode.
+        assert_eq!(
+            select_security_type(
+                &[
+                    security_type::APPLE_DH,
+                    security_type::MS_LOGON_II,
+                    security_type::VENCRYPT,
+                    security_type::VNC_AUTH,
+                ],
+                VncSecurityMode::Auto,
+                false,
+            )
+            .unwrap(),
+            security_type::VENCRYPT
+        );
+        // Without VeNCrypt, Apple ARD beats MS-Logon II beats VNC Auth.
+        assert_eq!(
+            select_security_type(
+                &[
+                    security_type::VNC_AUTH,
+                    security_type::MS_LOGON_II,
+                    security_type::APPLE_DH,
+                ],
+                VncSecurityMode::Auto,
+                false,
+            )
+            .unwrap(),
+            security_type::APPLE_DH
+        );
+        assert_eq!(
+            select_security_type(
+                &[security_type::VNC_AUTH, security_type::MS_LOGON_II],
+                VncSecurityMode::Auto,
+                false,
+            )
+            .unwrap(),
+            security_type::MS_LOGON_II
+        );
+        // RequireTls over plaintext TCP strictly rejects ARD & MS-Logon II.
+        select_security_type(
+            &[security_type::APPLE_DH, security_type::MS_LOGON_II],
+            VncSecurityMode::RequireTls,
+            false,
+        )
+        .unwrap_err();
+        // When already wrapped in TLS (`vncs://`), ARD and MS-Logon II are allowed.
+        assert_eq!(
+            select_security_type(
+                &[security_type::APPLE_DH],
+                VncSecurityMode::RequireTls,
+                true,
+            )
+            .unwrap(),
+            security_type::APPLE_DH
+        );
+    }
+
+    #[tokio::test]
+    async fn apple_ard_full_handshake_and_oversized_modulus_rejection() {
+        use crate::rfb::ard_auth::{MAX_ARD_KEY_LEN, derive_ard_aes_key, encode_fixed_be};
+        use aes::Aes128;
+        use cipher::{Block, BlockCipherDecrypt, KeyInit};
+        use num_bigint::BigUint;
+
+        // 1. Successful end-to-end Apple ARD handshake over loopback TCP.
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let p_hex = "\
+FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1\
+29024E088A67CC74020BBEA63B139B22514A08798E3404DD\
+EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245\
+E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED\
+EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381\
+FFFFFFFFFFFFFFFF";
+            let p_bytes = hex::decode(p_hex).unwrap();
+            let p = BigUint::from_bytes_be(&p_bytes);
+            let g = BigUint::from(2u16);
+            let server_priv = BigUint::from_bytes_be(&[0x42u8; 32]);
+            let server_pub = (*encode_fixed_be(&g.modpow(&server_priv, &p), 128).unwrap()).clone();
+
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.write_all(&[1u8, security_type::APPLE_DH])
+                    .await
+                    .unwrap();
+                let mut chosen = [0u8; 1];
+                sock.read_exact(&mut chosen).await.unwrap();
+                assert_eq!(chosen[0], security_type::APPLE_DH);
+
+                sock.write_all(&2u16.to_be_bytes()).await.unwrap();
+                sock.write_all(&128u16.to_be_bytes()).await.unwrap();
+                sock.write_all(&p_bytes).await.unwrap();
+                sock.write_all(&server_pub).await.unwrap();
+
+                let mut ct = [0u8; 128];
+                let mut cli_pub = [0u8; 128];
+                sock.read_exact(&mut ct).await.unwrap();
+                sock.read_exact(&mut cli_pub).await.unwrap();
+
+                let shared = BigUint::from_bytes_be(&cli_pub).modpow(&server_priv, &p);
+                let shared_padded = encode_fixed_be(&shared, 128).unwrap();
+                let aes_key = derive_ard_aes_key(&shared_padded);
+                let cipher = Aes128::new(&cipher::Key::<Aes128>::from(*aes_key));
+                let mut pt = [0u8; 128];
+                for i in 0..8 {
+                    let mut blk = Block::<Aes128>::default();
+                    blk.copy_from_slice(&ct[i * 16..(i + 1) * 16]);
+                    cipher.decrypt_block(&mut blk);
+                    pt[i * 16..(i + 1) * 16].copy_from_slice(&blk);
+                }
+                let u_end = pt[..64].iter().position(|&b| b == 0).unwrap();
+                let p_end = pt[64..].iter().position(|&b| b == 0).unwrap();
+                assert_eq!(&pt[..u_end], b"alice");
+                assert_eq!(&pt[64..64 + p_end], b"ardpass123");
+
+                sock.write_all(&0u32.to_be_bytes()).await.unwrap();
+            });
+
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let prompter =
+                MockPrompter::with_decision(InsecureAuthDecision::ConnectOnce, "ardpass123");
+            let cfg = SecurityHandshakeConfig::new(
+                "127.0.0.1",
+                port,
+                VncSecurityMode::Auto,
+                VncTlsCertPolicy::Tofu,
+                false,
+            );
+            let outcome =
+                negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter)
+                    .await
+                    .unwrap();
+            assert_eq!(outcome.security_label, "Apple ARD");
+            assert!(!outcome.encrypted);
+            assert!(outcome.insecure_auth_approved);
+            assert_eq!(
+                prompter
+                    .confirm_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                1
+            );
+            assert_eq!(
+                prompter
+                    .cred_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                1
+            );
+            server.await.unwrap();
+        }
+
+        // 2. Oversized ARD modulus aborts BEFORE prompting user for credentials.
+        {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.write_all(&[1u8, security_type::APPLE_DH])
+                    .await
+                    .unwrap();
+                let mut chosen = [0u8; 1];
+                sock.read_exact(&mut chosen).await.unwrap();
+                sock.write_all(&2u16.to_be_bytes()).await.unwrap();
+                sock.write_all(&u16::try_from(MAX_ARD_KEY_LEN + 64).unwrap().to_be_bytes())
+                    .await
+                    .unwrap();
+            });
+
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let prompter = MockPrompter::with_decision(InsecureAuthDecision::Cancel, "never");
+            let cfg = SecurityHandshakeConfig::new(
+                "127.0.0.1",
+                port,
+                VncSecurityMode::Auto,
+                VncTlsCertPolicy::Tofu,
+                true,
+            );
+            let err = negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter)
+                .await
+                .err()
+                .unwrap();
+            assert!(matches!(err, RfbError::PayloadLimitExceeded { .. }));
+            assert_eq!(
+                prompter
+                    .cred_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                0
+            );
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn mslogon2_full_handshake_verifies_dh_and_des_cbc_credentials() {
+        use crate::rfb::mslogon2::modpow_u64;
+        use cipher::{Block, BlockCipherDecrypt, KeyInit};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let p: u64 = (1u64 << 61) - 1;
+        let g: u64 = 5;
+        let server_priv: u64 = 0x1357_9BDF_2468_ACE0;
+        let server_pub = modpow_u64(g, server_priv, p);
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(&[1u8, security_type::MS_LOGON_II])
+                .await
+                .unwrap();
+            let mut chosen = [0u8; 1];
+            sock.read_exact(&mut chosen).await.unwrap();
+            assert_eq!(chosen[0], security_type::MS_LOGON_II);
+
+            sock.write_all(&g.to_be_bytes()).await.unwrap();
+            sock.write_all(&p.to_be_bytes()).await.unwrap();
+            sock.write_all(&server_pub.to_be_bytes()).await.unwrap();
+
+            let mut cli_pub_bytes = [0u8; 8];
+            let mut enc_user = [0u8; 256];
+            let mut enc_pass = [0u8; 64];
+            sock.read_exact(&mut cli_pub_bytes).await.unwrap();
+            sock.read_exact(&mut enc_user).await.unwrap();
+            sock.read_exact(&mut enc_pass).await.unwrap();
+
+            let shared = modpow_u64(u64::from_be_bytes(cli_pub_bytes), server_priv, p);
+            let raw_key = shared.to_be_bytes();
+            let des = Des::new(&cipher::Key::<Des>::from(raw_key.map(u8::reverse_bits)));
+
+            let decrypt = |ct: &[u8]| -> Vec<u8> {
+                let mut out = vec![0u8; ct.len()];
+                let mut prev = raw_key;
+                for idx in 0..(ct.len() / 8) {
+                    let s = idx * 8;
+                    let mut blk = Block::<Des>::default();
+                    blk.copy_from_slice(&ct[s..s + 8]);
+                    des.decrypt_block(&mut blk);
+                    for i in 0..8 {
+                        out[s + i] = blk[i] ^ prev[i];
+                    }
+                    prev.copy_from_slice(&ct[s..s + 8]);
+                }
+                out
+            };
+
+            let u = decrypt(&enc_user);
+            let pw = decrypt(&enc_pass);
+            let u_end = u.iter().position(|&b| b == 0).unwrap();
+            let pw_end = pw.iter().position(|&b| b == 0).unwrap();
+            assert_eq!(&u[..u_end], b"alice");
+            assert_eq!(&pw[..pw_end], b"mslogon-pw");
+
+            sock.write_all(&0u32.to_be_bytes()).await.unwrap();
+        });
+
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let prompter = MockPrompter::with_decision(InsecureAuthDecision::ConnectOnce, "mslogon-pw");
+        let cfg = SecurityHandshakeConfig::new(
+            "127.0.0.1",
+            port,
+            VncSecurityMode::Auto,
+            VncTlsCertPolicy::Tofu,
+            false,
+        );
+        let outcome = negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter)
+            .await
+            .unwrap();
+        assert_eq!(outcome.security_label, "MS-Logon II");
+        assert!(!outcome.encrypted);
+        assert!(outcome.insecure_auth_approved);
+        assert_eq!(
+            prompter
+                .confirm_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
+        assert_eq!(
+            prompter
+                .cred_calls
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn plaintext_ard_and_mslogon2_trigger_insecure_auth_guard_before_wire_commit() {
+        // Classification helpers must flag plaintext ARD & MS-Logon II as unencrypted transport
+        // while clearing them when already wrapped inside a TLS tunnel (`already_tls = true`).
+        assert!(is_cleartext_auth(security_type::APPLE_DH, None, false));
+        assert!(!is_cleartext_auth(security_type::APPLE_DH, None, true));
+        assert!(is_cleartext_auth(security_type::MS_LOGON_II, None, false));
+        assert!(!is_cleartext_auth(security_type::MS_LOGON_II, None, true));
+
+        for (sec_type, expected_scheme) in [
+            (security_type::APPLE_DH, "Apple ARD"),
+            (security_type::MS_LOGON_II, "MS-Logon II"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                sock.write_all(&[1u8, sec_type]).await.unwrap();
+                // Client MUST abort before selecting the scheme or transmitting credentials.
+                let mut buf = [0u8; 4];
+                let n = sock.read(&mut buf).await.unwrap();
+                assert_eq!(
+                    n, 0,
+                    "client must not send selection or credentials after Cancel for {expected_scheme}"
+                );
+            });
+
+            let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let prompter = MockPrompter::with_decision(InsecureAuthDecision::Cancel, "secret");
+            let cfg = SecurityHandshakeConfig::new(
+                "127.0.0.1",
+                port,
+                VncSecurityMode::Auto,
+                VncTlsCertPolicy::Tofu,
+                false,
+            );
+            let err = negotiate_security(VncStream::Plain(tcp), RfbVersion::V3_8, cfg, &prompter)
+                .await
+                .err()
+                .expect("plaintext auth without approval must be rejected");
+            assert!(
+                matches!(
+                    err,
+                    RfbError::InsecureAuthRejected { scheme } if scheme == expected_scheme
+                ),
+                "expected InsecureAuthRejected({expected_scheme}), got {err:?}"
+            );
+            assert_eq!(
+                prompter
+                    .confirm_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                1
+            );
+            assert_eq!(
+                prompter
+                    .cred_calls
+                    .load(std::sync::atomic::Ordering::Acquire),
+                0
             );
             server.await.unwrap();
         }

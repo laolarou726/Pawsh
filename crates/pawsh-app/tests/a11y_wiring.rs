@@ -1555,4 +1555,123 @@ mod tests {
             }
         }
     }
+
+    #[cfg(all(
+        feature = "plugin-ssh",
+        feature = "plugin-containers",
+        feature = "plugin-rdp",
+        feature = "plugin-vnc"
+    ))]
+    #[test]
+    fn a11y_wiring_supports_p4_6_remote_ux_bilingual_labels_and_modals() {
+        use pawsh_plugin_containers::i18n::ContainersKey;
+        use pawsh_plugin_rdp::i18n::RdpKey;
+        use pawsh_plugin_ssh::i18n::SshKey;
+        use pawsh_plugin_vnc::i18n::VncKey;
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_ssh::PLUGIN_ID),
+            pawsh_plugin_ssh::i18n::BUNDLES,
+        );
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_containers::PLUGIN_ID),
+            pawsh_plugin_containers::i18n::BUNDLES,
+        );
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_rdp::PLUGIN_ID),
+            pawsh_plugin_rdp::i18n::BUNDLES,
+        );
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_vnc::PLUGIN_ID),
+            pawsh_plugin_vnc::i18n::BUNDLES,
+        );
+
+        // English labels across all 4 P4.6 areas
+        assert_eq!(reg.msg(SshKey::SettingsSecLatency), "LIVE LATENCY");
+        assert_eq!(reg.msg(SshKey::MoveFolderTitle), "Move Host to Folder");
+        assert_eq!(reg.msg(SshKey::TooltipMoveToFolder), "Move to folder…");
+        assert_eq!(reg.msg(ContainersKey::ActionStart), "Start");
+        assert_eq!(reg.msg(ContainersKey::ActionStop), "Stop");
+        assert_eq!(reg.msg(ContainersKey::ActionRestart), "Restart");
+        assert_eq!(
+            reg.msg(ContainersKey::RemoveModalTitleContainer),
+            "Remove Container"
+        );
+        assert_eq!(reg.msg(ContainersKey::ActionInspect), "Inspect");
+        assert_eq!(reg.msg(ContainersKey::ActionStats), "Stats");
+        assert_eq!(reg.msg(ContainersKey::ActionPortForward), "Port Forward");
+        assert_eq!(reg.msg(RdpKey::AudioPlayLocal), "Play Locally");
+        assert_eq!(reg.msg(RdpKey::LiveAudioMuted), "Mute Remote Audio");
+        assert_eq!(reg.msg(RdpKey::MonitorDualHorizontal), "Dual Side-by-Side");
+        assert_eq!(
+            reg.msg(VncKey::AuthSchemeAppleArd),
+            "Apple ARD (Diffie-Hellman)"
+        );
+        assert_eq!(reg.msg(VncKey::AuthSchemeMsLogon2), "UltraVNC MS-Logon II");
+
+        // Simplified Chinese labels across all 4 P4.6 areas
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(SshKey::SettingsSecLatency), "实时延迟");
+        assert_eq!(reg.msg(SshKey::MoveFolderTitle), "将主机移动到文件夹");
+        assert_eq!(reg.msg(SshKey::TooltipMoveToFolder), "移动到文件夹…");
+        assert_eq!(reg.msg(ContainersKey::ActionStart), "启动");
+        assert_eq!(reg.msg(ContainersKey::ActionStop), "停止");
+        assert_eq!(reg.msg(ContainersKey::ActionRestart), "重启");
+        assert_eq!(
+            reg.msg(ContainersKey::RemoveModalTitleContainer),
+            "移除容器"
+        );
+        assert_eq!(reg.msg(ContainersKey::ActionInspect), "详情");
+        assert_eq!(reg.msg(ContainersKey::ActionStats), "监控");
+        assert_eq!(reg.msg(ContainersKey::ActionPortForward), "端口转发");
+        assert_eq!(reg.msg(RdpKey::AudioPlayLocal), "本地播放");
+        assert_eq!(reg.msg(RdpKey::LiveAudioMuted), "静音远程音频");
+        assert_eq!(reg.msg(RdpKey::MonitorDualHorizontal), "双屏横向");
+        assert_eq!(
+            reg.msg(VncKey::AuthSchemeAppleArd),
+            "Apple ARD（Diffie-Hellman）"
+        );
+        assert_eq!(reg.msg(VncKey::AuthSchemeMsLogon2), "UltraVNC MS-Logon II");
+
+        // Verify modal focus-trap lifecycle & A11yTree validation for P4.6 modals in both locales.
+        for locale in [Locale::En, Locale::ZhCn] {
+            reg.set_locale(locale);
+            let probe = Arc::new(TestA11yBridge::new());
+            let mut ctrl = A11yController::with_bridge(
+                "Pawsh",
+                locale,
+                Box::new(SharedTestBridge(Arc::clone(&probe))),
+            );
+            let pane_id = PaneId::new();
+            let term_node_id = pane_a11y_node_id(pane_id);
+            sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("ssh — prod-eu-db-1"), locale);
+
+            for title in [
+                reg.msg(SshKey::MoveFolderTitle).into_owned(),
+                reg.msg(ContainersKey::RemoveModalTitleContainer)
+                    .into_owned(),
+                reg.msg(RdpKey::DialogTitle).into_owned(),
+            ] {
+                assert_eq!(
+                    push_plugin_overlay_modal_scope(&mut ctrl, &title, locale),
+                    Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+                );
+                assert!(ctrl.focus_manager().is_trapped());
+                ctrl.tree()
+                    .validate()
+                    .expect("A11yTree valid with P4.6 modal mounted");
+                assert_eq!(
+                    pop_modal_scope_with_nodes(
+                        &mut ctrl,
+                        FOCUS_SCOPE_PLUGIN_OVERLAY,
+                        A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+                    ),
+                    Some(term_node_id)
+                );
+                assert!(!ctrl.focus_manager().is_trapped());
+                assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+            }
+        }
+    }
 }

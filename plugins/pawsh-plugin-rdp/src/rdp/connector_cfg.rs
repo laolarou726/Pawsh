@@ -5,6 +5,9 @@ use crate::config::{
     RdpAudioMode, RdpBulkCompression, RdpGraphicsPipeline, RdpNetworkPreset, RdpProfile,
     RdpSecurityProtocol,
 };
+use crate::multi_monitor::{
+    build_client_monitor_data, build_client_monitor_extended_data, virtual_desktop_size_u16,
+};
 use ironrdp_connector::{AudioPlaybackMode, BitmapConfig, Config, Credentials, DesktopSize};
 use ironrdp_pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp_pdu::rdp::capability_sets::{
@@ -54,7 +57,26 @@ pub fn build_connector_config(
 
     let audio_playback_mode = match profile.audio_mode {
         RdpAudioMode::Disabled => AudioPlaybackMode::Disabled,
+        RdpAudioMode::PlayLocal => AudioPlaybackMode::Client,
         RdpAudioMode::PlayOnServer => AudioPlaybackMode::Server,
+    };
+    let enable_audio_playback = matches!(profile.audio_mode, RdpAudioMode::PlayLocal);
+
+    let (desktop_w, desktop_h, monitor_layout, monitor_extended_layout) = if profile
+        .monitor_layout
+        .is_multi_monitor()
+        && let Ok(monitors) =
+            profile
+                .monitor_layout
+                .resolve_monitors(width, height, profile.dpi_scale_percent)
+        && let (Ok(gcc_mon), Ok(gcc_ext)) = (
+            build_client_monitor_data(&monitors),
+            build_client_monitor_extended_data(&monitors),
+        ) {
+        let (vw, vh) = virtual_desktop_size_u16(&monitors);
+        (vw, vh, Some(gcc_mon), Some(gcc_ext))
+    } else {
+        (width, height, None, None)
     };
 
     let client_name = profile
@@ -73,13 +95,16 @@ pub fn build_connector_config(
         reason = "ironrdp_connector::Config still requires initializing deprecated enable_audio_playback alongside audio_playback_mode"
     )]
     Config {
-        desktop_size: DesktopSize { width, height },
-        monitor_layout: None,
+        desktop_size: DesktopSize {
+            width: desktop_w,
+            height: desktop_h,
+        },
+        monitor_layout,
         desktop_scale_factor: scale,
         desktop_physical_size: None,
         desktop_orientation: None,
         device_scale_factor: Some(nearest_device_scale_factor(scale)),
-        monitor_extended_layout: None,
+        monitor_extended_layout,
         relative_mouse_input: false,
         enable_tls,
         enable_credssp,
@@ -113,7 +138,7 @@ pub fn build_connector_config(
         hardware_id: None,
         request_data: None,
         autologon,
-        enable_audio_playback: false,
+        enable_audio_playback,
         enable_audio_capture: false,
         redirect_multiple_audio_devices: false,
         audio_playback_mode: Some(audio_playback_mode),
@@ -284,5 +309,51 @@ mod tests {
             cfg.performance_flags
                 .contains(PerformanceFlags::DISABLE_THEMING)
         );
+    }
+
+    #[test]
+    fn maps_play_local_audio_and_multi_monitor_layout_onto_connector_config() {
+        use crate::multi_monitor::RdpMonitorLayoutMode;
+        use ironrdp_pdu::gcc::MonitorFlags;
+
+        let mut profile = RdpProfile::new("multimon.corp.lan", 3389);
+        profile.audio_mode = RdpAudioMode::PlayLocal;
+        profile.resolution_mode = RdpResolutionMode::Preset {
+            preset: RdpResolutionPreset::Fhd1080,
+        };
+        profile.monitor_layout = RdpMonitorLayoutMode::DualHorizontal;
+        profile.dpi_scale_percent = 125;
+
+        let secret = SecretString::new("pass");
+        let cfg = build_connector_config(
+            &profile,
+            "bob".to_string(),
+            None,
+            &secret,
+            PawshDesktopSize {
+                width: 1280,
+                height: 720,
+                scale_factor_percent: 100,
+            },
+        );
+
+        assert_eq!(cfg.audio_playback_mode(), AudioPlaybackMode::Client);
+        assert_eq!(cfg.desktop_size.width, 3840);
+        assert_eq!(cfg.desktop_size.height, 1080);
+        let ml = cfg
+            .monitor_layout
+            .as_ref()
+            .expect("monitor_layout populated");
+        assert_eq!(ml.monitors.len(), 2);
+        assert_eq!(ml.monitors[0].flags, MonitorFlags::PRIMARY);
+        assert_eq!(ml.monitors[0].right, 1919);
+        assert_eq!(ml.monitors[1].left, 1920);
+        assert_eq!(ml.monitors[1].right, 3839);
+        let ext = cfg
+            .monitor_extended_layout
+            .as_ref()
+            .expect("monitor_extended_layout populated");
+        assert_eq!(ext.extended_monitors_info.len(), 2);
+        assert_eq!(ext.extended_monitors_info[0].desktop_scale_factor, 125);
     }
 }

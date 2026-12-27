@@ -1193,6 +1193,7 @@ mod tests {
                 let b = Rc::clone(&self.bounds);
                 let st = self.shared.read();
                 let saved_count = st.saved_profiles.len();
+                let latency_snapshot = pawsh_plugin_ssh::LatencyUiSnapshot::default();
                 let sidebar = div()
                     .relative()
                     .w(px(self.sidebar_w))
@@ -1203,6 +1204,7 @@ mod tests {
                         &st.imported_profiles,
                         &self.cache,
                         &self.ui_state,
+                        &latency_snapshot,
                         true,
                         None,
                         &view,
@@ -7523,6 +7525,7 @@ mod tests {
                 let bg_slot = Rc::clone(&self.badge_bounds);
                 let md_slot = Rc::clone(&self.modal_bounds);
 
+                let latency_snapshot = pawsh_plugin_ssh::LatencyUiSnapshot::default();
                 let sidebar = div()
                     .relative()
                     .flex_shrink_0()
@@ -7534,6 +7537,7 @@ mod tests {
                         &st.imported_profiles,
                         &self.cache,
                         &self.ui_state,
+                        &latency_snapshot,
                         true,
                         None,
                         &view,
@@ -8677,5 +8681,677 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(all(
+        feature = "plugin-ssh",
+        feature = "plugin-containers",
+        feature = "plugin-rdp",
+        feature = "plugin-vnc"
+    ))]
+    #[gpui_kit::test]
+    fn p4_6_remote_ux_surfaces_pass_layout_audit_across_themes_scales_densities_and_hot_disable(
+        cx: &mut TestAppContext,
+    ) {
+        use parking_lot::RwLock;
+        use pawsh_core::{
+            ConnectionState, DesktopLiveSettings, DesktopTelemetry, PluginId, SessionTarget,
+            TerminalSize, ThemeColors,
+        };
+        use pawsh_plugin_api::{OverlayId, StatusAlign};
+        use pawsh_plugin_containers::{
+            ContainerInfo, ContainerRuntime, ContainerState, ContainerStatsSample,
+            ContainersSharedState, ContainersUiMsg, ContainersUiPlugin, DiscoverySource,
+            ManagedTarget, OVERLAY_INSPECT, OVERLAY_PORT_FORWARD, OVERLAY_REMOVE_CONFIRM,
+            OVERLAY_STATS, parse_inspect_output, parse_published_ports,
+        };
+        use pawsh_plugin_rdp::{
+            OVERLAY_RDP_CONNECT, RdpAudioMode, RdpDriveRedirectConfig, RdpGatewayConfig,
+            RdpMonitorLayoutMode, RdpPluginConfig, RdpProfile, RdpProfileDraft,
+            RdpSessionDiagnostics, connect_modal::render_rdp_connect_modal,
+            live_controls::render_rdp_live_controls,
+        };
+        use pawsh_plugin_ssh::{
+            HostEditorDraft, LatencyTier, OVERLAY_MOVE_TO_FOLDER, SshSharedState, SshUiMessage,
+            SshUiPlugin, resolve_latency_badge_colors,
+        };
+        use pawsh_ui::{
+            ActiveSessionSummary, ActiveSessionsDisplay, SessionSummary, TabSummary, UiPlugin,
+        };
+        use std::time::Duration;
+
+        const SSH_TID: &str = "ssh";
+
+        #[derive(Clone, Copy)]
+        enum P46Surface {
+            SshSidebarAndBadges,
+            SshMoveFolderModal,
+            ContainersRemoveModal,
+            ContainersInspectModal,
+            ContainersStatsModal,
+            ContainersPortsModal,
+            RdpConnectModal,
+            RdpLiveDrawer,
+        }
+
+        struct P46AuditHarness {
+            surface: P46Surface,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            ssh_ui: SshUiPlugin,
+            ssh_session_id: SessionId,
+            ssh_tab_id: TabId,
+            ssh_pane_id: PaneId,
+            containers_ui: ContainersUiPlugin,
+            rdp_cfg: RdpPluginConfig,
+            rdp_draft: RdpProfileDraft,
+            rdp_diag: RdpSessionDiagnostics,
+            rdp_live: DesktopLiveSettings,
+            captured_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P46AuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let active_overlay = match self.surface {
+                    P46Surface::SshMoveFolderModal => Some(OverlayId::new(OVERLAY_MOVE_TO_FOLDER)),
+                    P46Surface::ContainersRemoveModal => {
+                        Some(OverlayId::new(OVERLAY_REMOVE_CONFIRM))
+                    }
+                    P46Surface::ContainersInspectModal => Some(OverlayId::new(OVERLAY_INSPECT)),
+                    P46Surface::ContainersStatsModal => Some(OverlayId::new(OVERLAY_STATS)),
+                    P46Surface::ContainersPortsModal => Some(OverlayId::new(OVERLAY_PORT_FORWARD)),
+                    P46Surface::RdpConnectModal => Some(OverlayId::new(OVERLAY_RDP_CONNECT)),
+                    P46Surface::SshSidebarAndBadges | P46Surface::RdpLiveDrawer => None,
+                };
+                let tabs = [TabSummary {
+                    id: self.ssh_tab_id,
+                    title: "prod-eu-db-1".to_string(),
+                    transport_id: SSH_TID.to_string(),
+                    icon_path: None,
+                    color_tag: None,
+                    connection_state: ConnectionState::Connected,
+                    pane_count: 1,
+                    is_active: true,
+                    focused_session_id: Some(self.ssh_session_id),
+                    has_custom_title: false,
+                    is_plugin_view: false,
+                    running_command: None,
+                }];
+                let all_sessions = [ActiveSessionSummary {
+                    tab_id: self.ssh_tab_id,
+                    pane_id: self.ssh_pane_id,
+                    session_id: self.ssh_session_id,
+                    transport_id: SSH_TID.to_string(),
+                    icon_path: None,
+                    title: "prod-eu-db-1".to_string(),
+                    subtitle: "ops@10.0.1.2".to_string(),
+                    connection_state: ConnectionState::Connected,
+                    is_active: true,
+                }];
+                let active_session = SessionSummary {
+                    id: self.ssh_session_id,
+                    target: SessionTarget {
+                        transport_id: SSH_TID.to_string(),
+                        label: "prod-eu-db-1".to_string(),
+                        subtitle: Some("ops@10.0.1.2".to_string()),
+                        icon_path: None,
+                        color_tag: None,
+                        env_tag: None,
+                        payload: serde_json::Value::Null,
+                    },
+                    title: "prod-eu-db-1".to_string(),
+                    detail_text: None,
+                    connection_state: ConnectionState::Connected,
+                    size: TerminalSize::default(),
+                };
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: ActiveSessionsDisplay::Both,
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &tabs,
+                    active_tab: self.ssh_tab_id,
+                    active_pane: Some(self.ssh_pane_id),
+                    active_session: Some(&active_session),
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &all_sessions,
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: active_overlay.as_ref(),
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let sink = host_action_sink(|_, _, _| {});
+                let rendered = match self.surface {
+                    P46Surface::SshSidebarAndBadges => {
+                        let tab_badge = self
+                            .ssh_ui
+                            .render_tab_badge(&tabs[0], &view)
+                            .expect("SSH tab RTT badge renders");
+                        let status_segs =
+                            self.ssh_ui
+                                .render_status_segments(StatusAlign::Left, &view, &sink);
+                        assert!(
+                            !status_segs.is_empty(),
+                            "SSH status bar RTT badge should render"
+                        );
+                        let sidebar = self
+                            .ssh_ui
+                            .render_sidebar(&view, window, &sink)
+                            .expect("SSH sidebar with nested folders renders");
+                        let mut status_bar = div().flex().flex_row().gap(px(6.0)).child(tab_badge);
+                        for seg in status_segs {
+                            status_bar = status_bar.child(seg);
+                        }
+                        div()
+                            .w_full()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(status_bar)
+                            .child(div().flex_1().child(sidebar.element))
+                            .into_any_element()
+                    }
+                    P46Surface::SshMoveFolderModal => self
+                        .ssh_ui
+                        .render_overlay(&OverlayId::new(OVERLAY_MOVE_TO_FOLDER), &view, &sink)
+                        .expect("SSH move-to-folder modal renders"),
+                    P46Surface::ContainersRemoveModal => self
+                        .containers_ui
+                        .render_overlay(&OverlayId::new(OVERLAY_REMOVE_CONFIRM), &view, &sink)
+                        .expect("Containers remove confirm modal renders"),
+                    P46Surface::ContainersInspectModal => self
+                        .containers_ui
+                        .render_overlay(&OverlayId::new(OVERLAY_INSPECT), &view, &sink)
+                        .expect("Containers inspect modal renders"),
+                    P46Surface::ContainersStatsModal => self
+                        .containers_ui
+                        .render_overlay(&OverlayId::new(OVERLAY_STATS), &view, &sink)
+                        .expect("Containers live stats modal renders"),
+                    P46Surface::ContainersPortsModal => self
+                        .containers_ui
+                        .render_overlay(&OverlayId::new(OVERLAY_PORT_FORWARD), &view, &sink)
+                        .expect("Containers port-forward modal renders"),
+                    P46Surface::RdpConnectModal => {
+                        render_rdp_connect_modal(&self.rdp_cfg, &self.rdp_draft, None, &view, &sink)
+                    }
+                    P46Surface::RdpLiveDrawer => render_rdp_live_controls(
+                        self.ssh_session_id,
+                        &self.rdp_live,
+                        &DesktopTelemetry::default(),
+                        Some(&self.rdp_diag),
+                        &view,
+                        &sink,
+                    ),
+                };
+
+                let cb = Rc::clone(&self.captured_bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .text_size(px(16.0 * self.ui_scale))
+                    .child(rendered)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_ssh::PLUGIN_ID),
+            pawsh_plugin_ssh::i18n::BUNDLES,
+        );
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_containers::PLUGIN_ID),
+            pawsh_plugin_containers::i18n::BUNDLES,
+        );
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_rdp::PLUGIN_ID),
+            pawsh_plugin_rdp::i18n::BUNDLES,
+        );
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_vnc::PLUGIN_ID),
+            pawsh_plugin_vnc::i18n::BUNDLES,
+        );
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>, bool)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme(), false),
+            ("light-opaque", make_light_opaque_theme(), false),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+                true,
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+                true,
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+                true,
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+                true,
+            ),
+        ];
+
+        // Verify all 4 High-Contrast themes produce crisp bordered semantic latency colors.
+        for (theme_name, base_theme, is_hc) in &themes {
+            for tier in [LatencyTier::Good, LatencyTier::Elevated, LatencyTier::High] {
+                let colors = resolve_latency_badge_colors(tier, base_theme);
+                assert_eq!(colors.show_border, *is_hc, "{theme_name} {tier:?}");
+                if *is_hc {
+                    assert!(
+                        colors.border.a >= 0.9,
+                        "{theme_name} {tier:?} border alpha must be crisp in HC"
+                    );
+                }
+            }
+        }
+
+        let surfaces = [
+            ("ssh-sidebar-badges", P46Surface::SshSidebarAndBadges),
+            ("ssh-move-folder", P46Surface::SshMoveFolderModal),
+            ("containers-remove", P46Surface::ContainersRemoveModal),
+            ("containers-inspect", P46Surface::ContainersInspectModal),
+            ("containers-stats", P46Surface::ContainersStatsModal),
+            ("containers-ports", P46Surface::ContainersPortsModal),
+            ("rdp-connect", P46Surface::RdpConnectModal),
+            ("rdp-live", P46Surface::RdpLiveDrawer),
+        ];
+
+        let make_ssh_profile = |name: &str, host: &str, user: &str, group: &str| {
+            let mut d = HostEditorDraft::new_blank();
+            d.name = name.to_string();
+            d.hostname = host.to_string();
+            d.username = user.to_string();
+            d.group = group.to_string();
+            d.validate_and_build().expect("valid audit SSH profile")
+        };
+
+        for (theme_name, base_theme, _) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for (surface_name, surface) in surfaces {
+                            let (vp_w, vp_h) = (1140.0_f32, 760.0_f32);
+                            let ssh_session_id = SessionId::new();
+                            let ssh_tab_id = TabId::new();
+                            let ssh_pane_id = PaneId::new();
+
+                            let ssh_shared = Arc::new(RwLock::new(SshSharedState::default()));
+                            let p1 =
+                                make_ssh_profile("prod-eu-db-1", "10.0.1.2", "ops", "Prod/EU/DB");
+                            let p2 =
+                                make_ssh_profile("prod-us-web-1", "10.0.2.5", "ops", "Prod/US");
+                            let p3 = make_ssh_profile("jump-root", "10.0.0.1", "admin", "");
+                            {
+                                let mut st = ssh_shared.write();
+                                st.active = true;
+                                st.sidebar_open = true;
+                                st.upsert_saved_profile(p1.clone());
+                                st.upsert_saved_profile(p2.clone());
+                                st.upsert_saved_profile(p3);
+                                st.latency_tracker.record_success(
+                                    ssh_session_id,
+                                    p1.id,
+                                    Duration::from_millis(24),
+                                );
+                                st.latency_tracker.record_success(
+                                    SessionId::new(),
+                                    p2.id,
+                                    Duration::from_millis(148),
+                                );
+                            }
+                            let mut ssh_ui = SshUiPlugin::new(Arc::clone(&ssh_shared));
+                            let move_target = matches!(surface, P46Surface::SshMoveFolderModal)
+                                .then(|| ssh_shared.read().saved_profiles[0].clone());
+
+                            let containers_shared =
+                                Arc::new(RwLock::new(ContainersSharedState::default()));
+                            let ctr_info = ContainerInfo {
+                                runtime: ContainerRuntime::Docker,
+                                id: "abcdef1234567890".to_string(),
+                                short_id: "abcdef123456".to_string(),
+                                name: "prod-api".to_string(),
+                                image: "ghcr.io/pawsh/api:v1.11".to_string(),
+                                status: "Up 4 hours".to_string(),
+                                state: ContainerState::Running,
+                                ports: vec!["0.0.0.0:8080->80/tcp".to_string()],
+                                compose_project: Some("prod".to_string()),
+                            };
+                            {
+                                let mut cst = containers_shared.write();
+                                cst.active = true;
+                                cst.snapshot.docker_available = true;
+                                cst.snapshot.docker_containers = vec![ctr_info.clone()];
+                            }
+                            let mut containers_ui =
+                                ContainersUiPlugin::new(Arc::clone(&containers_shared));
+                            let managed_ctr = ManagedTarget::Oci {
+                                runtime: ContainerRuntime::Docker,
+                                id: ctr_info.id.clone(),
+                                name: ctr_info.name.clone(),
+                                state: ContainerState::Running,
+                            };
+                            match surface {
+                                P46Surface::ContainersRemoveModal => {
+                                    let _ = containers_ui.process_message(
+                                        ContainersUiMsg::PromptRemove {
+                                            target: managed_ctr,
+                                            source: DiscoverySource::Local,
+                                        },
+                                    );
+                                }
+                                P46Surface::ContainersInspectModal => {
+                                    let _ = containers_ui.process_message(
+                                        ContainersUiMsg::OpenInspect {
+                                            target: managed_ctr,
+                                            source: DiscoverySource::Local,
+                                        },
+                                    );
+                                    if let Some(m) =
+                                        containers_shared.write().inspect_modal.as_mut()
+                                    {
+                                        m.loading = false;
+                                        m.document = Some(parse_inspect_output(
+                                            r#"[{"Id":"abcdef123456","Name":"/prod-api","State":{"Status":"running"}}]"#,
+                                            1024 * 1024,
+                                            false,
+                                        ));
+                                    }
+                                }
+                                P46Surface::ContainersStatsModal => {
+                                    let _ =
+                                        containers_ui.process_message(ContainersUiMsg::OpenStats {
+                                            target: managed_ctr,
+                                            source: DiscoverySource::Local,
+                                        });
+                                    if let Some(m) = containers_shared.write().stats_modal.as_mut()
+                                    {
+                                        m.loading = false;
+                                        m.sample = Some(ContainerStatsSample {
+                                            cpu_percent: Some(12.4),
+                                            cpu_display: "12.4%".to_string(),
+                                            mem_usage: "128 MiB".to_string(),
+                                            mem_limit: Some("2 GiB".to_string()),
+                                            mem_percent: Some(6.25),
+                                            net_io: Some("1.4 MB / 842 kB".to_string()),
+                                            block_io: Some("4.1 MB / 12 MB".to_string()),
+                                            pids: Some("24".to_string()),
+                                            sampled_epoch_secs: 1_700_000_000,
+                                        });
+                                    }
+                                }
+                                P46Surface::ContainersPortsModal => {
+                                    let _ = containers_ui.process_message(
+                                        ContainersUiMsg::OpenPortsModal {
+                                            target: managed_ctr,
+                                            source: DiscoverySource::Local,
+                                            published_ports: parse_published_ports(&ctr_info.ports),
+                                        },
+                                    );
+                                }
+                                _ => {}
+                            }
+
+                            let mut rdp_cfg = RdpPluginConfig::default();
+                            let mut rdp_profile = RdpProfile::new("win-prod.corp.local", 3389);
+                            rdp_profile.name = "Prod Windows".to_string();
+                            rdp_profile.audio_mode = RdpAudioMode::PlayLocal;
+                            rdp_profile.drive_redirect = RdpDriveRedirectConfig {
+                                enabled: true,
+                                local_path: "/tmp/shared".to_string(),
+                                share_name: "PawshShare".to_string(),
+                                read_only: true,
+                            };
+                            rdp_profile.gateway = RdpGatewayConfig {
+                                enabled: true,
+                                host: "rdg.corp.local".to_string(),
+                                port: 443,
+                                username: Some("ops".to_string()),
+                                domain: Some("CORP".to_string()),
+                                use_same_credentials: false,
+                                bypass_for_local: false,
+                            };
+                            rdp_profile.monitor_layout = RdpMonitorLayoutMode::DualHorizontal;
+                            rdp_cfg.profiles.push(rdp_profile.clone());
+                            let mut rdp_draft = RdpProfileDraft::from_defaults(&rdp_cfg);
+                            rdp_draft.load_profile(&rdp_profile);
+                            let rdp_diag = RdpSessionDiagnostics {
+                                endpoint: "win-prod.corp.local:3389".to_string(),
+                                security_label: "NLA (CredSSP+TLS)".to_string(),
+                                tls_cipher: Some("TLS13_AES_256_GCM_SHA384".to_string()),
+                                active_codec: "EGFX".to_string(),
+                                disp_ready: true,
+                                cliprdr_ready: true,
+                                egfx_active: true,
+                                rdpsnd_ready: true,
+                                audio_muted: false,
+                                rdpdr_ready: true,
+                                width: 3840,
+                                height: 1080,
+                                color_depth_bits: 32,
+                                via_ssh_badge: None,
+                                gateway_badge: Some("RDG rdg.corp.local:443".to_string()),
+                            };
+                            let rdp_live = rdp_profile.to_live_settings();
+
+                            let captured_bounds = Rc::new(RefCell::new(None));
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let cb = Rc::clone(&captured_bounds);
+                                move |window, cx| {
+                                    if let Some(p_arc) = move_target {
+                                        let _ = ssh_ui.handle_message(
+                                            Box::new(SshUiMessage::OpenMoveToFolderModal(p_arc)),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                    P46AuditHarness {
+                                        surface,
+                                        locale,
+                                        theme,
+                                        ui_scale,
+                                        vp_w,
+                                        vp_h,
+                                        commands: CommandRegistry::new(),
+                                        services: ServiceRegistry::new(),
+                                        ssh_ui,
+                                        ssh_session_id,
+                                        ssh_tab_id,
+                                        ssh_pane_id,
+                                        containers_ui,
+                                        rdp_cfg,
+                                        rdp_draft,
+                                        rdp_diag,
+                                        rdp_live,
+                                        captured_bounds: cb,
+                                    }
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p4.6 layout audit");
+
+                            let b = captured_bounds
+                                .borrow()
+                                .expect("p4.6 surface should prepaint cleanly");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 320.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                "[p4.6 {surface_name} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify hot-disable cleanliness across SSH latency/folders & Containers modals/port-forwards.
+        let ssh_shared = Arc::new(RwLock::new(SshSharedState::default()));
+        let hot_profile = make_ssh_profile("hot-host", "10.0.0.9", "ops", "Prod");
+        {
+            let mut st = ssh_shared.write();
+            st.active = true;
+            st.latency_tracker.record_success(
+                SessionId::new(),
+                hot_profile.id,
+                Duration::from_millis(42),
+            );
+        }
+        let mut ssh_ui = SshUiPlugin::new(Arc::clone(&ssh_shared));
+        let containers_shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        let mut containers_ui = ContainersUiPlugin::new(Arc::clone(&containers_shared));
+        let _ = containers_ui.process_message(ContainersUiMsg::OpenStats {
+            target: ManagedTarget::Oci {
+                runtime: ContainerRuntime::Docker,
+                id: "abc".to_string(),
+                name: "web".to_string(),
+                state: ContainerState::Running,
+            },
+            source: DiscoverySource::Local,
+        });
+        let stats_cancel = Arc::clone(
+            &containers_shared
+                .read()
+                .stats_modal
+                .as_ref()
+                .expect("stats modal active")
+                .cancel,
+        );
+        let win = cx.open_window(size(px(640.0), px(480.0)), |_, _| gpui_kit::EmptyView);
+        cx.update_window(win.into(), |_, window, cx| {
+            let _ = ssh_ui.on_deactivate(window, cx);
+            ssh_shared.write().clear_ephemeral();
+            let _ = containers_ui.on_deactivate(window, cx);
+            containers_shared.write().clear_ephemeral();
+        })
+        .expect("hot-disable deactivate");
+        assert!(ssh_shared.read().latency_tracker.is_empty());
+        assert!(stats_cancel.load(std::sync::atomic::Ordering::Acquire));
+        assert!(containers_shared.read().stats_modal.is_none());
+        assert_eq!(containers_shared.read().port_forwards.list().len(), 0);
     }
 }

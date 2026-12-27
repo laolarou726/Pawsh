@@ -48,6 +48,12 @@ pub fn render_containers_settings_tab(
             snapshot.podman_error.as_deref(),
         ),
         (
+            "nerdctl",
+            config.nerdctl_binary.as_str(),
+            snapshot.nerdctl_available,
+            snapshot.nerdctl_error.as_deref(),
+        ),
+        (
             "Kubernetes",
             config.kubectl_binary.as_str(),
             snapshot.kubectl_available,

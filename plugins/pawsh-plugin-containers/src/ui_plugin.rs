@@ -1,14 +1,30 @@
 //! GPUI 0.3 [`UiPlugin`] implementation for `"pawsh.containers"`.
 
-use crate::i18n::ContainersKey;
+use crate::actions::{
+    ActionFeedback, ContainerAction, ManagedTarget, RemoveConfirmState, execute_lifecycle_action,
+    handle_remove_confirm_key_down, render_remove_confirm_modal,
+};
+use crate::i18n::{ContainersKey, localize, localize_fmt};
+use crate::inspect::{InspectModalState, fetch_inspect, render_inspect_modal};
 use crate::model::{ContainerSessionMode, ContainerTargetSpec, DiscoverySource};
 use crate::plugin::{
     ContainersSharedState, DiscoveryRefreshMode, RemoteSessionCandidate, containers_capabilities,
     spawn_background_discovery_for_source_with_mode, spawn_background_discovery_with_mode,
 };
+use crate::port_forward::{
+    PortForwardField, PortForwardModalState, PortForwardRequest, PublishedPort,
+    open_url_in_browser, render_port_forward_modal, validate_browser_url,
+};
 use crate::settings_tab::render_containers_settings_tab;
-use crate::sidebar::render_containers_sidebar;
-use crate::{CMD_REFRESH, CMD_TOGGLE_SIDEBAR, PLUGIN_ID, TAB_CONTAINERS};
+use crate::sidebar::{SidebarActionContext, render_containers_sidebar};
+use crate::stats::{
+    StatsModalState, StatsPollDirective, fetch_stats_once_cancellable, next_stats_poll_directive,
+    render_stats_modal,
+};
+use crate::{
+    CMD_REFRESH, CMD_TOGGLE_SIDEBAR, OVERLAY_INSPECT, OVERLAY_PORT_FORWARD, OVERLAY_REMOVE_CONFIRM,
+    OVERLAY_STATS, PLUGIN_ID, TAB_CONTAINERS,
+};
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
     Styled, Task, Window, div,
@@ -16,7 +32,7 @@ use gpui_kit::{
 use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PaneId, PluginId, SessionId, TabId};
 use pawsh_plugin_api::{
-    CommandId, HookFlags, HostAction, HostEvent, PluginActions, PluginCapabilities,
+    CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginActions, PluginCapabilities,
     SettingsSearchItem, SettingsTabDescriptor, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{
@@ -42,6 +58,7 @@ pub enum ContainersRuntimeFilter {
     All,
     Docker,
     Podman,
+    Nerdctl,
     Kubernetes,
 }
 
@@ -70,6 +87,98 @@ pub enum ContainersUiMsg {
     ToggleRemoteDiscovery,
     ToggleFollowActiveRemote,
     OpenOrFocusTarget(ContainerTargetSpec),
+
+    // P4.6 lifecycle actions & confirm-before-remove modal
+    ExecuteAction {
+        target: ManagedTarget,
+        action: ContainerAction,
+        source: DiscoverySource,
+    },
+    PromptRemove {
+        target: ManagedTarget,
+        source: DiscoverySource,
+    },
+    ToggleRemoveForce,
+    ConfirmRemove,
+    CloseRemoveConfirm,
+    DismissFeedback,
+
+    // P4.6 Inspect JSON modal
+    OpenInspect {
+        target: ManagedTarget,
+        source: DiscoverySource,
+    },
+    RefreshInspect,
+    CloseInspect,
+    FocusInspectSearch(bool),
+    SetInspectSearchSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearInspectSearch,
+    CopyInspectJson,
+
+    // P4.6 Live Stats modal (strictly on-demand polling)
+    OpenStats {
+        target: ManagedTarget,
+        source: DiscoverySource,
+    },
+    RefreshStatsNow,
+    CloseStats,
+
+    // P4.6 Published Ports & kubectl port-forward modal
+    OpenPortsModal {
+        target: ManagedTarget,
+        source: DiscoverySource,
+        published_ports: Vec<PublishedPort>,
+    },
+    ClosePortForwardModal,
+    FocusPortForwardField(PortForwardField),
+    SetPortForwardFieldSelection {
+        field: PortForwardField,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    StartKubePortForward,
+    StopKubePortForward(u64),
+    StopAllPortForwards,
+    CopyText {
+        text: String,
+        label: String,
+    },
+    OpenExternalUrl(String),
+}
+
+#[derive(Clone, Debug)]
+enum PendingBgOp {
+    LifecycleAction {
+        target: ManagedTarget,
+        action: ContainerAction,
+        source: DiscoverySource,
+    },
+    FetchInspect {
+        request_id: u64,
+        target: ManagedTarget,
+        source: DiscoverySource,
+    },
+    StartStatsPolling {
+        session_id: u64,
+        target: ManagedTarget,
+        source: DiscoverySource,
+    },
+    FetchStatsOnce {
+        session_id: u64,
+        target: ManagedTarget,
+        source: DiscoverySource,
+    },
+    StartKubePortForward {
+        context: Option<String>,
+        namespace: String,
+        pod: String,
+        local_port: u16,
+        remote_port: u16,
+    },
+    OpenBrowserUrl(String),
 }
 
 #[derive(Clone, Debug)]
@@ -81,12 +190,25 @@ struct WindowSessionEntry {
     is_active: bool,
 }
 
-/// Foreground GPUI state for the Containers sidebar.
+/// Foreground GPUI state for the Containers sidebar and modals.
 #[derive(Clone, Debug, Default)]
 pub struct ContainersUiState {
     pub search: TextEditState,
     pub search_focused: bool,
     pub runtime_filter: ContainersRuntimeFilter,
+    pub remove_confirm: Option<RemoveConfirmState>,
+    pub inspect_search: TextEditState,
+    pub inspect_search_focused: bool,
+    pub port_forward_modal: Option<PortForwardModalState>,
+}
+
+/// RAII guard that aborts an in-flight Tokio task immediately when dropped.
+struct AbortHandleGuard(tokio::task::AbortHandle);
+
+impl Drop for AbortHandleGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// GPUI 0.3 [`UiPlugin`] companion to [`crate::ContainersPlugin`].
@@ -96,8 +218,11 @@ pub struct ContainersUiPlugin {
     window_sessions: Vec<WindowSessionEntry>,
     sidebar_presence: PresenceController,
     poll_task: Option<Task<()>>,
+    stats_poll_task: Option<Task<()>>,
+    stats_fetch_aborts: Vec<AbortHandleGuard>,
     ui_refresh_task: Option<Task<()>>,
     pending_refresh: Option<DiscoveryRefreshMode>,
+    pending_ops: Vec<PendingBgOp>,
 }
 
 impl ContainersUiPlugin {
@@ -110,13 +235,32 @@ impl ContainersUiPlugin {
             sidebar_presence: PresenceController::new(initially_open, &MotionPolicy::instant())
                 .with_spring(SpringPreset::Smooth),
             poll_task: None,
+            stats_poll_task: None,
+            stats_fetch_aborts: Vec::new(),
             ui_refresh_task: None,
             pending_refresh: None,
+            pending_ops: Vec::new(),
         }
     }
 
     pub fn ui_state(&self) -> &ContainersUiState {
         &self.ui_state
+    }
+
+    /// Stops any active live stats polling and immediately aborts in-flight stats fetches.
+    pub fn stop_stats_polling(&mut self) {
+        self.stats_poll_task = None;
+        self.stats_fetch_aborts.clear();
+        let _ = self.shared.write().close_stats_modal();
+    }
+
+    fn is_own_overlay(overlay: Option<&OverlayId>) -> bool {
+        overlay.is_some_and(|id| {
+            matches!(
+                id.as_str(),
+                OVERLAY_REMOVE_CONFIRM | OVERLAY_INSPECT | OVERLAY_STATS | OVERLAY_PORT_FORWARD
+            )
+        })
     }
 
     fn queue_refresh(&mut self, mode: DiscoveryRefreshMode) {
@@ -402,6 +546,338 @@ impl ContainersUiPlugin {
                     vec![HostAction::OpenTab(spec.to_session_target())]
                 }
             }
+            ContainersUiMsg::ExecuteAction {
+                target,
+                action,
+                source,
+            } => {
+                // Destructive removals ALWAYS route through the confirm-before-remove modal.
+                if action.is_destructive() {
+                    self.stop_stats_polling();
+                    self.ui_state.remove_confirm = Some(RemoveConfirmState::new(target, source));
+                    return vec![
+                        HostAction::OpenOverlay(OverlayId::new(OVERLAY_REMOVE_CONFIRM)),
+                        HostAction::NotifyPluginUi,
+                    ];
+                }
+                let key = target.unique_key(&source);
+                {
+                    let mut st = self.shared.write();
+                    if !st.in_flight_actions.insert(key) {
+                        return Vec::new();
+                    }
+                    st.bump_revision();
+                }
+                self.pending_ops.push(PendingBgOp::LifecycleAction {
+                    target,
+                    action,
+                    source,
+                });
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::PromptRemove { target, source } => {
+                self.stop_stats_polling();
+                self.ui_state.remove_confirm = Some(RemoveConfirmState::new(target, source));
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_REMOVE_CONFIRM)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            ContainersUiMsg::ToggleRemoveForce => {
+                if let Some(ref mut confirm) = self.ui_state.remove_confirm {
+                    confirm.force = !confirm.force;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::ConfirmRemove => {
+                let Some(confirm) = self.ui_state.remove_confirm.take() else {
+                    return vec![HostAction::CloseOverlay];
+                };
+                let action = ContainerAction::Remove {
+                    force: confirm.force,
+                };
+                let key = confirm.target.unique_key(&confirm.source);
+                let inserted = {
+                    let mut st = self.shared.write();
+                    let inserted = st.in_flight_actions.insert(key);
+                    if inserted {
+                        st.bump_revision();
+                    }
+                    inserted
+                };
+                if !inserted {
+                    return vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi];
+                }
+                self.pending_ops.push(PendingBgOp::LifecycleAction {
+                    target: confirm.target,
+                    action,
+                    source: confirm.source,
+                });
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::CloseRemoveConfirm => {
+                self.ui_state.remove_confirm = None;
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::DismissFeedback => {
+                let mut st = self.shared.write();
+                st.action_feedback = None;
+                st.bump_revision();
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::OpenInspect { target, source } => {
+                self.stop_stats_polling();
+                self.ui_state.inspect_search.clear();
+                self.ui_state.inspect_search_focused = true;
+                let request_id = {
+                    let mut st = self.shared.write();
+                    let req = st.next_modal_seq();
+                    st.inspect_modal = Some(InspectModalState::loading(
+                        req,
+                        target.clone(),
+                        source.clone(),
+                    ));
+                    st.bump_revision();
+                    req
+                };
+                self.pending_ops.push(PendingBgOp::FetchInspect {
+                    request_id,
+                    target,
+                    source,
+                });
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_INSPECT)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            ContainersUiMsg::RefreshInspect => {
+                let maybe_req = {
+                    let mut st = self.shared.write();
+                    if let Some(cur) = st.inspect_modal.as_ref() {
+                        let target = cur.target.clone();
+                        let source = cur.source.clone();
+                        let req = st.next_modal_seq();
+                        if let Some(m) = st.inspect_modal.as_mut() {
+                            m.request_id = req;
+                            m.loading = true;
+                            m.error = None;
+                        }
+                        st.bump_revision();
+                        Some((req, target, source))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((request_id, target, source)) = maybe_req {
+                    self.pending_ops.push(PendingBgOp::FetchInspect {
+                        request_id,
+                        target,
+                        source,
+                    });
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::CloseInspect => {
+                self.ui_state.inspect_search.clear();
+                self.ui_state.inspect_search_focused = false;
+                let mut st = self.shared.write();
+                st.inspect_modal = None;
+                st.bump_revision();
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::FocusInspectSearch(focused) => {
+                self.ui_state.inspect_search_focused = focused;
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::SetInspectSearchSelection { anchor, cursor } => {
+                self.ui_state.inspect_search.set_selection(anchor, cursor);
+                self.ui_state.inspect_search_focused = true;
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::ClearInspectSearch => {
+                self.ui_state.inspect_search.clear();
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::CopyInspectJson => {
+                let json = self
+                    .shared
+                    .read()
+                    .inspect_modal
+                    .as_ref()
+                    .and_then(|m| m.document.as_ref())
+                    .map(|d| d.pretty_json.clone());
+                if let Some(text) = json {
+                    {
+                        let mut st = self.shared.write();
+                        st.action_feedback = Some(ActionFeedback::success(localize(
+                            ContainersKey::FeedbackCopiedInspectJson,
+                        )));
+                        st.bump_revision();
+                    }
+                    vec![HostAction::WriteClipboard(text), HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
+            ContainersUiMsg::OpenStats { target, source } => {
+                self.stop_stats_polling();
+                let session_id = {
+                    let mut st = self.shared.write();
+                    let sid = st.next_modal_seq();
+                    st.stats_modal =
+                        Some(StatsModalState::open(sid, target.clone(), source.clone()));
+                    st.bump_revision();
+                    sid
+                };
+                self.pending_ops.push(PendingBgOp::StartStatsPolling {
+                    session_id,
+                    target,
+                    source,
+                });
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_STATS)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            ContainersUiMsg::RefreshStatsNow => {
+                let maybe_active = self
+                    .shared
+                    .read()
+                    .stats_modal
+                    .as_ref()
+                    .map(|m| (m.session_id, m.target.clone(), m.source.clone()));
+                if let Some((session_id, target, source)) = maybe_active {
+                    self.pending_ops.push(PendingBgOp::FetchStatsOnce {
+                        session_id,
+                        target,
+                        source,
+                    });
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::CloseStats => {
+                self.stop_stats_polling();
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::OpenPortsModal {
+                target,
+                source,
+                published_ports,
+            } => {
+                self.stop_stats_polling();
+                self.shared.write().port_forward_error = None;
+                self.ui_state.port_forward_modal =
+                    Some(PortForwardModalState::new(target, source, published_ports));
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_PORT_FORWARD)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            ContainersUiMsg::ClosePortForwardModal => {
+                self.shared.write().port_forward_error = None;
+                self.ui_state.port_forward_modal = None;
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::FocusPortForwardField(field) => {
+                if let Some(ref mut modal) = self.ui_state.port_forward_modal {
+                    modal.focused_field = field;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::SetPortForwardFieldSelection {
+                field,
+                anchor,
+                cursor,
+            } => {
+                if let Some(ref mut modal) = self.ui_state.port_forward_modal {
+                    modal.focused_field = field;
+                    if let Some(edit) = modal.active_edit_mut() {
+                        edit.set_selection(anchor, cursor);
+                    }
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::StartKubePortForward => {
+                let Some(ref mut modal) = self.ui_state.port_forward_modal else {
+                    return Vec::new();
+                };
+                self.shared.write().port_forward_error = None;
+                if modal.source.is_remote() {
+                    modal.validation_error =
+                        Some(localize(ContainersKey::PortForwardRemoteUnsupported));
+                    return vec![HostAction::NotifyPluginUi];
+                }
+                let ManagedTarget::KubePod {
+                    context,
+                    namespace,
+                    pod,
+                } = modal.target.clone()
+                else {
+                    return Vec::new();
+                };
+                match modal.parse_ports() {
+                    Ok((local_port, remote_port)) => {
+                        modal.validation_error = None;
+                        self.pending_ops.push(PendingBgOp::StartKubePortForward {
+                            context,
+                            namespace,
+                            pod,
+                            local_port,
+                            remote_port,
+                        });
+                    }
+                    Err(err_key) => {
+                        modal.validation_error = Some(localize(err_key));
+                    }
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::StopKubePortForward(id) => {
+                let mut st = self.shared.write();
+                if let Some(entry) = st.port_forwards.stop(id) {
+                    st.action_feedback = Some(ActionFeedback::info(localize_fmt(
+                        ContainersKey::feedback_forward_stopped(entry.pod.as_str()),
+                    )));
+                    st.bump_revision();
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::StopAllPortForwards => {
+                let mut st = self.shared.write();
+                let stopped = st.port_forwards.stop_all();
+                if stopped > 0 {
+                    st.action_feedback = Some(ActionFeedback::info(localize_fmt(
+                        ContainersKey::feedback_forward_stopped_all(stopped),
+                    )));
+                    st.bump_revision();
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::CopyText { text, label } => {
+                {
+                    let mut st = self.shared.write();
+                    st.action_feedback = Some(ActionFeedback::success(localize_fmt(
+                        ContainersKey::feedback_copied(label.as_str()),
+                    )));
+                    st.bump_revision();
+                }
+                vec![HostAction::WriteClipboard(text), HostAction::NotifyPluginUi]
+            }
+            ContainersUiMsg::OpenExternalUrl(url) => match validate_browser_url(&url) {
+                Ok(validated) => {
+                    self.pending_ops
+                        .push(PendingBgOp::OpenBrowserUrl(validated));
+                    vec![HostAction::NotifyPluginUi]
+                }
+                Err(err) => {
+                    let mut st = self.shared.write();
+                    st.action_feedback = Some(ActionFeedback::error(localize_fmt(
+                        ContainersKey::feedback_browser_failed(err.as_str()),
+                    )));
+                    st.bump_revision();
+                    vec![HostAction::NotifyPluginUi]
+                }
+            },
         }
     }
 
@@ -562,6 +1038,410 @@ impl ContainersUiPlugin {
         .detach();
     }
 
+    fn flush_pending_ops(&mut self, window: &Window, cx: &mut App) {
+        let ops = std::mem::take(&mut self.pending_ops);
+        if ops.is_empty() || cx.is_test() {
+            return;
+        }
+        let window_handle = window.window_handle();
+
+        for op in ops {
+            match op {
+                PendingBgOp::LifecycleAction {
+                    target,
+                    action,
+                    source,
+                } => {
+                    let shared = Arc::clone(&self.shared);
+                    let (handle, config, runner) = {
+                        let st = shared.read();
+                        (
+                            st.tokio_handle(),
+                            st.config.clone(),
+                            st.remote_runner.clone(),
+                        )
+                    };
+                    let key = target.unique_key(&source);
+                    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                    handle.spawn(async move {
+                        let res = execute_lifecycle_action(
+                            &target,
+                            action,
+                            &source,
+                            &config,
+                            runner.as_deref(),
+                        )
+                        .await;
+                        let ok = res.ok;
+                        let refresh_source = res.source.clone();
+                        let should_refresh = {
+                            let mut st = shared.write();
+                            st.in_flight_actions.remove(&key);
+                            if st.active {
+                                st.action_feedback = Some(res.into_feedback());
+                                st.bump_revision();
+                                ok
+                            } else {
+                                false
+                            }
+                        };
+                        if should_refresh {
+                            spawn_background_discovery_for_source_with_mode(
+                                Arc::clone(&shared),
+                                refresh_source,
+                                DiscoveryRefreshMode::Background,
+                                None,
+                            );
+                        }
+                        let _ = tx.send(());
+                    });
+                    cx.spawn(async move |cx| {
+                        let _ = cx.background_executor().spawn(rx).await;
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                    })
+                    .detach();
+                }
+                PendingBgOp::FetchInspect {
+                    request_id,
+                    target,
+                    source,
+                } => {
+                    let shared = Arc::clone(&self.shared);
+                    let (handle, config, runner) = {
+                        let st = shared.read();
+                        (
+                            st.tokio_handle(),
+                            st.config.clone(),
+                            st.remote_runner.clone(),
+                        )
+                    };
+                    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                    handle.spawn(async move {
+                        let res = fetch_inspect(&target, &source, &config, runner.as_deref()).await;
+                        {
+                            let mut st = shared.write();
+                            if st.active
+                                && let Some(modal) = st.inspect_modal.as_mut()
+                                && modal.request_id == request_id
+                            {
+                                modal.loading = false;
+                                match res {
+                                    Ok(doc) => {
+                                        modal.document = Some(doc);
+                                        modal.error = None;
+                                    }
+                                    Err(err) => {
+                                        modal.error = Some(err);
+                                    }
+                                }
+                                st.bump_revision();
+                            }
+                        }
+                        let _ = tx.send(());
+                    });
+                    cx.spawn(async move |cx| {
+                        let _ = cx.background_executor().spawn(rx).await;
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                    })
+                    .detach();
+                }
+                PendingBgOp::StartStatsPolling {
+                    session_id,
+                    target,
+                    source,
+                } => {
+                    self.start_stats_poll_task(session_id, target, source, window, cx);
+                }
+                PendingBgOp::FetchStatsOnce {
+                    session_id,
+                    target,
+                    source,
+                } => {
+                    self.stats_fetch_aborts.retain(|g| !g.0.is_finished());
+                    let shared = Arc::clone(&self.shared);
+                    let maybe_ctx = {
+                        let st = shared.read();
+                        st.stats_modal
+                            .as_ref()
+                            .filter(|m| m.session_id == session_id && !m.is_cancelled())
+                            .map(|m| {
+                                (
+                                    st.tokio_handle(),
+                                    st.config.clone(),
+                                    st.remote_runner.clone(),
+                                    Arc::clone(&m.cancel),
+                                    Arc::clone(&m.cancel_notify),
+                                )
+                            })
+                    };
+                    let Some((handle, config, runner, cancel, cancel_notify)) = maybe_ctx else {
+                        continue;
+                    };
+                    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                    let join = handle.spawn(async move {
+                        let Some(res) = fetch_stats_once_cancellable(
+                            &target,
+                            &source,
+                            &config,
+                            runner.as_deref(),
+                            &cancel,
+                            &cancel_notify,
+                        )
+                        .await
+                        else {
+                            return;
+                        };
+                        {
+                            let mut st = shared.write();
+                            if st.active
+                                && let Some(modal) = st.stats_modal.as_mut()
+                                && modal.session_id == session_id
+                                && !modal.is_cancelled()
+                            {
+                                modal.loading = false;
+                                match res {
+                                    Ok(sample) => {
+                                        modal.sample = Some(sample);
+                                        modal.error = None;
+                                    }
+                                    Err(err) => {
+                                        modal.error = Some(err);
+                                    }
+                                }
+                                st.bump_revision();
+                            }
+                        }
+                        let _ = tx.send(());
+                    });
+                    self.stats_fetch_aborts
+                        .push(AbortHandleGuard(join.abort_handle()));
+                    cx.spawn(async move |cx| {
+                        if cx.background_executor().spawn(rx).await.is_ok() {
+                            let _ = window_handle.update(cx, |_, window, _| {
+                                window.refresh();
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                PendingBgOp::StartKubePortForward {
+                    context,
+                    namespace,
+                    pod,
+                    local_port,
+                    remote_port,
+                } => {
+                    let shared = Arc::clone(&self.shared);
+                    let (handle, config, pf_mgr) = {
+                        let st = shared.read();
+                        (
+                            st.tokio_handle(),
+                            st.config.clone(),
+                            Arc::clone(&st.port_forwards),
+                        )
+                    };
+                    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                    let spawn_handle = handle.clone();
+                    handle.spawn(async move {
+                        let shared_cb = Arc::clone(&shared);
+                        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                            shared_cb.write().bump_revision();
+                        });
+                        let req = PortForwardRequest {
+                            context,
+                            namespace,
+                            pod,
+                            local_port,
+                            remote_port,
+                            local_address: "127.0.0.1".to_string(),
+                        };
+                        let pf_mgr_bg = Arc::clone(&pf_mgr);
+                        let spawn_res = tokio::task::spawn_blocking(move || {
+                            pf_mgr_bg.start_kubectl_forward(&spawn_handle, &config, req, &on_change)
+                        })
+                        .await
+                        .map_err(|err| format!("port-forward worker failed: {err}"))
+                        .and_then(|res| res);
+
+                        {
+                            let mut st = shared.write();
+                            if st.active {
+                                match spawn_res {
+                                    Ok(entry) => {
+                                        st.port_forward_error = None;
+                                        st.action_feedback = Some(ActionFeedback::info(
+                                            localize_fmt(ContainersKey::feedback_forward_started(
+                                                entry.effective_local_port(),
+                                                entry.remote_port,
+                                            )),
+                                        ));
+                                        st.bump_revision();
+                                    }
+                                    Err(err) => {
+                                        st.port_forward_error = Some(err.clone());
+                                        st.action_feedback = Some(ActionFeedback::error(
+                                            localize_fmt(ContainersKey::feedback_forward_failed(
+                                                err.as_str(),
+                                            )),
+                                        ));
+                                        st.bump_revision();
+                                    }
+                                }
+                            } else if let Ok(entry) = spawn_res {
+                                // Plugin was deactivated while starting: terminate immediately so
+                                // no orphan tunnel survives deactivation and no stale banner lingers.
+                                let _ = pf_mgr.stop(entry.id);
+                            }
+                        }
+                        let _ = tx.send(());
+                    });
+                    cx.spawn(async move |cx| {
+                        let _ = cx.background_executor().spawn(rx).await;
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                    })
+                    .detach();
+                }
+                PendingBgOp::OpenBrowserUrl(url) => {
+                    let shared = Arc::clone(&self.shared);
+                    let handle = shared.read().tokio_handle();
+                    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                    handle.spawn_blocking(move || {
+                        if let Err(err) = open_url_in_browser(&url) {
+                            let mut st = shared.write();
+                            if st.active {
+                                st.action_feedback = Some(ActionFeedback::error(localize_fmt(
+                                    ContainersKey::feedback_browser_failed(err.as_str()),
+                                )));
+                                st.bump_revision();
+                            }
+                        }
+                        let _ = tx.send(());
+                    });
+                    cx.spawn(async move |cx| {
+                        let _ = cx.background_executor().spawn(rx).await;
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.refresh();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
+    }
+
+    fn start_stats_poll_task(
+        &mut self,
+        session_id: u64,
+        target: ManagedTarget,
+        source: DiscoverySource,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        self.stats_poll_task = None;
+        if cx.is_test() {
+            return;
+        }
+        let shared = Arc::clone(&self.shared);
+        let window_handle = window.window_handle();
+        let bg = cx.background_executor().clone();
+
+        self.stats_poll_task = Some(cx.spawn(async move |cx| {
+            loop {
+                let directive = {
+                    let st = shared.read();
+                    next_stats_poll_directive(st.active, st.stats_modal.as_ref(), session_id)
+                };
+                let StatsPollDirective::Poll(delay) = directive else {
+                    break;
+                };
+
+                let maybe_ctx = {
+                    let st = shared.read();
+                    st.stats_modal
+                        .as_ref()
+                        .filter(|m| m.session_id == session_id && !m.is_cancelled())
+                        .map(|m| {
+                            (
+                                st.tokio_handle(),
+                                st.config.clone(),
+                                st.remote_runner.clone(),
+                                Arc::clone(&m.cancel),
+                                Arc::clone(&m.cancel_notify),
+                            )
+                        })
+                };
+                let Some((handle, config, runner, cancel, cancel_notify)) = maybe_ctx else {
+                    break;
+                };
+                let target_clone = target.clone();
+                let source_clone = source.clone();
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let join = handle.spawn(async move {
+                    if let Some(res) = fetch_stats_once_cancellable(
+                        &target_clone,
+                        &source_clone,
+                        &config,
+                        runner.as_deref(),
+                        &cancel,
+                        &cancel_notify,
+                    )
+                    .await
+                    {
+                        let _ = tx.send(res);
+                    }
+                });
+                let _abort_in_flight = AbortHandleGuard(join.abort_handle());
+
+                let Ok(res) = bg.spawn(rx).await else {
+                    break;
+                };
+
+                let should_continue = {
+                    let mut st = shared.write();
+                    if next_stats_poll_directive(st.active, st.stats_modal.as_ref(), session_id)
+                        == StatsPollDirective::Stop
+                    {
+                        false
+                    } else if let Some(modal) = st.stats_modal.as_mut() {
+                        modal.loading = false;
+                        match res {
+                            Ok(sample) => {
+                                modal.sample = Some(sample);
+                                modal.error = None;
+                            }
+                            Err(err) => {
+                                modal.error = Some(err);
+                            }
+                        }
+                        st.bump_revision();
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !should_continue {
+                    break;
+                }
+                if window_handle
+                    .update(cx, |_, window, _| {
+                        window.refresh();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+
+                bg.timer(delay).await;
+            }
+        }));
+    }
+
     fn ensure_poll_task(&mut self, window: &Window, cx: &mut App) {
         if self.poll_task.is_some() || cx.is_test() {
             return;
@@ -698,11 +1578,30 @@ impl UiPlugin for ContainersUiPlugin {
     }
 
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
+        let had_modal = self.ui_state.remove_confirm.is_some()
+            || self.ui_state.port_forward_modal.is_some()
+            || self.shared.read().inspect_modal.is_some()
+            || self.shared.read().stats_modal.is_some();
         self.poll_task = None;
+        self.stats_poll_task = None;
+        self.stats_fetch_aborts.clear();
         self.ui_refresh_task = None;
+        self.pending_ops.clear();
         self.ui_state.search_focused = false;
-        self.shared.read().wake_poll_loop();
-        Vec::new()
+        self.ui_state.remove_confirm = None;
+        self.ui_state.inspect_search.clear();
+        self.ui_state.inspect_search_focused = false;
+        self.ui_state.port_forward_modal = None;
+        {
+            let mut st = self.shared.write();
+            st.stop_all_background_work();
+            st.wake_poll_loop();
+        }
+        if had_modal {
+            vec![HostAction::CloseOverlay]
+        } else {
+            Vec::new()
+        }
     }
 
     fn subscribed_events(&self) -> HookFlags {
@@ -713,6 +1612,9 @@ impl UiPlugin for ContainersUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if Self::is_own_overlay(view.active_overlay) {
+            return true;
+        }
         self.ui_state.search_focused
             && self.sidebar_presence.is_visible()
             && !view.settings_open
@@ -760,6 +1662,7 @@ impl UiPlugin for ContainersUiPlugin {
         self.ensure_ui_refresh_task(window, cx);
         self.ensure_poll_task(window, cx);
         self.flush_pending_refresh(window, cx);
+        self.flush_pending_ops(window, cx);
         actions
     }
 
@@ -779,6 +1682,7 @@ impl UiPlugin for ContainersUiPlugin {
         self.ensure_ui_refresh_task(window, cx);
         self.ensure_poll_task(window, cx);
         self.flush_pending_refresh(window, cx);
+        self.flush_pending_ops(window, cx);
         actions
     }
 
@@ -786,9 +1690,96 @@ impl UiPlugin for ContainersUiPlugin {
         &mut self,
         keystroke: &Keystroke,
         view: &WorkspaceRenderView<'_>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
+        if let Some(overlay_id) = view.active_overlay {
+            match overlay_id.as_str() {
+                OVERLAY_REMOVE_CONFIRM => {
+                    let msg = self
+                        .ui_state
+                        .remove_confirm
+                        .as_mut()
+                        .and_then(|st| handle_remove_confirm_key_down(keystroke, st));
+                    let actions = match msg {
+                        Some(m) => {
+                            let acts = self.process_message(m);
+                            self.flush_pending_ops(window, cx);
+                            acts
+                        }
+                        None => vec![HostAction::NotifyPluginUi],
+                    };
+                    return Some(actions);
+                }
+                OVERLAY_INSPECT => {
+                    if is_escape_key(keystroke) {
+                        return Some(self.process_message(ContainersUiMsg::CloseInspect));
+                    }
+                    if self.ui_state.inspect_search_focused {
+                        match self
+                            .ui_state
+                            .inspect_search
+                            .handle_keystroke(keystroke, cx, false)
+                        {
+                            TextEditOutcome::Ignored => {}
+                            TextEditOutcome::SelectionChanged | TextEditOutcome::TextChanged => {
+                                return Some(vec![HostAction::NotifyPluginUi]);
+                            }
+                        }
+                    }
+                    return Some(Vec::new());
+                }
+                OVERLAY_STATS => {
+                    if is_escape_key(keystroke) {
+                        return Some(self.process_message(ContainersUiMsg::CloseStats));
+                    }
+                    return Some(Vec::new());
+                }
+                OVERLAY_PORT_FORWARD => {
+                    if is_escape_key(keystroke) {
+                        return Some(self.process_message(ContainersUiMsg::ClosePortForwardModal));
+                    }
+                    let mods = keystroke.modifiers;
+                    let has_shortcut_mod =
+                        mods.control || mods.alt || mods.platform || mods.function;
+                    if let Some(ref mut modal) = self.ui_state.port_forward_modal
+                        && modal.target.is_kube_pod()
+                        && !modal.source.is_remote()
+                    {
+                        if keystroke.key == "tab" && !has_shortcut_mod {
+                            modal.focused_field = match modal.focused_field {
+                                PortForwardField::LocalPort => PortForwardField::RemotePort,
+                                PortForwardField::RemotePort | PortForwardField::None => {
+                                    PortForwardField::LocalPort
+                                }
+                            };
+                            return Some(vec![HostAction::NotifyPluginUi]);
+                        }
+                        if keystroke.key == "enter" && !has_shortcut_mod && !mods.shift {
+                            let acts = self.process_message(ContainersUiMsg::StartKubePortForward);
+                            self.flush_pending_ops(window, cx);
+                            return Some(acts);
+                        }
+                        if let Some(edit) = modal.active_edit_mut() {
+                            match edit.handle_keystroke_with_filter(keystroke, cx, false, |ch| {
+                                ch.is_ascii_digit()
+                            }) {
+                                TextEditOutcome::Ignored => {}
+                                TextEditOutcome::SelectionChanged
+                                | TextEditOutcome::TextChanged => {
+                                    modal.validation_error = None;
+                                    self.shared.write().port_forward_error = None;
+                                    return Some(vec![HostAction::NotifyPluginUi]);
+                                }
+                            }
+                        }
+                    }
+                    return Some(Vec::new());
+                }
+                _ => {}
+            }
+        }
+
         if !self.wants_input(view) {
             return None;
         }
@@ -809,6 +1800,27 @@ impl UiPlugin for ContainersUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
+        if let Some(overlay_id) = view.active_overlay {
+            match overlay_id.as_str() {
+                OVERLAY_INSPECT if self.ui_state.inspect_search_focused => {
+                    return Some(FormKeyDispatch::handle_copy(
+                        &self.ui_state.inspect_search,
+                        false,
+                    ));
+                }
+                OVERLAY_PORT_FORWARD => {
+                    if let Some(edit) = self
+                        .ui_state
+                        .port_forward_modal
+                        .as_ref()
+                        .and_then(PortForwardModalState::active_edit)
+                    {
+                        return Some(FormKeyDispatch::handle_copy(edit, false));
+                    }
+                }
+                _ => {}
+            }
+        }
         if !self.wants_input(view) {
             return None;
         }
@@ -820,6 +1832,28 @@ impl UiPlugin for ContainersUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
+        if let Some(overlay_id) = view.active_overlay {
+            match overlay_id.as_str() {
+                OVERLAY_INSPECT if self.ui_state.inspect_search_focused => {
+                    FormKeyDispatch::handle_paste(&mut self.ui_state.inspect_search, text);
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                OVERLAY_PORT_FORWARD => {
+                    if let Some(ref mut modal) = self.ui_state.port_forward_modal
+                        && let Some(edit) = modal.active_edit_mut()
+                    {
+                        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                        if !digits.is_empty() {
+                            FormKeyDispatch::handle_paste(edit, &digits);
+                            modal.validation_error = None;
+                            self.shared.write().port_forward_error = None;
+                        }
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                }
+                _ => {}
+            }
+        }
         if !self.wants_input(view) {
             return None;
         }
@@ -885,6 +1919,13 @@ impl UiPlugin for ContainersUiPlugin {
         window: &Window,
         sink: &HostActionSink,
     ) -> Option<SidebarRenderOutput> {
+        // If another overlay replaced our Stats modal, stop stats polling immediately.
+        if (self.stats_poll_task.is_some() || self.shared.read().stats_modal.is_some())
+            && view.active_overlay.map(OverlayId::as_str) != Some(OVERLAY_STATS)
+        {
+            self.stop_stats_polling();
+        }
+
         let target_open = self.shared.read().config.sidebar_open;
         self.sidebar_presence.sync_policy(view.motion);
         if self.sidebar_presence.target_open() != target_open {
@@ -915,6 +1956,9 @@ impl UiPlugin for ContainersUiPlugin {
             available_remotes,
             kube_selection,
             open_sessions,
+            feedback,
+            in_flight_actions,
+            port_forwards,
         ) = {
             let st = self.shared.read();
             (
@@ -925,7 +1969,15 @@ impl UiPlugin for ContainersUiPlugin {
                 st.available_remote_sessions.clone(),
                 st.active_kube_selection(),
                 st.open_sessions.clone(),
+                st.action_feedback.clone(),
+                st.in_flight_actions.clone(),
+                st.port_forwards.list(),
             )
+        };
+        let action_ctx = SidebarActionContext {
+            feedback: feedback.as_ref(),
+            in_flight_actions: &in_flight_actions,
+            port_forwards: &port_forwards,
         };
         let target_width = view
             .viewport_metrics()
@@ -940,6 +1992,7 @@ impl UiPlugin for ContainersUiPlugin {
             &available_remotes,
             &kube_selection,
             &open_sessions,
+            &action_ctx,
             &self.ui_state,
             view,
             sink,
@@ -961,6 +2014,52 @@ impl UiPlugin for ContainersUiPlugin {
         })
     }
 
+    fn render_overlay(
+        &self,
+        overlay_id: &OverlayId,
+        view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Option<AnyElement> {
+        match overlay_id.as_str() {
+            OVERLAY_REMOVE_CONFIRM => self
+                .ui_state
+                .remove_confirm
+                .as_ref()
+                .map(|st| render_remove_confirm_modal(st, view, sink)),
+            OVERLAY_INSPECT => self.shared.read().inspect_modal.as_ref().map(|st| {
+                render_inspect_modal(
+                    st,
+                    &self.ui_state.inspect_search,
+                    self.ui_state.inspect_search_focused,
+                    view,
+                    sink,
+                )
+            }),
+            OVERLAY_STATS => self
+                .shared
+                .read()
+                .stats_modal
+                .as_ref()
+                .map(|st| render_stats_modal(st, view, sink)),
+            OVERLAY_PORT_FORWARD => self.ui_state.port_forward_modal.as_ref().map(|st| {
+                let (tunnels, async_err) = {
+                    let guard = self.shared.read();
+                    (guard.port_forwards.list(), guard.port_forward_error.clone())
+                };
+                if st.validation_error.is_none()
+                    && let Some(err) = async_err
+                {
+                    let mut merged = st.clone();
+                    merged.validation_error = Some(err);
+                    render_port_forward_modal(&merged, &tunnels, view, sink)
+                } else {
+                    render_port_forward_modal(st, &tunnels, view, sink)
+                }
+            }),
+            _ => None,
+        }
+    }
+
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {
         vec![SettingsTabDescriptor {
             id: TAB_CONTAINERS.to_string(),
@@ -974,7 +2073,15 @@ impl UiPlugin for ContainersUiPlugin {
     fn settings_search_items(&self, _view: &WorkspaceRenderView<'_>) -> Vec<SettingsSearchItem> {
         vec![
             SettingsSearchItem::new(TAB_CONTAINERS, ContainersKey::SettingsSecRuntimes.key())
-                .with_keywords(["docker", "podman", "kubernetes", "kubectl", "lima", "wsl"]),
+                .with_keywords([
+                    "docker",
+                    "podman",
+                    "nerdctl",
+                    "kubernetes",
+                    "kubectl",
+                    "lima",
+                    "wsl",
+                ]),
             SettingsSearchItem::new(
                 TAB_CONTAINERS,
                 ContainersKey::SettingsDefaultShellTitle.key(),
@@ -1457,6 +2564,7 @@ mod tests {
             st.set_runtime_handle(tokio::runtime::Handle::current());
             st.config.docker_binary = "pawsh-missing-docker-cli-9999".to_string();
             st.config.podman_binary = "pawsh-missing-podman-cli-9999".to_string();
+            st.config.nerdctl_binary = "pawsh-missing-nerdctl-cli-9999".to_string();
             st.config.kubectl_binary = "pawsh-missing-kubectl-cli-9999".to_string();
             st.snapshot.last_refreshed_epoch_secs = Some(1);
             st.snapshot.refreshing = false;
@@ -1476,5 +2584,370 @@ mod tests {
         assert!(!st.snapshot.refreshing);
         assert!(!st.in_flight_local);
         assert_eq!(st.revision, rev_before);
+    }
+
+    #[test]
+    fn confirm_before_remove_and_all_management_modals_work_end_to_end() {
+        use crate::actions::{ContainerAction, ManagedTarget};
+        use crate::inspect::parse_inspect_output;
+        use crate::model::{ContainerRuntime, ContainerState, RemoteSessionRef};
+        use crate::port_forward::parse_published_ports;
+
+        let shared = Arc::new(RwLock::new(ContainersSharedState {
+            active: true,
+            ..Default::default()
+        }));
+        let mut ui = ContainersUiPlugin::new(Arc::clone(&shared));
+        assert!(ui.capabilities().contains(PluginCapabilities::OVERLAY_UI));
+
+        let ctr = ManagedTarget::Oci {
+            runtime: ContainerRuntime::Docker,
+            id: "abc123456789".to_string(),
+            name: "web-api".to_string(),
+            state: ContainerState::Running,
+        };
+
+        // 1. Destructive ExecuteAction(Remove) MUST open RemoveConfirm overlay instead of deleting immediately.
+        let actions = ui.process_message(ContainersUiMsg::ExecuteAction {
+            target: ctr.clone(),
+            action: ContainerAction::Remove { force: false },
+            source: DiscoverySource::Local,
+        });
+        assert!(matches!(
+            actions.first(),
+            Some(HostAction::OpenOverlay(id)) if id.as_str() == OVERLAY_REMOVE_CONFIRM
+        ));
+        assert!(ui.ui_state().remove_confirm.is_some());
+        assert!(shared.read().in_flight_actions.is_empty());
+
+        // Toggle force flag and cancel -> clears confirm state without queueing delete.
+        let _ = ui.process_message(ContainersUiMsg::ToggleRemoveForce);
+        assert!(!ui.ui_state().remove_confirm.as_ref().unwrap().force);
+        let close_acts = ui.process_message(ContainersUiMsg::CloseRemoveConfirm);
+        assert!(
+            close_acts
+                .iter()
+                .any(|a| matches!(a, HostAction::CloseOverlay))
+        );
+        assert!(ui.ui_state().remove_confirm.is_none());
+
+        // PromptRemove -> ConfirmRemove closes overlay and marks action in-flight.
+        let _ = ui.process_message(ContainersUiMsg::PromptRemove {
+            target: ctr.clone(),
+            source: DiscoverySource::Local,
+        });
+        let confirm_acts = ui.process_message(ContainersUiMsg::ConfirmRemove);
+        assert!(
+            confirm_acts
+                .iter()
+                .any(|a| matches!(a, HostAction::CloseOverlay))
+        );
+        assert!(
+            shared
+                .read()
+                .in_flight_actions
+                .contains(&ctr.unique_key(&DiscoverySource::Local))
+        );
+
+        // 2. Inspect modal opens overlay, tracks search, copies JSON to clipboard, and closes cleanly.
+        let insp_acts = ui.process_message(ContainersUiMsg::OpenInspect {
+            target: ctr.clone(),
+            source: DiscoverySource::Local,
+        });
+        assert!(matches!(
+            insp_acts.first(),
+            Some(HostAction::OpenOverlay(id)) if id.as_str() == OVERLAY_INSPECT
+        ));
+        assert!(shared.read().inspect_modal.is_some());
+        {
+            let mut st = shared.write();
+            if let Some(m) = st.inspect_modal.as_mut() {
+                m.loading = false;
+                m.document = Some(parse_inspect_output("{\"Id\":\"abc\"}", 1024, false));
+            }
+        }
+        let copy_acts = ui.process_message(ContainersUiMsg::CopyInspectJson);
+        assert!(
+            copy_acts
+                .iter()
+                .any(|a| matches!(a, HostAction::WriteClipboard(s) if s.contains("\"Id\"")))
+        );
+        let _ = ui.process_message(ContainersUiMsg::CloseInspect);
+        assert!(shared.read().inspect_modal.is_none());
+
+        // 3. Stats modal opens on-demand polling session and immediately cancels on CloseStats.
+        let stats_acts = ui.process_message(ContainersUiMsg::OpenStats {
+            target: ctr.clone(),
+            source: DiscoverySource::Local,
+        });
+        assert!(matches!(
+            stats_acts.first(),
+            Some(HostAction::OpenOverlay(id)) if id.as_str() == OVERLAY_STATS
+        ));
+        let cancel_flag = Arc::clone(&shared.read().stats_modal.as_ref().unwrap().cancel);
+        assert!(!cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+
+        let close_stats = ui.process_message(ContainersUiMsg::CloseStats);
+        assert!(
+            close_stats
+                .iter()
+                .any(|a| matches!(a, HostAction::CloseOverlay))
+        );
+        assert!(cancel_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert!(shared.read().stats_modal.is_none());
+
+        // 4. Opening another modal while Stats is open also cancels stats polling immediately.
+        let _ = ui.process_message(ContainersUiMsg::OpenStats {
+            target: ctr.clone(),
+            source: DiscoverySource::Local,
+        });
+        let cancel_flag2 = Arc::clone(&shared.read().stats_modal.as_ref().unwrap().cancel);
+        let ports = parse_published_ports(&["0.0.0.0:8080->80/tcp".to_string()]);
+        let pf_acts = ui.process_message(ContainersUiMsg::OpenPortsModal {
+            target: ctr,
+            source: DiscoverySource::Local,
+            published_ports: ports,
+        });
+        assert!(matches!(
+            pf_acts.first(),
+            Some(HostAction::OpenOverlay(id)) if id.as_str() == OVERLAY_PORT_FORWARD
+        ));
+        assert!(cancel_flag2.load(std::sync::atomic::Ordering::Acquire));
+        assert!(shared.read().stats_modal.is_none());
+
+        // 5. Kube port-forward dialog validates ports and rejects remote SSH sessions clearly.
+        let pod = ManagedTarget::KubePod {
+            context: Some("prod".to_string()),
+            namespace: "default".to_string(),
+            pod: "api-0".to_string(),
+        };
+        let remote_src = DiscoverySource::Remote(RemoteSessionRef {
+            session_id: SessionId::new(),
+            label: "vps".to_string(),
+            subtitle: None,
+        });
+        let _ = ui.process_message(ContainersUiMsg::OpenPortsModal {
+            target: pod.clone(),
+            source: remote_src,
+            published_ports: Vec::new(),
+        });
+        let _ = ui.process_message(ContainersUiMsg::StartKubePortForward);
+        assert!(
+            ui.ui_state()
+                .port_forward_modal
+                .as_ref()
+                .unwrap()
+                .validation_error
+                .is_some()
+        );
+
+        let _ = ui.process_message(ContainersUiMsg::OpenPortsModal {
+            target: pod,
+            source: DiscoverySource::Local,
+            published_ports: Vec::new(),
+        });
+        ui.ui_state
+            .port_forward_modal
+            .as_mut()
+            .unwrap()
+            .remote_port
+            .set_text("0");
+        let _ = ui.process_message(ContainersUiMsg::StartKubePortForward);
+        assert!(
+            ui.ui_state()
+                .port_forward_modal
+                .as_ref()
+                .unwrap()
+                .validation_error
+                .is_some()
+        );
+
+        // 6. Invalid browser URL surfaces an explicit error banner (never silent).
+        let _ = ui.process_message(ContainersUiMsg::OpenExternalUrl(
+            "javascript:alert(1)".to_string(),
+        ));
+        assert_eq!(
+            shared.read().action_feedback.as_ref().map(|f| f.tone),
+            Some(crate::actions::FeedbackTone::Error)
+        );
+        let _ = ui.process_message(ContainersUiMsg::DismissFeedback);
+        assert!(shared.read().action_feedback.is_none());
+    }
+
+    #[test]
+    fn confirm_remove_deduplicates_concurrent_in_flight_removes() {
+        use crate::actions::ManagedTarget;
+        use crate::model::{ContainerRuntime, ContainerState};
+
+        let shared = Arc::new(RwLock::new(ContainersSharedState {
+            active: true,
+            ..Default::default()
+        }));
+        let mut ui = ContainersUiPlugin::new(Arc::clone(&shared));
+        let ctr = ManagedTarget::Oci {
+            runtime: ContainerRuntime::Docker,
+            id: "dup123".to_string(),
+            name: "dup-web".to_string(),
+            state: ContainerState::Running,
+        };
+
+        // First PromptRemove -> ConfirmRemove queues exactly 1 LifecycleAction op.
+        let _ = ui.process_message(ContainersUiMsg::PromptRemove {
+            target: ctr.clone(),
+            source: DiscoverySource::Local,
+        });
+        let _ = ui.process_message(ContainersUiMsg::ConfirmRemove);
+        assert_eq!(ui.pending_ops.len(), 1);
+
+        // Second PromptRemove -> ConfirmRemove while the first is still in-flight MUST NOT
+        // enqueue a duplicate LifecycleAction op!
+        let _ = ui.process_message(ContainersUiMsg::PromptRemove {
+            target: ctr,
+            source: DiscoverySource::Local,
+        });
+        let acts = ui.process_message(ContainersUiMsg::ConfirmRemove);
+        assert!(acts.iter().any(|a| matches!(a, HostAction::CloseOverlay)));
+        assert_eq!(
+            ui.pending_ops.len(),
+            1,
+            "duplicate concurrent ConfirmRemove should be suppressed while target is in flight"
+        );
+    }
+
+    #[test]
+    fn zh_cn_ui_feedback_and_port_forward_validation_errors_are_localized() {
+        use crate::actions::ManagedTarget;
+        use crate::inspect::parse_inspect_output;
+        use crate::model::{ContainerRuntime, ContainerState, RemoteSessionRef};
+
+        let _loc = crate::i18n::test_locale::set_blocking(pawsh_core::Locale::ZhCn);
+        let shared = Arc::new(RwLock::new(ContainersSharedState {
+            active: true,
+            ..Default::default()
+        }));
+        let mut ui = ContainersUiPlugin::new(Arc::clone(&shared));
+
+        let ctr = ManagedTarget::Oci {
+            runtime: ContainerRuntime::Docker,
+            id: "abc".to_string(),
+            name: "web".to_string(),
+            state: ContainerState::Running,
+        };
+
+        // CopyInspectJson localized in zh-CN
+        let _ = ui.process_message(ContainersUiMsg::OpenInspect {
+            target: ctr,
+            source: DiscoverySource::Local,
+        });
+        {
+            let mut st = shared.write();
+            if let Some(m) = st.inspect_modal.as_mut() {
+                m.document = Some(parse_inspect_output("{\"ok\":true}", 1024, false));
+            }
+        }
+        let _ = ui.process_message(ContainersUiMsg::CopyInspectJson);
+        assert_eq!(
+            shared
+                .read()
+                .action_feedback
+                .as_ref()
+                .map(|f| f.message.as_str()),
+            Some("已复制详情 JSON")
+        );
+
+        // CopyText localized in zh-CN
+        let _ = ui.process_message(ContainersUiMsg::CopyText {
+            text: "http://localhost:8080".to_string(),
+            label: "http://localhost:8080".to_string(),
+        });
+        assert_eq!(
+            shared
+                .read()
+                .action_feedback
+                .as_ref()
+                .map(|f| f.message.as_str()),
+            Some("已复制 http://localhost:8080")
+        );
+
+        // Invalid browser URL localized in zh-CN
+        let _ = ui.process_message(ContainersUiMsg::OpenExternalUrl("http://".to_string()));
+        let url_err = shared
+            .read()
+            .action_feedback
+            .as_ref()
+            .unwrap()
+            .message
+            .clone();
+        assert!(
+            url_err.contains("打开浏览器失败") && url_err.contains("主机"),
+            "expected zh-CN browser URL error, got: {url_err}"
+        );
+
+        // Port-forward remote-unsupported validation error localized in zh-CN
+        let pod = ManagedTarget::KubePod {
+            context: Some("prod".to_string()),
+            namespace: "default".to_string(),
+            pod: "api-0".to_string(),
+        };
+        let remote_src = DiscoverySource::Remote(RemoteSessionRef {
+            session_id: SessionId::new(),
+            label: "vps".to_string(),
+            subtitle: None,
+        });
+        let _ = ui.process_message(ContainersUiMsg::OpenPortsModal {
+            target: pod.clone(),
+            source: remote_src,
+            published_ports: Vec::new(),
+        });
+        let _ = ui.process_message(ContainersUiMsg::StartKubePortForward);
+        assert_eq!(
+            ui.ui_state()
+                .port_forward_modal
+                .as_ref()
+                .and_then(|m| m.validation_error.as_deref()),
+            Some("托管 kubectl 端口转发绑定本地回环端口，仅适用于本地 kubeconfig 会话。")
+        );
+
+        // Invalid local port & remote port validation errors localized in zh-CN
+        let _ = ui.process_message(ContainersUiMsg::OpenPortsModal {
+            target: pod,
+            source: DiscoverySource::Local,
+            published_ports: Vec::new(),
+        });
+        ui.ui_state
+            .port_forward_modal
+            .as_mut()
+            .unwrap()
+            .local_port
+            .set_text("99999");
+        let _ = ui.process_message(ContainersUiMsg::StartKubePortForward);
+        assert_eq!(
+            ui.ui_state()
+                .port_forward_modal
+                .as_ref()
+                .and_then(|m| m.validation_error.as_deref()),
+            Some("请输入有效的本地端口（0–65535）。")
+        );
+
+        ui.ui_state
+            .port_forward_modal
+            .as_mut()
+            .unwrap()
+            .local_port
+            .set_text("8080");
+        ui.ui_state
+            .port_forward_modal
+            .as_mut()
+            .unwrap()
+            .remote_port
+            .set_text("0");
+        let _ = ui.process_message(ContainersUiMsg::StartKubePortForward);
+        assert_eq!(
+            ui.ui_state()
+                .port_forward_modal
+                .as_ref()
+                .and_then(|m| m.validation_error.as_deref()),
+            Some("请输入有效的 Pod 端口（1–65535）。")
+        );
     }
 }

@@ -377,6 +377,7 @@ pub fn build_remote_shell_command(
     let mut remote_cfg = config.clone();
     remote_cfg.docker_binary = remote_binary_name(&config.docker_binary, "docker");
     remote_cfg.podman_binary = remote_binary_name(&config.podman_binary, "podman");
+    remote_cfg.nerdctl_binary = remote_binary_name(&config.nerdctl_binary, "nerdctl");
     remote_cfg.kubectl_binary = remote_binary_name(&config.kubectl_binary, "kubectl");
 
     let cmd = build_container_command(spec, &remote_cfg)?;

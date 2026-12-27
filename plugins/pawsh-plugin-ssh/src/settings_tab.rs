@@ -10,6 +10,7 @@
 
 use crate::PLUGIN_ID;
 use crate::i18n::SshKey;
+use crate::latency::{LATENCY_INTERVAL_PRESETS, SshLatencySettings};
 use crate::plugin::{SshConfigSyncSettings, SshConfigSyncStatus, SshCredentialSettings};
 use crate::state::SshUiMessage;
 use gpui_kit::{
@@ -66,6 +67,7 @@ pub fn render_ssh_settings_tab(
     vault_status: &VaultStatus,
     discovered_agents: &[DiscoveredAgent],
     reconnect: &ReconnectPolicy,
+    latency: SshLatencySettings,
     sync_settings: &SshConfigSyncSettings,
     sync_status: &SshConfigSyncStatus,
     view: &WorkspaceRenderView<'_>,
@@ -601,5 +603,72 @@ pub fn render_ssh_settings_tab(
                 )
                 .child(attempts_row),
         )
+        .child(Divider::horizontal(ct))
+        .child(SectionHeader::new(view.msg(SshKey::SettingsSecLatency), ct))
+        .child(render_latency_settings_group(latency, view, motion, sink))
         .into_any_element()
+}
+
+fn render_latency_settings_group(
+    latency: SshLatencySettings,
+    view: &WorkspaceRenderView<'_>,
+    motion: pawsh_ui::motion::MotionPolicy,
+    sink: &HostActionSink,
+) -> SettingsGroup {
+    let ct = &view.theme.components;
+    let selected_idx = LATENCY_INTERVAL_PRESETS
+        .iter()
+        .position(|&s| s == latency.interval_secs)
+        .unwrap_or(1);
+    let interval_sink = Rc::clone(sink);
+    let interval_row = SettingRow::new(
+        "ssh-pref-latency-interval-row",
+        view.msg(SshKey::SettingsLatencyIntervalTitle),
+        ct,
+    )
+    .indent(true)
+    .disabled(!latency.enabled)
+    .control(
+        SegmentedControl::new(
+            "ssh-pref-latency-interval",
+            LATENCY_INTERVAL_PRESETS
+                .iter()
+                .map(|&s| SegmentedItem::new(format!("{s}s")))
+                .collect(),
+            selected_idx,
+            ct,
+        )
+        .size(ControlSize::Xs)
+        .disabled(!latency.enabled)
+        .motion(motion)
+        .on_change(move |idx, window, cx| {
+            if let Some(&secs) = LATENCY_INTERVAL_PRESETS.get(idx) {
+                interval_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SshUiMessage::SetLatencyIntervalSecs(secs),
+                    ),
+                    window,
+                    cx,
+                );
+            }
+        }),
+    );
+
+    SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "ssh-pref-latency-enabled",
+                view.msg(SshKey::SettingsLatencyEnableTitle),
+                latency.enabled,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetLatencyEnabled(!latency.enabled),
+            )),
+        )
+        .child(interval_row)
 }

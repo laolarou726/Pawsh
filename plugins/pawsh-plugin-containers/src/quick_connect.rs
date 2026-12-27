@@ -7,7 +7,9 @@ use crate::model::{
     ContainerInfo, ContainerSessionMode, KubePodInfo, RemoteSessionRef, parse_container_uri,
 };
 use crate::plugin::ContainersSharedState;
-use crate::{CMD_REFRESH, CMD_TOGGLE_SIDEBAR, SCHEME_DOCKER, SCHEME_K8S, SCHEME_PODMAN};
+use crate::{
+    CMD_REFRESH, CMD_TOGGLE_SIDEBAR, SCHEME_DOCKER, SCHEME_K8S, SCHEME_NERDCTL, SCHEME_PODMAN,
+};
 use parking_lot::RwLock;
 use pawsh_plugin_api::{
     CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
@@ -41,6 +43,7 @@ impl QuickConnectProvider for ContainersQuickConnectProvider {
             transport_schemes: vec![
                 SCHEME_DOCKER.to_string(),
                 SCHEME_PODMAN.to_string(),
+                SCHEME_NERDCTL.to_string(),
                 SCHEME_K8S.to_string(),
             ],
             primary_create_command: Some(CommandId::new(CMD_TOGGLE_SIDEBAR)),
@@ -77,6 +80,7 @@ impl QuickConnectProvider for ContainersQuickConnectProvider {
         let lower = trimmed.to_ascii_lowercase();
         if !(lower.starts_with("docker://")
             || lower.starts_with("podman://")
+            || lower.starts_with("nerdctl://")
             || lower.starts_with("k8s://")
             || lower.starts_with("kubernetes://"))
         {
@@ -420,7 +424,10 @@ mod tests {
 
         let meta = qc.provider_meta();
         assert_eq!(meta.provider_id, "containers");
-        assert_eq!(meta.transport_schemes, vec!["docker", "podman", "k8s"]);
+        assert_eq!(
+            meta.transport_schemes,
+            vec!["docker", "podman", "nerdctl", "k8s"]
+        );
         assert_eq!(
             meta.primary_create_command.as_ref().map(CommandId::as_str),
             Some(CMD_TOGGLE_SIDEBAR)
