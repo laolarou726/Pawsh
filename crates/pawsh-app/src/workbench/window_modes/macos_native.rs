@@ -53,6 +53,10 @@ unsafe extern "C" {
 
 /// Calls a zero-argument Objective-C method returning `NSRect` using the exact Apple ABI
 /// (`objc_msgSend_stret` on x86_64, `objc_msgSend` on aarch64).
+///
+/// # Safety
+/// Must be called on the AppKit main thread with a valid Objective-C receiver `obj` and a
+/// registered selector `sel` returning `NSRect`.
 unsafe fn msg_send_rect(obj: ObjcId, sel: ObjcSel) -> NSRect {
     #[cfg(target_arch = "x86_64")]
     {
@@ -84,6 +88,9 @@ unsafe fn msg_send_rect(obj: ObjcId, sel: ObjcSel) -> NSRect {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and a registered selector
+/// `sel` returning `id`.
 unsafe fn msg_send_id(obj: ObjcId, sel: ObjcSel) -> ObjcId {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `(id, SEL) -> id`.
@@ -96,6 +103,9 @@ unsafe fn msg_send_id(obj: ObjcId, sel: ObjcSel) -> ObjcId {
     unsafe { func(obj, sel) }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and a registered selector
+/// `sel` returning `NSUInteger`.
 unsafe fn msg_send_usize(obj: ObjcId, sel: ObjcSel) -> usize {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `(id, SEL) -> NSUInteger`.
@@ -108,6 +118,9 @@ unsafe fn msg_send_usize(obj: ObjcId, sel: ObjcSel) -> usize {
     unsafe { func(obj, sel) }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and a registered selector
+/// `sel` returning `BOOL`.
 unsafe fn msg_send_bool(obj: ObjcId, sel: ObjcSel) -> bool {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `(id, SEL) -> BOOL (i8)`.
@@ -120,6 +133,9 @@ unsafe fn msg_send_bool(obj: ObjcId, sel: ObjcSel) -> bool {
     unsafe { func(obj, sel) != 0 }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and a registered selector
+/// `sel` returning `NSPoint`.
 unsafe fn msg_send_point(obj: ObjcId, sel: ObjcSel) -> NSPoint {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: 16-byte `NSPoint` is returned in registers on both x86_64 and aarch64.
@@ -133,6 +149,9 @@ unsafe fn msg_send_point(obj: ObjcId, sel: ObjcSel) -> NSPoint {
     unsafe { func(obj, sel) }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj`, a registered selector
+/// `sel` taking one `id` argument, and a valid Objective-C object pointer `arg` (or nil).
 unsafe fn msg_send_void_id(obj: ObjcId, sel: ObjcSel, arg: ObjcId) {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `(id, SEL, id) -> void`.
@@ -145,6 +164,9 @@ unsafe fn msg_send_void_id(obj: ObjcId, sel: ObjcSel, arg: ObjcId) {
     unsafe { func(obj, sel, arg) };
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and a registered selector
+/// `sel` taking one `NSInteger` argument.
 unsafe fn msg_send_void_isize(obj: ObjcId, sel: ObjcSel, arg: isize) {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `(id, SEL, NSInteger) -> void`.
@@ -157,6 +179,9 @@ unsafe fn msg_send_void_isize(obj: ObjcId, sel: ObjcSel, arg: isize) {
     unsafe { func(obj, sel, arg) };
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and a registered selector
+/// `sel` taking one `NSUInteger` argument.
 unsafe fn msg_send_void_usize(obj: ObjcId, sel: ObjcSel, arg: usize) {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `(id, SEL, NSUInteger) -> void`.
@@ -169,6 +194,9 @@ unsafe fn msg_send_void_usize(obj: ObjcId, sel: ObjcSel, arg: usize) {
     unsafe { func(obj, sel, arg) };
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and a registered selector
+/// `sel` taking one `BOOL` argument.
 unsafe fn msg_send_void_bool(obj: ObjcId, sel: ObjcSel, arg: bool) {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `(id, SEL, BOOL) -> void`.
@@ -181,6 +209,9 @@ unsafe fn msg_send_void_bool(obj: ObjcId, sel: ObjcSel, arg: bool) {
     unsafe { func(obj, sel, i8::from(arg)) };
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and a registered selector
+/// `sel` taking one `NSSize` argument.
 unsafe fn msg_send_void_size(obj: ObjcId, sel: ObjcSel, arg: NSSize) {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `(id, SEL, NSSize) -> void`.
@@ -193,6 +224,8 @@ unsafe fn msg_send_void_size(obj: ObjcId, sel: ObjcSel, arg: NSSize) {
     unsafe { func(obj, sel, arg) };
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live `NSWindow` pointer `obj`.
 unsafe fn msg_send_set_frame(obj: ObjcId, frame: NSRect, display: bool, animate: bool) {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `setFrame:display:animate:`.
@@ -209,6 +242,9 @@ unsafe fn msg_send_set_frame(obj: ObjcId, frame: NSRect, display: bool, animate:
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live `NSArray` receiver `obj`, registered
+/// selector `sel`, and `idx < [obj count]`.
 unsafe fn msg_send_id_usize(obj: ObjcId, sel: ObjcSel, idx: usize) -> ObjcId {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `objectAtIndex:`.
@@ -230,6 +266,9 @@ pub fn resolve_ns_view_addr(window: &Window) -> Option<usize> {
     Some(appkit.ns_view.as_ptr() as usize)
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread; `ns_view_addr` must be `0` or the address of a live
+/// `NSView`.
 unsafe fn ns_window_from_view_addr(ns_view_addr: usize) -> ObjcId {
     if ns_view_addr == 0 {
         return std::ptr::null_mut();
@@ -290,6 +329,9 @@ pub fn set_window_level_deferred(ns_view_addr: usize, enabled: bool) {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `obj` and registered selectors
+/// `sel` and `arg`.
 unsafe fn msg_send_bool_sel(obj: ObjcId, sel: ObjcSel, arg: ObjcSel) -> bool {
     let raw: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Exact non-variadic `extern "C"` signature for `respondsToSelector:`.
@@ -303,6 +345,8 @@ unsafe fn msg_send_bool_sel(obj: ObjcId, sel: ObjcSel, arg: ObjcSel) -> bool {
     unsafe { func(obj, sel, arg) != 0 }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live `NSScreen` pointer `screen`.
 unsafe fn screen_localized_name(screen: ObjcId) -> Option<String> {
     // SAFETY: Checks `respondsToSelector:` before calling macOS 10.15+ `localizedName`.
     unsafe {
@@ -331,6 +375,8 @@ unsafe fn screen_localized_name(screen: ObjcId) -> Option<String> {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live `NSWindow` pointer `ns_window`.
 unsafe fn resolve_target_screen(ns_window: ObjcId, monitor: &QuakeMonitor) -> ObjcId {
     // SAFETY: Queries `[NSScreen screens]` / `[NSEvent mouseLocation]` / `ns_window.screen`
     // on the AppKit main thread with a validated live `NSWindow`.

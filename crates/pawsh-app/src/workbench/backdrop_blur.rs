@@ -313,7 +313,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
         cache.resize_settle_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(RESIZE_SETTLE_COOLDOWN).await;
             let _ = this.update(cx, |wb, cx| {
-                wb.backdrop_blur_cache.resize_settle_task = None;
+                wb.chrome.backdrop_blur_cache.resize_settle_task = None;
                 cx.notify();
             });
         }));
@@ -717,7 +717,7 @@ pub fn sync_window_backdrop_blur<S: std::hash::BuildHasher>(
 
         let _ = win_handle.update(cx, |_, window, cx| {
             let _ = this.update(cx, |wb, cx| {
-                let c = &mut wb.backdrop_blur_cache;
+                let c = &mut wb.chrome.backdrop_blur_cache;
                 if c.generation.load(Ordering::Acquire) != job_gen || !c.last_overlay_active {
                     if let Some(stale) = built {
                         let _ = window.drop_image(stale);

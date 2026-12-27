@@ -347,7 +347,7 @@ fn fallback_hit_test_other_workbench_window(
         if wb.state.window_id == source_window_id {
             continue;
         }
-        let target_bounds = wb.last_window_bounds;
+        let target_bounds = wb.layout.last_window_bounds;
         // Wayland reports (0, 0) for every window origin; avoid false cross-window matches there.
         #[cfg(all(unix, not(target_os = "macos"), not(test)))]
         if f32::from(source_bounds.origin.x).abs() < 0.5
@@ -365,7 +365,7 @@ fn fallback_hit_test_other_workbench_window(
                     screen_pos.x - target_bounds.origin.x,
                     screen_pos.y - target_bounds.origin.y,
                 ),
-                target_viewport_size: wb.last_viewport_size,
+                target_viewport_size: wb.layout.last_viewport_size,
             });
         }
     }
@@ -432,7 +432,7 @@ fn win32_hit_test_other_workbench_window(
         if wb.state.window_id == source_window_id {
             continue;
         }
-        if let Some(hwnd) = wb.native_hwnd
+        if let Some(hwnd) = wb.chrome.native_hwnd
             && hwnd != source_hwnd
         {
             targets.insert(hwnd, (wb.state.window_id, handle));

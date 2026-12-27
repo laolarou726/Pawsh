@@ -35,13 +35,13 @@ pub fn encode_rerun_command_bytes(command: &str) -> Vec<u8> {
 impl PawshWorkbench {
     #[inline]
     pub(crate) fn prompt_action_blocked_by_modal(&self) -> bool {
-        self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
-            || self.history_overlay.is_some()
-            || self.clear_history_confirm_open
+            || self.overlays.history_overlay.is_some()
+            || self.overlays.clear_history_confirm_open
             || self.state.active_overlay.is_some()
             || self.state.settings_open
     }
@@ -59,7 +59,7 @@ impl PawshWorkbench {
         let Some((pane_id, session_id)) = self.state.active_pane_and_session() else {
             return;
         };
-        let Some(pane) = self.pane_views.get(&pane_id).cloned() else {
+        let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() else {
             return;
         };
         let outcome = pane.update(cx, TerminalPaneView::jump_to_prev_prompt);
@@ -98,7 +98,7 @@ impl PawshWorkbench {
         let Some((pane_id, session_id)) = self.state.active_pane_and_session() else {
             return;
         };
-        let Some(pane) = self.pane_views.get(&pane_id).cloned() else {
+        let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() else {
             return;
         };
         let outcome = pane.update(cx, TerminalPaneView::jump_to_next_prompt);
@@ -137,7 +137,7 @@ impl PawshWorkbench {
         let Some((pane_id, session_id)) = self.state.active_pane_and_session() else {
             return;
         };
-        let Some(pane) = self.pane_views.get(&pane_id).cloned() else {
+        let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() else {
             return;
         };
         let outcome = pane.update(cx, TerminalPaneView::select_last_output);
@@ -180,7 +180,7 @@ impl PawshWorkbench {
         let Some((_, session_id)) = self.state.active_pane_and_session() else {
             return;
         };
-        let Some(worker) = self.sessions.get(session_id).cloned() else {
+        let Some(worker) = self.sessions.manager.get(session_id).cloned() else {
             return;
         };
         let i18n = self.i18n_snapshot();
@@ -223,7 +223,7 @@ impl PawshWorkbench {
         let Some((_, session_id)) = self.state.active_pane_and_session() else {
             return;
         };
-        let Some(worker) = self.sessions.get(session_id).cloned() else {
+        let Some(worker) = self.sessions.manager.get(session_id).cloned() else {
             return;
         };
         let i18n = self.i18n_snapshot();
@@ -260,7 +260,7 @@ impl PawshWorkbench {
         let Some((pane_id, session_id)) = self.state.active_pane_and_session() else {
             return;
         };
-        let Some(worker) = self.sessions.get(session_id).cloned() else {
+        let Some(worker) = self.sessions.manager.get(session_id).cloned() else {
             return;
         };
         match worker.last_executed_command() {
@@ -287,15 +287,15 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        if self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
         {
             return;
         }
-        let Some(worker) = self.sessions.get(session_id).cloned() else {
+        let Some(worker) = self.sessions.manager.get(session_id).cloned() else {
             return;
         };
         let pane_id = self.tab_and_pane_for_session(session_id).map(|(_, p)| p);
@@ -335,7 +335,7 @@ impl PawshWorkbench {
         }
 
         let target_pane = pane_id
-            .and_then(|pid| self.pane_views.get(&pid).cloned())
+            .and_then(|pid| self.sessions.pane_views.get(&pid).cloned())
             .or_else(|| self.find_pane_entity_by_session(session_id));
         if target_pane
             .as_ref()
@@ -351,6 +351,7 @@ impl PawshWorkbench {
         }
 
         if self
+            .services
             .plugin_host
             .hook_mask()
             .is_active(HookFlags::ON_COMMAND_INTERCEPT)
@@ -375,7 +376,7 @@ impl PawshWorkbench {
                 env_tag,
                 from_paste: false,
             };
-            let decision = self.plugin_host.evaluate_command_intercept(&ctx);
+            let decision = self.services.plugin_host.evaluate_command_intercept(&ctx);
             if !matches!(decision, CommandInterceptDecision::Allow) {
                 let rerun_bytes = encode_rerun_command_bytes(&clean_cmd);
                 let resolved_pane = pane_id
@@ -416,26 +417,32 @@ impl PawshWorkbench {
         if bytes.is_empty() {
             return;
         }
-        self.command_line_tracker.clear(session_id);
+        self.sessions.command_line_tracker.clear(session_id);
         if self
+            .services
             .plugin_host
             .output_observers()
             .has_interest(ObserverInterest::RAW_INPUT)
         {
-            self.plugin_host.dispatch_raw_input(&TerminalRawChunkEvent {
-                session_id,
-                is_output: false,
-                bytes: bytes.clone(),
-                timestamp_ms: unix_epoch_ms(),
-            });
+            self.services
+                .plugin_host
+                .dispatch_raw_input(&TerminalRawChunkEvent {
+                    session_id,
+                    is_output: false,
+                    bytes: bytes.clone(),
+                    timestamp_ms: unix_epoch_ms(),
+                });
         }
-        if self.sessions.get(session_id).is_some() {
-            self.sessions.write_bytes(session_id, bytes);
+        if self.sessions.manager.get(session_id).is_some() {
+            self.sessions.manager.write_bytes(session_id, bytes);
         } else {
-            let _ = self.workspace_hub.send_to_session(session_id, &bytes);
+            let _ = self
+                .services
+                .workspace_hub
+                .send_to_session(session_id, &bytes);
         }
         let target_pane = pane_id
-            .and_then(|pid| self.pane_views.get(&pid).cloned())
+            .and_then(|pid| self.sessions.pane_views.get(&pid).cloned())
             .or_else(|| self.find_pane_entity_by_session(session_id));
         if let Some(pane) = target_pane {
             pane.update(cx, TerminalPaneView::scroll_to_bottom);

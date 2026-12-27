@@ -35,14 +35,14 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "tab" && no_cmd_mods {
-            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+            let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                 shift: ks.modifiers.shift,
             });
             cx.notify();
             cx.stop_propagation();
             return;
         }
-        let focused_node = self.a11y.focus_manager().focused();
+        let focused_node = self.overlays.a11y.focus_manager().focused();
         if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift)) && no_cmd_mods {
             match focused_node {
                 Some(A11Y_NODE_PLUGIN_PERM_CANCEL) => {
@@ -140,7 +140,7 @@ impl PawshWorkbench {
         ks: &Keystroke,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(drawer) = self.external_drawer.as_mut() else {
+        let Some(drawer) = self.overlays.external_drawer.as_mut() else {
             return false;
         };
         let Some(key) = drawer.focused_field.clone() else {
@@ -173,7 +173,7 @@ impl PawshWorkbench {
         text: &str,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(drawer) = self.external_drawer.as_mut() else {
+        let Some(drawer) = self.overlays.external_drawer.as_mut() else {
             return false;
         };
         let Some(key) = drawer.focused_field.clone() else {

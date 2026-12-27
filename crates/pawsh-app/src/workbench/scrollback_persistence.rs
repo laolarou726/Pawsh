@@ -742,7 +742,7 @@ mod platform_keychain {
                 &[class_key, service_key, account_key],
                 &[generic_pw, &service, &account],
             );
-            // SAFETY: Valid query dictionary.
+            // SAFETY: `query` is a valid CoreFoundation dictionary kept alive across `SecItemDelete`.
             let status = unsafe { SecItemDelete(query.as_opaque()) };
             if status == errSecSuccess || status == errSecItemNotFound {
                 Ok(())

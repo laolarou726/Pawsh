@@ -212,13 +212,14 @@ impl PawshWorkbench {
     /// Preferences UI snapshot, and every live [`crate::terminal_pane::TerminalPaneView`].
     pub(super) fn sync_history_settings_to_service_and_panes(&mut self, cx: &mut Context<Self>) {
         let cfg = self.state.config.history.clamped();
-        self.history_service
+        self.services
+            .history_service
             .update_settings_async(cfg.to_privacy_policy(), cfg.max_entries);
         self.state.terminal_ui.history_settings_snapshot = cfg.clone();
-        self.state.terminal_ui.history_entry_count = self.history_service.cached_len();
+        self.state.terminal_ui.history_entry_count = self.services.history_service.cached_len();
 
         let ghost_enabled = cfg.ghost_text_enabled;
-        for pane in self.pane_views.values() {
+        for pane in self.sessions.pane_views.values() {
             pane.update(cx, |p, cx| {
                 p.set_ghost_text_enabled(ghost_enabled, cx);
             });
@@ -262,6 +263,7 @@ impl PawshWorkbench {
             Some(meta) => {
                 let resolved_prog = self
                     .sessions
+                    .manager
                     .get(session_id)
                     .and_then(pawsh_term::SessionWorkerHandle::resolved_shell_program);
                 let host = history_host_for_target(&meta.target);
@@ -290,8 +292,8 @@ impl PawshWorkbench {
             now_ms,
         );
         entry.started_with_space = started_with_space;
-        let _ = self.history_service.record_async(entry);
-        self.state.terminal_ui.history_entry_count = self.history_service.cached_len();
+        let _ = self.services.history_service.record_async(entry);
+        self.state.terminal_ui.history_entry_count = self.services.history_service.cached_len();
     }
 
     /// Toggles `history.ctrl_r_mode` between `Intercept` and `Off` (invoked from Command Palette).
@@ -317,10 +319,10 @@ impl PawshWorkbench {
 
     /// Opens the Ctrl+R Pawsh Command History fuzzy search modal bound to the active pane.
     pub fn open_history_search_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        if self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
         {
             return;
@@ -332,6 +334,7 @@ impl PawshWorkbench {
         let active = self.state.active_pane_and_session();
         let (session_id, pane_id, cwd, host, initial_query) = if let Some((pid, sid)) = active {
             let pane_cwd = self
+                .sessions
                 .pane_views
                 .get(&pid)
                 .and_then(|p| p.read(cx).snapshot().cwd.as_deref().map(ToOwned::to_owned));
@@ -343,6 +346,7 @@ impl PawshWorkbench {
                 .get(&sid)
                 .map(|m| history_host_for_target(&m.target));
             let prompt_seed = self
+                .sessions
                 .pane_views
                 .get(&pid)
                 .and_then(|p| p.read(cx).active_prompt_snapshot())
@@ -356,8 +360,8 @@ impl PawshWorkbench {
         let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(i64::MAX);
         let mut overlay =
             HistorySearchOverlayState::open_for_pane(session_id, pane_id, cwd, host, initial_query);
-        overlay.refresh_results(&self.history_service, now_ms);
-        self.history_overlay = Some(overlay);
+        overlay.refresh_results(&self.services.history_service, now_ms);
+        self.overlays.history_overlay = Some(overlay);
 
         let i18n = self.i18n_snapshot();
         let title = i18n.msg(WorkbenchKey::HistoryOverlayTitle);
@@ -374,22 +378,22 @@ impl PawshWorkbench {
             delete_label: &delete_label,
             close_label: &close_label,
         };
-        a11y::push_history_search_modal_scope(&mut self.a11y, &a11y_labels, i18n.locale());
+        a11y::push_history_search_modal_scope(&mut self.overlays.a11y, &a11y_labels, i18n.locale());
 
-        if self.ui_extensions.has_modifier_observers() {
-            let actions = self.ui_extensions.dispatch_modifier_gesture_cancel(
-                ModifierCancelReason::WindowBlur,
-                window,
-                cx,
-            );
+        if self.services.ui_extensions.has_modifier_observers() {
+            let actions = self
+                .services
+                .ui_extensions
+                .dispatch_modifier_gesture_cancel(ModifierCancelReason::WindowBlur, window, cx);
             if !actions.is_empty() {
                 self.dispatch_host_actions(actions, window, cx);
             }
         }
         let now = cx.background_executor().now();
-        self.history_overlay_motion
-            .sync_overlay_policy(&self.motion);
-        self.history_overlay_motion.set_open_at(true, now);
+        self.overlays
+            .history_overlay_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays.history_overlay_motion.set_open_at(true, now);
         self.sync_pane_scroll_suppression(cx);
         self.ensure_workbench_focus(window, cx);
         cx.notify();
@@ -397,16 +401,16 @@ impl PawshWorkbench {
 
     /// Closes the Ctrl+R Command History modal and restores focus cleanly.
     pub fn close_history_search_overlay(&mut self, cx: &mut Context<Self>) {
-        if self.history_overlay.take().is_none() {
+        if self.overlays.history_overlay.take().is_none() {
             return;
         }
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             FOCUS_SCOPE_HISTORY_SEARCH,
             A11Y_NODE_HISTORY_DIALOG,
         );
         let now = cx.background_executor().now();
-        self.history_overlay_motion.set_open_at(false, now);
+        self.overlays.history_overlay_motion.set_open_at(false, now);
         self.sync_pane_scroll_suppression(cx);
         cx.notify();
     }
@@ -423,9 +427,10 @@ impl PawshWorkbench {
                 self.close_history_search_overlay(cx);
             }
             HistoryOverlayAction::SetQuerySelection { anchor, cursor } => {
-                if let Some(overlay) = self.history_overlay.as_mut() {
+                if let Some(overlay) = self.overlays.history_overlay.as_mut() {
                     overlay.query.set_selection(anchor, cursor);
                     let _ = self
+                        .overlays
                         .a11y
                         .focus_manager_mut()
                         .set_focus(A11Y_NODE_HISTORY_INPUT);
@@ -433,46 +438,46 @@ impl PawshWorkbench {
                 }
             }
             HistoryOverlayAction::ClearQuery => {
-                if let Some(overlay) = self.history_overlay.as_mut() {
+                if let Some(overlay) = self.overlays.history_overlay.as_mut() {
                     overlay.query.clear();
-                    overlay.refresh_results(&self.history_service, now_ms);
+                    overlay.refresh_results(&self.services.history_service, now_ms);
                     cx.notify();
                 }
             }
             HistoryOverlayAction::ToggleThisDir => {
-                if let Some(overlay) = self.history_overlay.as_mut()
+                if let Some(overlay) = self.overlays.history_overlay.as_mut()
                     && overlay.active_cwd.is_some()
                 {
                     overlay.filter_cwd_only = !overlay.filter_cwd_only;
-                    overlay.refresh_results(&self.history_service, now_ms);
+                    overlay.refresh_results(&self.services.history_service, now_ms);
                     cx.notify();
                 }
             }
             HistoryOverlayAction::ToggleThisHost => {
-                if let Some(overlay) = self.history_overlay.as_mut()
+                if let Some(overlay) = self.overlays.history_overlay.as_mut()
                     && overlay.active_host.is_some()
                 {
                     overlay.filter_host_only = !overlay.filter_host_only;
-                    overlay.refresh_results(&self.history_service, now_ms);
+                    overlay.refresh_results(&self.services.history_service, now_ms);
                     cx.notify();
                 }
             }
             HistoryOverlayAction::ToggleFailedOnly => {
-                if let Some(overlay) = self.history_overlay.as_mut() {
+                if let Some(overlay) = self.overlays.history_overlay.as_mut() {
                     overlay.filter_failed_only = !overlay.filter_failed_only;
-                    overlay.refresh_results(&self.history_service, now_ms);
+                    overlay.refresh_results(&self.services.history_service, now_ms);
                     cx.notify();
                 }
             }
             HistoryOverlayAction::SetDateFilter(date) => {
-                if let Some(overlay) = self.history_overlay.as_mut() {
+                if let Some(overlay) = self.overlays.history_overlay.as_mut() {
                     overlay.filter_date = date;
-                    overlay.refresh_results(&self.history_service, now_ms);
+                    overlay.refresh_results(&self.services.history_service, now_ms);
                     cx.notify();
                 }
             }
             HistoryOverlayAction::SelectIndex(idx) => {
-                if let Some(overlay) = self.history_overlay.as_mut()
+                if let Some(overlay) = self.overlays.history_overlay.as_mut()
                     && idx < overlay.results.len()
                 {
                     overlay.selected = idx;
@@ -481,6 +486,7 @@ impl PawshWorkbench {
             }
             HistoryOverlayAction::DeleteSelected => {
                 let id = self
+                    .overlays
                     .history_overlay
                     .as_ref()
                     .and_then(HistorySearchOverlayState::selected_record)
@@ -493,7 +499,7 @@ impl PawshWorkbench {
                 self.delete_history_entry_from_overlay(id, cx);
             }
             HistoryOverlayAction::InsertSelected => {
-                let selected = self.history_overlay.as_ref().and_then(|o| {
+                let selected = self.overlays.history_overlay.as_ref().and_then(|o| {
                     o.selected_record()
                         .map(|r| (r.command.clone(), o.active_pane_id, o.active_session_id))
                 });
@@ -503,7 +509,7 @@ impl PawshWorkbench {
                 }
             }
             HistoryOverlayAction::RunSelected => {
-                let selected = self.history_overlay.as_ref().and_then(|o| {
+                let selected = self.overlays.history_overlay.as_ref().and_then(|o| {
                     o.selected_record()
                         .map(|r| (r.command.clone(), o.active_pane_id, o.active_session_id))
                 });
@@ -516,13 +522,13 @@ impl PawshWorkbench {
     }
 
     fn delete_history_entry_from_overlay(&mut self, id: u64, cx: &mut Context<Self>) {
-        if self.history_service.is_in_memory() {
-            let res = self.history_service.delete_entry_in_memory(id);
+        if self.services.history_service.is_in_memory() {
+            let res = self.services.history_service.delete_entry_in_memory(id);
             self.apply_delete_history_result(id, res, cx);
             return;
         }
-        let svc = std::sync::Arc::clone(&self.history_service);
-        let rt_handle = self.sessions.runtime().handle().clone();
+        let svc = std::sync::Arc::clone(&self.services.history_service);
+        let rt_handle = self.sessions.manager.runtime().handle().clone();
         let (tx, rx) = tokio::sync::oneshot::channel();
         rt_handle.spawn(async move {
             let res = svc.delete_entry(id).await;
@@ -543,10 +549,10 @@ impl PawshWorkbench {
         result: Result<bool, HistoryStoreError>,
         cx: &mut Context<Self>,
     ) {
-        self.state.terminal_ui.history_entry_count = self.history_service.cached_len();
-        if let Some(overlay) = self.history_overlay.as_mut() {
+        self.state.terminal_ui.history_entry_count = self.services.history_service.cached_len();
+        if let Some(overlay) = self.overlays.history_overlay.as_mut() {
             let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(i64::MAX);
-            overlay.refresh_results(&self.history_service, now_ms);
+            overlay.refresh_results(&self.services.history_service, now_ms);
         }
         if let Err(err) = result {
             tracing::warn!(id, error = %err, "failed to delete command history entry");
@@ -575,11 +581,15 @@ impl PawshWorkbench {
         cx: &Context<Self>,
     ) -> bool {
         let snap_input = self
+            .sessions
             .pane_views
             .get(&pane_id)
             .and_then(|p| p.read(cx).active_prompt_snapshot())
             .map(|s| s.input);
-        let tracked = self.command_line_tracker.raw_current_line(session_id);
+        let tracked = self
+            .sessions
+            .command_line_tracker
+            .raw_current_line(session_id);
         prompt_has_existing_input(snap_input.as_deref(), tracked)
     }
 
@@ -609,7 +619,7 @@ impl PawshWorkbench {
         let Some((pane_id, session_id)) = target else {
             return;
         };
-        let Some(pane) = self.pane_views.get(&pane_id).cloned() else {
+        let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() else {
             return;
         };
         let has_existing = self.active_prompt_has_input(pane_id, session_id, cx);
@@ -625,9 +635,11 @@ impl PawshWorkbench {
             }
         });
         if has_existing {
-            self.command_line_tracker.clear(session_id);
+            self.sessions.command_line_tracker.clear(session_id);
         }
-        self.command_line_tracker.push_text(session_id, &sanitized);
+        self.sessions
+            .command_line_tracker
+            .push_text(session_id, &sanitized);
         self.notify_intellisense_input(session_id, pane_id, TerminalInputKind::Text, window, cx);
     }
 
@@ -660,6 +672,7 @@ impl PawshWorkbench {
         };
         let has_existing = self.active_prompt_has_input(pane_id, session_id, cx);
         let bracketed = self
+            .sessions
             .pane_views
             .get(&pane_id)
             .is_some_and(|p| p.read(cx).bracketed_paste_enabled());
@@ -671,6 +684,7 @@ impl PawshWorkbench {
 
         if let Some(meta) = self.state.sessions.get(&session_id).cloned()
             && self
+                .services
                 .plugin_host
                 .hook_mask()
                 .is_active(HookFlags::ON_COMMAND_INTERCEPT)
@@ -690,7 +704,7 @@ impl PawshWorkbench {
                 env_tag,
                 from_paste: false,
             };
-            let decision = evaluate_history_alt_enter_guard(&self.plugin_host, &guard_ctx);
+            let decision = evaluate_history_alt_enter_guard(&self.services.plugin_host, &guard_ctx);
             if !matches!(decision, CommandInterceptDecision::Allow) {
                 let rerun_bytes = build_history_run_bytes(&clean, has_existing, bracketed);
                 self.open_command_guard_modal_req(
@@ -711,7 +725,7 @@ impl PawshWorkbench {
             }
         }
 
-        if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+        if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
             if let Some(meta) = self.state.sessions.get_mut(&session_id) {
                 meta.last_submitted_raw_command = Some(clean.clone());
             }
@@ -722,7 +736,7 @@ impl PawshWorkbench {
                 }
                 p.send_input_bypassing_paste_guard(&enter_ev, cx);
             });
-            self.command_line_tracker.clear(session_id);
+            self.sessions.command_line_tracker.clear(session_id);
             self.notify_intellisense_input(
                 session_id,
                 pane_id,
@@ -751,6 +765,7 @@ impl PawshWorkbench {
         }
         if ks.key == "tab" && no_cmd_mods {
             let _ = self
+                .overlays
                 .a11y
                 .handle_focus_key(FocusKeyEvent::Tab { shift: mods.shift });
             cx.notify();
@@ -767,7 +782,7 @@ impl PawshWorkbench {
 
         // Enter respects focused button or inserts selected command
         if ks.key == "enter" && no_cmd_mods {
-            match self.a11y.focus_manager().focused() {
+            match self.overlays.a11y.focus_manager().focused() {
                 Some(A11Y_NODE_HISTORY_CLOSE) => {
                     self.handle_history_overlay_action(HistoryOverlayAction::Close, window, cx);
                 }
@@ -801,7 +816,7 @@ impl PawshWorkbench {
         if (ks.key == "up" && no_cmd_mods)
             || (ks.key.eq_ignore_ascii_case("p") && mods.control && !mods.alt && !mods.platform)
         {
-            if let Some(overlay) = self.history_overlay.as_mut() {
+            if let Some(overlay) = self.overlays.history_overlay.as_mut() {
                 overlay.move_selection(-1);
                 cx.notify();
             }
@@ -811,7 +826,7 @@ impl PawshWorkbench {
         if (ks.key == "down" && no_cmd_mods)
             || (ks.key.eq_ignore_ascii_case("n") && mods.control && !mods.alt && !mods.platform)
         {
-            if let Some(overlay) = self.history_overlay.as_mut() {
+            if let Some(overlay) = self.overlays.history_overlay.as_mut() {
                 overlay.move_selection(1);
                 cx.notify();
             }
@@ -819,7 +834,7 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "pageup" && no_cmd_mods {
-            if let Some(overlay) = self.history_overlay.as_mut() {
+            if let Some(overlay) = self.overlays.history_overlay.as_mut() {
                 overlay.move_selection(-8);
                 cx.notify();
             }
@@ -827,7 +842,7 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "pagedown" && no_cmd_mods {
-            if let Some(overlay) = self.history_overlay.as_mut() {
+            if let Some(overlay) = self.overlays.history_overlay.as_mut() {
                 overlay.move_selection(8);
                 cx.notify();
             }
@@ -836,8 +851,9 @@ impl PawshWorkbench {
         }
 
         // Delete selected entry (`Shift+Delete`, or `Delete` when list/button focused, or `Delete` when query empty)
-        let focused = self.a11y.focus_manager().focused();
+        let focused = self.overlays.a11y.focus_manager().focused();
         let query_empty = self
+            .overlays
             .history_overlay
             .as_ref()
             .is_some_and(|o| o.query.is_empty());
@@ -864,10 +880,10 @@ impl PawshWorkbench {
         }
 
         let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(i64::MAX);
-        if let Some(overlay) = self.history_overlay.as_mut() {
+        if let Some(overlay) = self.overlays.history_overlay.as_mut() {
             match overlay.query.handle_keystroke(ks, cx, false) {
                 TextEditOutcome::TextChanged => {
-                    overlay.refresh_results(&self.history_service, now_ms);
+                    overlay.refresh_results(&self.services.history_service, now_ms);
                     cx.notify();
                 }
                 TextEditOutcome::SelectionChanged => {
@@ -886,10 +902,10 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(i64::MAX);
-        if let Some(overlay) = self.history_overlay.as_mut()
+        if let Some(overlay) = self.overlays.history_overlay.as_mut()
             && overlay.query.insert_single_line(text)
         {
-            overlay.refresh_results(&self.history_service, now_ms);
+            overlay.refresh_results(&self.services.history_service, now_ms);
             cx.notify();
         }
     }
@@ -898,21 +914,24 @@ impl PawshWorkbench {
 
     /// Opens the bilingual Clear Command History confirmation modal (from Preferences or Command Palette).
     pub fn open_clear_history_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.clear_history_confirm_open || self.close_confirm_open {
+        if self.overlays.clear_history_confirm_open || self.overlays.close_confirm_open {
             return;
         }
-        self.clear_history_confirm_open = true;
+        self.overlays.clear_history_confirm_open = true;
         let i18n = self.i18n_snapshot();
         a11y::push_clear_history_confirm_modal_scope(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             &i18n.msg(WorkbenchKey::HistoryClearTitle),
             &i18n.msg(WorkbenchKey::HistoryClearCancel),
             &i18n.msg(WorkbenchKey::HistoryClearConfirm),
         );
         let now = cx.background_executor().now();
-        self.clear_history_confirm_motion
-            .sync_overlay_policy(&self.motion);
-        self.clear_history_confirm_motion.set_open_at(true, now);
+        self.overlays
+            .clear_history_confirm_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays
+            .clear_history_confirm_motion
+            .set_open_at(true, now);
         self.sync_pane_scroll_suppression(cx);
         self.ensure_workbench_focus(window, cx);
         cx.notify();
@@ -924,27 +943,29 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.clear_history_confirm_open {
+        if !self.overlays.clear_history_confirm_open {
             return;
         }
-        self.clear_history_confirm_open = false;
+        self.overlays.clear_history_confirm_open = false;
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             FOCUS_SCOPE_CLEAR_HISTORY_CONFIRM,
             A11Y_NODE_CLEAR_HISTORY_DIALOG,
         );
         let now = cx.background_executor().now();
-        self.clear_history_confirm_motion.set_open_at(false, now);
+        self.overlays
+            .clear_history_confirm_motion
+            .set_open_at(false, now);
         self.sync_pane_scroll_suppression(cx);
 
         if action == ClearHistoryConfirmAction::Confirm {
-            if self.history_service.is_in_memory() {
-                let res = self.history_service.clear_all_in_memory();
+            if self.services.history_service.is_in_memory() {
+                let res = self.services.history_service.clear_all_in_memory();
                 self.apply_clear_history_result(res, cx);
                 return;
             }
-            let svc = std::sync::Arc::clone(&self.history_service);
-            let rt_handle = self.sessions.runtime().handle().clone();
+            let svc = std::sync::Arc::clone(&self.services.history_service);
+            let rt_handle = self.sessions.manager.runtime().handle().clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
             rt_handle.spawn(async move {
                 let res = svc.clear_all().await;
@@ -966,10 +987,10 @@ impl PawshWorkbench {
         result: Result<usize, HistoryStoreError>,
         cx: &mut Context<Self>,
     ) {
-        self.state.terminal_ui.history_entry_count = self.history_service.cached_len();
-        if let Some(overlay) = self.history_overlay.as_mut() {
+        self.state.terminal_ui.history_entry_count = self.services.history_service.cached_len();
+        if let Some(overlay) = self.overlays.history_overlay.as_mut() {
             let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(i64::MAX);
-            overlay.refresh_results(&self.history_service, now_ms);
+            overlay.refresh_results(&self.services.history_service, now_ms);
         }
         let i18n = self.i18n_snapshot();
         match result {
@@ -1010,12 +1031,12 @@ impl PawshWorkbench {
         if ks.key == "escape" && no_cmd_mods {
             self.handle_clear_history_confirm_action(ClearHistoryConfirmAction::Cancel, window, cx);
         } else if ks.key == "tab" && no_cmd_mods {
-            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+            let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                 shift: ks.modifiers.shift,
             });
             cx.notify();
         } else if (ks.key == "enter" || ks.key == "space") && no_cmd_mods && !ks.modifiers.shift {
-            match self.a11y.focus_manager().focused() {
+            match self.overlays.a11y.focus_manager().focused() {
                 Some(A11Y_NODE_CLEAR_HISTORY_CONFIRM) => {
                     self.handle_clear_history_confirm_action(
                         ClearHistoryConfirmAction::Confirm,

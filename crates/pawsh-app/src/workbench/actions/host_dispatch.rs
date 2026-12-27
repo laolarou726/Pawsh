@@ -155,7 +155,7 @@ impl PawshWorkbench {
                 session_id,
                 control,
             } => {
-                if let Err(err) = self.sessions.send_control(session_id, control) {
+                if let Err(err) = self.sessions.manager.send_control(session_id, control) {
                     tracing::debug!(%session_id, %err, "transport control dispatch failed");
                 }
             }
@@ -164,7 +164,7 @@ impl PawshWorkbench {
                 settings,
             } => {
                 let mut updated_pane = false;
-                for desktop in self.desktop_pane_views.values() {
+                for desktop in self.sessions.desktop_pane_views.values() {
                     if desktop.read(cx).session_id == session_id {
                         desktop.update(cx, |p, cx| p.apply_live_settings(settings.clone(), cx));
                         updated_pane = true;
@@ -174,6 +174,7 @@ impl PawshWorkbench {
                 if !updated_pane
                     && let Err(err) = self
                         .sessions
+                        .manager
                         .update_desktop_live_settings(session_id, settings)
                 {
                     tracing::debug!(%session_id, %err, "desktop live settings update failed");
@@ -249,7 +250,7 @@ impl PawshWorkbench {
                 self.state.settings_search_ui.clear_input_focus();
                 self.state.terminal_ui.clear_input_focus();
                 self.state.plugins_ui.clear_input_focus();
-                if let Some(drawer) = self.external_drawer.as_mut() {
+                if let Some(drawer) = self.overlays.external_drawer.as_mut() {
                     drawer.clear_input_focus();
                 }
                 self.ensure_workbench_focus(window, cx);
@@ -271,7 +272,7 @@ impl PawshWorkbench {
                     self.state.settings_search_ui.clear_input_focus();
                     self.state.terminal_ui.clear_input_focus();
                     self.state.plugins_ui.clear_input_focus();
-                    if let Some(drawer) = self.external_drawer.as_mut() {
+                    if let Some(drawer) = self.overlays.external_drawer.as_mut() {
                         drawer.clear_input_focus();
                     }
                 }
@@ -291,6 +292,7 @@ impl PawshWorkbench {
                     cx.notify();
                 }
                 if self
+                    .services
                     .plugin_host
                     .hook_mask()
                     .is_active(HookFlags::ON_INTELLISENSE)
@@ -344,7 +346,9 @@ impl PawshWorkbench {
                     .config
                     .plugins
                     .set_raw(plugin_id.as_str(), config.clone());
-                self.plugin_host.notify_config_changed(&plugin_id, &config);
+                self.services
+                    .plugin_host
+                    .notify_config_changed(&plugin_id, &config);
                 if cx.has_global::<AppSharedContext>() {
                     let pid = plugin_id.as_str().to_string();
                     let cfg_clone = config;
@@ -367,12 +371,12 @@ impl PawshWorkbench {
             }
             HostAction::SetLogLevel(level) => {
                 self.state.config.logging.level = level;
-                self.log_runtime.set_level(level);
+                self.services.log_runtime.set_level(level);
                 self.schedule_debounced_save(cx);
                 cx.notify();
             }
             HostAction::OpenLogsDirectory => {
-                self.log_runtime.open_logs_directory();
+                self.services.log_runtime.open_logs_directory();
             }
             HostAction::NotifyAppearanceChanged => {
                 self.refresh_appearance(window, cx);
@@ -381,15 +385,15 @@ impl PawshWorkbench {
             }
             HostAction::RefreshWindowSurface => {
                 let backdrop_tier = pawsh_ui::BackdropQualityTier::from_policy(
-                    &self.motion,
-                    self.theme.palette.high_contrast,
+                    &self.chrome.motion,
+                    self.chrome.theme.palette.high_contrast,
                 );
-                if self.theme.palette.high_contrast {
+                if self.chrome.theme.palette.high_contrast {
                     pawsh_ui::apply_opaque_surface(window);
                 } else {
-                    self.ui_extensions.apply_window_surface_with_tier(
+                    self.services.ui_extensions.apply_window_surface_with_tier(
                         window,
-                        self.theme.palette.is_light,
+                        self.chrome.theme.palette.is_light,
                         backdrop_tier,
                     );
                 }
@@ -439,27 +443,33 @@ impl PawshWorkbench {
             HostAction::SendSessionInput { session_id, bytes } => {
                 if !bytes.is_empty() {
                     if self
+                        .services
                         .plugin_host
                         .output_observers()
                         .has_interest(ObserverInterest::RAW_INPUT)
                     {
-                        self.plugin_host.dispatch_raw_input(&TerminalRawChunkEvent {
-                            session_id,
-                            is_output: false,
-                            bytes: bytes.clone(),
-                            timestamp_ms: unix_epoch_ms(),
-                        });
+                        self.services
+                            .plugin_host
+                            .dispatch_raw_input(&TerminalRawChunkEvent {
+                                session_id,
+                                is_output: false,
+                                bytes: bytes.clone(),
+                                timestamp_ms: unix_epoch_ms(),
+                            });
                     }
-                    if self.sessions.get(session_id).is_some() {
-                        self.sessions.write_bytes(session_id, bytes);
+                    if self.sessions.manager.get(session_id).is_some() {
+                        self.sessions.manager.write_bytes(session_id, bytes);
                     } else {
-                        let _ = self.workspace_hub.send_to_session(session_id, &bytes);
+                        let _ = self
+                            .services
+                            .workspace_hub
+                            .send_to_session(session_id, &bytes);
                     }
                 }
             }
             HostAction::SendBroadcastInput { session_ids, bytes } => {
                 if !session_ids.is_empty() && !bytes.is_empty() {
-                    let count = self.workspace_hub.send_bytes(&session_ids, &bytes);
+                    let count = self.services.workspace_hub.send_bytes(&session_ids, &bytes);
                     tracing::debug!(
                         targets = session_ids.len(),
                         sent = count,
@@ -495,7 +505,7 @@ impl PawshWorkbench {
                 session_id,
                 block_id,
             } => {
-                if let Some(worker) = self.sessions.get(session_id).cloned()
+                if let Some(worker) = self.sessions.manager.get(session_id).cloned()
                     && worker.toggle_block_collapsed(block_id)
                 {
                     self.refresh_pane_for_session(session_id, cx);
@@ -507,7 +517,7 @@ impl PawshWorkbench {
                 block_id,
                 copy_output,
             } => {
-                if let Some(worker) = self.sessions.get(session_id) {
+                if let Some(worker) = self.sessions.manager.get(session_id) {
                     let text = if copy_output {
                         worker.extract_block_output(block_id)
                     } else {
@@ -530,9 +540,9 @@ impl PawshWorkbench {
                 session_id,
                 command,
             } => {
-                if !self.close_confirm_open
-                    && self.command_guard_pending.is_none()
-                    && self.mcp_approval_pending.is_none()
+                if !self.overlays.close_confirm_open
+                    && self.overlays.command_guard_pending.is_none()
+                    && self.overlays.mcp_approval_pending.is_none()
                 {
                     let pane_id = self.tab_and_pane_for_session(session_id).map(|(_, p)| p);
                     self.execute_guarded_command_rerun(session_id, pane_id, &command, window, cx);
@@ -611,7 +621,7 @@ impl PawshWorkbench {
             }
             HostAction::WindowMinimize => {
                 if self.state.config.window.minimize_to_tray {
-                    self.system_tray.minimize_to_tray(window);
+                    self.chrome.system_tray.minimize_to_tray(window);
                 } else {
                     window.minimize_window();
                 }
@@ -632,6 +642,7 @@ impl PawshWorkbench {
                     return;
                 }
                 let emitted = self
+                    .services
                     .ui_extensions
                     .handle_message(&plugin_id, payload, window, cx);
                 queue.extend(emitted);
@@ -655,15 +666,15 @@ impl PawshWorkbench {
         self.sync_panel_dock_commands();
         self.schedule_debounced_save(cx);
         if cx.has_global::<AppSharedContext>() {
-            let mut next_locale_rev = self.last_seen_locale_rev;
-            let mut next_shared_rev = self.last_seen_shared_rev;
+            let mut next_locale_rev = self.services.last_seen_locale_rev;
+            let mut next_shared_rev = self.services.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_locale_revision();
                 next_locale_rev = shared.locale_revision;
                 next_shared_rev = shared.revision;
             });
-            self.last_seen_locale_rev = next_locale_rev;
-            self.last_seen_shared_rev = next_shared_rev;
+            self.services.last_seen_locale_rev = next_locale_rev;
+            self.services.last_seen_shared_rev = next_shared_rev;
         }
         self.bump_plugin_window_revision();
         cx.notify();
@@ -671,25 +682,25 @@ impl PawshWorkbench {
 
     pub(crate) fn bump_shared_ui_revision(&mut self, cx: &mut Context<Self>) {
         if cx.has_global::<AppSharedContext>() {
-            let mut next_rev = self.last_seen_shared_rev;
+            let mut next_rev = self.services.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_ui_revision();
                 next_rev = shared.revision;
             });
-            self.last_seen_shared_rev = next_rev;
+            self.services.last_seen_shared_rev = next_rev;
         }
     }
 
     pub(crate) fn bump_shared_appearance_revision(&mut self, cx: &mut Context<Self>) {
-        let motion = self.motion;
+        let motion = self.chrome.motion;
         let ui_reduce = self.state.config.ui.reduce_motion;
         let ui_scale = self.state.config.ui.resolved_ui_scale();
         let ui_density = self.state.config.ui.ui_density;
-        let system_accent = self.system_accent;
-        let system_high_contrast = self.system_high_contrast;
+        let system_accent = self.chrome.system_accent;
+        let system_high_contrast = self.chrome.system_high_contrast;
         if cx.has_global::<AppSharedContext>() {
-            let mut next_rev = self.last_seen_appearance_rev;
-            let mut next_shared_rev = self.last_seen_shared_rev;
+            let mut next_rev = self.services.last_seen_appearance_rev;
+            let mut next_shared_rev = self.services.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_appearance_revision(
                     motion,
@@ -702,8 +713,8 @@ impl PawshWorkbench {
                 next_rev = shared.appearance_revision;
                 next_shared_rev = shared.revision;
             });
-            self.last_seen_appearance_rev = next_rev;
-            self.last_seen_shared_rev = next_shared_rev;
+            self.services.last_seen_appearance_rev = next_rev;
+            self.services.last_seen_shared_rev = next_shared_rev;
         }
     }
 
@@ -725,13 +736,14 @@ impl PawshWorkbench {
 
         #[cfg(feature = "external-plugins")]
         let prev_ext_host = (plugin_id.as_str() == "pawsh.external_runtime").then(|| {
-            self.plugin_host
+            self.services
+                .plugin_host
                 .services()
                 .get::<pawsh_plugin_runtime::ExternalPluginHost>()
         });
 
         if enabled {
-            match self.plugin_host.activate_plugin(
+            match self.services.plugin_host.activate_plugin(
                 &plugin_id,
                 &self.state.config.plugins,
                 &root_dir,
@@ -739,6 +751,7 @@ impl PawshWorkbench {
                 Ok(()) => {
                     let raw_cfg = self.state.config.plugins.raw_settings(plugin_id.as_str());
                     let ui_actions = self
+                        .services
                         .ui_extensions
                         .activate(&plugin_id, raw_cfg, &root_dir, window, cx);
                     queue.extend(ui_actions);
@@ -754,7 +767,7 @@ impl PawshWorkbench {
                     );
                     self.broadcast_host_event(
                         &HostEvent::SystemAppearanceChanged {
-                            tone: self.system_tone,
+                            tone: self.chrome.system_tone,
                         },
                         queue,
                         window,
@@ -762,7 +775,7 @@ impl PawshWorkbench {
                     );
                     self.broadcast_host_event(
                         &HostEvent::SystemAccentChanged {
-                            accent: self.system_accent,
+                            accent: self.chrome.system_accent,
                         },
                         queue,
                         window,
@@ -770,7 +783,7 @@ impl PawshWorkbench {
                     );
                     self.broadcast_host_event(
                         &HostEvent::SystemHighContrastChanged {
-                            state: self.system_high_contrast,
+                            state: self.chrome.system_high_contrast,
                         },
                         queue,
                         window,
@@ -782,9 +795,12 @@ impl PawshWorkbench {
                 }
             }
         } else {
-            let ui_actions = self.ui_extensions.deactivate(&plugin_id, window, cx);
+            let ui_actions = self
+                .services
+                .ui_extensions
+                .deactivate(&plugin_id, window, cx);
             queue.extend(ui_actions);
-            if let Err(err) = self.plugin_host.deactivate_plugin(&plugin_id) {
+            if let Err(err) = self.services.plugin_host.deactivate_plugin(&plugin_id) {
                 tracing::warn!(plugin = %plugin_id, %err, "failed to deactivate plugin cleanly");
             }
             #[cfg(feature = "external-plugins")]
@@ -821,10 +837,10 @@ impl PawshWorkbench {
         self.sync_panel_dock_commands();
 
         // Recompute appearance, motion policy, highlighter, environment styles, observer bridges, and OS window surface.
-        self.ui_extensions.refresh_settings_tabs();
+        self.services.ui_extensions.refresh_settings_tabs();
         self.sync_all_session_observers();
         if self.should_poll_foreground_process() && self.state.has_non_osc133_live_local_session() {
-            self.fg_cmd_poll_notify.notify_one();
+            self.services.fg_cmd_poll_notify.notify_one();
         }
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
@@ -1016,7 +1032,7 @@ impl PawshWorkbench {
             "core.quake_swap_bars" => {
                 self.state.config.window.quake.layout.swap_bars =
                     !self.state.config.window.quake.layout.swap_bars;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
                 self.schedule_debounced_save(cx);
                 cx.notify();
                 return;
@@ -1024,7 +1040,7 @@ impl PawshWorkbench {
             "core.quake_toggle_compact_bars" => {
                 self.state.config.window.quake.layout.compact_bars =
                     !self.state.config.window.quake.layout.compact_bars;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
                 self.schedule_debounced_save(cx);
                 cx.notify();
                 return;
@@ -1033,12 +1049,13 @@ impl PawshWorkbench {
                 let zen = pawsh_config::QuakeLayoutPreset::Zen.layout();
                 if self.state.config.window.quake.layout == zen {
                     self.state.config.window.quake.layout = self
+                        .chrome
                         .quake_controller
                         .saved_pre_zen_layout
                         .take()
                         .unwrap_or_else(|| pawsh_config::QuakeLayoutPreset::Standard.layout());
                 } else {
-                    self.quake_controller.saved_pre_zen_layout =
+                    self.chrome.quake_controller.saved_pre_zen_layout =
                         Some(self.state.config.window.quake.layout.clone());
                     self.state.config.window.quake.layout = zen;
                 }
@@ -1054,12 +1071,13 @@ impl PawshWorkbench {
                 return;
             }
             "core.quake_toggle_keep_open" => {
-                self.quake_controller.keep_open_pinned = !self.quake_controller.keep_open_pinned;
+                self.chrome.quake_controller.keep_open_pinned =
+                    !self.chrome.quake_controller.keep_open_pinned;
                 cx.notify();
                 return;
             }
             "core.minimize_to_tray" => {
-                self.system_tray.minimize_to_tray(window);
+                self.chrome.system_tray.minimize_to_tray(window);
                 return;
             }
             "core.ui.set_active_sessions_display:top_tab" => {
@@ -1148,8 +1166,8 @@ impl PawshWorkbench {
                 } else {
                     None
                 };
-                if self.core_tab_drag_indicator != next {
-                    self.core_tab_drag_indicator = next;
+                if self.layout.core_tab_drag_indicator != next {
+                    self.layout.core_tab_drag_indicator = next;
                     cx.notify();
                 }
                 return;
@@ -1248,6 +1266,7 @@ impl PawshWorkbench {
             }
             "pawsh.split_panes.rotate_clockwise" | "split.rotate_clockwise" => {
                 if self
+                    .services
                     .plugin_host
                     .is_active(&PluginId::from("pawsh.split_panes"))
                 {
@@ -1257,6 +1276,7 @@ impl PawshWorkbench {
             }
             "pawsh.split_panes.rotate_counter_clockwise" | "split.rotate_counter_clockwise" => {
                 if self
+                    .services
                     .plugin_host
                     .is_active(&PluginId::from("pawsh.split_panes"))
                 {
@@ -1316,8 +1336,8 @@ impl PawshWorkbench {
                 return;
             }
             "core.check_updates" => {
-                if self.updater.is_enabled() {
-                    self.updater.check_now(true);
+                if self.services.updater.is_enabled() {
+                    self.services.updater.check_now(true);
                 }
                 queue.push_back(HostAction::OpenSettingsTab(TAB_ABOUT.to_string()));
                 return;
@@ -1517,6 +1537,7 @@ impl PawshWorkbench {
         }
 
         let Some(owner) = self
+            .services
             .plugin_host
             .commands()
             .owner_of(cmd_id)
@@ -1524,7 +1545,7 @@ impl PawshWorkbench {
             .or_else(|| {
                 let (prefix, _) = cmd_id.as_str().split_once(':')?;
                 let pid = PluginId::new(prefix);
-                self.plugin_host.is_active(&pid).then_some(pid)
+                self.services.plugin_host.is_active(&pid).then_some(pid)
             })
         else {
             return;
@@ -1532,6 +1553,7 @@ impl PawshWorkbench {
 
         #[cfg(feature = "external-plugins")]
         if let Some(ext_host) = self
+            .services
             .plugin_host
             .services()
             .get::<pawsh_plugin_runtime::ExternalPluginHost>()
@@ -1563,13 +1585,14 @@ impl PawshWorkbench {
             return;
         };
         let Some(service) = self
+            .services
             .plugin_host
             .services()
             .get::<pawsh_plugin_recorder::RecorderService>()
         else {
             return;
         };
-        let Some(worker) = self.sessions.get(session_id).cloned() else {
+        let Some(worker) = self.sessions.manager.get(session_id).cloned() else {
             self.show_session_notice(
                 session_id,
                 SessionNotice::warning(i18n.msg(WorkbenchKey::RecorderExportNoSession), 4000),
@@ -1584,7 +1607,7 @@ impl PawshWorkbench {
             .map_or_else(pawsh_core::SessionTarget::local_default, |m| {
                 m.target.clone()
             });
-        let palette = self.theme.palette.clone();
+        let palette = self.chrome.theme.palette.clone();
         let result = worker
             .with_engine(|engine| service.export_engine(engine, format, None, &palette, &target));
         let fmt_label = match format {
@@ -1625,6 +1648,7 @@ impl PawshWorkbench {
 
         #[cfg(feature = "plugin-snippets")]
         if self
+            .services
             .plugin_host
             .is_active(&PluginId::from(pawsh_plugin_snippets::PLUGIN_ID))
         {
@@ -1653,6 +1677,7 @@ impl PawshWorkbench {
         // Decoupled fallback for any external/mock `SnippetProvider` without `pawsh.snippets`.
         if let Some(session_id) = active_session
             && let Some(provider_arc) = self
+                .services
                 .plugin_host
                 .services()
                 .get::<Arc<dyn SnippetProvider>>()
@@ -1678,7 +1703,13 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         let base_cmd = CommandId::from("pawsh.ai.explain_failed_command");
-        let Some(owner) = self.plugin_host.commands().owner_of(&base_cmd).cloned() else {
+        let Some(owner) = self
+            .services
+            .plugin_host
+            .commands()
+            .owner_of(&base_cmd)
+            .cloned()
+        else {
             return;
         };
 
@@ -1698,7 +1729,7 @@ impl PawshWorkbench {
 
                 // Seed the exact failed block's command, exit code, and CWD into domain
                 // `ON_COMMAND_FINISHED` subscribers (`pawsh.ai`, not desktop notifications).
-                if let Some(worker) = self.sessions.get(session_id).cloned() {
+                if let Some(worker) = self.sessions.manager.get(session_id).cloned() {
                     let (command, exit_code, duration_ms, cwd) = worker.with_engine(|engine| {
                         let block = engine
                             .command_blocks()
@@ -1742,7 +1773,8 @@ impl PawshWorkbench {
                             window_focused: window.is_window_active(),
                             pane_focused: true,
                         };
-                        let domain_actions = self.plugin_host.dispatch_host_event(&seed_ev);
+                        let domain_actions =
+                            self.services.plugin_host.dispatch_host_event(&seed_ev);
                         queue.extend(domain_actions);
                     }
                 }

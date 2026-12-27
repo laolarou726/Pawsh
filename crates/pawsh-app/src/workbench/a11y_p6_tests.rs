@@ -15,7 +15,7 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
     let mut pane_2_id = None;
     let win = cx.open_window(size(px(1024.0), px(700.0)), |window, cx| {
         let (wb, _p1, _s1, p2, _s2) = PawshWorkbench::new_split_for_test(window, cx);
-        wb.focus_handle.focus(window, cx);
+        wb.layout.focus_handle.focus(window, cx);
         pane_2_id = Some(p2);
         wb
     });
@@ -27,7 +27,7 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
     win.update(cx, |wb, _, cx| {
         wb.set_settings_open(true, cx);
         assert_eq!(
-            wb.a11y.focus_manager().focused(),
+            wb.overlays.a11y.focus_manager().focused(),
             Some(A11Y_NODE_SETTINGS_NAV)
         );
     })
@@ -61,7 +61,7 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
     }
     win.update(cx, |wb, _, _| {
         assert_eq!(
-            wb.a11y.focus_manager().focused(),
+            wb.overlays.a11y.focus_manager().focused(),
             Some(A11Y_NODE_SETTINGS_CLOSE)
         );
     })
@@ -74,8 +74,11 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
     );
     win.update(cx, |wb, _, _| {
         assert!(!wb.state.settings_open);
-        assert!(!wb.a11y.focus_manager().is_trapped());
-        assert_eq!(wb.a11y.focus_manager().focused(), Some(pane_2_node));
+        assert!(!wb.overlays.a11y.focus_manager().is_trapped());
+        assert_eq!(
+            wb.overlays.a11y.focus_manager().focused(),
+            Some(pane_2_node)
+        );
     })
     .expect("verify settings closed and terminal restored");
 
@@ -93,13 +96,13 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
     if let Some(pid) = first_profile_id {
         win.update(cx, |wb, _, cx| {
             wb.open_profile_appearance_editor(&pid, cx);
-            assert!(wb.profile_editor.is_some());
+            assert!(wb.overlays.profile_editor.is_some());
             assert_eq!(
-                wb.a11y.focus_manager().active_scope(),
+                wb.overlays.a11y.focus_manager().active_scope(),
                 FOCUS_SCOPE_PROFILE_EDITOR
             );
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_PROFILE_EDITOR_CONTENT)
             );
         })
@@ -113,11 +116,14 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
         );
         win.update(cx, |wb, _, _| {
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_PROFILE_EDITOR_CANCEL)
             );
             assert_eq!(
-                wb.profile_editor.as_ref().and_then(|e| e.focused_a11y_node),
+                wb.overlays
+                    .profile_editor
+                    .as_ref()
+                    .and_then(|e| e.focused_a11y_node),
                 Some(A11Y_NODE_PROFILE_EDITOR_CANCEL)
             );
         })
@@ -131,7 +137,7 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
         );
         win.update(cx, |wb, _, _| {
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_PROFILE_EDITOR_SAVE)
             );
         })
@@ -150,16 +156,19 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
             .expect("enter on cancel")
         );
         win.update(cx, |wb, _, _| {
-            assert!(wb.profile_editor.is_none());
-            assert!(!wb.a11y.focus_manager().is_trapped());
-            assert_eq!(wb.a11y.focus_manager().focused(), Some(pane_2_node));
+            assert!(wb.overlays.profile_editor.is_none());
+            assert!(!wb.overlays.a11y.focus_manager().is_trapped());
+            assert_eq!(
+                wb.overlays.a11y.focus_manager().focused(),
+                Some(pane_2_node)
+            );
         })
         .expect("verify profile editor closed and focus restored");
     }
 
     // 3. Multi-line paste confirmation: initial focus is Cancel; pressing Enter MUST cancel (not paste)!
     win.update(cx, |wb, _, cx| {
-        let pane = wb.pane_views[&pane_2].clone();
+        let pane = wb.sessions.pane_views[&pane_2].clone();
         pane.update(cx, |p, cx| {
             p.paste_text("line1\nline2\n".to_string(), cx);
             assert!(p.has_pending_paste());
@@ -169,7 +178,7 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
     cx.run_until_parked();
     win.update(cx, |wb, _, _| {
         assert_eq!(
-            wb.a11y.focus_manager().focused(),
+            wb.overlays.a11y.focus_manager().focused(),
             Some(A11Y_NODE_PASTE_CONFIRM_CANCEL)
         );
     })
@@ -182,9 +191,12 @@ fn p6_live_workbench_preferences_nav_arrows_close_activation_and_paste_cancel_en
     );
     cx.run_until_parked();
     win.update(cx, |wb, _, cx| {
-        assert!(!wb.pane_views[&pane_2].read(cx).has_pending_paste());
-        assert!(!wb.a11y.focus_manager().is_trapped());
-        assert_eq!(wb.a11y.focus_manager().focused(), Some(pane_2_node));
+        assert!(!wb.sessions.pane_views[&pane_2].read(cx).has_pending_paste());
+        assert!(!wb.overlays.a11y.focus_manager().is_trapped());
+        assert_eq!(
+            wb.overlays.a11y.focus_manager().focused(),
+            Some(pane_2_node)
+        );
     })
     .expect("paste canceled and focus restored");
 }

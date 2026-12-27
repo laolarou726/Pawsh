@@ -38,6 +38,7 @@ impl PawshWorkbench {
                 .map_or_else(Vec::new, |t| vec![t.id]),
             TabDragPayload::Group { group_id, .. } => {
                 let Some(provider) = self
+                    .services
                     .plugin_host
                     .services()
                     .get::<Arc<dyn TabOrganizationProvider>>()
@@ -88,10 +89,11 @@ impl PawshWorkbench {
     }
 
     fn clear_local_tab_drag_indicator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.core_tab_drag_indicator.take().is_some() {
+        if self.layout.core_tab_drag_indicator.take().is_some() {
             cx.notify();
         }
         if let Some(provider) = self
+            .services
             .plugin_host
             .services()
             .get::<Arc<dyn TabOrganizationProvider>>()
@@ -105,11 +107,15 @@ impl PawshWorkbench {
     }
 
     pub(super) fn cancel_active_tab_drag(&mut self, cx: &mut Context<Self>) {
-        self.active_tab_drag = None;
-        self.core_tab_drag_indicator = None;
-        self.workspace_hub
+        self.layout.active_tab_drag = None;
+        self.layout.core_tab_drag_indicator = None;
+        self.services
+            .workspace_hub
             .set_tab_drag_visual_mode(TabDragVisualMode::InWindow);
-        let (changed, prev_target, _) = self.workspace_hub.set_cross_window_drag_preview(None);
+        let (changed, prev_target, _) = self
+            .services
+            .workspace_hub
+            .set_cross_window_drag_preview(None);
         if changed && let Some(prev) = prev_target {
             Self::defer_notify_window_by_id(prev, cx);
         }
@@ -136,6 +142,7 @@ impl PawshWorkbench {
         }
         let pos = ev.event.position;
         let origin_pos = self
+            .layout
             .active_tab_drag
             .as_ref()
             .filter(|s| s.payload == payload)
@@ -146,6 +153,7 @@ impl PawshWorkbench {
 
         let (resolved_slot, visual_mode, next_preview) = if let Some(ref target_hit) = hit {
             let slots = self
+                .services
                 .workspace_hub
                 .window_tab_slots(target_hit.target_window_id);
             let (target_bottom, target_tb_h) = workbench_from_window(target_hit.target_handle, cx)
@@ -159,7 +167,11 @@ impl PawshWorkbench {
                         let cl = wb_ref.current_chrome_layout();
                         (
                             cl.titlebar_at_bottom(),
-                            wb_ref.theme.ui_scale().to_px_f32(cl.titlebar_height()),
+                            wb_ref
+                                .chrome
+                                .theme
+                                .ui_scale()
+                                .to_px_f32(cl.titlebar_height()),
                         )
                     },
                 );
@@ -187,6 +199,7 @@ impl PawshWorkbench {
         } else {
             let src_chrome = self.current_chrome_layout();
             let src_tb_h = self
+                .chrome
                 .theme
                 .ui_scale()
                 .to_px_f32(src_chrome.titlebar_height());
@@ -205,8 +218,11 @@ impl PawshWorkbench {
             (None, mode, None)
         };
 
-        self.workspace_hub.set_tab_drag_visual_mode(visual_mode);
+        self.services
+            .workspace_hub
+            .set_tab_drag_visual_mode(visual_mode);
         let (preview_changed, prev_target, next_target) = self
+            .services
             .workspace_hub
             .set_cross_window_drag_preview(next_preview);
         if hit.is_some() {
@@ -223,7 +239,7 @@ impl PawshWorkbench {
             }
         }
 
-        self.active_tab_drag = Some(window_drag::ActiveTabDragSession {
+        self.layout.active_tab_drag = Some(window_drag::ActiveTabDragSession {
             payload,
             origin_pos,
             last_pos: pos,
@@ -239,14 +255,17 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.active_tab_drag.take() else {
+        let Some(session) = self.layout.active_tab_drag.take() else {
             return;
         };
-        self.core_tab_drag_indicator = None;
-        self.workspace_hub
+        self.layout.core_tab_drag_indicator = None;
+        self.services
+            .workspace_hub
             .set_tab_drag_visual_mode(TabDragVisualMode::InWindow);
-        let (preview_changed, prev_target, _) =
-            self.workspace_hub.set_cross_window_drag_preview(None);
+        let (preview_changed, prev_target, _) = self
+            .services
+            .workspace_hub
+            .set_cross_window_drag_preview(None);
         if preview_changed && let Some(prev) = prev_target {
             Self::defer_notify_window_by_id(prev, cx);
         }
@@ -261,6 +280,7 @@ impl PawshWorkbench {
 
         if let Some(target_hit) = hit {
             let slots = self
+                .services
                 .workspace_hub
                 .window_tab_slots(target_hit.target_window_id);
             let (target_bottom, target_tb_h) = workbench_from_window(target_hit.target_handle, cx)
@@ -274,7 +294,11 @@ impl PawshWorkbench {
                         let cl = wb_ref.current_chrome_layout();
                         (
                             cl.titlebar_at_bottom(),
-                            wb_ref.theme.ui_scale().to_px_f32(cl.titlebar_height()),
+                            wb_ref
+                                .chrome
+                                .theme
+                                .ui_scale()
+                                .to_px_f32(cl.titlebar_height()),
                         )
                     },
                 );
@@ -299,6 +323,7 @@ impl PawshWorkbench {
 
         let src_chrome = self.current_chrome_layout();
         let src_tb_h = self
+            .chrome
             .theme
             .ui_scale()
             .to_px_f32(src_chrome.titlebar_height());
@@ -348,6 +373,7 @@ impl PawshWorkbench {
         }
 
         let org_provider = self
+            .services
             .plugin_host
             .services()
             .get::<Arc<dyn TabOrganizationProvider>>();
@@ -411,20 +437,20 @@ impl PawshWorkbench {
             closed_tab_ids.push(tab_id);
             let progress = self.state.tab_progress.remove(&tab_id);
             for (pid, sid) in tab.terminal_leaves() {
-                self.observer_bridge.detach_session(sid);
-                self.pane_views.remove(&pid);
-                if let Some(desktop) = self.desktop_pane_views.remove(&pid) {
+                self.sessions.observer_bridge.detach_session(sid);
+                self.sessions.pane_views.remove(&pid);
+                if let Some(desktop) = self.sessions.desktop_pane_views.remove(&pid) {
                     desktop.update(cx, |p, cx| p.release_gpu_resources(window, cx));
                 }
-                self.session_workers_map.write().remove(&sid);
-                self.search_overlay_store.remove(sid);
-                self.command_line_tracker.remove_session(sid);
+                self.sessions.workers_map.write().remove(&sid);
+                self.overlays.search_overlay_store.remove(sid);
+                self.sessions.command_line_tracker.remove_session(sid);
                 if self.state.zoomed_pane == Some(pid) {
                     self.state.zoomed_pane = None;
                 }
                 if let (Some(meta), Some((worker, dirty_slot))) = (
                     self.state.sessions.remove(&sid),
-                    self.sessions.detach_session(sid),
+                    self.sessions.manager.detach_session(sid),
                 ) {
                     sessions.insert(
                         sid,
@@ -573,10 +599,11 @@ impl PawshWorkbench {
                 cx,
             )
         });
-        let bg_appearance = gpui_background_appearance(self.theme.surface_style.backdrop_mode);
+        let bg_appearance =
+            gpui_background_appearance(self.chrome.theme.surface_style.backdrop_mode);
         let options = pawsh_window_options_on_display(bounds, display_id, bg_appearance);
-        let token = self.workspace_hub.stage_detached_tab(transfer);
-        let hub_for_spawn = Arc::clone(&self.workspace_hub);
+        let token = self.services.workspace_hub.stage_detached_tab(transfer);
+        let hub_for_spawn = Arc::clone(&self.services.workspace_hub);
 
         let opening = gpui_kit::open_window(options, cx, move |new_window, cx| {
             let mode = hub_for_spawn.take_staged_tab(token).map_or(
@@ -644,7 +671,8 @@ impl PawshWorkbench {
             return;
         };
 
-        self.workspace_hub
+        self.services
+            .workspace_hub
             .queue_incoming_tab(target_window_id, transfer);
 
         let self_window = window.window_handle();
@@ -665,31 +693,34 @@ impl PawshWorkbench {
             });
         }
         if cx.has_global::<AppSharedContext>() {
-            let mut next_transfer_rev = self.last_seen_tab_transfer_rev;
-            let mut next_shared_rev = self.last_seen_shared_rev;
+            let mut next_transfer_rev = self.services.last_seen_tab_transfer_rev;
+            let mut next_shared_rev = self.services.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_tab_transfer_revision();
                 next_transfer_rev = shared.tab_transfer_revision;
                 next_shared_rev = shared.revision;
             });
-            self.last_seen_tab_transfer_rev = next_transfer_rev;
-            self.last_seen_shared_rev = next_shared_rev;
+            self.services.last_seen_tab_transfer_rev = next_transfer_rev;
+            self.services.last_seen_shared_rev = next_shared_rev;
         }
 
         // If we handed away our last live tab to another existing window, close this shell cleanly.
         if self.state.tabs.is_empty() {
-            self.force_closing = true;
+            self.chrome.force_closing = true;
             tracing::info!(
                 window_id = %self.state.window_id,
                 open_tabs = self.state.tabs.len(),
                 "closing Pawsh window after transferring last tab"
             );
-            self.window_alive.store(false, Ordering::Release);
-            self.last_applied_taskbar_progress = Some(TerminalProgressUpdate::hidden());
+            self.chrome.window_alive.store(false, Ordering::Release);
+            self.chrome.last_applied_taskbar_progress = Some(TerminalProgressUpdate::hidden());
             window_modes::apply_taskbar_progress(window, TerminalProgressUpdate::hidden());
-            self.system_tray.remove_tray_icon();
-            self.workspace_hub.unregister_window(self.state.window_id);
-            self.workspace_hub
+            self.chrome.system_tray.remove_tray_icon();
+            self.services
+                .workspace_hub
+                .unregister_window(self.state.window_id);
+            self.services
+                .workspace_hub
                 .remove_window_snapshot(self.state.window_id);
             self.flush_workspace_state_sync_excluding(self.state.window_id, window);
             backdrop_blur::remove_window_backdrop_blur(window, cx);
@@ -711,7 +742,8 @@ impl PawshWorkbench {
         if source_window_id == self.state.window_id {
             return;
         }
-        self.workspace_hub
+        self.services
+            .workspace_hub
             .queue_adopt_request(PendingWindowAdoptRequest {
                 source_window_id,
                 tab_id,
@@ -720,15 +752,15 @@ impl PawshWorkbench {
                 place_after,
             });
         if cx.has_global::<AppSharedContext>() {
-            let mut next_transfer_rev = self.last_seen_tab_transfer_rev;
-            let mut next_shared_rev = self.last_seen_shared_rev;
+            let mut next_transfer_rev = self.services.last_seen_tab_transfer_rev;
+            let mut next_shared_rev = self.services.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_tab_transfer_revision();
                 next_transfer_rev = shared.tab_transfer_revision;
                 next_shared_rev = shared.revision;
             });
-            self.last_seen_tab_transfer_rev = next_transfer_rev;
-            self.last_seen_shared_rev = next_shared_rev;
+            self.services.last_seen_tab_transfer_rev = next_transfer_rev;
+            self.services.last_seen_shared_rev = next_shared_rev;
         }
     }
 
@@ -739,7 +771,10 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         // 1. Outgoing requests where another window asked us to hand over one of our tabs.
-        let outgoing = self.workspace_hub.take_adopt_requests(self.state.window_id);
+        let outgoing = self
+            .services
+            .workspace_hub
+            .take_adopt_requests(self.state.window_id);
         let mut sent_any = false;
         for req in outgoing {
             if let Some(transfer) = self.extract_live_tabs_transfer(
@@ -750,30 +785,34 @@ impl PawshWorkbench {
                 window,
                 cx,
             ) {
-                self.workspace_hub
+                self.services
+                    .workspace_hub
                     .queue_incoming_tab(req.target_window_id, transfer);
                 sent_any = true;
             }
         }
         if sent_any {
             if cx.has_global::<AppSharedContext>() {
-                let mut next_transfer_rev = self.last_seen_tab_transfer_rev;
-                let mut next_shared_rev = self.last_seen_shared_rev;
+                let mut next_transfer_rev = self.services.last_seen_tab_transfer_rev;
+                let mut next_shared_rev = self.services.last_seen_shared_rev;
                 cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                     shared.bump_tab_transfer_revision();
                     next_transfer_rev = shared.tab_transfer_revision;
                     next_shared_rev = shared.revision;
                 });
-                self.last_seen_tab_transfer_rev = next_transfer_rev;
-                self.last_seen_shared_rev = next_shared_rev;
+                self.services.last_seen_tab_transfer_rev = next_transfer_rev;
+                self.services.last_seen_shared_rev = next_shared_rev;
             }
             // If we handed away our last live tab to another window, close this empty shell window cleanly!
             if self.state.tabs.is_empty() {
-                self.force_closing = true;
-                self.window_alive.store(false, Ordering::Release);
-                self.system_tray.remove_tray_icon();
-                self.workspace_hub.unregister_window(self.state.window_id);
-                self.workspace_hub
+                self.chrome.force_closing = true;
+                self.chrome.window_alive.store(false, Ordering::Release);
+                self.chrome.system_tray.remove_tray_icon();
+                self.services
+                    .workspace_hub
+                    .unregister_window(self.state.window_id);
+                self.services
+                    .workspace_hub
                     .remove_window_snapshot(self.state.window_id);
                 self.flush_workspace_state_sync_excluding(self.state.window_id, window);
                 backdrop_blur::remove_window_backdrop_blur(window, cx);
@@ -783,7 +822,10 @@ impl PawshWorkbench {
         }
 
         // 2. Incoming detached live tabs routed to this window.
-        let incoming = self.workspace_hub.take_incoming_tabs(self.state.window_id);
+        let incoming = self
+            .services
+            .workspace_hub
+            .take_incoming_tabs(self.state.window_id);
         for transfer in incoming {
             self.adopt_detached_tab(transfer, window, cx);
         }
@@ -858,6 +900,7 @@ impl PawshWorkbench {
 
         if let Some(tab_org_meta) = transfer.tab_org
             && let Some(provider) = self
+                .services
                 .plugin_host
                 .services()
                 .get::<Arc<dyn TabOrganizationProvider>>()
@@ -871,7 +914,7 @@ impl PawshWorkbench {
         self.sync_all_pane_focus_and_visibility(cx);
         self.sync_window_title(window);
         self.sync_taskbar_progress(window);
-        self.focus_handle.focus(window, cx);
+        self.layout.focus_handle.focus(window, cx);
 
         let mut follow = VecDeque::new();
         for (tab_id, sid) in opened_events {

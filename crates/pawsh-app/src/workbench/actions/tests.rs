@@ -773,13 +773,13 @@ fn prompt_nav_and_command_actions_work_end_to_end_in_core_workbench(
         let slot = std::sync::Arc::new(parking_lot::RwLock::new(std::sync::Arc::clone(
             &dirty_notify,
         )));
-        wb.sessions.adopt_session(
+        wb.sessions.manager.adopt_session(
             session_2,
             worker.clone(),
             slot,
             std::sync::Arc::clone(&dirty_notify),
         );
-        let entity = wb.pane_views[&pane_2].clone();
+        let entity = wb.sessions.pane_views[&pane_2].clone();
         entity.update(cx, |pane, cx| {
             pane.bind_worker(worker.clone(), std::sync::Arc::clone(&dirty_notify), cx);
             pane.refresh_snapshot_from_worker(cx);
@@ -875,7 +875,7 @@ fn prompt_nav_and_command_actions_work_end_to_end_in_core_workbench(
     // 6. Entering alt-screen prevents core.rerun_last_command from injecting into TUI apps.
     worker.with_engine(|eng| eng.process_bytes(b"\x1b[?1049h"));
     win.update(cx, |wb, window, cx| {
-        let entity = wb.pane_views[&pane_2].clone();
+        let entity = wb.sessions.pane_views[&pane_2].clone();
         entity.update(cx, TerminalPaneView::refresh_snapshot_from_worker);
         wb.dispatch_host_action(
             HostAction::invoke_command(CommandId::from("core.rerun_last_command")),
@@ -993,7 +993,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
             let slot = std::sync::Arc::new(parking_lot::RwLock::new(std::sync::Arc::clone(
                 &dirty_notify,
             )));
-            wb.sessions.adopt_session(
+            wb.sessions.manager.adopt_session(
                 session_2,
                 worker.clone(),
                 slot,
@@ -1002,7 +1002,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
             if let Some(meta) = wb.state.sessions.get_mut(&session_2) {
                 meta.target = prod_target.clone();
             }
-            let entity = wb.pane_views[&pane_2].clone();
+            let entity = wb.sessions.pane_views[&pane_2].clone();
             entity.update(cx, |pane, cx| {
                 pane.bind_worker(worker.clone(), std::sync::Arc::clone(&dirty_notify), cx);
                 pane.refresh_snapshot_from_worker(cx);
@@ -1012,26 +1012,34 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
             {
                 let (domain, ui) = pawsh_plugin_env_isolation::create_plugin();
                 let pid = wb
+                    .services
                     .plugin_host
                     .register(domain)
                     .expect("register env_isolation");
-                wb.plugin_host
+                wb.services
+                    .plugin_host
                     .activate_plugin(&pid, &PluginsConfig::default(), std::path::Path::new("."))
                     .expect("activate env_isolation");
-                wb.ui_extensions.register(ui);
-                let _ =
-                    wb.ui_extensions
-                        .activate(&pid, None, std::path::Path::new("."), window, cx);
+                wb.services.ui_extensions.register(ui);
+                let _ = wb.services.ui_extensions.activate(
+                    &pid,
+                    None,
+                    std::path::Path::new("."),
+                    window,
+                    cx,
+                );
                 pid
             }
             #[cfg(not(feature = "plugin-env-isolation"))]
             {
                 let _ = window;
                 let pid = wb
+                    .services
                     .plugin_host
                     .register(Box::new(CoreTestGuardPlugin))
                     .expect("register test guard");
-                wb.plugin_host
+                wb.services
+                    .plugin_host
                     .activate_plugin(&pid, &PluginsConfig::default(), std::path::Path::new("."))
                     .expect("activate test guard");
                 pid
@@ -1048,6 +1056,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
             cx,
         );
         let pending = wb
+            .overlays
             .command_guard_pending
             .as_ref()
             .expect("dangerous rerun_last_command must open command guard modal");
@@ -1063,7 +1072,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
     // Cancelling (even CancelAndClearLine) must NOT send Ctrl+U or command bytes.
     win.update(cx, |wb, window, cx| {
         wb.handle_command_guard_action(CommandGuardAction::CancelAndClearLine, window, cx);
-        assert!(wb.command_guard_pending.is_none());
+        assert!(wb.overlays.command_guard_pending.is_none());
     })
     .unwrap();
     assert!(
@@ -1083,6 +1092,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
             cx,
         );
         let pending = wb
+            .overlays
             .command_guard_pending
             .as_ref()
             .expect("command-block Rerun on dangerous PROD command must open guard modal");
@@ -1095,7 +1105,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
     // Explicitly confirming Execute dispatches the exact rerun bytes!
     win.update(cx, |wb, window, cx| {
         wb.handle_command_guard_action(CommandGuardAction::Execute, window, cx);
-        assert!(wb.command_guard_pending.is_none());
+        assert!(wb.overlays.command_guard_pending.is_none());
     })
     .unwrap();
     let after_confirm = wait_for_written_count(&rt, &written, &write_notify, 1);
@@ -1111,7 +1121,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
             window,
             cx,
         );
-        assert!(wb.command_guard_pending.is_none());
+        assert!(wb.overlays.command_guard_pending.is_none());
     })
     .unwrap();
     let after_safe = wait_for_written_count(&rt, &written, &write_notify, 2);
@@ -1129,6 +1139,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
             cx,
         );
         let pending = wb
+            .overlays
             .command_guard_pending
             .as_ref()
             .expect("ExecuteGuardedCommand on dangerous PROD command must open guard modal");
@@ -1139,17 +1150,21 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
     assert_eq!(written.lock().len(), 2);
     win.update(cx, |wb, window, cx| {
         wb.handle_command_guard_action(CommandGuardAction::Cancel, window, cx);
-        assert!(wb.command_guard_pending.is_none());
+        assert!(wb.overlays.command_guard_pending.is_none());
     })
     .unwrap();
     assert_eq!(written.lock().len(), 2);
 
     // 4. Deactivating the guard plugin lets dangerous reruns dispatch cleanly with zero modal.
     win.update(cx, |wb, window, cx| {
-        wb.plugin_host
+        wb.services
+            .plugin_host
             .deactivate_plugin(&guard_plugin_id)
             .expect("deactivate guard");
-        let _ = wb.ui_extensions.deactivate(&guard_plugin_id, window, cx);
+        let _ = wb
+            .services
+            .ui_extensions
+            .deactivate(&guard_plugin_id, window, cx);
         wb.dispatch_host_action(
             HostAction::RerunCommandBlock {
                 session_id: session_2,
@@ -1158,7 +1173,7 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
             window,
             cx,
         );
-        assert!(wb.command_guard_pending.is_none());
+        assert!(wb.overlays.command_guard_pending.is_none());
     })
     .unwrap();
     let after_disabled = wait_for_written_count(&rt, &written, &write_notify, 3);

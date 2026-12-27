@@ -462,7 +462,8 @@ mod tests {
             ],
         };
         wb_entity.update(cx, |wb, _| {
-            wb.launch_configs_state
+            wb.services
+                .launch_configs_state
                 .write()
                 .user_file
                 .upsert(&dev_cfg)
@@ -540,9 +541,13 @@ mod tests {
             }
         }
         wb_entity.read_with(cx, |wb, _| {
-            assert!(wb.workspace_trust_modal.is_some());
+            assert!(wb.overlays.workspace_trust_modal.is_some());
             assert_eq!(
-                wb.workspace_trust_modal.as_ref().unwrap().trust_status,
+                wb.overlays
+                    .workspace_trust_modal
+                    .as_ref()
+                    .unwrap()
+                    .trust_status,
                 WorkspaceTrustStatus::Untrusted
             );
             assert_eq!(wb.state.tabs.len(), tabs_after_dev);
@@ -554,7 +559,7 @@ mod tests {
         })
         .unwrap();
         let tabs_after_trust = wb_entity.read_with(cx, |wb, _| {
-            assert!(wb.workspace_trust_modal.is_none());
+            assert!(wb.overlays.workspace_trust_modal.is_none());
             wb.state.tabs.len()
         });
         assert_eq!(tabs_after_trust, tabs_after_dev + 1);
@@ -581,7 +586,10 @@ mod tests {
         }
         wb_entity.read_with(cx, |wb, _| {
             assert!(matches!(
-                wb.workspace_trust_modal.as_ref().map(|m| &m.trust_status),
+                wb.overlays
+                    .workspace_trust_modal
+                    .as_ref()
+                    .map(|m| &m.trust_status),
                 Some(WorkspaceTrustStatus::DigestChanged { .. })
             ));
             assert_eq!(wb.state.tabs.len(), tabs_after_trust);
@@ -630,7 +638,7 @@ mod tests {
         };
         win.update(cx, |wb, window, cx| {
             {
-                let mut guard = wb.launch_configs_state.write();
+                let mut guard = wb.services.launch_configs_state.write();
                 guard.user_file.upsert(&user_dev).unwrap();
                 guard.record_repo_workspace(repo_ws.clone());
             }
@@ -643,6 +651,7 @@ mod tests {
                 Some(&canonical_root),
             ));
             let en_title = wb
+                .services
                 .plugin_host
                 .commands()
                 .get(&user_cmd_id)
@@ -650,11 +659,18 @@ mod tests {
                 .title
                 .clone();
             assert!(en_title.starts_with("Launch: dev"), "got {en_title}");
-            assert!(wb.plugin_host.commands().get(&repo_cmd_id).is_some());
+            assert!(
+                wb.services
+                    .plugin_host
+                    .commands()
+                    .get(&repo_cmd_id)
+                    .is_some()
+            );
 
             let mut queue = VecDeque::new();
             wb.sync_active_locale(Locale::ZhCn, false, &mut queue, window, cx);
             let zh_title = wb
+                .services
                 .plugin_host
                 .commands()
                 .get(&user_cmd_id)
@@ -673,7 +689,7 @@ mod tests {
         cx.run_until_parked();
 
         wb_entity.read_with(cx, |wb, _| {
-            let modal = wb.workspace_trust_modal.as_ref().expect(
+            let modal = wb.overlays.workspace_trust_modal.as_ref().expect(
                 "repo-scoped command must prompt Workspace Trust instead of launching user 'dev'",
             );
             assert_eq!(modal.repo_workspace.repo_root, canonical_root);
@@ -691,7 +707,7 @@ mod tests {
         cx.run_until_parked();
 
         wb_entity.read_with(cx, |wb, _| {
-            assert!(wb.workspace_trust_modal.is_none());
+            assert!(wb.overlays.workspace_trust_modal.is_none());
             let notice = wb
                 .state
                 .active_notice
@@ -764,19 +780,19 @@ mod tests {
         win.update(cx, |wb, window, cx| {
             wb.open_save_launch_config_modal(window, cx);
             wb.open_save_launch_config_modal(window, cx);
-            assert!(wb.a11y.focus_manager().is_trapped());
+            assert!(wb.overlays.a11y.focus_manager().is_trapped());
             wb.close_save_launch_config_modal(cx);
             assert!(
-                !wb.a11y.focus_manager().is_trapped(),
+                !wb.overlays.a11y.focus_manager().is_trapped(),
                 "Save modal leaked an A11y focus trap on double-open"
             );
 
             wb.open_manage_launch_configs_modal(window, cx);
             wb.open_manage_launch_configs_modal(window, cx);
-            assert!(wb.a11y.focus_manager().is_trapped());
+            assert!(wb.overlays.a11y.focus_manager().is_trapped());
             wb.close_manage_launch_configs_modal(cx);
             assert!(
-                !wb.a11y.focus_manager().is_trapped(),
+                !wb.overlays.a11y.focus_manager().is_trapped(),
                 "Manage modal leaked an A11y focus trap on double-open"
             );
 
@@ -794,10 +810,10 @@ mod tests {
                 window,
                 cx,
             );
-            assert!(wb.a11y.focus_manager().is_trapped());
+            assert!(wb.overlays.a11y.focus_manager().is_trapped());
             wb.close_workspace_trust_modal(cx);
             assert!(
-                !wb.a11y.focus_manager().is_trapped(),
+                !wb.overlays.a11y.focus_manager().is_trapped(),
                 "Workspace Trust modal leaked an A11y focus trap on double-open"
             );
 
@@ -812,15 +828,15 @@ mod tests {
             wb.handle_save_launch_config_key_down(&tab_ev, window, cx); // Name -> Desc
             wb.handle_save_launch_config_key_down(&tab_ev, window, cx); // Desc -> Cancel
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(a11y::A11Y_NODE_SAVE_LAUNCH_CANCEL)
             );
             wb.handle_save_launch_config_action(SaveLaunchConfigAction::FocusField(0), window, cx);
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(a11y::A11Y_NODE_SAVE_LAUNCH_NAME)
             );
-            if let Some(modal) = wb.save_launch_config_modal.as_mut() {
+            if let Some(modal) = wb.overlays.save_launch_config_modal.as_mut() {
                 modal.name_input.set_text("clicked-save");
             }
             let enter_ev = KeyDownEvent {
@@ -829,9 +845,10 @@ mod tests {
                 prefer_character_input: false,
             };
             wb.handle_save_launch_config_key_down(&enter_ev, window, cx);
-            assert!(wb.save_launch_config_modal.is_none());
+            assert!(wb.overlays.save_launch_config_modal.is_none());
             assert!(
-                wb.launch_configs_state
+                wb.services
+                    .launch_configs_state
                     .read()
                     .user_file
                     .find("clicked-save")
@@ -841,11 +858,13 @@ mod tests {
 
             // 3. Multi-pane guarded startup commands MUST NOT clobber the first active CommandGuard.
             let guard_id = wb
+                .services
                 .plugin_host
                 .register(Box::new(AlwaysConfirmGuardPlugin))
                 .expect("register guard plugin");
             let guard_cfg_dir = std::env::temp_dir();
-            wb.plugin_host
+            wb.services
+                .plugin_host
                 .activate_plugin(&guard_id, &PluginsConfig::default(), &guard_cfg_dir)
                 .expect("activate guard plugin");
 
@@ -882,6 +901,7 @@ mod tests {
 
         wb_entity.read_with(cx, |wb, _| {
             let pending = wb
+                .overlays
                 .command_guard_pending
                 .as_ref()
                 .expect("first pane must open CommandGuard modal");

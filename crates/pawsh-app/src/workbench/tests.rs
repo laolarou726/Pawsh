@@ -1,22 +1,48 @@
 //! Unit and headless GPUI integration tests for [PawshWorkbench].
 
+use super::close_confirm::CloseConfirmIntent;
+use super::command_guard::SessionCommandLineTracker;
+use super::observer_bridge::SessionObserverBridge;
+use super::services::{LazySettingsSnapshot, NoticeToastItem};
 use super::state::CoreSessionMeta;
+use super::window_modes::{QuakeWindowController, SystemTrayController};
 use super::*;
-use crate::core_settings::{SettingsModalMotion, render_core_settings_modal};
-use crate::power_monitor::subscribe_power_monitor;
-use crate::updater::UpdateStatus;
-use gpui_kit::{
-    ClipboardItem, ElementId, IntoElement, ParentElement, Point, Render, Styled, canvas, div, point,
+use crate::cli::CliLaunchOptions;
+use crate::core_settings::{
+    SettingsModalMotion, render_core_settings_modal, resolve_active_settings_tab,
 };
+use crate::logging_init::LogRuntime;
+use crate::power_monitor::subscribe_power_monitor;
+use crate::session_manager::SessionManager;
+use crate::terminal_pane::TerminalPaneView;
+use crate::terminal_pane::effects::TerminalVisualEffects;
+use crate::updater::{UpdateManager, UpdateStatus};
+use crate::workspace_hub::{AppSharedContext, WorkspaceHubState};
+use gpui_kit::{
+    AppContext, BorrowAppContext, Bounds, ClipboardItem, ElementId, IntoElement, ParentElement,
+    Pixels, Point, Render, Styled, canvas, div, point, px, size,
+};
+use parking_lot::RwLock;
 use pawsh_components::{Toast, Tone};
 use pawsh_config::{
-    ConfigStore, TerminalSettings, WindowCloseBehavior, normalize_workspace_folder_path,
+    AppConfig, ConfigStore, KeybindingsConfig, NewSessionWorkingDirMode, TerminalSettings,
+    UiDensity, WindowCloseBehavior, normalize_workspace_folder_path,
 };
-use pawsh_core::{SplitDirection, WindowId};
-use pawsh_plugin_api::{PluginCapabilities, TabDragPayload, WorkspaceHub};
-use pawsh_ui::UiPlugin;
-use std::path::Path;
-use std::sync::atomic::AtomicU64;
+use pawsh_core::{
+    ConnectionState, NoticeLevel, SessionNotice, SplitDirection, SystemHighContrast, TabId,
+    ThemeTone, WindowId,
+};
+use pawsh_motion::{PageTransitionController, PresenceController, PresenceSlot};
+use pawsh_plugin_api::{
+    PanelDockRegistry, PluginCapabilities, PluginHost, SearchOverlayStore, TabDragPayload,
+    WorkspaceHub,
+};
+use pawsh_ui::{MotionPolicy, ResolvedTheme, UiPlugin};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::time::Instant;
+use tokio::sync::Notify;
 
 struct StubMotionPlugin;
 
@@ -493,165 +519,175 @@ impl PawshWorkbench {
 
         let mut wb = Self {
             state,
-            sessions,
-            plugin_host,
-            ui_extensions,
-            pane_views: HashMap::new(),
-            desktop_pane_views: HashMap::new(),
-            theme: Arc::clone(&theme),
-            motion,
-            os_reduce_motion: true,
-            system_tone: ThemeTone::Dark,
-            system_accent: None,
-            system_high_contrast: SystemHighContrast::inactive(),
-            settings_motion,
-            settings_page_transition,
-            close_confirm_open: false,
-            close_confirm_intent: CloseConfirmIntent::CloseWindow,
-            close_confirm_remember: false,
-            close_confirm_motion,
-            command_guard_pending: None,
-            command_guard_motion: PresenceController::for_overlay(false, &motion),
-            mcp_approval_pending: None,
-            mcp_approval_queue: VecDeque::new(),
-            mcp_approval_motion: PresenceController::for_overlay(false, &motion),
-            mcp_approval_timer_task: None,
-            mcp_approval_seq: 0,
-            plugin_permission_motion: PresenceController::for_overlay(false, &motion),
-            #[cfg(feature = "external-plugins")]
-            pending_staged_plugin: None,
-            external_drawer: None,
-            #[cfg(feature = "external-plugins")]
-            external_terminal_snapshot: Arc::new(RwLock::new(
-                external_ui::ExternalTerminalSessionSnapshot::default(),
-            )),
-            active_transfer: None,
-            transfer_modal_motion: PresenceController::for_overlay(false, &motion),
-            pending_drop_upload: HashMap::new(),
-            profile_editor: None,
-            command_line_tracker: SessionCommandLineTracker::new(),
-            history_service: pawsh_core::HistoryService::in_memory_seeded(Vec::new()),
-            history_overlay: None,
-            history_overlay_motion: PresenceController::for_overlay(false, &motion),
-            clear_history_confirm_open: false,
-            clear_history_confirm_motion: PresenceController::for_overlay(false, &motion),
-            launch_configs_state: Arc::new(RwLock::new(
-                launch_configs::LaunchConfigsSharedState::default(),
-            )),
-            save_launch_config_modal: None,
-            save_launch_config_motion: PresenceController::for_overlay(false, &motion),
-            workspace_trust_modal: None,
-            workspace_trust_motion: PresenceController::for_overlay(false, &motion),
-            manage_launch_configs_open: false,
-            manage_launch_configs_motion: PresenceController::for_overlay(false, &motion),
-            launch_configs_save_task: None,
-            workspace_trust_save_task: None,
-            quake_controller: QuakeWindowController::new(false),
-            window_alive: Arc::new(AtomicBool::new(true)),
-            system_tray: SystemTrayController::new(),
-            last_window_bounds: window.bounds(),
-            last_viewport_size: window.viewport_size(),
-            last_normal_window_size: (
-                pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH,
-                pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT,
-            ),
-            native_hwnd: window_drag::resolve_window_native_hwnd(window),
-            core_tab_drag_indicator: None,
-            active_tab_drag: None,
-            force_closing: false,
-            ephemeral_exec_window: false,
-            auto_close_sessions: HashSet::new(),
-            popover_slot,
-            overlay_slot,
-            notice_slot,
-            notice_seq: 0,
-            initial_reveal_duration: None,
-            focus_handle,
-            a11y,
-            a11y_window_attached: false,
-            a11y_active_hint,
-            ime_marked_text: String::new(),
-            ime_marked_selected_utf16: 0..0,
-            workspace_hub,
-            log_runtime,
-            updater,
-            search_overlay_store: Arc::new(SearchOverlayStore::new()),
-            panel_dock_registry: Arc::new(PanelDockRegistry::new()),
-            session_workers_map: Arc::new(RwLock::new(HashMap::new())),
-            settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
-                config.clone(),
-            ))),
-            keybindings_snapshot_mirror: Arc::new(RwLock::new((
-                KeybindingsConfig::default(),
-                Vec::new(),
-            ))),
-            cached_keybinding_conflicts: Vec::new(),
-            last_sync_config_hash: None,
-            last_sync_baseline_config: Some(config.clone()),
-            suppress_config_saved_event: false,
-            active_highlighter: None,
-            highlighter_mirror: Arc::new(RwLock::new(None)),
-            visual_effects: TerminalVisualEffects::default(),
-            observer_bridge,
-            observer_line_queue,
-            backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
-            cached_i18n,
-            cached_i18n_rev,
-            last_drawer_animating: false,
-            last_has_interactive_overlay: false,
-            cached_workspace_summaries_key: None,
-            cached_tab_summaries: Vec::new(),
-            cached_all_sessions: Vec::new(),
-            cached_active_session_key: None,
-            cached_active_session: None,
-            cached_plugin_descriptors: Vec::new(),
-            last_seen_shared_rev: 0,
-            last_seen_locale_rev: 0,
-            last_seen_appearance_rev: 0,
-            last_seen_titlebar_buttons_rev: 0,
-            last_seen_panel_docks_rev: 0,
-            last_seen_plugin_config_rev: 0,
-            last_seen_config_watch_rev: 0,
-            last_seen_tab_transfer_rev: 0,
-            last_seen_recent_workspaces_rev: 0,
-            #[cfg(feature = "external-plugins")]
-            last_seen_external_plugins_rev: 0,
-            last_applied_taskbar_progress: None,
-            window_active: true,
-            plugin_window_revision: 0,
-            fg_cmd_poll_notify: Arc::new(Notify::new()),
-            config_recovery: initial_config_recovery,
-            config_recovery_busy: false,
-            config_recovery_task: None,
-            config_load_report: pawsh_config::ConfigLoadReport::default(),
-            unknown_keys_dismissed_sig: None,
-            settings_bundle_ui: crate::core_settings::CoreSettingsBundleUiState::default(),
-            settings_bundle_task: None,
-            save_debounce_task: None,
-            window_size_save_task: None,
-            window_size_dirty: false,
-            workspace_save_task: None,
-            recent_workspaces_save_task: None,
-            recent_workspaces_dirty: false,
-            notice_dismiss_task: None,
-            profile_refresh_task: None,
-            focus_probe_task: None,
-            appearance_probe_task: None,
-            _appearance_sub: appearance_sub,
-            _activation_sub: activation_sub,
-            _bounds_sub: bounds_sub,
-            _global_sub: None,
-            _control_pump_task: control_pump_task,
-            _observer_line_pump_task: observer_line_pump_task,
-            _observer_interest_task: observer_interest_task,
-            _fg_cmd_poll_task: fg_cmd_poll_task,
-            _power_monitor_task: power_monitor_task,
-            _power_monitor_guard: power_guard,
-            _system_accent_task: system_accent_task,
-            _system_accent_watcher: None,
-            _system_high_contrast_task: system_high_contrast_task,
-            _system_high_contrast_watcher: None,
-            _update_watch_task: None,
+            sessions: SessionsState {
+                manager: sessions,
+                pane_views: HashMap::new(),
+                desktop_pane_views: HashMap::new(),
+                workers_map: Arc::new(RwLock::new(HashMap::new())),
+                command_line_tracker: SessionCommandLineTracker::new(),
+                active_transfer: None,
+                pending_drop_upload: HashMap::new(),
+                auto_close_sessions: HashSet::new(),
+                active_highlighter: None,
+                highlighter_mirror: Arc::new(RwLock::new(None)),
+                observer_bridge,
+                observer_line_queue,
+                #[cfg(feature = "external-plugins")]
+                external_terminal_snapshot: Arc::new(RwLock::new(
+                    external_ui::ExternalTerminalSessionSnapshot::default(),
+                )),
+            },
+            layout: LayoutState {
+                focus_handle,
+                ime_marked_text: String::new(),
+                ime_marked_selected_utf16: 0..0,
+                last_window_bounds: window.bounds(),
+                last_viewport_size: window.viewport_size(),
+                last_normal_window_size: (
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH,
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT,
+                ),
+                window_size_dirty: false,
+                core_tab_drag_indicator: None,
+                active_tab_drag: None,
+                panel_dock_registry: Arc::new(PanelDockRegistry::new()),
+                last_drawer_animating: false,
+            },
+            chrome: ChromeState {
+                theme: Arc::clone(&theme),
+                motion,
+                os_reduce_motion: true,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                system_high_contrast: SystemHighContrast::inactive(),
+                visual_effects: TerminalVisualEffects::default(),
+                backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
+                cached_i18n,
+                cached_i18n_rev,
+                quake_controller: QuakeWindowController::new(false),
+                system_tray: SystemTrayController::new(),
+                window_alive: Arc::new(AtomicBool::new(true)),
+                native_hwnd: window_drag::resolve_window_native_hwnd(window),
+                window_active: true,
+                force_closing: false,
+                ephemeral_exec_window: false,
+                initial_reveal_duration: None,
+                notice_slot,
+                notice_seq: 0,
+                last_applied_taskbar_progress: None,
+                plugin_window_revision: 0,
+                config_recovery: initial_config_recovery,
+                config_recovery_busy: false,
+                config_load_report: pawsh_config::ConfigLoadReport::default(),
+                unknown_keys_dismissed_sig: None,
+                cached_workspace_summaries_key: None,
+                cached_tab_summaries: Vec::new(),
+                cached_all_sessions: Vec::new(),
+                cached_active_session_key: None,
+                cached_active_session: None,
+                cached_plugin_descriptors: Vec::new(),
+            },
+            overlays: OverlayState {
+                settings_motion,
+                settings_page_transition,
+                close_confirm_open: false,
+                close_confirm_intent: CloseConfirmIntent::CloseWindow,
+                close_confirm_remember: false,
+                close_confirm_motion,
+                command_guard_pending: None,
+                command_guard_motion: PresenceController::for_overlay(false, &motion),
+                mcp_approval_pending: None,
+                mcp_approval_queue: VecDeque::new(),
+                mcp_approval_motion: PresenceController::for_overlay(false, &motion),
+                mcp_approval_timer_task: None,
+                mcp_approval_seq: 0,
+                plugin_permission_motion: PresenceController::for_overlay(false, &motion),
+                #[cfg(feature = "external-plugins")]
+                pending_staged_plugin: None,
+                external_drawer: None,
+                transfer_modal_motion: PresenceController::for_overlay(false, &motion),
+                profile_editor: None,
+                history_overlay: None,
+                history_overlay_motion: PresenceController::for_overlay(false, &motion),
+                clear_history_confirm_open: false,
+                clear_history_confirm_motion: PresenceController::for_overlay(false, &motion),
+                save_launch_config_modal: None,
+                save_launch_config_motion: PresenceController::for_overlay(false, &motion),
+                workspace_trust_modal: None,
+                workspace_trust_motion: PresenceController::for_overlay(false, &motion),
+                manage_launch_configs_open: false,
+                manage_launch_configs_motion: PresenceController::for_overlay(false, &motion),
+                settings_bundle_ui: crate::core_settings::CoreSettingsBundleUiState::default(),
+                popover_slot,
+                overlay_slot,
+                last_has_interactive_overlay: false,
+                search_overlay_store: Arc::new(SearchOverlayStore::new()),
+                a11y,
+                a11y_window_attached: false,
+                a11y_active_hint,
+            },
+            services: ServicesState {
+                plugin_host,
+                ui_extensions,
+                history_service: pawsh_core::HistoryService::in_memory_seeded(Vec::new()),
+                launch_configs_state: Arc::new(RwLock::new(
+                    launch_configs::LaunchConfigsSharedState::default(),
+                )),
+                workspace_hub,
+                log_runtime,
+                updater,
+                settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
+                    config.clone(),
+                ))),
+                keybindings_snapshot_mirror: Arc::new(RwLock::new((
+                    KeybindingsConfig::default(),
+                    Vec::new(),
+                ))),
+                cached_keybinding_conflicts: Vec::new(),
+                last_sync_config_hash: None,
+                last_sync_baseline_config: Some(config.clone()),
+                suppress_config_saved_event: false,
+                fg_cmd_poll_notify: Arc::new(Notify::new()),
+                recent_workspaces_dirty: false,
+                last_seen_shared_rev: 0,
+                last_seen_locale_rev: 0,
+                last_seen_appearance_rev: 0,
+                last_seen_titlebar_buttons_rev: 0,
+                last_seen_panel_docks_rev: 0,
+                last_seen_plugin_config_rev: 0,
+                last_seen_config_watch_rev: 0,
+                last_seen_tab_transfer_rev: 0,
+                last_seen_recent_workspaces_rev: 0,
+                #[cfg(feature = "external-plugins")]
+                last_seen_external_plugins_rev: 0,
+                launch_configs_save_task: None,
+                workspace_trust_save_task: None,
+                config_recovery_task: None,
+                settings_bundle_task: None,
+                save_debounce_task: None,
+                window_size_save_task: None,
+                workspace_save_task: None,
+                recent_workspaces_save_task: None,
+                notice_dismiss_task: None,
+                profile_refresh_task: None,
+                focus_probe_task: None,
+                appearance_probe_task: None,
+                _appearance_sub: appearance_sub,
+                _activation_sub: activation_sub,
+                _bounds_sub: bounds_sub,
+                _global_sub: None,
+                _control_pump_task: control_pump_task,
+                _observer_line_pump_task: observer_line_pump_task,
+                _observer_interest_task: observer_interest_task,
+                _fg_cmd_poll_task: fg_cmd_poll_task,
+                _power_monitor_task: power_monitor_task,
+                _power_monitor_guard: power_guard,
+                _system_accent_task: system_accent_task,
+                _system_accent_watcher: None,
+                _system_high_contrast_task: system_high_contrast_task,
+                _system_high_contrast_watcher: None,
+                _update_watch_task: None,
+            },
         };
 
         for (pid, sid, focused) in [(pane_1, session_1, false), (pane_2, session_2, true)] {
@@ -660,7 +696,7 @@ impl PawshWorkbench {
             let on_file_hover = Some(Self::make_file_hover_callback(cx));
             let on_overlay_sync = Some(Self::make_overlay_sync_callback(cx));
             let on_a11y_event = Some(Self::make_a11y_event_callback(cx));
-            let a11y_active_hint = Arc::clone(&wb.a11y_active_hint);
+            let a11y_active_hint = Arc::clone(&wb.overlays.a11y_active_hint);
             let pane_theme = Arc::clone(&theme);
             let term_settings = config.terminal.clone();
             let pane_entity = cx.new(|cx| {
@@ -684,7 +720,7 @@ impl PawshWorkbench {
                 pane.set_on_a11y_event(a11y_active_hint, on_a11y_event);
                 pane
             });
-            wb.pane_views.insert(pid, pane_entity);
+            wb.sessions.pane_views.insert(pid, pane_entity);
         }
         wb.sync_root_a11y_focus_scope();
 
@@ -709,8 +745,8 @@ fn clicking_split_pane_from_leased_terminal_pane_does_not_double_lease(
         .update(cx, |wb, _window, cx| {
             wb.set_active_popover(Some(OverlayId::new("test.popover")), cx);
             (
-                wb.pane_views[&pane_1_id].clone(),
-                wb.pane_views[&pane_2_id].clone(),
+                wb.sessions.pane_views[&pane_1_id].clone(),
+                wb.sessions.pane_views[&pane_2_id].clone(),
             )
         })
         .unwrap();
@@ -780,7 +816,7 @@ fn pane_callbacks_defer_without_double_leasing_workbench(cx: &mut gpui_kit::Test
     };
     // Invoke on_size_changed, on_file_hover, and on_overlay_sync while PawshWorkbench is leased.
     win.update(cx, |wb, window, cx| {
-        let pane_1 = wb.pane_views[&pane_1_id].clone();
+        let pane_1 = wb.sessions.pane_views[&pane_1_id].clone();
         pane_1.update(cx, |pane, cx| {
             pane.fire_callbacks_for_test(resized, window, cx);
         });
@@ -868,7 +904,9 @@ fn terminal_advanced_actions_dispatch_from_active_window_and_sync_panes(
         assert_eq!(term.audio_bell, AudioBellMode::System);
 
         for pid in [pane_1_id, pane_2_id] {
-            let pane_term = wb.pane_views[&pid].read(cx).terminal_settings_for_test();
+            let pane_term = wb.sessions.pane_views[&pid]
+                .read(cx)
+                .terminal_settings_for_test();
             assert!(pane_term.font_ligatures);
             assert_eq!(pane_term.font_features, vec!["calt", "ss01"]);
             assert_eq!(pane_term.clipboard_read_policy, ClipboardReadPolicy::Prompt);
@@ -1015,7 +1053,7 @@ fn custom_log_dir_settings_live_switch_validation_and_reset(cx: &mut gpui_kit::T
         let root_dir = wb.state.config_store.root_dir().to_path_buf();
         let default_dir = pawsh_config::LogConfig::default_log_dir(&root_dir);
         assert_eq!(wb.state.config.logging.log_dir, None);
-        assert_eq!(wb.log_runtime.log_dir(), default_dir);
+        assert_eq!(wb.services.log_runtime.log_dir(), default_dir);
 
         wb.state.settings_open = true;
         wb.state.active_settings_tab = crate::core_settings::TAB_TERMINAL.to_string();
@@ -1028,7 +1066,7 @@ fn custom_log_dir_settings_live_switch_validation_and_reset(cx: &mut gpui_kit::T
             cx,
         );
         assert_eq!(wb.state.config.logging.log_dir, Some(custom_dir.clone()));
-        assert_eq!(wb.log_runtime.log_dir(), custom_dir);
+        assert_eq!(wb.services.log_runtime.log_dir(), custom_dir);
         assert!(custom_dir.is_dir());
         assert_eq!(
             wb.state.terminal_ui.log_dir_input.text(),
@@ -1047,7 +1085,7 @@ fn custom_log_dir_settings_live_switch_validation_and_reset(cx: &mut gpui_kit::T
             cx,
         );
         assert_eq!(wb.state.config.logging.log_dir, Some(custom_dir.clone()));
-        assert_eq!(wb.log_runtime.log_dir(), custom_dir);
+        assert_eq!(wb.services.log_runtime.log_dir(), custom_dir);
         assert!(wb.state.terminal_ui.log_dir_dirty);
         assert!(wb.state.terminal_ui.log_dir_error.is_some());
         assert!(wb.state.terminal_ui.log_dir_status.is_none());
@@ -1080,7 +1118,7 @@ fn custom_log_dir_settings_live_switch_validation_and_reset(cx: &mut gpui_kit::T
         // 4. Reset to default switches live back to `<config_root>/logs`.
         wb.handle_core_terminal_action(CoreTerminalAction::ResetLogDir, window, cx);
         assert_eq!(wb.state.config.logging.log_dir, None);
-        assert_eq!(wb.log_runtime.log_dir(), default_dir);
+        assert_eq!(wb.services.log_runtime.log_dir(), default_dir);
         assert!(wb.state.terminal_ui.log_dir_input.is_empty());
         assert!(!wb.state.terminal_ui.log_dir_dirty);
         assert!(wb.state.terminal_ui.log_dir_error.is_none());
@@ -1306,165 +1344,175 @@ impl PawshWorkbench {
 
         let mut wb = Self {
             state,
-            sessions,
-            plugin_host,
-            ui_extensions,
-            pane_views: HashMap::new(),
-            desktop_pane_views: HashMap::new(),
-            theme: Arc::clone(&theme),
-            motion,
-            os_reduce_motion: true,
-            system_tone: ThemeTone::Dark,
-            system_accent: None,
-            system_high_contrast: SystemHighContrast::inactive(),
-            settings_motion,
-            settings_page_transition,
-            close_confirm_open: false,
-            close_confirm_intent: CloseConfirmIntent::CloseWindow,
-            close_confirm_remember: false,
-            close_confirm_motion,
-            command_guard_pending: None,
-            command_guard_motion: PresenceController::for_overlay(false, &motion),
-            mcp_approval_pending: None,
-            mcp_approval_queue: VecDeque::new(),
-            mcp_approval_motion: PresenceController::for_overlay(false, &motion),
-            mcp_approval_timer_task: None,
-            mcp_approval_seq: 0,
-            plugin_permission_motion: PresenceController::for_overlay(false, &motion),
-            #[cfg(feature = "external-plugins")]
-            pending_staged_plugin: None,
-            external_drawer: None,
-            #[cfg(feature = "external-plugins")]
-            external_terminal_snapshot: Arc::new(RwLock::new(
-                external_ui::ExternalTerminalSessionSnapshot::default(),
-            )),
-            active_transfer: None,
-            transfer_modal_motion: PresenceController::for_overlay(false, &motion),
-            pending_drop_upload: HashMap::new(),
-            profile_editor: None,
-            command_line_tracker: SessionCommandLineTracker::new(),
-            history_service: pawsh_core::HistoryService::in_memory_seeded(Vec::new()),
-            history_overlay: None,
-            history_overlay_motion: PresenceController::for_overlay(false, &motion),
-            clear_history_confirm_open: false,
-            clear_history_confirm_motion: PresenceController::for_overlay(false, &motion),
-            launch_configs_state: Arc::new(RwLock::new(
-                launch_configs::LaunchConfigsSharedState::default(),
-            )),
-            save_launch_config_modal: None,
-            save_launch_config_motion: PresenceController::for_overlay(false, &motion),
-            workspace_trust_modal: None,
-            workspace_trust_motion: PresenceController::for_overlay(false, &motion),
-            manage_launch_configs_open: false,
-            manage_launch_configs_motion: PresenceController::for_overlay(false, &motion),
-            launch_configs_save_task: None,
-            workspace_trust_save_task: None,
-            quake_controller: QuakeWindowController::new(false),
-            window_alive: Arc::new(AtomicBool::new(true)),
-            system_tray: SystemTrayController::new(),
-            last_window_bounds: window.bounds(),
-            last_viewport_size: window.viewport_size(),
-            last_normal_window_size: (
-                pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH,
-                pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT,
-            ),
-            native_hwnd: window_drag::resolve_window_native_hwnd(window),
-            core_tab_drag_indicator: None,
-            active_tab_drag: None,
-            force_closing: false,
-            ephemeral_exec_window: false,
-            auto_close_sessions: HashSet::new(),
-            popover_slot,
-            overlay_slot,
-            notice_slot,
-            notice_seq: 0,
-            initial_reveal_duration: None,
-            focus_handle,
-            a11y,
-            a11y_window_attached: false,
-            a11y_active_hint,
-            ime_marked_text: String::new(),
-            ime_marked_selected_utf16: 0..0,
-            workspace_hub: Arc::clone(hub),
-            log_runtime,
-            updater,
-            search_overlay_store: Arc::new(SearchOverlayStore::new()),
-            panel_dock_registry: Arc::new(PanelDockRegistry::new()),
-            session_workers_map: Arc::new(RwLock::new(HashMap::new())),
-            settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
-                config.clone(),
-            ))),
-            keybindings_snapshot_mirror: Arc::new(RwLock::new((
-                KeybindingsConfig::default(),
-                Vec::new(),
-            ))),
-            cached_keybinding_conflicts: Vec::new(),
-            last_sync_config_hash: None,
-            last_sync_baseline_config: Some(config.clone()),
-            suppress_config_saved_event: false,
-            active_highlighter: None,
-            highlighter_mirror: Arc::new(RwLock::new(None)),
-            visual_effects: TerminalVisualEffects::default(),
-            observer_bridge,
-            observer_line_queue,
-            backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
-            cached_i18n,
-            cached_i18n_rev,
-            last_drawer_animating: false,
-            last_has_interactive_overlay: false,
-            cached_workspace_summaries_key: None,
-            cached_tab_summaries: Vec::new(),
-            cached_all_sessions: Vec::new(),
-            cached_active_session_key: None,
-            cached_active_session: None,
-            cached_plugin_descriptors: Vec::new(),
-            last_seen_shared_rev: 0,
-            last_seen_locale_rev: 0,
-            last_seen_appearance_rev: 0,
-            last_seen_titlebar_buttons_rev: 0,
-            last_seen_panel_docks_rev: 0,
-            last_seen_plugin_config_rev: 0,
-            last_seen_config_watch_rev: 0,
-            last_seen_tab_transfer_rev: 0,
-            last_seen_recent_workspaces_rev: 0,
-            #[cfg(feature = "external-plugins")]
-            last_seen_external_plugins_rev: 0,
-            last_applied_taskbar_progress: None,
-            window_active: true,
-            plugin_window_revision: 0,
-            fg_cmd_poll_notify: Arc::new(Notify::new()),
-            config_recovery: initial_config_recovery,
-            config_recovery_busy: false,
-            config_recovery_task: None,
-            config_load_report: pawsh_config::ConfigLoadReport::default(),
-            unknown_keys_dismissed_sig: None,
-            settings_bundle_ui: crate::core_settings::CoreSettingsBundleUiState::default(),
-            settings_bundle_task: None,
-            save_debounce_task: None,
-            window_size_save_task: None,
-            window_size_dirty: false,
-            workspace_save_task: None,
-            recent_workspaces_save_task: None,
-            recent_workspaces_dirty: false,
-            notice_dismiss_task: None,
-            profile_refresh_task: None,
-            focus_probe_task: None,
-            appearance_probe_task: None,
-            _appearance_sub: appearance_sub,
-            _activation_sub: activation_sub,
-            _bounds_sub: bounds_sub,
-            _global_sub: None,
-            _control_pump_task: control_pump_task,
-            _observer_line_pump_task: observer_line_pump_task,
-            _observer_interest_task: observer_interest_task,
-            _fg_cmd_poll_task: fg_cmd_poll_task,
-            _power_monitor_task: power_monitor_task,
-            _power_monitor_guard: power_guard,
-            _system_accent_task: system_accent_task,
-            _system_accent_watcher: None,
-            _system_high_contrast_task: system_high_contrast_task,
-            _system_high_contrast_watcher: None,
-            _update_watch_task: None,
+            sessions: SessionsState {
+                manager: sessions,
+                pane_views: HashMap::new(),
+                desktop_pane_views: HashMap::new(),
+                workers_map: Arc::new(RwLock::new(HashMap::new())),
+                command_line_tracker: SessionCommandLineTracker::new(),
+                active_transfer: None,
+                pending_drop_upload: HashMap::new(),
+                auto_close_sessions: HashSet::new(),
+                active_highlighter: None,
+                highlighter_mirror: Arc::new(RwLock::new(None)),
+                observer_bridge,
+                observer_line_queue,
+                #[cfg(feature = "external-plugins")]
+                external_terminal_snapshot: Arc::new(RwLock::new(
+                    external_ui::ExternalTerminalSessionSnapshot::default(),
+                )),
+            },
+            layout: LayoutState {
+                focus_handle,
+                ime_marked_text: String::new(),
+                ime_marked_selected_utf16: 0..0,
+                last_window_bounds: window.bounds(),
+                last_viewport_size: window.viewport_size(),
+                last_normal_window_size: (
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_WIDTH,
+                    pawsh_config::WindowSettings::DEFAULT_STARTUP_HEIGHT,
+                ),
+                window_size_dirty: false,
+                core_tab_drag_indicator: None,
+                active_tab_drag: None,
+                panel_dock_registry: Arc::new(PanelDockRegistry::new()),
+                last_drawer_animating: false,
+            },
+            chrome: ChromeState {
+                theme: Arc::clone(&theme),
+                motion,
+                os_reduce_motion: true,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                system_high_contrast: SystemHighContrast::inactive(),
+                visual_effects: TerminalVisualEffects::default(),
+                backdrop_blur_cache: backdrop_blur::BackdropBlurCache::default(),
+                cached_i18n,
+                cached_i18n_rev,
+                quake_controller: QuakeWindowController::new(false),
+                system_tray: SystemTrayController::new(),
+                window_alive: Arc::new(AtomicBool::new(true)),
+                native_hwnd: window_drag::resolve_window_native_hwnd(window),
+                window_active: true,
+                force_closing: false,
+                ephemeral_exec_window: false,
+                initial_reveal_duration: None,
+                notice_slot,
+                notice_seq: 0,
+                last_applied_taskbar_progress: None,
+                plugin_window_revision: 0,
+                config_recovery: initial_config_recovery,
+                config_recovery_busy: false,
+                config_load_report: pawsh_config::ConfigLoadReport::default(),
+                unknown_keys_dismissed_sig: None,
+                cached_workspace_summaries_key: None,
+                cached_tab_summaries: Vec::new(),
+                cached_all_sessions: Vec::new(),
+                cached_active_session_key: None,
+                cached_active_session: None,
+                cached_plugin_descriptors: Vec::new(),
+            },
+            overlays: OverlayState {
+                settings_motion,
+                settings_page_transition,
+                close_confirm_open: false,
+                close_confirm_intent: CloseConfirmIntent::CloseWindow,
+                close_confirm_remember: false,
+                close_confirm_motion,
+                command_guard_pending: None,
+                command_guard_motion: PresenceController::for_overlay(false, &motion),
+                mcp_approval_pending: None,
+                mcp_approval_queue: VecDeque::new(),
+                mcp_approval_motion: PresenceController::for_overlay(false, &motion),
+                mcp_approval_timer_task: None,
+                mcp_approval_seq: 0,
+                plugin_permission_motion: PresenceController::for_overlay(false, &motion),
+                #[cfg(feature = "external-plugins")]
+                pending_staged_plugin: None,
+                external_drawer: None,
+                transfer_modal_motion: PresenceController::for_overlay(false, &motion),
+                profile_editor: None,
+                history_overlay: None,
+                history_overlay_motion: PresenceController::for_overlay(false, &motion),
+                clear_history_confirm_open: false,
+                clear_history_confirm_motion: PresenceController::for_overlay(false, &motion),
+                save_launch_config_modal: None,
+                save_launch_config_motion: PresenceController::for_overlay(false, &motion),
+                workspace_trust_modal: None,
+                workspace_trust_motion: PresenceController::for_overlay(false, &motion),
+                manage_launch_configs_open: false,
+                manage_launch_configs_motion: PresenceController::for_overlay(false, &motion),
+                settings_bundle_ui: crate::core_settings::CoreSettingsBundleUiState::default(),
+                popover_slot,
+                overlay_slot,
+                last_has_interactive_overlay: false,
+                search_overlay_store: Arc::new(SearchOverlayStore::new()),
+                a11y,
+                a11y_window_attached: false,
+                a11y_active_hint,
+            },
+            services: ServicesState {
+                plugin_host,
+                ui_extensions,
+                history_service: pawsh_core::HistoryService::in_memory_seeded(Vec::new()),
+                launch_configs_state: Arc::new(RwLock::new(
+                    launch_configs::LaunchConfigsSharedState::default(),
+                )),
+                workspace_hub: Arc::clone(hub),
+                log_runtime,
+                updater,
+                settings_snapshot_mirror: Arc::new(RwLock::new(LazySettingsSnapshot::new(
+                    config.clone(),
+                ))),
+                keybindings_snapshot_mirror: Arc::new(RwLock::new((
+                    KeybindingsConfig::default(),
+                    Vec::new(),
+                ))),
+                cached_keybinding_conflicts: Vec::new(),
+                last_sync_config_hash: None,
+                last_sync_baseline_config: Some(config.clone()),
+                suppress_config_saved_event: false,
+                fg_cmd_poll_notify: Arc::new(Notify::new()),
+                recent_workspaces_dirty: false,
+                last_seen_shared_rev: 0,
+                last_seen_locale_rev: 0,
+                last_seen_appearance_rev: 0,
+                last_seen_titlebar_buttons_rev: 0,
+                last_seen_panel_docks_rev: 0,
+                last_seen_plugin_config_rev: 0,
+                last_seen_config_watch_rev: 0,
+                last_seen_tab_transfer_rev: 0,
+                last_seen_recent_workspaces_rev: 0,
+                #[cfg(feature = "external-plugins")]
+                last_seen_external_plugins_rev: 0,
+                launch_configs_save_task: None,
+                workspace_trust_save_task: None,
+                config_recovery_task: None,
+                settings_bundle_task: None,
+                save_debounce_task: None,
+                window_size_save_task: None,
+                workspace_save_task: None,
+                recent_workspaces_save_task: None,
+                notice_dismiss_task: None,
+                profile_refresh_task: None,
+                focus_probe_task: None,
+                appearance_probe_task: None,
+                _appearance_sub: appearance_sub,
+                _activation_sub: activation_sub,
+                _bounds_sub: bounds_sub,
+                _global_sub: None,
+                _control_pump_task: control_pump_task,
+                _observer_line_pump_task: observer_line_pump_task,
+                _observer_interest_task: observer_interest_task,
+                _fg_cmd_poll_task: fg_cmd_poll_task,
+                _power_monitor_task: power_monitor_task,
+                _power_monitor_guard: power_guard,
+                _system_accent_task: system_accent_task,
+                _system_accent_watcher: None,
+                _system_high_contrast_task: system_high_contrast_task,
+                _system_high_contrast_watcher: None,
+                _update_watch_task: None,
+            },
         };
 
         let mut closed_flags = HashMap::new();
@@ -1492,8 +1540,10 @@ impl PawshWorkbench {
             );
             let worker_for_pane = worker.clone();
             wb.sessions
+                .manager
                 .adopt_session(sid, worker, dirty_slot, Arc::clone(&dirty_notify));
-            wb.session_workers_map
+            wb.sessions
+                .workers_map
                 .write()
                 .insert(sid, worker_for_pane.clone());
 
@@ -1519,7 +1569,7 @@ impl PawshWorkbench {
                 pane.bind_worker(worker_for_pane, dirty_notify, cx);
                 pane
             });
-            wb.pane_views.insert(pid, pane_entity);
+            wb.sessions.pane_views.insert(pid, pane_entity);
         }
 
         wb.sync_workspace_hub();
@@ -1611,7 +1661,7 @@ fn cross_window_tab_transfer_moves_live_tab_to_target_slot_without_closing_worke
             assert_eq!(wb.state.tabs[1].id, target_first_tab);
             assert_eq!(wb.state.active_tab, moved_tab_id);
             assert!(wb.state.sessions.contains_key(&moved_session_id));
-            assert!(wb.pane_views.contains_key(&moved_pane_id));
+            assert!(wb.sessions.pane_views.contains_key(&moved_pane_id));
         })
         .unwrap();
 
@@ -1678,7 +1728,7 @@ fn moving_sole_tab_to_other_window_closes_source_window_and_removes_snapshot(
             assert_eq!(wb.state.tabs.len(), 2);
             assert!(wb.state.tabs.iter().any(|t| t.id == sole_tab_id));
             assert!(wb.state.sessions.contains_key(&sole_session_id));
-            assert!(wb.pane_views.contains_key(&sole_pane_id));
+            assert!(wb.sessions.pane_views.contains_key(&sole_pane_id));
         })
         .unwrap();
     assert!(
@@ -1739,7 +1789,7 @@ fn detach_tab_to_new_window_spawns_second_window_adopting_live_session(
                 && wb.state.tabs[0].id == detached_tab_id
                 && wb.state.active_tab == detached_tab_id
                 && wb.state.sessions.contains_key(&detached_session_id)
-                && wb.pane_views.contains_key(&detached_pane_id)
+                && wb.sessions.pane_views.contains_key(&detached_pane_id)
         })
     });
     assert!(
@@ -1769,17 +1819,18 @@ fn hit_test_other_workbench_window_maps_coordinates_between_windows(
         let (mut wb, _, _) =
             PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
         win_b_id = Some(wb.state.window_id);
-        wb.last_window_bounds = Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
-        wb.last_viewport_size = size(px(960.0), px(640.0));
+        wb.layout.last_window_bounds =
+            Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
+        wb.layout.last_viewport_size = size(px(960.0), px(640.0));
         wb
     });
     cx.run_until_parked();
     let win_b_id = win_b_id.expect("win_b id");
     win_b
         .update(cx, |wb, _, _| {
-            wb.last_window_bounds =
+            wb.layout.last_window_bounds =
                 Bounds::new(point(px(1000.0), px(0.0)), size(px(960.0), px(640.0)));
-            wb.last_viewport_size = size(px(960.0), px(640.0));
+            wb.layout.last_viewport_size = size(px(960.0), px(640.0));
         })
         .unwrap();
 
@@ -1867,11 +1918,12 @@ fn workbench_overlays_occlude_terminal_ibeam_cursor(cx: &mut gpui_kit::TestAppCo
     let win = cx.open_window(size(px(1024.0), px(720.0)), |window, cx| {
         let (mut wb, _, _) =
             PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
-        wb.motion = MotionPolicy::instant();
-        wb.settings_motion = PresenceController::for_overlay(false, &wb.motion);
-        wb.close_confirm_motion = PresenceController::for_overlay(false, &wb.motion);
-        wb.popover_slot = PresenceSlot::new(&wb.motion);
-        wb.overlay_slot = PresenceSlot::new(&wb.motion);
+        wb.chrome.motion = MotionPolicy::instant();
+        wb.overlays.settings_motion = PresenceController::for_overlay(false, &wb.chrome.motion);
+        wb.overlays.close_confirm_motion =
+            PresenceController::for_overlay(false, &wb.chrome.motion);
+        wb.overlays.popover_slot = PresenceSlot::new(&wb.chrome.motion);
+        wb.overlays.overlay_slot = PresenceSlot::new(&wb.chrome.motion);
         wb
     });
     cx.run_until_parked();
@@ -1990,8 +2042,9 @@ fn workbench_overlays_occlude_terminal_ibeam_cursor(cx: &mut gpui_kit::TestAppCo
 
     // 5. Opening Close Confirm modal resets cursor over both modal card and scrim.
     win.update(cx, |wb, _, cx| {
-        wb.close_confirm_open = true;
-        wb.close_confirm_motion
+        wb.overlays.close_confirm_open = true;
+        wb.overlays
+            .close_confirm_motion
             .set_open_at(true, cx.background_executor().now());
         cx.notify();
     })
@@ -2189,7 +2242,7 @@ fn recent_workspace_folders_record_pin_open_split_and_persist(cx: &mut gpui_kit:
             .as_ref()
             .expect("missing folder should display warning notice");
         assert_eq!(notice.notice.level, NoticeLevel::Warning);
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("missing folder notice");
 
@@ -2235,23 +2288,23 @@ fn quake_mode_repeated_toggles_restore_bounds_and_isolate_secondary_windows(
     // Trigger #1: enables Quake visor mode, saves normal bounds, and shows visor.
     win1.update(cx, |wb, window, cx| {
         assert!(!wb.state.config.window.quake.enabled);
-        assert!(!wb.quake_controller.visor_active);
+        assert!(!wb.chrome.quake_controller.visor_active);
         let visible = wb.toggle_quake_window_with_source(false, window, cx);
         assert!(visible);
         assert!(wb.state.config.window.quake.enabled);
-        assert!(wb.quake_controller.visor_active);
-        assert!(wb.quake_controller.visible);
-        assert!(wb.quake_controller.saved_normal_bounds.is_some());
-        assert!(wb.quake_controller.last_shown_at.is_some());
+        assert!(wb.chrome.quake_controller.visor_active);
+        assert!(wb.chrome.quake_controller.visible);
+        assert!(wb.chrome.quake_controller.saved_normal_bounds.is_some());
+        assert!(wb.chrome.quake_controller.last_shown_at.is_some());
         // Clear toggle debounce timestamp so the next simulated keypress runs immediately.
-        wb.quake_controller.last_toggle_at = None;
+        wb.chrome.quake_controller.last_toggle_at = None;
     })
     .expect("quake trigger #1");
     cx.run_until_parked();
 
     // Secondary window remains isolated and is not hijacked as a Quake visor.
     win2.update(cx, |wb, window, cx| {
-        assert!(!wb.quake_controller.visor_active);
+        assert!(!wb.chrome.quake_controller.visor_active);
         assert!(any_other_workbench_visor_active(window.window_handle(), cx));
     })
     .expect("secondary window isolation");
@@ -2260,9 +2313,9 @@ fn quake_mode_repeated_toggles_restore_bounds_and_isolate_secondary_windows(
     win1.update(cx, |wb, window, cx| {
         let visible = wb.toggle_quake_window_with_source(false, window, cx);
         assert!(!visible);
-        assert!(wb.quake_controller.visor_active);
-        assert!(!wb.quake_controller.visible);
-        wb.quake_controller.last_toggle_at = None;
+        assert!(wb.chrome.quake_controller.visor_active);
+        assert!(!wb.chrome.quake_controller.visible);
+        wb.chrome.quake_controller.last_toggle_at = None;
     })
     .expect("quake trigger #2");
     cx.run_until_parked();
@@ -2271,8 +2324,8 @@ fn quake_mode_repeated_toggles_restore_bounds_and_isolate_secondary_windows(
     win1.update(cx, |wb, window, cx| {
         let visible = wb.toggle_quake_window_with_source(true, window, cx);
         assert!(visible);
-        assert!(wb.quake_controller.visible);
-        wb.quake_controller.last_toggle_at = None;
+        assert!(wb.chrome.quake_controller.visible);
+        wb.chrome.quake_controller.last_toggle_at = None;
     })
     .expect("quake trigger #3");
     cx.run_until_parked();
@@ -2280,9 +2333,9 @@ fn quake_mode_repeated_toggles_restore_bounds_and_isolate_secondary_windows(
     // Trigger #4 (hide) followed by `wake_hidden_quake_if_needed` (relaunch / Dock reopen / IPC).
     win1.update(cx, |wb, window, cx| {
         assert!(!wb.toggle_quake_window_with_source(true, window, cx));
-        assert!(!wb.quake_controller.visible);
+        assert!(!wb.chrome.quake_controller.visible);
         assert!(wb.wake_hidden_quake_if_needed(window, cx));
-        assert!(wb.quake_controller.visible);
+        assert!(wb.chrome.quake_controller.visible);
         // Already visible -> wake returns false so normal multi-instance launch still works.
         assert!(!wb.wake_hidden_quake_if_needed(window, cx));
     })
@@ -2302,14 +2355,14 @@ fn quake_mode_repeated_toggles_restore_bounds_and_isolate_secondary_windows(
 
     win1.update(cx, |wb, _, _| {
         assert!(!wb.state.config.window.quake.enabled);
-        assert!(!wb.quake_controller.visor_active);
-        assert!(wb.quake_controller.visible);
-        assert!(wb.quake_controller.saved_normal_bounds.is_none());
-        wb.sessions.close_all();
+        assert!(!wb.chrome.quake_controller.visor_active);
+        assert!(wb.chrome.quake_controller.visible);
+        assert!(wb.chrome.quake_controller.saved_normal_bounds.is_none());
+        wb.sessions.manager.close_all();
     })
     .expect("verify primary visor restored");
     win2.update(cx, |wb, _, _| {
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("close win2 sessions");
     cx.run_until_parked();
@@ -2442,7 +2495,7 @@ fn quake_layout_customization_commands_swap_zen_and_secondary_isolation(
             window,
             cx,
         );
-        assert!(wb.quake_controller.keep_open_pinned);
+        assert!(wb.chrome.quake_controller.keep_open_pinned);
         assert!(wb.current_chrome_layout().keep_open_pinned);
 
         wb.dispatch_host_action(
@@ -2450,10 +2503,10 @@ fn quake_layout_customization_commands_swap_zen_and_secondary_isolation(
             window,
             cx,
         );
-        assert!(!wb.quake_controller.keep_open_pinned);
-        assert!(wb.quake_controller.saved_pre_zen_layout.is_none());
+        assert!(!wb.chrome.quake_controller.keep_open_pinned);
+        assert!(wb.chrome.quake_controller.saved_pre_zen_layout.is_none());
         assert!(!wb.current_chrome_layout().quake_active);
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("quake layout customization checks");
 
@@ -2461,7 +2514,7 @@ fn quake_layout_customization_commands_swap_zen_and_secondary_isolation(
     win1.update(cx, |wb, window, cx| {
         wb.set_quake_enabled(true, window, cx);
         assert!(wb.current_chrome_layout().swap_bars);
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("re-enable quake visor");
 
@@ -2471,7 +2524,7 @@ fn quake_layout_customization_commands_swap_zen_and_secondary_isolation(
         assert!(!other_cl.swap_bars);
         assert!(other_cl.show_tab_bar);
         assert!(other_cl.show_status_bar);
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("secondary window remains normal");
     cx.run_until_parked();
@@ -2558,10 +2611,13 @@ fn quake_swapped_bars_pixel_bounds_and_hidden_status_bar(cx: &mut gpui_kit::Test
     let win_id = win
         .update(cx, |wb, window, cx| {
             let probe_id = PluginId::from("pawsh.test.probe_status_bar");
-            wb.ui_extensions.register(Box::new(ProbeStatusBarPlugin {
-                bounds: Rc::clone(&status_bounds),
-            }));
+            wb.services
+                .ui_extensions
+                .register(Box::new(ProbeStatusBarPlugin {
+                    bounds: Rc::clone(&status_bounds),
+                }));
             let _ = wb
+                .services
                 .ui_extensions
                 .activate(&probe_id, None, &base_dir, window, cx);
             wb.set_quake_enabled(true, window, cx);
@@ -2671,7 +2727,7 @@ fn quake_swapped_bars_pixel_bounds_and_hidden_status_bar(cx: &mut gpui_kit::Test
         "hidden status bar must not render or paint bounds"
     );
 
-    win.update(cx, |wb, _, _| wb.sessions.close_all())
+    win.update(cx, |wb, _, _| wb.sessions.manager.close_all())
         .expect("close test sessions");
     cx.run_until_parked();
     let _ = std::fs::remove_dir_all(&base_dir);
@@ -2795,38 +2851,41 @@ fn live_plugin_toggle_closes_plugin_tabs_clears_overlays_and_syncs_visibility(
     let search_id = PluginId::from("pawsh.search");
 
     win.update(cx, |wb, window, cx| {
-        wb.plugin_host
+        wb.services
+            .plugin_host
             .register(Box::new(StubDomainPlugin {
                 id: "pawsh.ssh_tunnels",
                 caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::COMMANDS,
                 command_id: Some("ssh_tunnels.open"),
             }))
             .unwrap();
-        wb.ui_extensions.register(Box::new(StubUiPlugin {
+        wb.services.ui_extensions.register(Box::new(StubUiPlugin {
             id: "pawsh.ssh_tunnels",
             caps: PluginCapabilities::WORKSPACE_VIEW,
         }));
 
-        wb.plugin_host
+        wb.services
+            .plugin_host
             .register(Box::new(StubDomainPlugin {
                 id: "pawsh.sftp",
                 caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::OVERLAY_UI,
                 command_id: None,
             }))
             .unwrap();
-        wb.ui_extensions.register(Box::new(StubUiPlugin {
+        wb.services.ui_extensions.register(Box::new(StubUiPlugin {
             id: "pawsh.sftp",
             caps: PluginCapabilities::WORKSPACE_VIEW | PluginCapabilities::OVERLAY_UI,
         }));
 
-        wb.plugin_host
+        wb.services
+            .plugin_host
             .register(Box::new(StubDomainPlugin {
                 id: "pawsh.search",
                 caps: PluginCapabilities::PANE_OVERLAY_UI | PluginCapabilities::COMMANDS,
                 command_id: Some("search.open"),
             }))
             .unwrap();
-        wb.ui_extensions.register(Box::new(StubUiPlugin {
+        wb.services.ui_extensions.register(Box::new(StubUiPlugin {
             id: "pawsh.search",
             caps: PluginCapabilities::PANE_OVERLAY_UI,
         }));
@@ -2845,7 +2904,7 @@ fn live_plugin_toggle_closes_plugin_tabs_clears_overlays_and_syncs_visibility(
             )
         });
         assert_eq!(active_in_view, (true, true, true));
-        for pane in wb.pane_views.values() {
+        for pane in wb.sessions.pane_views.values() {
             assert!(pane.read(cx).is_search_available());
         }
 
@@ -2905,11 +2964,11 @@ fn live_plugin_toggle_closes_plugin_tabs_clears_overlays_and_syncs_visibility(
         // 5. Disabling `pawsh.search` immediately hides the Find action on all terminal panes,
         //    and re-enabling restores it immediately without restart.
         wb.set_plugin_enabled_live(search_id.clone(), false, &mut q, window, cx);
-        for pane in wb.pane_views.values() {
+        for pane in wb.sessions.pane_views.values() {
             assert!(!pane.read(cx).is_search_available());
         }
         wb.set_plugin_enabled_live(search_id.clone(), true, &mut q, window, cx);
-        for pane in wb.pane_views.values() {
+        for pane in wb.sessions.pane_views.values() {
             assert!(pane.read(cx).is_search_available());
         }
 
@@ -2934,7 +2993,7 @@ fn live_plugin_toggle_closes_plugin_tabs_clears_overlays_and_syncs_visibility(
                 .is_some_and(|pv| pv.plugin_id == tunnels_id)
         }));
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("live plugin visibility lifecycle test");
     cx.run_until_parked();
@@ -3055,7 +3114,7 @@ fn startup_window_size_actions_memorization_and_click_cursor_setting_work_end_to
             ClickToMoveCursorMode::AltClick
         );
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("startup window size and click-cursor workbench test");
     cx.run_until_parked();
@@ -3345,7 +3404,7 @@ fn new_local_session_working_folder_policies_popover_and_settings_work_end_to_en
             "missing custom working folder should show a warning notice"
         );
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("working folder policies, popover, and settings test");
     cx.run_until_parked();
@@ -3385,23 +3444,32 @@ fn new_ssh_host_dialog_workbench_lifecycle_never_panics(cx: &mut gpui_kit::TestA
     let win = cx.open_window(size(px(1100.0), px(740.0)), |window, cx| {
         let (mut wb, _, _) =
             PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
-        wb.motion = ultra;
-        wb.settings_motion = PresenceController::for_overlay(false, &wb.motion);
-        wb.close_confirm_motion = PresenceController::for_overlay(false, &wb.motion);
-        wb.popover_slot = PresenceSlot::new(&wb.motion);
-        wb.overlay_slot = PresenceSlot::new(&wb.motion);
-        wb.notice_slot = PresenceSlot::new(&wb.motion);
-        let theme_mut = Arc::make_mut(&mut wb.theme);
+        wb.chrome.motion = ultra;
+        wb.overlays.settings_motion = PresenceController::for_overlay(false, &wb.chrome.motion);
+        wb.overlays.close_confirm_motion =
+            PresenceController::for_overlay(false, &wb.chrome.motion);
+        wb.overlays.popover_slot = PresenceSlot::new(&wb.chrome.motion);
+        wb.overlays.overlay_slot = PresenceSlot::new(&wb.chrome.motion);
+        wb.chrome.notice_slot = PresenceSlot::new(&wb.chrome.motion);
+        let theme_mut = Arc::make_mut(&mut wb.chrome.theme);
         theme_mut.surface_style.backdrop_mode = BackdropMode::Acrylic;
         theme_mut.surface_style.blur_radius = 16.0;
         theme_mut.components.acrylic_blur = true;
 
-        let pid = wb.plugin_host.register(Box::new(ssh_domain)).unwrap();
-        wb.plugin_host
+        let pid = wb
+            .services
+            .plugin_host
+            .register(Box::new(ssh_domain))
+            .unwrap();
+        wb.services
+            .plugin_host
             .activate_plugin(&pid, &wb.state.config.plugins, &dir)
             .unwrap();
-        wb.ui_extensions.register(Box::new(ssh_ui));
-        let _ = wb.ui_extensions.activate(&pid, None, &dir, window, cx);
+        wb.services.ui_extensions.register(Box::new(ssh_ui));
+        let _ = wb
+            .services
+            .ui_extensions
+            .activate(&pid, None, &dir, window, cx);
         wb
     });
     cx.run_until_parked();
@@ -3669,7 +3737,8 @@ fn new_ssh_host_dialog_workbench_lifecycle_never_panics(cx: &mut gpui_kit::TestA
         .unwrap();
     cx.run_until_parked();
 
-    win.update(cx, |wb, _, _| wb.sessions.close_all()).unwrap();
+    win.update(cx, |wb, _, _| wb.sessions.manager.close_all())
+        .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3756,7 +3825,7 @@ fn workbench_config_recovery_preserves_last_good_reloads_fix_and_resets_safely(
             wb.state.config_store = store;
             wb.state.config = good_cfg;
             wb.state.base_font_size = wb.state.config.terminal.font_size;
-            wb.focus_handle.focus(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
             wb
         }
     });
@@ -3785,11 +3854,16 @@ fn workbench_config_recovery_preserves_last_good_reloads_fix_and_resets_safely(
         wb.apply_external_config_watch_event(&shared_fail, window, cx);
         assert_eq!(wb.state.config.terminal.font_size, 18.0);
         assert!(wb.state.config_store.is_in_recovery());
-        let rec = wb.config_recovery.as_ref().expect("recovery banner active");
+        let rec = wb
+            .chrome
+            .config_recovery
+            .as_ref()
+            .expect("recovery banner active");
         assert_eq!(rec.error_line, Some(3));
         assert!(rec.backup_path.as_ref().is_some_and(|p| p.exists()));
         assert!(
-            wb.a11y
+            wb.overlays
+                .a11y
                 .tree()
                 .node(A11Y_NODE_CONFIG_RECOVERY_BANNER)
                 .is_some()
@@ -3813,7 +3887,11 @@ fn workbench_config_recovery_preserves_last_good_reloads_fix_and_resets_safely(
     cx.run_until_parked();
     win.update(cx, |wb, _, _| {
         assert!(wb.state.config_store.is_in_recovery());
-        let rec = wb.config_recovery.as_ref().expect("still in recovery");
+        let rec = wb
+            .chrome
+            .config_recovery
+            .as_ref()
+            .expect("still in recovery");
         assert_eq!(rec.error_line, Some(2));
         assert_eq!(rec.error_column, Some(13));
         assert_eq!(wb.state.config.terminal.font_size, 18.0);
@@ -3829,10 +3907,11 @@ fn workbench_config_recovery_preserves_last_good_reloads_fix_and_resets_safely(
     cx.run_until_parked();
     win.update(cx, |wb, _, _| {
         assert!(!wb.state.config_store.is_in_recovery());
-        assert!(wb.config_recovery.is_none());
+        assert!(wb.chrome.config_recovery.is_none());
         assert_eq!(wb.state.config.terminal.font_size, 20.5);
         assert!(
-            wb.a11y
+            wb.overlays
+                .a11y
                 .tree()
                 .node(A11Y_NODE_CONFIG_RECOVERY_BANNER)
                 .is_none()
@@ -3857,20 +3936,20 @@ fn workbench_config_recovery_preserves_last_good_reloads_fix_and_resets_safely(
     );
     win.update(cx, |wb, window, cx| {
         wb.apply_external_config_watch_event(&fail_v2, window, cx);
-        assert!(wb.config_recovery.is_some());
+        assert!(wb.chrome.config_recovery.is_some());
         wb.handle_config_recovery_action(ConfigRecoveryAction::ResetToDefaults, window, cx);
     })
     .unwrap();
     cx.run_until_parked();
     win.update(cx, |wb, _, _| {
         assert!(!wb.state.config_store.is_in_recovery());
-        assert!(wb.config_recovery.is_none());
+        assert!(wb.chrome.config_recovery.is_none());
         assert_eq!(
             wb.state.config.terminal.font_size,
             AppConfig::default().terminal.font_size
         );
         assert!(preserved_backup.exists());
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .unwrap();
 
@@ -3893,7 +3972,7 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
     let mut ids = None;
     let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
         let (mut wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
-        wb.motion = MotionPolicy::balanced();
+        wb.chrome.motion = MotionPolicy::balanced();
         wb.state.config.terminal.visual_bell = true;
         wb.push_appearance_to_all_panes(cx);
         ids = Some((p1, s1, p2, s2));
@@ -3904,12 +3983,12 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
 
     // 1. Animated mode: BEL on session_1 triggers visual bell ONLY on pane_1 (pane isolation!).
     win.update(cx, |wb, window, cx| {
-        wb.motion = MotionPolicy::balanced();
+        wb.chrome.motion = MotionPolicy::balanced();
         cx.set_reduce_motion(false);
         wb.push_appearance_to_all_panes(cx);
         wb.handle_control_event_batch(vec![(session_1, SessionControlEvent::Bell)], window, cx);
-        let p1 = wb.pane_views[&pane_1_id].read(cx);
-        let p2 = wb.pane_views[&pane_2_id].read(cx);
+        let p1 = wb.sessions.pane_views[&pane_1_id].read(cx);
+        let p2 = wb.sessions.pane_views[&pane_2_id].read(cx);
         assert!(p1.is_visual_bell_active());
         assert_eq!(
             p1.visual_bell_mode_for_test(),
@@ -3928,7 +4007,7 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
         .advance_clock(Duration::from_millis(VISUAL_BELL_ANIMATED_MAX_MS + 50));
     cx.run_until_parked();
     win.update(cx, |wb, _, cx| {
-        let p1 = wb.pane_views[&pane_1_id].read(cx);
+        let p1 = wb.sessions.pane_views[&pane_1_id].read(cx);
         assert!(!p1.is_visual_bell_active());
         assert!(!p1.has_visual_bell_task_for_test());
     })
@@ -3937,11 +4016,11 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
     // 2. Reduced Motion: BEL on session_2 uses static border with one-shot timer, never flickering.
     win.update(cx, |wb, window, cx| {
         cx.set_reduce_motion(true);
-        wb.motion = MotionPolicy::instant();
+        wb.chrome.motion = MotionPolicy::instant();
         wb.push_appearance_to_all_panes(cx);
         wb.handle_control_event_batch(vec![(session_2, SessionControlEvent::Bell)], window, cx);
-        let p1 = wb.pane_views[&pane_1_id].read(cx);
-        let p2 = wb.pane_views[&pane_2_id].read(cx);
+        let p1 = wb.sessions.pane_views[&pane_1_id].read(cx);
+        let p2 = wb.sessions.pane_views[&pane_2_id].read(cx);
         assert!(!p1.is_visual_bell_active());
         assert!(p2.is_visual_bell_active());
         assert_eq!(
@@ -3959,7 +4038,7 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
         .advance_clock(Duration::from_millis(VISUAL_BELL_REDUCED_MOTION_MS / 2));
     win.update(cx, |wb, window, cx| {
         wb.handle_control_event_batch(vec![(session_2, SessionControlEvent::Bell)], window, cx);
-        let p2 = wb.pane_views[&pane_2_id].read(cx);
+        let p2 = wb.sessions.pane_views[&pane_2_id].read(cx);
         assert!(p2.is_visual_bell_active());
         assert_eq!(
             p2.visual_bell_mode_for_test(),
@@ -3973,7 +4052,7 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
         .advance_clock(Duration::from_millis(VISUAL_BELL_REDUCED_MOTION_MS + 50));
     cx.run_until_parked();
     win.update(cx, |wb, _, cx| {
-        let p2 = wb.pane_views[&pane_2_id].read(cx);
+        let p2 = wb.sessions.pane_views[&pane_2_id].read(cx);
         assert!(!p2.is_visual_bell_active());
         assert!(!p2.has_visual_bell_task_for_test());
     })
@@ -3982,7 +4061,11 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
     // 3. Disabling `visual_bell` via Preferences action clears active flash and suppresses future BELs.
     win.update(cx, |wb, window, cx| {
         wb.handle_control_event_batch(vec![(session_1, SessionControlEvent::Bell)], window, cx);
-        assert!(wb.pane_views[&pane_1_id].read(cx).is_visual_bell_active());
+        assert!(
+            wb.sessions.pane_views[&pane_1_id]
+                .read(cx)
+                .is_visual_bell_active()
+        );
 
         dispatch_advanced_action(TerminalAdvancedAction::SetVisualBell(false), window, cx);
     })
@@ -3991,9 +4074,13 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
 
     win.update(cx, |wb, window, cx| {
         assert!(!wb.state.config.terminal.visual_bell);
-        assert!(!wb.pane_views[&pane_1_id].read(cx).is_visual_bell_active());
         assert!(
-            !wb.pane_views[&pane_1_id]
+            !wb.sessions.pane_views[&pane_1_id]
+                .read(cx)
+                .is_visual_bell_active()
+        );
+        assert!(
+            !wb.sessions.pane_views[&pane_1_id]
                 .read(cx)
                 .has_visual_bell_task_for_test()
         );
@@ -4006,9 +4093,17 @@ fn visual_bell_pane_isolation_toggle_reduced_motion_and_clean_stop(
             window,
             cx,
         );
-        assert!(!wb.pane_views[&pane_1_id].read(cx).is_visual_bell_active());
-        assert!(!wb.pane_views[&pane_2_id].read(cx).is_visual_bell_active());
-        wb.sessions.close_all();
+        assert!(
+            !wb.sessions.pane_views[&pane_1_id]
+                .read(cx)
+                .is_visual_bell_active()
+        );
+        assert!(
+            !wb.sessions.pane_views[&pane_2_id]
+                .read(cx)
+                .is_visual_bell_active()
+        );
+        wb.sessions.manager.close_all();
     })
     .unwrap();
 }
@@ -4116,9 +4211,12 @@ fn per_profile_appearance_live_updates_split_panes_and_global_inheritance(
             .expect("split ops pane");
 
         {
-            let dev_ref = wb.pane_views[&dev_pane].read(cx);
-            let ops_ref = wb.pane_views[&ops_pane].read(cx);
-            assert_eq!(dev_ref.theme_for_test().palette.id, wb.theme.palette.id);
+            let dev_ref = wb.sessions.pane_views[&dev_pane].read(cx);
+            let ops_ref = wb.sessions.pane_views[&ops_pane].read(cx);
+            assert_eq!(
+                dev_ref.theme_for_test().palette.id,
+                wb.chrome.theme.palette.id
+            );
             assert_eq!(ops_ref.theme_for_test().palette.id, "pawsh-core-light");
             assert_eq!(
                 ops_ref.terminal_settings_for_test().font_family,
@@ -4138,8 +4236,8 @@ fn per_profile_appearance_live_updates_split_panes_and_global_inheritance(
         // 2. Changing global font size updates Dev pane (inherited) while Ops pane keeps 16.0pt!
         wb.handle_core_terminal_action(CoreTerminalAction::SetFontSize(14.5), window, cx);
         {
-            let dev_ref = wb.pane_views[&dev_pane].read(cx);
-            let ops_ref = wb.pane_views[&ops_pane].read(cx);
+            let dev_ref = wb.sessions.pane_views[&dev_pane].read(cx);
+            let ops_ref = wb.sessions.pane_views[&ops_pane].read(cx);
             assert!((dev_ref.terminal_settings_for_test().font_size - 14.5).abs() < 0.001);
             assert!((ops_ref.terminal_settings_for_test().font_size - 16.0).abs() < 0.001);
         }
@@ -4150,7 +4248,7 @@ fn per_profile_appearance_live_updates_split_panes_and_global_inheritance(
             window,
             cx,
         );
-        assert!(wb.profile_editor.is_some());
+        assert!(wb.overlays.profile_editor.is_some());
         wb.handle_profile_editor_action(
             CoreProfileEditorAction::Appearance(AppearanceEditorAction::SetCursorShape(Some(
                 CursorShape::Beam,
@@ -4165,7 +4263,7 @@ fn per_profile_appearance_live_updates_split_panes_and_global_inheritance(
         );
         wb.handle_profile_editor_action(CoreProfileEditorAction::Save, window, cx);
 
-        assert!(wb.profile_editor.is_none());
+        assert!(wb.overlays.profile_editor.is_none());
         assert!(
             wb.state
                 .config
@@ -4174,7 +4272,7 @@ fn per_profile_appearance_live_updates_split_panes_and_global_inheritance(
                 .is_some()
         );
         {
-            let dev_ref = wb.pane_views[&dev_pane].read(cx);
+            let dev_ref = wb.sessions.pane_views[&dev_pane].read(cx);
             assert_eq!(
                 dev_ref.terminal_settings_for_test().cursor_style,
                 CursorShape::Beam
@@ -4204,14 +4302,17 @@ fn per_profile_appearance_live_updates_split_panes_and_global_inheritance(
                 .is_none()
         );
         {
-            let ops_ref = wb.pane_views[&ops_pane].read(cx);
-            assert_eq!(ops_ref.theme_for_test().palette.id, wb.theme.palette.id);
+            let ops_ref = wb.sessions.pane_views[&ops_pane].read(cx);
+            assert_eq!(
+                ops_ref.theme_for_test().palette.id,
+                wb.chrome.theme.palette.id
+            );
             assert!((ops_ref.terminal_settings_for_test().font_size - 14.5).abs() < 0.001);
             assert!(!ops_ref.visual_effects_for_test().has_wallpaper());
         }
 
         let _ = SplitDirection::Horizontal;
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .unwrap();
     let _ = std::fs::remove_dir_all(&cfg_dir);
@@ -4227,7 +4328,7 @@ fn shell_integration_mode_syncs_session_manager_and_legacy_cleanup_command_opens
 
     let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
         let (mut wb, _, _, _, _) = PawshWorkbench::new_split_for_test(window, cx);
-        actions::register_core_commands(wb.plugin_host.commands_mut());
+        actions::register_core_commands(wb.services.plugin_host.commands_mut());
         wb
     });
     cx.run_until_parked();
@@ -4237,9 +4338,10 @@ fn shell_integration_mode_syncs_session_manager_and_legacy_cleanup_command_opens
             wb.state.config.terminal.shell_integration,
             ShellIntegrationMode::Auto
         );
-        assert!(wb.sessions.auto_shell_integration());
+        assert!(wb.sessions.manager.auto_shell_integration());
         assert!(
-            wb.plugin_host
+            wb.services
+                .plugin_host
                 .commands()
                 .get(&CommandId::from("core.remove_legacy_shell_integration"))
                 .is_some()
@@ -4254,7 +4356,7 @@ fn shell_integration_mode_syncs_session_manager_and_legacy_cleanup_command_opens
             wb.state.config.terminal.shell_integration,
             ShellIntegrationMode::Manual
         );
-        assert!(!wb.sessions.auto_shell_integration());
+        assert!(!wb.sessions.manager.auto_shell_integration());
 
         wb.handle_core_terminal_action(
             CoreTerminalAction::SetShellIntegrationMode(ShellIntegrationMode::Off),
@@ -4265,7 +4367,7 @@ fn shell_integration_mode_syncs_session_manager_and_legacy_cleanup_command_opens
             wb.state.config.terminal.shell_integration,
             ShellIntegrationMode::Off
         );
-        assert!(!wb.sessions.auto_shell_integration());
+        assert!(!wb.sessions.manager.auto_shell_integration());
 
         wb.handle_core_terminal_action(
             CoreTerminalAction::SetShellIntegrationMode(ShellIntegrationMode::Auto),
@@ -4276,7 +4378,7 @@ fn shell_integration_mode_syncs_session_manager_and_legacy_cleanup_command_opens
             wb.state.config.terminal.shell_integration,
             ShellIntegrationMode::Auto
         );
-        assert!(wb.sessions.auto_shell_integration());
+        assert!(wb.sessions.manager.auto_shell_integration());
 
         // Invoking the Command Palette command opens Preferences -> Terminal anchored at shell_integration.
         wb.dispatch_host_action(
@@ -4295,7 +4397,7 @@ fn shell_integration_mode_syncs_session_manager_and_legacy_cleanup_command_opens
             Some("shell_integration")
         );
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .unwrap();
 }
@@ -4344,8 +4446,8 @@ fn history_ctrl_r_intercept_vs_off_and_clear_history_confirmation_work_end_to_en
             Some(10),
             Some("/repo/pawsh".to_string()),
         );
-        assert_eq!(wb.history_service.cached_len(), 2);
-        let stored = wb.history_service.recent_records(10);
+        assert_eq!(wb.services.history_service.cached_len(), 2);
+        let stored = wb.services.history_service.recent_records(10);
         assert!(
             stored
                 .iter()
@@ -4362,20 +4464,26 @@ fn history_ctrl_r_intercept_vs_off_and_clear_history_confirmation_work_end_to_en
         assert_eq!(wb.state.config.history.ctrl_r_mode, CtrlRMode::Intercept);
         assert!(!wb.prompt_action_blocked_by_modal());
         wb.open_history_search_overlay(window, cx);
-        assert!(wb.history_overlay.is_some());
+        assert!(wb.overlays.history_overlay.is_some());
         assert!(wb.prompt_action_blocked_by_modal());
         assert_eq!(
-            wb.history_overlay.as_ref().map(|o| o.results.len()),
+            wb.overlays
+                .history_overlay
+                .as_ref()
+                .map(|o| o.results.len()),
             Some(2)
         );
         wb.handle_history_overlay_action(HistoryOverlayAction::DeleteSelected, window, cx);
-        assert_eq!(wb.history_service.cached_len(), 1);
+        assert_eq!(wb.services.history_service.cached_len(), 1);
         assert_eq!(
-            wb.history_overlay.as_ref().map(|o| o.results.len()),
+            wb.overlays
+                .history_overlay
+                .as_ref()
+                .map(|o| o.results.len()),
             Some(1)
         );
         wb.handle_history_overlay_action(HistoryOverlayAction::Close, window, cx);
-        assert!(wb.history_overlay.is_none());
+        assert!(wb.overlays.history_overlay.is_none());
         assert!(!wb.prompt_action_blocked_by_modal());
 
         // 3. Toggling Ctrl+R mode switches cleanly between `Off` and `Intercept`.
@@ -4387,12 +4495,12 @@ fn history_ctrl_r_intercept_vs_off_and_clear_history_confirmation_work_end_to_en
         // 4. Clear History confirmation modal blocks prompt actions, clears local history only
         //    on Confirm, and surfaces explicit error notices when disk delete/clear fails.
         wb.open_clear_history_confirm(window, cx);
-        assert!(wb.clear_history_confirm_open);
+        assert!(wb.overlays.clear_history_confirm_open);
         assert!(wb.prompt_action_blocked_by_modal());
         wb.handle_clear_history_confirm_action(ClearHistoryConfirmAction::Cancel, window, cx);
-        assert!(!wb.clear_history_confirm_open);
+        assert!(!wb.overlays.clear_history_confirm_open);
         assert!(!wb.prompt_action_blocked_by_modal());
-        assert_eq!(wb.history_service.cached_len(), 1);
+        assert_eq!(wb.services.history_service.cached_len(), 1);
 
         wb.apply_delete_history_result(99, Err(pawsh_core::HistoryStoreError::WorkerClosed), cx);
         assert_eq!(
@@ -4412,16 +4520,16 @@ fn history_ctrl_r_intercept_vs_off_and_clear_history_confirmation_work_end_to_en
         );
 
         wb.open_clear_history_confirm(window, cx);
-        assert!(wb.clear_history_confirm_open);
+        assert!(wb.overlays.clear_history_confirm_open);
         wb.handle_clear_history_confirm_action(ClearHistoryConfirmAction::Confirm, window, cx);
-        assert!(!wb.clear_history_confirm_open);
-        assert_eq!(wb.history_service.cached_len(), 0);
+        assert!(!wb.overlays.clear_history_confirm_open);
+        assert_eq!(wb.services.history_service.cached_len(), 0);
         assert_eq!(
             wb.state.active_notice.as_ref().map(|n| n.notice.level),
             Some(NoticeLevel::Success)
         );
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("workbench history lifecycle assertions");
 }
@@ -4475,7 +4583,7 @@ fn titlebar_button_visibility_actions_update_config_shared_state_and_render(
         );
 
         let all_btns: Vec<TitlebarButtonDescriptor> =
-            titlebar::all_titlebar_buttons(&wb.ui_extensions);
+            titlebar::all_titlebar_buttons(&wb.services.ui_extensions);
         assert_eq!(all_btns.len(), core_btns.len());
 
         wb.handle_core_workspace_action(CoreWorkspaceAction::ResetTitlebarButtons, window, cx);
@@ -4489,7 +4597,7 @@ fn titlebar_button_visibility_actions_update_config_shared_state_and_render(
             Vec::<String>::new()
         );
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("titlebar button visibility assertions");
 }
@@ -4568,7 +4676,8 @@ fn side_panel_dock_actions_commands_and_history_guarded_execution_work_end_to_en
             Some(&SidePanelDock::Right)
         );
         assert_eq!(
-            wb.panel_dock_registry
+            wb.layout
+                .panel_dock_registry
                 .effective("pawsh.ssh", SidePanelDock::Left),
             SidePanelDock::Right
         );
@@ -4586,7 +4695,8 @@ fn side_panel_dock_actions_commands_and_history_guarded_execution_work_end_to_en
             cx,
         );
         assert_eq!(
-            wb.panel_dock_registry
+            wb.layout
+                .panel_dock_registry
                 .effective("pawsh.ssh", SidePanelDock::Left),
             SidePanelDock::Left
         );
@@ -4597,7 +4707,8 @@ fn side_panel_dock_actions_commands_and_history_guarded_execution_work_end_to_en
             cx,
         );
         assert_eq!(
-            wb.panel_dock_registry
+            wb.layout
+                .panel_dock_registry
                 .effective("pawsh.history", SidePanelDock::Left),
             SidePanelDock::Right
         );
@@ -4608,14 +4719,15 @@ fn side_panel_dock_actions_commands_and_history_guarded_execution_work_end_to_en
             cx,
         );
         assert_eq!(
-            wb.panel_dock_registry
+            wb.layout
+                .panel_dock_registry
                 .effective("pawsh.history", SidePanelDock::Right),
             SidePanelDock::Left
         );
 
         wb.handle_core_workspace_action(CoreWorkspaceAction::ResetPluginPanelDocks, window, cx);
         assert!(wb.state.config.ui.plugin_panel_docks.is_empty());
-        assert!(wb.panel_dock_registry.snapshot().is_empty());
+        assert!(wb.layout.panel_dock_registry.snapshot().is_empty());
         assert!(
             cx.global::<AppSharedContext>()
                 .shared_plugin_panel_docks
@@ -4644,13 +4756,15 @@ fn side_panel_dock_actions_commands_and_history_guarded_execution_work_end_to_en
         // 4. HostAction::ExecuteGuardedCommand MUST route through command-execution interceptor
         //    and open the command guard modal on hazardous commands!
         let pid = wb
+            .services
             .plugin_host
             .register(Box::new(TestProdGuardPlugin))
             .expect("register guard plugin");
-        wb.plugin_host
+        wb.services
+            .plugin_host
             .activate_plugin(&pid, &wb.state.config.plugins, &dir)
             .expect("activate guard plugin");
-        assert!(wb.command_guard_pending.is_none());
+        assert!(wb.overlays.command_guard_pending.is_none());
 
         wb.dispatch_host_action(
             HostAction::ExecuteGuardedCommand {
@@ -4661,17 +4775,18 @@ fn side_panel_dock_actions_commands_and_history_guarded_execution_work_end_to_en
             cx,
         );
         assert!(
-            wb.command_guard_pending.is_some(),
+            wb.overlays.command_guard_pending.is_some(),
             "ExecuteGuardedCommand must trigger command guard modal for hazardous command"
         );
         assert_eq!(
-            wb.command_guard_pending
+            wb.overlays
+                .command_guard_pending
                 .as_ref()
                 .map(|p| p.command.as_str()),
             Some("rm -rf /var/data")
         );
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("side panel dock and guarded execution assertions");
 }
@@ -4694,20 +4809,27 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
     cx.run_until_parked();
 
     win.update(cx, |wb, window, cx| {
-        wb.plugin_host
+        wb.services
+            .plugin_host
             .services()
-            .register_core(Arc::clone(&wb.panel_dock_registry));
-        wb.plugin_host
+            .register_core(Arc::clone(&wb.layout.panel_dock_registry));
+        wb.services
+            .plugin_host
             .services()
-            .register_core(Arc::clone(&wb.history_service));
+            .register_core(Arc::clone(&wb.services.history_service));
 
         let (domain, ui) = pawsh_plugin_history::create_plugin();
-        let pid = wb.plugin_host.register(domain).expect("register history");
-        wb.ui_extensions.register(ui);
-        wb.plugin_host
+        let pid = wb
+            .services
+            .plugin_host
+            .register(domain)
+            .expect("register history");
+        wb.services.ui_extensions.register(ui);
+        wb.services
+            .plugin_host
             .activate_plugin(&pid, &wb.state.config.plugins, &dir)
             .expect("activate history domain");
-        let _ = wb.ui_extensions.activate(
+        let _ = wb.services.ui_extensions.activate(
             &pid,
             wb.state.config.plugins.raw_settings(HISTORY_PLUGIN_ID),
             &dir,
@@ -4739,7 +4861,8 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
             Some(&SidePanelDock::Left)
         );
         assert_eq!(
-            wb.panel_dock_registry
+            wb.layout
+                .panel_dock_registry
                 .effective(HISTORY_PLUGIN_ID, SidePanelDock::Right),
             SidePanelDock::Left
         );
@@ -4750,11 +4873,11 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
             ($wb:expr) => {
                 WorkspaceRenderView {
                     window_id: $wb.state.window_id,
-                    theme: &$wb.theme,
-                    motion: &$wb.motion,
+                    theme: &$wb.chrome.theme,
+                    motion: &$wb.chrome.motion,
                     i18n: &i18n,
-                    system_tone: $wb.system_tone,
-                    system_accent: $wb.system_accent,
+                    system_tone: $wb.chrome.system_tone,
+                    system_accent: $wb.chrome.system_accent,
                     terminal_settings: &$wb.state.config.terminal,
                     active_sessions_display: $wb.state.config.ui.active_sessions_display,
                     chrome_layout: pawsh_ui::ChromeLayoutState::default(),
@@ -4774,22 +4897,22 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
                     settings_open: false,
                     active_settings_tab: None,
                     reduce_motion: true,
-                    commands: $wb.plugin_host.commands(),
+                    commands: $wb.services.plugin_host.commands(),
                     quick_connect: &[],
                     plugin_descriptors: &[],
-                    services: $wb.plugin_host.services(),
+                    services: $wb.services.plugin_host.services(),
                 }
             };
         }
 
         // Before reset: History renders on the Left.
         let (left_before, right_before) = {
-            let mut ext = std::mem::take(&mut wb.ui_extensions);
+            let mut ext = std::mem::take(&mut wb.services.ui_extensions);
             let res = {
                 let view = view_for!(wb);
                 ext.render_docked_side_panels_detailed(&view, window, &sink)
             };
-            wb.ui_extensions = ext;
+            wb.services.ui_extensions = ext;
             res
         };
         assert_eq!(left_before.len(), 1);
@@ -4802,11 +4925,13 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
         wb.handle_core_workspace_action(CoreWorkspaceAction::ResetPluginPanelDocks, window, cx);
         assert!(wb.state.config.ui.plugin_panel_docks.is_empty());
         assert_eq!(
-            wb.panel_dock_registry
+            wb.layout
+                .panel_dock_registry
                 .effective(HISTORY_PLUGIN_ID, SidePanelDock::Right),
             SidePanelDock::Right
         );
         let desc = wb
+            .services
             .ui_extensions
             .dockable_side_panels()
             .iter()
@@ -4816,12 +4941,12 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
 
         // After reset: History consistently renders on the Right again.
         let (left_after_reset, right_after_reset) = {
-            let mut ext = std::mem::take(&mut wb.ui_extensions);
+            let mut ext = std::mem::take(&mut wb.services.ui_extensions);
             let res = {
                 let view = view_for!(wb);
                 ext.render_docked_side_panels_detailed(&view, window, &sink)
             };
-            wb.ui_extensions = ext;
+            wb.services.ui_extensions = ext;
             res
         };
         assert!(left_after_reset.is_empty());
@@ -4833,24 +4958,25 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
         // First click on header toggle immediately switches Right -> Left (never a no-op).
         wb.dispatch_host_action(HostAction::TogglePluginPanelDock(pid), window, cx);
         assert_eq!(
-            wb.panel_dock_registry
+            wb.layout
+                .panel_dock_registry
                 .effective(HISTORY_PLUGIN_ID, SidePanelDock::Right),
             SidePanelDock::Left
         );
         let (left_after_toggle, right_after_toggle) = {
-            let mut ext = std::mem::take(&mut wb.ui_extensions);
+            let mut ext = std::mem::take(&mut wb.services.ui_extensions);
             let res = {
                 let view = view_for!(wb);
                 ext.render_docked_side_panels_detailed(&view, window, &sink)
             };
-            wb.ui_extensions = ext;
+            wb.services.ui_extensions = ext;
             res
         };
         assert_eq!(left_after_toggle.len(), 1);
         assert_eq!(left_after_toggle[0].plugin_id.as_str(), HISTORY_PLUGIN_ID);
         assert!(right_after_toggle.is_empty());
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("reset plugin panel docks consistency assertions");
 }
@@ -4883,7 +5009,7 @@ fn workbench_unknown_keys_banner_dismisses_and_clears_on_hot_reload(
         wb.state.config = loaded;
         wb.state.base_font_size = wb.state.config.terminal.font_size;
         wb.refresh_config_load_report();
-        wb.focus_handle.focus(window, cx);
+        wb.layout.focus_handle.focus(window, cx);
         wb
     });
     cx.run_until_parked();
@@ -4911,11 +5037,11 @@ fn workbench_unknown_keys_banner_dismisses_and_clears_on_hot_reload(
             config: Box::new(clean_cfg),
         };
         wb.apply_external_config_watch_event(&ev, window, cx);
-        assert!(!wb.config_load_report.has_warnings());
+        assert!(!wb.chrome.config_load_report.has_warnings());
         assert!(!wb.should_show_unknown_keys_banner());
-        assert!(wb.unknown_keys_dismissed_sig.is_none());
+        assert!(wb.chrome.unknown_keys_dismissed_sig.is_none());
 
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("unknown-keys banner hot-reload assertions");
 
@@ -4963,7 +5089,7 @@ fn workbench_settings_bundle_import_preview_and_reset_all_settings_flow(
         wb.state.config_store = dst_store;
         wb.state.config = dst_cfg;
         wb.state.base_font_size = wb.state.config.terminal.font_size;
-        wb.focus_handle.focus(window, cx);
+        wb.layout.focus_handle.focus(window, cx);
         wb
     });
     cx.run_until_parked();
@@ -4973,33 +5099,33 @@ fn workbench_settings_bundle_import_preview_and_reset_all_settings_flow(
     win.update(cx, |wb, window, cx| {
         wb.open_settings_import_preview(preview.clone(), window, cx);
         wb.open_settings_import_preview(preview, window, cx);
-        assert!(wb.settings_bundle_ui.import_preview.is_some());
-        assert!(wb.a11y.focus_manager().is_trapped());
+        assert!(wb.overlays.settings_bundle_ui.import_preview.is_some());
+        assert!(wb.overlays.a11y.focus_manager().is_trapped());
         wb.handle_settings_bundle_action(CoreSettingsBundleAction::ConfirmImport, window, cx);
     })
     .expect("confirm import");
     cx.run_until_parked();
 
     win.update(cx, |wb, window, cx| {
-        assert!(!wb.settings_bundle_ui.busy);
-        assert!(wb.settings_bundle_ui.import_preview.is_none());
-        assert!(!wb.a11y.focus_manager().is_trapped());
+        assert!(!wb.overlays.settings_bundle_ui.busy);
+        assert!(wb.overlays.settings_bundle_ui.import_preview.is_none());
+        assert!(!wb.overlays.a11y.focus_manager().is_trapped());
         assert!((wb.state.config.terminal.font_size - 18.5).abs() < f32::EPSILON);
-        assert!(wb.settings_bundle_ui.status_banner.is_some());
+        assert!(wb.overlays.settings_bundle_ui.status_banner.is_some());
 
         // 2. Request Reset All Settings -> opens confirmation modal -> ConfirmResetAll restores defaults!
         wb.handle_settings_bundle_action(CoreSettingsBundleAction::RequestResetAll, window, cx);
-        assert!(wb.settings_bundle_ui.reset_confirm_open);
-        assert!(wb.a11y.focus_manager().is_trapped());
+        assert!(wb.overlays.settings_bundle_ui.reset_confirm_open);
+        assert!(wb.overlays.a11y.focus_manager().is_trapped());
         wb.handle_settings_bundle_action(CoreSettingsBundleAction::ConfirmResetAll, window, cx);
     })
     .expect("confirm reset");
     cx.run_until_parked();
 
     win.update(cx, |wb, _, _| {
-        assert!(!wb.settings_bundle_ui.busy);
-        assert!(!wb.settings_bundle_ui.reset_confirm_open);
-        assert!(!wb.a11y.focus_manager().is_trapped());
+        assert!(!wb.overlays.settings_bundle_ui.busy);
+        assert!(!wb.overlays.settings_bundle_ui.reset_confirm_open);
+        assert!(!wb.overlays.a11y.focus_manager().is_trapped());
         assert!(
             (wb.state.config.terminal.font_size - AppConfig::default().terminal.font_size).abs()
                 < f32::EPSILON
@@ -5017,7 +5143,7 @@ fn workbench_settings_bundle_import_preview_and_reset_all_settings_flow(
             backup_count >= 2,
             "expected pre-import + pre-reset backups, found {backup_count}"
         );
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("verify reset and backups");
 
@@ -5039,14 +5165,17 @@ fn external_terminal_write_blocks_env_isolation_matched_session_without_target_e
         // Activate built-in env-isolation plugin (whose default rules match `*prod*` hosts).
         let (domain, ui) = pawsh_plugin_env_isolation::create_plugin();
         let env_plugin_id = wb
+            .services
             .plugin_host
             .register(domain)
             .expect("register env_isolation");
-        wb.plugin_host
+        wb.services
+            .plugin_host
             .activate_plugin(&env_plugin_id, &wb.state.config.plugins, &dir)
             .expect("activate env_isolation");
-        wb.ui_extensions.register(ui);
+        wb.services.ui_extensions.register(ui);
         let _ = wb
+            .services
             .ui_extensions
             .activate(&env_plugin_id, None, &dir, window, cx);
 
@@ -5069,7 +5198,7 @@ fn external_terminal_write_blocks_env_isolation_matched_session_without_target_e
             .active_pane_and_session()
             .expect("active session")
             .1;
-        let snap = wb.external_terminal_snapshot.read().clone();
+        let snap = wb.sessions.external_terminal_snapshot.read().clone();
         let meta = snap
             .sessions
             .get(&sid)
@@ -5085,15 +5214,15 @@ fn external_terminal_write_blocks_env_isolation_matched_session_without_target_e
         );
 
         let bridge = WorkbenchExternalTerminalBridge {
-            workers: Arc::clone(&wb.session_workers_map),
-            snapshot: Arc::clone(&wb.external_terminal_snapshot),
+            workers: Arc::clone(&wb.sessions.workers_map),
+            snapshot: Arc::clone(&wb.sessions.external_terminal_snapshot),
         };
         let err = bridge.write_text(None, "rm -rf /\n").unwrap_err();
         assert!(
             matches!(err, RuntimeError::TerminalDenied { .. }),
             "TERMINAL_WRITE must be refused on env-isolation protected session without explicit env_tag"
         );
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("env-isolation terminal write guard assertion");
     let _ = std::fs::remove_dir_all(&dir);
@@ -5139,8 +5268,8 @@ capabilities = ["COMMAND_PALETTE"]
         let (mut wb, _, _) =
             PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
         let ext_host = ExternalPluginHost::for_config_dir(&dir);
-        let _ = wb.plugin_host.register(ext_host.as_pawsh_plugin());
-        let _ = wb.plugin_host.activate_plugin(
+        let _ = wb.services.plugin_host.register(ext_host.as_pawsh_plugin());
+        let _ = wb.services.plugin_host.activate_plugin(
             &PluginId::from("pawsh.external_runtime"),
             &wb.state.config.plugins,
             &dir,
@@ -5148,7 +5277,7 @@ capabilities = ["COMMAND_PALETTE"]
         wb.init_external_plugins_bridge();
         wb.sync_external_commands_now(cx);
         // Also seed an open drawer and pending approval modal to verify full cleanup.
-        wb.external_drawer = Some(ActiveExternalDrawerState::open(ExternalPanelUi {
+        wb.overlays.external_drawer = Some(ActiveExternalDrawerState::open(ExternalPanelUi {
             plugin_id: "com.test.hot_disable".to_string(),
             id: "demo_panel".to_string(),
             title: "Demo".to_string(),
@@ -5179,6 +5308,7 @@ capabilities = ["COMMAND_PALETTE"]
             cx,
         );
         let _: Option<&CommandSpec> = wb
+            .services
             .plugin_host
             .commands()
             .get(&CommandId::from("ext.hot.ping"));
@@ -5188,13 +5318,14 @@ capabilities = ["COMMAND_PALETTE"]
 
     win.update(cx, |wb, window, cx| {
         assert!(
-            wb.plugin_host
+            wb.services
+                .plugin_host
                 .commands()
                 .get(&CommandId::from("ext.hot.ping"))
                 .is_some(),
             "external command must be registered before hot-disable"
         );
-        assert!(wb.external_drawer.is_some());
+        assert!(wb.overlays.external_drawer.is_some());
         assert!(wb.state.plugins_ui.browser.pending_approval.is_some());
 
         // Hot-disable `"pawsh.external_runtime"` via the live settings action!
@@ -5208,7 +5339,7 @@ capabilities = ["COMMAND_PALETTE"]
         );
 
         assert!(
-            wb.external_drawer.is_none(),
+            wb.overlays.external_drawer.is_none(),
             "external declarative drawer must close on hot-disable"
         );
         assert!(
@@ -5220,13 +5351,14 @@ capabilities = ["COMMAND_PALETTE"]
             "browser installed list must clear on hot-disable"
         );
         assert!(
-            wb.plugin_host
+            wb.services
+                .plugin_host
                 .commands()
                 .get(&CommandId::from("ext.hot.ping"))
                 .is_none(),
             "all external plugin commands must be unregistered from CommandRegistry on hot-disable"
         );
-        wb.sessions.close_all();
+        wb.sessions.manager.close_all();
     })
     .expect("hot-disable external runtime cleanup assertions");
     let _ = std::fs::remove_dir_all(&dir);

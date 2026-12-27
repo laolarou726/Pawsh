@@ -61,6 +61,7 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         if self
+            .services
             .plugin_host
             .desktop_provider(&target.transport_id)
             .is_some()
@@ -77,21 +78,22 @@ impl PawshWorkbench {
         let theme = resolved_pane.theme;
         let terminal_settings = resolved_pane.terminal_settings;
         let bold_as_bright = self.state.terminal_ui.bold_as_bright;
-        let motion = self.motion;
-        let highlighter = self.active_highlighter.clone();
+        let motion = self.chrome.motion;
+        let highlighter = self.sessions.active_highlighter.clone();
         let visual_effects = resolved_pane.visual_effects;
         let env_style = resolved_pane.env_style;
         let tab_id = self
             .tab_id_for_pane(pane_id)
             .unwrap_or(self.state.active_tab);
         let session_watermark = self
+            .services
             .ui_extensions
             .resolve_session_watermark(tab_id, session_id);
-        let search_store = Arc::clone(&self.search_overlay_store);
+        let search_store = Arc::clone(&self.overlays.search_overlay_store);
         let search_available = self.is_search_plugin_active();
-        let custom_sb_active = self.ui_extensions.has_pane_scrollbar();
-        let custom_sb_inset = self.ui_extensions.pane_scrollbar_inset_px();
-        let has_pane_overlays = self.ui_extensions.has_pane_overlays();
+        let custom_sb_active = self.services.ui_extensions.has_pane_scrollbar();
+        let custom_sb_inset = self.services.ui_extensions.pane_scrollbar_inset_px();
+        let has_pane_overlays = self.services.ui_extensions.has_pane_overlays();
         let is_local = target.is_local();
 
         let on_file_hover: Option<FileHoverCallback> =
@@ -100,9 +102,9 @@ impl PawshWorkbench {
         let on_overlay_sync: Option<OverlaySyncCallback> =
             Some(Self::make_overlay_sync_callback(cx));
         let on_a11y_event: Option<A11yEventCallback> = Some(Self::make_a11y_event_callback(cx));
-        let a11y_active_hint = Arc::clone(&self.a11y_active_hint);
+        let a11y_active_hint = Arc::clone(&self.overlays.a11y_active_hint);
         let window_active = window.is_window_active();
-        let drawer_animating = self.last_drawer_animating;
+        let drawer_animating = self.layout.last_drawer_animating;
 
         let pane_entity = cx.new(|cx| {
             let mut pane = TerminalPaneView::new(
@@ -151,14 +153,14 @@ impl PawshWorkbench {
             pane
         });
 
-        let history_service = Arc::clone(&self.history_service);
+        let history_service = Arc::clone(&self.services.history_service);
         let history_host = super::history_controller::history_host_for_target(target);
         let ghost_text_enabled = self.state.config.history.ghost_text_enabled;
         pane_entity.update(cx, |pane, cx| {
             pane.set_history_service(Some(history_service), history_host, ghost_text_enabled, cx);
         });
 
-        self.pane_views.insert(pane_id, pane_entity);
+        self.sessions.pane_views.insert(pane_id, pane_entity);
         self.start_session_worker(pane_id, session_id, target, initial_size, window, cx);
     }
 
@@ -215,8 +217,8 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         let sink = Self::make_action_sink(cx);
-        let theme = Arc::clone(&self.theme);
-        let motion = self.motion;
+        let theme = Arc::clone(&self.chrome.theme);
+        let motion = self.chrome.motion;
         let window_active = window.is_window_active();
         let target_clone = target.clone();
         let weak_wb = cx.weak_entity();
@@ -242,7 +244,9 @@ impl PawshWorkbench {
             pane
         });
 
-        self.desktop_pane_views.insert(pane_id, desktop_entity);
+        self.sessions
+            .desktop_pane_views
+            .insert(pane_id, desktop_entity);
         self.start_desktop_session(pane_id, session_id, target, window, cx);
     }
 
@@ -256,15 +260,15 @@ impl PawshWorkbench {
     ) {
         let frame_notify = Arc::new(Notify::new());
         let initial_viewport = Self::initial_desktop_viewport(window);
-        match self.sessions.spawn_desktop_session(
+        match self.sessions.manager.spawn_desktop_session(
             session_id,
             target,
             initial_viewport,
-            &self.plugin_host,
+            &self.services.plugin_host,
             Arc::clone(&frame_notify),
         ) {
             Ok((session, framebuffer)) => {
-                if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                if let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned() {
                     desktop.update(cx, |pane, cx| {
                         pane.set_connection_state(ConnectionState::Connecting, cx);
                         pane.bind_session(session, framebuffer, frame_notify, cx);
@@ -299,7 +303,7 @@ impl PawshWorkbench {
                 if let Some(meta) = self.state.sessions.get_mut(&session_id) {
                     meta.connection_state = failed.clone();
                 }
-                if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+                if let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned() {
                     desktop.update(cx, |pane, cx| pane.set_connection_state(failed, cx));
                 }
                 cx.notify();
@@ -318,30 +322,35 @@ impl PawshWorkbench {
     ) {
         let dirty_notify = Arc::new(Notify::new());
         let scrollback = self.state.config.terminal.scrollback_lines;
-        match self.sessions.spawn_session(
+        match self.sessions.manager.spawn_session(
             session_id,
             target,
             initial_size,
             scrollback,
-            &self.plugin_host,
+            &self.services.plugin_host,
             Arc::clone(&dirty_notify),
         ) {
             Ok(handle) => {
-                self.session_workers_map
+                self.sessions
+                    .workers_map
                     .write()
                     .insert(session_id, handle.clone());
-                let hook_only = self.plugin_host.wants_line_output()
+                let hook_only = self.services.plugin_host.wants_line_output()
                     && !self
+                        .services
                         .plugin_host
                         .output_observers()
                         .has_interest(ObserverInterest::LINE);
-                self.observer_bridge.set_hook_line_subscribers(hook_only);
-                self.observer_bridge
+                self.sessions
+                    .observer_bridge
+                    .set_hook_line_subscribers(hook_only);
+                self.sessions
+                    .observer_bridge
                     .attach_session(session_id, Some(pane_id), &handle);
                 if target.is_local() && self.should_poll_foreground_process() {
-                    self.fg_cmd_poll_notify.notify_one();
+                    self.services.fg_cmd_poll_notify.notify_one();
                 }
-                if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+                if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
                     pane.update(cx, |pane, cx| {
                         pane.bind_worker(handle, dirty_notify, cx);
                     });
@@ -402,18 +411,19 @@ impl PawshWorkbench {
         let theme = resolved_pane.theme;
         let terminal_settings = resolved_pane.terminal_settings;
         let bold_as_bright = self.state.terminal_ui.bold_as_bright;
-        let motion = self.motion;
-        let highlighter = self.active_highlighter.clone();
+        let motion = self.chrome.motion;
+        let highlighter = self.sessions.active_highlighter.clone();
         let visual_effects = resolved_pane.visual_effects;
         let env_style = resolved_pane.env_style;
         let session_watermark = self
+            .services
             .ui_extensions
             .resolve_session_watermark(tab_id, session_id);
-        let search_store = Arc::clone(&self.search_overlay_store);
+        let search_store = Arc::clone(&self.overlays.search_overlay_store);
         let search_available = self.is_search_plugin_active();
-        let custom_sb_active = self.ui_extensions.has_pane_scrollbar();
-        let custom_sb_inset = self.ui_extensions.pane_scrollbar_inset_px();
-        let has_pane_overlays = self.ui_extensions.has_pane_overlays();
+        let custom_sb_active = self.services.ui_extensions.has_pane_scrollbar();
+        let custom_sb_inset = self.services.ui_extensions.pane_scrollbar_inset_px();
+        let has_pane_overlays = self.services.ui_extensions.has_pane_overlays();
         let is_local = bundle.meta.target.is_local();
         let initial_size = bundle.meta.size;
 
@@ -422,9 +432,9 @@ impl PawshWorkbench {
         let on_overlay_sync: Option<OverlaySyncCallback> =
             Some(Self::make_overlay_sync_callback(cx));
         let on_a11y_event: Option<A11yEventCallback> = Some(Self::make_a11y_event_callback(cx));
-        let a11y_active_hint = Arc::clone(&self.a11y_active_hint);
+        let a11y_active_hint = Arc::clone(&self.overlays.a11y_active_hint);
         let window_active = window.is_window_active();
-        let drawer_animating = self.last_drawer_animating;
+        let drawer_animating = self.layout.last_drawer_animating;
 
         let pane_entity = cx.new(|cx| {
             let mut pane = TerminalPaneView::new(
@@ -473,7 +483,7 @@ impl PawshWorkbench {
             pane
         });
 
-        let history_service = Arc::clone(&self.history_service);
+        let history_service = Arc::clone(&self.services.history_service);
         let history_host = super::history_controller::history_host_for_target(&bundle.meta.target);
         let ghost_text_enabled = self.state.config.history.ghost_text_enabled;
         pane_entity.update(cx, |pane, cx| {
@@ -482,32 +492,37 @@ impl PawshWorkbench {
 
         let dirty_notify = Arc::new(Notify::new());
         let worker_for_pane = bundle.worker.clone();
-        self.sessions.adopt_session(
+        self.sessions.manager.adopt_session(
             session_id,
             bundle.worker,
             bundle.dirty_slot,
             Arc::clone(&dirty_notify),
         );
-        self.session_workers_map
+        self.sessions
+            .workers_map
             .write()
             .insert(session_id, worker_for_pane.clone());
-        let hook_only = self.plugin_host.wants_line_output()
+        let hook_only = self.services.plugin_host.wants_line_output()
             && !self
+                .services
                 .plugin_host
                 .output_observers()
                 .has_interest(ObserverInterest::LINE);
-        self.observer_bridge.set_hook_line_subscribers(hook_only);
-        self.observer_bridge
+        self.sessions
+            .observer_bridge
+            .set_hook_line_subscribers(hook_only);
+        self.sessions
+            .observer_bridge
             .attach_session(session_id, Some(pane_id), &worker_for_pane);
         if is_local && self.should_poll_foreground_process() {
-            self.fg_cmd_poll_notify.notify_one();
+            self.services.fg_cmd_poll_notify.notify_one();
         }
         pane_entity.update(cx, |pane, cx| {
             pane.bind_worker(worker_for_pane, Arc::clone(&dirty_notify), cx);
             pane.refresh_snapshot_from_worker(cx);
         });
         dirty_notify.notify_one();
-        self.pane_views.insert(pane_id, pane_entity);
+        self.sessions.pane_views.insert(pane_id, pane_entity);
     }
 
     /// Resolves a local terminal profile by ID, display name, or case-insensitive substring match.
@@ -738,21 +753,21 @@ impl PawshWorkbench {
         }
         let tab_id = self.state.tabs[tab_idx].id;
 
-        self.pane_views.remove(&pane_id);
-        if let Some(desktop) = self.desktop_pane_views.remove(&pane_id) {
+        self.sessions.pane_views.remove(&pane_id);
+        if let Some(desktop) = self.sessions.desktop_pane_views.remove(&pane_id) {
             desktop.update(cx, |p, cx| p.release_gpu_resources(window, cx));
         }
-        a11y::remove_pane_a11y_node(&mut self.a11y, pane_id);
+        a11y::remove_pane_a11y_node(&mut self.overlays.a11y, pane_id);
         if self.state.zoomed_pane == Some(pane_id) {
             self.state.zoomed_pane = None;
         }
         if let Some(sid) = removed_session {
             tracing::info!(%pane_id, session_id = %sid, "closing pane");
-            self.observer_bridge.cleanup_session(sid);
-            self.session_workers_map.write().remove(&sid);
-            self.search_overlay_store.remove(sid);
+            self.sessions.observer_bridge.cleanup_session(sid);
+            self.sessions.workers_map.write().remove(&sid);
+            self.overlays.search_overlay_store.remove(sid);
             self.cancel_session_transfer_if_active(sid, cx);
-            self.sessions.close_session(sid);
+            self.sessions.manager.close_session(sid);
             self.state.sessions.remove(&sid);
             let _ = self.state.recompute_tab_progress(tab_id);
             self.sync_workspace_hub();
@@ -780,6 +795,7 @@ impl PawshWorkbench {
 
         // Snapshot closed terminal tab into closed-tab history BEFORE removing sessions (`P0.6`).
         let tab_org = self
+            .services
             .plugin_host
             .services()
             .get::<Arc<dyn TabOrganizationProvider>>()
@@ -799,17 +815,17 @@ impl PawshWorkbench {
         self.state.tab_progress.remove(&tab_id);
         let mut closed_sessions = Vec::new();
         for (pid, sid) in removed.terminal_leaves() {
-            self.observer_bridge.cleanup_session(sid);
-            self.pane_views.remove(&pid);
-            if let Some(desktop) = self.desktop_pane_views.remove(&pid) {
+            self.sessions.observer_bridge.cleanup_session(sid);
+            self.sessions.pane_views.remove(&pid);
+            if let Some(desktop) = self.sessions.desktop_pane_views.remove(&pid) {
                 desktop.update(cx, |p, cx| p.release_gpu_resources(window, cx));
             }
-            a11y::remove_pane_a11y_node(&mut self.a11y, pid);
-            self.session_workers_map.write().remove(&sid);
-            self.search_overlay_store.remove(sid);
-            self.command_line_tracker.remove_session(sid);
+            a11y::remove_pane_a11y_node(&mut self.overlays.a11y, pid);
+            self.sessions.workers_map.write().remove(&sid);
+            self.overlays.search_overlay_store.remove(sid);
+            self.sessions.command_line_tracker.remove_session(sid);
             self.cancel_session_transfer_if_active(sid, cx);
-            self.sessions.close_session(sid);
+            self.sessions.manager.close_session(sid);
             self.state.sessions.remove(&sid);
             if self.state.zoomed_pane == Some(pid) {
                 self.state.zoomed_pane = None;
@@ -831,12 +847,15 @@ impl PawshWorkbench {
         }
 
         if self.state.tabs.is_empty() {
-            if self.workspace_hub.window_count() > 1 {
-                self.force_closing = true;
-                self.system_tray.remove_tray_icon();
-                self.window_alive.store(false, Ordering::Release);
-                self.workspace_hub.unregister_window(self.state.window_id);
-                self.workspace_hub
+            if self.services.workspace_hub.window_count() > 1 {
+                self.chrome.force_closing = true;
+                self.chrome.system_tray.remove_tray_icon();
+                self.chrome.window_alive.store(false, Ordering::Release);
+                self.services
+                    .workspace_hub
+                    .unregister_window(self.state.window_id);
+                self.services
+                    .workspace_hub
                     .remove_window_snapshot(self.state.window_id);
                 self.flush_workspace_state_sync_excluding(self.state.window_id, window);
                 self.bump_shared_ui_revision(cx);
@@ -923,7 +942,7 @@ impl PawshWorkbench {
     ) {
         // Always ensure root workbench focus handle owns GPUI window focus when clicking a
         // terminal pane so keyboard shortcuts (Copy/Paste/Search) never drop to GPUI's synthetic root.
-        self.focus_handle.focus(window, cx);
+        self.layout.focus_handle.focus(window, cx);
 
         let mut changed = false;
         if self.state.settings_search_ui.clear_input_focus() {
@@ -1016,20 +1035,21 @@ impl PawshWorkbench {
             };
         }
 
-        if self.desktop_pane_views.contains_key(&pane_id)
-            || self.sessions.is_desktop_session(session_id)
+        if self.sessions.desktop_pane_views.contains_key(&pane_id)
+            || self.sessions.manager.is_desktop_session(session_id)
         {
             self.cancel_session_transfer_if_active(session_id, cx);
-            self.sessions.close_session(session_id);
+            self.sessions.manager.close_session(session_id);
             self.start_desktop_session(pane_id, session_id, &target, window, cx);
         } else if self
             .sessions
-            .replace_transport(session_id, &target, &self.plugin_host)
+            .manager
+            .replace_transport(session_id, &target, &self.services.plugin_host)
             .is_err()
         {
-            self.observer_bridge.detach_session(session_id);
+            self.sessions.observer_bridge.detach_session(session_id);
             self.cancel_session_transfer_if_active(session_id, cx);
-            self.sessions.close_session(session_id);
+            self.sessions.manager.close_session(session_id);
             self.start_session_worker(pane_id, session_id, &target, size, window, cx);
         }
         self.sync_workspace_hub();
@@ -1047,11 +1067,11 @@ impl PawshWorkbench {
             for (pid, _) in tab.terminal_leaves() {
                 let is_visible = tab_visible && (zoomed.is_none() || zoomed == Some(pid));
                 let is_focused = tab_visible && focused_pane == Some(pid);
-                if let Some(pane) = self.pane_views.get(&pid) {
+                if let Some(pane) = self.sessions.pane_views.get(&pid) {
                     pane.update(cx, |pane, cx| {
                         pane.set_focus_and_visibility(is_focused, is_visible, cx);
                     });
-                } else if let Some(desktop) = self.desktop_pane_views.get(&pid) {
+                } else if let Some(desktop) = self.sessions.desktop_pane_views.get(&pid) {
                     desktop.update(cx, |pane, cx| {
                         pane.set_focus_and_visibility(is_focused, is_visible, cx);
                     });
@@ -1068,21 +1088,21 @@ impl PawshWorkbench {
         let suppress = self.state.active_overlay.is_some()
             || self.state.active_popover.is_some()
             || self.state.settings_open
-            || self.profile_editor.is_some()
-            || self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+            || self.overlays.profile_editor.is_some()
+            || self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
-            || self.history_overlay.is_some()
-            || self.clear_history_confirm_open
-            || self.settings_bundle_ui.has_blocking_modal();
-        for pane in self.pane_views.values() {
+            || self.overlays.history_overlay.is_some()
+            || self.overlays.clear_history_confirm_open
+            || self.overlays.settings_bundle_ui.has_blocking_modal();
+        for pane in self.sessions.pane_views.values() {
             pane.update(cx, |pane, _cx| {
                 pane.set_suppress_scroll(suppress);
             });
         }
-        for pane in self.desktop_pane_views.values() {
+        for pane in self.sessions.desktop_pane_views.values() {
             pane.update(cx, |pane, _cx| {
                 pane.set_suppress_input(suppress);
             });
@@ -1191,7 +1211,7 @@ impl PawshWorkbench {
             command_already_on_prompt,
         };
         let can_execute = pending.can_execute();
-        self.command_guard_pending = Some(pending);
+        self.overlays.command_guard_pending = Some(pending);
 
         let i18n = self.i18n_snapshot();
         let modal_title = if blocked {
@@ -1200,7 +1220,7 @@ impl PawshWorkbench {
             i18n.msg(WorkbenchKey::CmdGuardTitle)
         };
         a11y::push_command_guard_modal_scope(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             &modal_title,
             wants_typed,
             blocked,
@@ -1209,25 +1229,27 @@ impl PawshWorkbench {
         );
         if self.refresh_a11y_active_hint() {
             let _ = self
+                .overlays
                 .a11y
                 .terminal_mut()
                 .announce_danger_confirmation(&danger_summary, unix_epoch_ms());
-            let _ = self.a11y.flush_announcements();
+            let _ = self.overlays.a11y.flush_announcements();
         }
 
-        if self.ui_extensions.has_modifier_observers() {
-            let actions = self.ui_extensions.dispatch_modifier_gesture_cancel(
-                ModifierCancelReason::WindowBlur,
-                window,
-                cx,
-            );
+        if self.services.ui_extensions.has_modifier_observers() {
+            let actions = self
+                .services
+                .ui_extensions
+                .dispatch_modifier_gesture_cancel(ModifierCancelReason::WindowBlur, window, cx);
             if !actions.is_empty() {
                 self.dispatch_host_actions(actions, window, cx);
             }
         }
         let now = cx.background_executor().now();
-        self.command_guard_motion.sync_overlay_policy(&self.motion);
-        self.command_guard_motion.set_open_at(true, now);
+        self.overlays
+            .command_guard_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays.command_guard_motion.set_open_at(true, now);
         self.sync_pane_scroll_suppression(cx);
         cx.notify();
     }
@@ -1240,58 +1262,64 @@ impl PawshWorkbench {
     ) {
         match action {
             CommandGuardAction::SetTypedSelection { anchor, cursor } => {
-                if let Some(pending) = self.command_guard_pending.as_mut() {
+                if let Some(pending) = self.overlays.command_guard_pending.as_mut() {
                     pending.typed_input.set_selection(anchor, cursor);
                     cx.notify();
                 }
             }
             CommandGuardAction::Cancel => {
-                self.command_guard_pending = None;
+                self.overlays.command_guard_pending = None;
                 a11y::pop_modal_scope_with_nodes(
-                    &mut self.a11y,
+                    &mut self.overlays.a11y,
                     a11y::FOCUS_SCOPE_COMMAND_GUARD,
                     a11y::A11Y_NODE_COMMAND_GUARD_DIALOG,
                 );
                 let now = cx.background_executor().now();
-                self.command_guard_motion.set_open_at(false, now);
+                self.overlays.command_guard_motion.set_open_at(false, now);
                 self.sync_pane_scroll_suppression(cx);
                 cx.notify();
             }
             CommandGuardAction::CancelAndClearLine => {
-                if let Some(pending) = self.command_guard_pending.take() {
-                    self.command_line_tracker.clear(pending.session_id);
+                if let Some(pending) = self.overlays.command_guard_pending.take() {
+                    self.sessions.command_line_tracker.clear(pending.session_id);
                     if pending.command_already_on_prompt {
                         // Send Ctrl+U (0x15) to clear the unexecuted shell command line safely.
-                        self.sessions.write_bytes(pending.session_id, vec![0x15]);
+                        self.sessions
+                            .manager
+                            .write_bytes(pending.session_id, vec![0x15]);
                     }
                 }
                 a11y::pop_modal_scope_with_nodes(
-                    &mut self.a11y,
+                    &mut self.overlays.a11y,
                     a11y::FOCUS_SCOPE_COMMAND_GUARD,
                     a11y::A11Y_NODE_COMMAND_GUARD_DIALOG,
                 );
                 let now = cx.background_executor().now();
-                self.command_guard_motion.set_open_at(false, now);
+                self.overlays.command_guard_motion.set_open_at(false, now);
                 self.sync_pane_scroll_suppression(cx);
                 cx.notify();
             }
             CommandGuardAction::Execute => {
                 let can_exec = self
+                    .overlays
                     .command_guard_pending
                     .as_ref()
                     .is_some_and(PendingCommandGuard::can_execute);
                 if !can_exec {
                     return;
                 }
-                if let Some(pending) = self.command_guard_pending.take() {
-                    self.command_line_tracker.clear(pending.session_id);
+                if let Some(pending) = self.overlays.command_guard_pending.take() {
+                    self.sessions.command_line_tracker.clear(pending.session_id);
                     if pending.command_already_on_prompt {
-                        if let Some(pane) = self.pane_views.get(&pending.pane_id).cloned() {
+                        if let Some(pane) = self.sessions.pane_views.get(&pending.pane_id).cloned()
+                        {
                             pane.update(cx, |pane, cx| {
                                 pane.send_input(&pending.pending_enter_event, cx);
                             });
                         } else {
-                            self.sessions.write_bytes(pending.session_id, vec![b'\r']);
+                            self.sessions
+                                .manager
+                                .write_bytes(pending.session_id, vec![b'\r']);
                         }
                     } else {
                         if let Some(meta) = self.state.sessions.get_mut(&pending.session_id) {
@@ -1312,12 +1340,12 @@ impl PawshWorkbench {
                     }
                 }
                 a11y::pop_modal_scope_with_nodes(
-                    &mut self.a11y,
+                    &mut self.overlays.a11y,
                     a11y::FOCUS_SCOPE_COMMAND_GUARD,
                     a11y::A11Y_NODE_COMMAND_GUARD_DIALOG,
                 );
                 let now = cx.background_executor().now();
-                self.command_guard_motion.set_open_at(false, now);
+                self.overlays.command_guard_motion.set_open_at(false, now);
                 self.sync_pane_scroll_suppression(cx);
                 cx.notify();
             }
@@ -1344,8 +1372,8 @@ impl PawshWorkbench {
             timeout_secs,
             reply_tx,
         } = req;
-        if self.mcp_approval_pending.is_some()
-            && self.mcp_approval_queue.len() >= MAX_PENDING_MCP_APPROVAL_QUEUE
+        if self.overlays.mcp_approval_pending.is_some()
+            && self.overlays.mcp_approval_queue.len() >= MAX_PENDING_MCP_APPROVAL_QUEUE
         {
             let _ = reply_tx.send(crate::ipc::IpcResponse::err(
                 crate::ipc::IpcError::unavailable(
@@ -1362,9 +1390,9 @@ impl PawshWorkbench {
             crate::mcp_server::MIN_MCP_APPROVAL_TIMEOUT_SECS,
             crate::mcp_server::MAX_MCP_APPROVAL_TIMEOUT_SECS,
         );
-        self.mcp_approval_seq = self.mcp_approval_seq.wrapping_add(1);
+        self.overlays.mcp_approval_seq = self.overlays.mcp_approval_seq.wrapping_add(1);
         let pending = PendingMcpApproval {
-            request_id: self.mcp_approval_seq,
+            request_id: self.overlays.mcp_approval_seq,
             tool,
             pinned_session_id,
             target_session_label,
@@ -1379,8 +1407,8 @@ impl PawshWorkbench {
             reply_tx: Some(reply_tx),
         };
 
-        if self.mcp_approval_pending.is_some() {
-            self.mcp_approval_queue.push_back(pending);
+        if self.overlays.mcp_approval_pending.is_some() {
+            self.overlays.mcp_approval_queue.push_back(pending);
             cx.notify();
             return;
         }
@@ -1405,10 +1433,10 @@ impl PawshWorkbench {
             approve_label: &i18n.msg(WorkbenchKey::McpApprovalApprove),
         };
         let tool_name = pending.tool_name().to_string();
-        self.mcp_approval_pending = Some(pending);
+        self.overlays.mcp_approval_pending = Some(pending);
 
         a11y::push_mcp_approval_modal_scope(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             &labels,
             requires_checkbox,
             can_approve,
@@ -1416,40 +1444,42 @@ impl PawshWorkbench {
         if self.refresh_a11y_active_hint() {
             let msg = format!("{}: {tool_name}", i18n.msg(WorkbenchKey::McpApprovalTitle));
             let _ = self
+                .overlays
                 .a11y
                 .terminal_mut()
                 .announce_danger_confirmation(&msg, unix_epoch_ms());
-            let _ = self.a11y.flush_announcements();
+            let _ = self.overlays.a11y.flush_announcements();
         }
 
-        if self.ui_extensions.has_modifier_observers() {
-            let actions = self.ui_extensions.dispatch_modifier_gesture_cancel(
-                ModifierCancelReason::WindowBlur,
-                window,
-                cx,
-            );
+        if self.services.ui_extensions.has_modifier_observers() {
+            let actions = self
+                .services
+                .ui_extensions
+                .dispatch_modifier_gesture_cancel(ModifierCancelReason::WindowBlur, window, cx);
             if !actions.is_empty() {
                 self.dispatch_host_actions(actions, window, cx);
             }
         }
 
         let now = cx.background_executor().now();
-        self.mcp_approval_motion.sync_overlay_policy(&self.motion);
-        self.mcp_approval_motion.set_open_at(true, now);
+        self.overlays
+            .mcp_approval_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays.mcp_approval_motion.set_open_at(true, now);
         self.sync_pane_scroll_suppression(cx);
         self.start_mcp_approval_countdown_timer(req_seq, cx);
         cx.notify();
     }
 
     fn start_mcp_approval_countdown_timer(&mut self, req_seq: u64, cx: &mut Context<Self>) {
-        self.mcp_approval_timer_task = Some(cx.spawn(async move |this, cx| {
+        self.overlays.mcp_approval_timer_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(1))
                     .await;
                 let keep_going = this
                     .update(cx, |wb, cx| {
-                        let Some(pending) = wb.mcp_approval_pending.as_mut() else {
+                        let Some(pending) = wb.overlays.mcp_approval_pending.as_mut() else {
                             return false;
                         };
                         if pending.request_id != req_seq {
@@ -1475,14 +1505,15 @@ impl PawshWorkbench {
     /// Expires the currently displayed MCP approval modal, resolving it with `TimedOut` (Deny).
     pub(crate) fn expire_active_mcp_approval(&mut self, req_seq: u64, cx: &mut Context<Self>) {
         if self
+            .overlays
             .mcp_approval_pending
             .as_ref()
             .is_none_or(|p| p.request_id != req_seq)
         {
             return;
         }
-        self.mcp_approval_timer_task = None;
-        if let Some(mut pending) = self.mcp_approval_pending.take() {
+        self.overlays.mcp_approval_timer_task = None;
+        if let Some(mut pending) = self.overlays.mcp_approval_pending.take() {
             pending.resolve_with(crate::ipc::IpcResponse::err(
                 crate::ipc::IpcError::timed_out(
                     "Pawsh MCP approval prompt timed out (defaulting to Deny)",
@@ -1490,7 +1521,7 @@ impl PawshWorkbench {
             ));
         }
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             a11y::FOCUS_SCOPE_MCP_APPROVAL,
             a11y::A11Y_NODE_MCP_APPROVAL_DIALOG,
         );
@@ -1498,7 +1529,7 @@ impl PawshWorkbench {
     }
 
     fn advance_mcp_approval_queue_without_window(&mut self, cx: &mut Context<Self>) {
-        if let Some(next) = self.mcp_approval_queue.pop_front() {
+        if let Some(next) = self.overlays.mcp_approval_queue.pop_front() {
             let req_seq = next.request_id;
             let requires_checkbox = next.requires_explicit_checkbox;
             let can_approve = next.can_approve();
@@ -1509,20 +1540,22 @@ impl PawshWorkbench {
                 deny_label: &i18n.msg(WorkbenchKey::McpApprovalDeny),
                 approve_label: &i18n.msg(WorkbenchKey::McpApprovalApprove),
             };
-            self.mcp_approval_pending = Some(next);
+            self.overlays.mcp_approval_pending = Some(next);
             a11y::push_mcp_approval_modal_scope(
-                &mut self.a11y,
+                &mut self.overlays.a11y,
                 &labels,
                 requires_checkbox,
                 can_approve,
             );
             let now = cx.background_executor().now();
-            self.mcp_approval_motion.sync_overlay_policy(&self.motion);
-            self.mcp_approval_motion.set_open_at(true, now);
+            self.overlays
+                .mcp_approval_motion
+                .sync_overlay_policy(&self.chrome.motion);
+            self.overlays.mcp_approval_motion.set_open_at(true, now);
             self.start_mcp_approval_countdown_timer(req_seq, cx);
         } else {
             let now = cx.background_executor().now();
-            self.mcp_approval_motion.set_open_at(false, now);
+            self.overlays.mcp_approval_motion.set_open_at(false, now);
         }
         self.sync_pane_scroll_suppression(cx);
         cx.notify();
@@ -1536,53 +1569,54 @@ impl PawshWorkbench {
     ) {
         match action {
             McpApprovalAction::ToggleConfirmCheckbox => {
-                if let Some(pending) = self.mcp_approval_pending.as_mut() {
+                if let Some(pending) = self.overlays.mcp_approval_pending.as_mut() {
                     pending.confirmed_checkbox = !pending.confirmed_checkbox;
                     self.sync_mcp_approval_a11y_scope_entries();
                     cx.notify();
                 }
             }
             McpApprovalAction::Deny => {
-                self.mcp_approval_timer_task = None;
-                if let Some(mut pending) = self.mcp_approval_pending.take() {
+                self.overlays.mcp_approval_timer_task = None;
+                if let Some(mut pending) = self.overlays.mcp_approval_pending.take() {
                     pending.resolve_with(crate::ipc::IpcResponse::err(
                         crate::ipc::IpcError::denied("user denied Pawsh MCP tool request"),
                     ));
                 }
                 a11y::pop_modal_scope_with_nodes(
-                    &mut self.a11y,
+                    &mut self.overlays.a11y,
                     a11y::FOCUS_SCOPE_MCP_APPROVAL,
                     a11y::A11Y_NODE_MCP_APPROVAL_DIALOG,
                 );
-                if let Some(next) = self.mcp_approval_queue.pop_front() {
+                if let Some(next) = self.overlays.mcp_approval_queue.pop_front() {
                     self.present_mcp_approval(next, window, cx);
                 } else {
                     let now = cx.background_executor().now();
-                    self.mcp_approval_motion.set_open_at(false, now);
+                    self.overlays.mcp_approval_motion.set_open_at(false, now);
                     self.sync_pane_scroll_suppression(cx);
                     cx.notify();
                 }
             }
             McpApprovalAction::Approve => {
                 let can_approve = self
+                    .overlays
                     .mcp_approval_pending
                     .as_ref()
                     .is_some_and(PendingMcpApproval::can_approve);
                 if !can_approve {
                     return;
                 }
-                self.mcp_approval_timer_task = None;
-                let approved = self.mcp_approval_pending.take();
+                self.overlays.mcp_approval_timer_task = None;
+                let approved = self.overlays.mcp_approval_pending.take();
                 a11y::pop_modal_scope_with_nodes(
-                    &mut self.a11y,
+                    &mut self.overlays.a11y,
                     a11y::FOCUS_SCOPE_MCP_APPROVAL,
                     a11y::A11Y_NODE_MCP_APPROVAL_DIALOG,
                 );
-                if let Some(next) = self.mcp_approval_queue.pop_front() {
+                if let Some(next) = self.overlays.mcp_approval_queue.pop_front() {
                     self.present_mcp_approval(next, window, cx);
                 } else {
                     let now = cx.background_executor().now();
-                    self.mcp_approval_motion.set_open_at(false, now);
+                    self.overlays.mcp_approval_motion.set_open_at(false, now);
                     self.sync_pane_scroll_suppression(cx);
                     cx.notify();
                 }
@@ -1871,7 +1905,7 @@ impl PawshWorkbench {
         session_id: SessionId,
     ) -> Option<Entity<TerminalPaneView>> {
         let (_, pane_id) = self.tab_and_pane_for_session(session_id)?;
-        self.pane_views.get(&pane_id).cloned()
+        self.sessions.pane_views.get(&pane_id).cloned()
     }
 
     /// Re-resolves per-session watermark overrides from active UI plugins (`pawsh.tabs`) and
@@ -1889,8 +1923,9 @@ impl PawshWorkbench {
             })
             .collect();
         for (tab_id, pane_id, session_id) in pairs {
-            if let Some(pane) = self.pane_views.get(&pane_id) {
+            if let Some(pane) = self.sessions.pane_views.get(&pane_id) {
                 let wm = self
+                    .services
                     .ui_extensions
                     .resolve_session_watermark(tab_id, session_id);
                 pane.update(cx, |p, cx| {
@@ -1903,11 +1938,11 @@ impl PawshWorkbench {
     /// Synchronizes custom scrollbar / minimap state, overlay-sync gating, search context-menu
     /// availability, and right-edge column inset to every pane.
     pub(super) fn sync_all_pane_scrollbars(&mut self, cx: &mut Context<Self>) {
-        let active = self.ui_extensions.has_pane_scrollbar();
-        let inset = self.ui_extensions.pane_scrollbar_inset_px();
-        let has_overlays = self.ui_extensions.has_pane_overlays();
+        let active = self.services.ui_extensions.has_pane_scrollbar();
+        let inset = self.services.ui_extensions.pane_scrollbar_inset_px();
+        let has_overlays = self.services.ui_extensions.has_pane_overlays();
         let search_available = self.is_search_plugin_active();
-        for pane in self.pane_views.values() {
+        for pane in self.sessions.pane_views.values() {
             pane.update(cx, |p, cx| {
                 p.set_custom_scrollbar(active, inset, cx);
                 p.set_command_blocks_overlay_active(has_overlays);

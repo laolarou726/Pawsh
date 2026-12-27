@@ -162,6 +162,8 @@ pub fn resolve_xcb_handles(window: &Window) -> Option<(usize, u32)> {
     Some((conn.as_ptr() as usize, xcb_win.window.get()))
 }
 
+/// # Safety
+/// `conn` must be a valid, live `xcb_connection_t*` for the duration of the call.
 unsafe fn intern_atom(xcb: &XcbLib, conn: *mut c_void, name: &str) -> u32 {
     let Ok(len) = u16::try_from(name.len()) else {
         return 0;
@@ -185,6 +187,8 @@ unsafe fn intern_atom(xcb: &XcbLib, conn: *mut c_void, name: &str) -> u32 {
     atom
 }
 
+/// # Safety
+/// `conn` must be a valid, live `xcb_connection_t*` for the duration of the call.
 unsafe fn root_window_of(xcb: &XcbLib, conn: *mut c_void, x_window: u32) -> Option<u32> {
     // SAFETY: Queries geometry of `x_window` on live `conn` to read its root window ID.
     let cookie = unsafe { (xcb.get_geometry)(conn, x_window) };
@@ -212,6 +216,8 @@ struct XcbTarget<'a> {
     x_window: u32,
 }
 
+/// # Safety
+/// `target.conn` must be a valid, live `xcb_connection_t*` for the duration of the call.
 unsafe fn send_wm_state(target: &XcbTarget<'_>, net_wm_state: u32, action: u32, atoms: (u32, u32)) {
     if net_wm_state == 0 || (atoms.0 == 0 && atoms.1 == 0) {
         return;
@@ -236,6 +242,8 @@ unsafe fn send_wm_state(target: &XcbTarget<'_>, net_wm_state: u32, action: u32, 
     }
 }
 
+/// # Safety
+/// `target.conn` must be a valid, live `xcb_connection_t*` for the duration of the call.
 unsafe fn send_active_window(target: &XcbTarget<'_>, net_active_window: u32) {
     if net_active_window == 0 {
         return;
@@ -260,6 +268,8 @@ unsafe fn send_active_window(target: &XcbTarget<'_>, net_active_window: u32) {
     }
 }
 
+/// # Safety
+/// `conn` must be a valid, live `xcb_connection_t*` for the duration of the call.
 unsafe fn configure_bounds(
     xcb: &XcbLib,
     conn: *mut c_void,

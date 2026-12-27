@@ -97,6 +97,9 @@ mod macos_option_side {
         fn objc_msgSend();
     }
 
+    /// # Safety
+    /// Must be called on the AppKit main thread with a live Objective-C object `obj` and a
+    /// registered selector `sel` whose return type is `id`.
     unsafe fn msg_send_id(obj: ObjcId, sel: ObjcSel) -> ObjcId {
         let raw: unsafe extern "C" fn() = objc_msgSend;
         // SAFETY: Exact non-variadic `extern "C"` ABI signature for `(id, SEL) -> id`.
@@ -111,6 +114,9 @@ mod macos_option_side {
         unsafe { func(obj, sel) }
     }
 
+    /// # Safety
+    /// Must be called on the AppKit main thread with a live Objective-C object `obj` and a
+    /// registered selector `sel` whose return type is `NSUInteger`.
     unsafe fn msg_send_usize(obj: ObjcId, sel: ObjcSel) -> usize {
         let raw: unsafe extern "C" fn() = objc_msgSend;
         // SAFETY: Exact non-variadic `extern "C"` ABI signature for `(id, SEL) -> NSUInteger`.

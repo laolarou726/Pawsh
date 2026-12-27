@@ -519,7 +519,7 @@ mod tests {
         ));
         cx.update_window(win.into(), |view, _, cx| {
             let wb = view.downcast::<PawshWorkbench>().expect("wb");
-            assert!(wb.read(cx).mcp_approval_pending.is_none());
+            assert!(wb.read(cx).overlays.mcp_approval_pending.is_none());
         })
         .expect("check no modal when disabled");
 
@@ -555,9 +555,9 @@ mod tests {
         cx.update_window(win.into(), |view, window, cx| {
             let wb = view.downcast::<PawshWorkbench>().expect("wb");
             wb.update(cx, |wb, cx| {
-                assert!(wb.mcp_approval_pending.is_some());
+                assert!(wb.overlays.mcp_approval_pending.is_some());
                 wb.handle_mcp_approval_action(McpApprovalAction::Approve, window, cx);
-                assert!(wb.mcp_approval_pending.is_none());
+                assert!(wb.overlays.mcp_approval_pending.is_none());
             });
         })
         .expect("approve list_sessions");
@@ -589,15 +589,19 @@ mod tests {
         cx.update_window(win.into(), |view, window, cx| {
             let wb = view.downcast::<PawshWorkbench>().expect("wb");
             wb.update(cx, |wb, cx| {
-                let pending = wb.mcp_approval_pending.as_ref().expect("send_text modal");
+                let pending = wb
+                    .overlays
+                    .mcp_approval_pending
+                    .as_ref()
+                    .expect("send_text modal");
                 assert!(pending.requires_explicit_checkbox);
                 assert!(!pending.can_approve());
                 // Clicking Approve without checkbox MUST be a no-op!
                 wb.handle_mcp_approval_action(McpApprovalAction::Approve, window, cx);
-                assert!(wb.mcp_approval_pending.is_some());
+                assert!(wb.overlays.mcp_approval_pending.is_some());
                 // Clicking Deny resolves with Denied!
                 wb.handle_mcp_approval_action(McpApprovalAction::Deny, window, cx);
-                assert!(wb.mcp_approval_pending.is_none());
+                assert!(wb.overlays.mcp_approval_pending.is_none());
             });
         })
         .expect("deny send_text");
@@ -627,12 +631,13 @@ mod tests {
             let wb = view.downcast::<PawshWorkbench>().expect("wb");
             wb.update(cx, |wb, cx| {
                 let seq = wb
+                    .overlays
                     .mcp_approval_pending
                     .as_ref()
                     .expect("pending")
                     .request_id;
                 wb.expire_active_mcp_approval(seq, cx);
-                assert!(wb.mcp_approval_pending.is_none());
+                assert!(wb.overlays.mcp_approval_pending.is_none());
             });
         })
         .expect("expire modal");
@@ -665,7 +670,11 @@ mod tests {
         cx.update_window(win.into(), |view, window, cx| {
             let wb = view.downcast::<PawshWorkbench>().expect("wb");
             wb.update(cx, |wb, cx| {
-                let pending = wb.mcp_approval_pending.as_ref().expect("embedded LF modal");
+                let pending = wb
+                    .overlays
+                    .mcp_approval_pending
+                    .as_ref()
+                    .expect("embedded LF modal");
                 assert_eq!(pending.hazard, McpApprovalHazard::Critical);
                 assert!(pending.requires_explicit_checkbox);
                 assert!(!pending.can_approve());
@@ -724,7 +733,7 @@ mod tests {
         cx.update_window(win.into(), |view, window, cx| {
             let wb = view.downcast::<PawshWorkbench>().expect("wb");
             wb.update(cx, |wb, cx| {
-                let pending = wb.mcp_approval_pending.as_ref().expect("pending");
+                let pending = wb.overlays.mcp_approval_pending.as_ref().expect("pending");
                 assert_eq!(pending.pinned_session_id, Some(s1));
                 if let Some(tab) = wb.state.active_tab_mut() {
                     tab.focused_pane = p2;

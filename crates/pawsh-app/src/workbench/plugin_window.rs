@@ -375,7 +375,7 @@ impl Render for PluginWindowView {
                 || (ResolvedTheme::core_default(), None),
                 |wb_entity| {
                     let wb = wb_entity.read(cx);
-                    let theme = std::sync::Arc::clone(&wb.theme);
+                    let theme = std::sync::Arc::clone(&wb.chrome.theme);
                     let el = wb.render_plugin_workspace_view_readonly(
                         &plugin_id,
                         &view_id,

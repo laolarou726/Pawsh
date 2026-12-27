@@ -23,6 +23,7 @@
 
 ### 变更
 
+- **`PawshWorkbench` 子状态拆分与全工作区安全卫生加固（`pawsh-app`、`Cargo.toml`）**：将 `PawshWorkbench` 的 145 个平铺运行时字段拆分为 5 个高内聚子状态结构体（`SessionsState`、`LayoutState`、`ChromeState`、`OverlayState`、`ServicesState`），并将 `workbench/mod.rs` 拆解至 1,500 行以内（新增 `appearance.rs`、`window_ops.rs`）；完成全工作区 911 个 `.rs` 文件非测试代码 0 `.unwrap()` 审计，补全跨平台（含 Windows/Linux/wasm32 条件编译块）全部 539 个 `unsafe` 块、19 个 `unsafe impl` 与 40 个非基准 `unsafe fn` 的 `// SAFETY:` / `# Safety` 文档，将 `clippy::undocumented_unsafe_blocks` 提升为 `deny`，并隔离双语单测消除单线程测试下的全局语言泄漏。
 - **核心大文件模块化重构（`pawsh-term`、`pawsh-ssh`、`pawsh-app`）**：重构六个超过 3,000 行的核心模块文件（`pawsh-term` OSC 133 引擎、`pawsh-ssh` SFTP 客户端，以及 `pawsh-app` OOBE 向导视图、终端设置页、偏好设置全局搜索与跨平台窗口模式），拆分为 45 个职责内聚且均少于 1,500 行的子模块，零行为变更。
 - **插件大文件模块化重构（`pawsh.sftp`、`pawsh.cloud_sync`、`pawsh.ssh`、`pawsh.intellisense`）**：重构六个超过 3,000 行的插件大文件（`pawsh-plugin-sftp` 状态模块、`pawsh-plugin-cloud-sync` 状态模块、`pawsh-plugin-ssh` 侧边栏与 UI 插件模块、`pawsh-plugin-intellisense` 补全引擎与动态路径提供者模块），拆分为 42 个职责内聚且均少于 1,500 行的子模块，零行为变更。
 

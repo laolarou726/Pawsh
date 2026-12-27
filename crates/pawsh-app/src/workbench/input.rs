@@ -316,7 +316,7 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         // -0. Escape during an active tab/group drag cancels the drag and clears previews cleanly.
-        if self.active_tab_drag.is_some()
+        if self.layout.active_tab_drag.is_some()
             && event.keystroke.key == "escape"
             && !event.keystroke.modifiers.control
             && !event.keystroke.modifiers.alt
@@ -329,41 +329,41 @@ impl PawshWorkbench {
         }
 
         // -1.8 Blocking Project Workspace Trust modal (`P5.1`)
-        if self.workspace_trust_modal.is_some() {
+        if self.overlays.workspace_trust_modal.is_some() {
             self.handle_workspace_trust_key_down(event, window, cx);
             return;
         }
 
         // -1.7 Blocking Save Launch Config modal (`P5.1`)
-        if self.save_launch_config_modal.is_some() {
+        if self.overlays.save_launch_config_modal.is_some() {
             self.handle_save_launch_config_key_down(event, window, cx);
             return;
         }
 
         // -1.6 Blocking Manage Launch Configs modal (`P5.1`)
-        if self.manage_launch_configs_open {
+        if self.overlays.manage_launch_configs_open {
             self.handle_manage_launch_configs_key_down(event, window, cx);
             return;
         }
 
         // -1.55 Blocking Settings Import Preview / Reset All Settings confirmation modals (`P6.4`)
-        if self.settings_bundle_ui.import_preview.is_some() {
+        if self.overlays.settings_bundle_ui.import_preview.is_some() {
             self.handle_settings_import_modal_key_down(event, window, cx);
             return;
         }
-        if self.settings_bundle_ui.reset_confirm_open {
+        if self.overlays.settings_bundle_ui.reset_confirm_open {
             self.handle_settings_reset_modal_key_down(event, window, cx);
             return;
         }
 
         // -1.5 Blocking Clear Command History confirmation modal
-        if self.clear_history_confirm_open {
+        if self.overlays.clear_history_confirm_open {
             self.handle_clear_history_confirm_key_down(event, window, cx);
             return;
         }
 
         // -1.25 Blocking Ctrl+R Command History fuzzy search modal
-        if self.history_overlay.is_some() {
+        if self.overlays.history_overlay.is_some() {
             self.handle_history_overlay_key_down(event, window, cx);
             return;
         }
@@ -376,7 +376,7 @@ impl PawshWorkbench {
 
         // -1.1 Blocking Pawsh MCP Server tool approval modal (`P3.4`) intercepts ALL keystrokes
         //      and NEVER approves on accidental unfocused Enter/Space (must explicitly focus Approve).
-        if self.mcp_approval_pending.is_some() {
+        if self.overlays.mcp_approval_pending.is_some() {
             let ks = &event.keystroke;
             let no_cmd_mods = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
             if ks.key == "escape" && no_cmd_mods {
@@ -385,14 +385,14 @@ impl PawshWorkbench {
                 return;
             }
             if ks.key == "tab" && no_cmd_mods {
-                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                     shift: ks.modifiers.shift,
                 });
                 cx.notify();
                 cx.stop_propagation();
                 return;
             }
-            let focused_node = self.a11y.focus_manager().focused();
+            let focused_node = self.overlays.a11y.focus_manager().focused();
             if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift)) && no_cmd_mods {
                 match focused_node {
                     Some(A11Y_NODE_MCP_APPROVAL_CONFIRM_CHK) => {
@@ -407,6 +407,7 @@ impl PawshWorkbench {
                     }
                     Some(A11Y_NODE_MCP_APPROVAL_APPROVE)
                         if self
+                            .overlays
                             .mcp_approval_pending
                             .as_ref()
                             .is_some_and(super::mcp_approval::PendingMcpApproval::can_approve) =>
@@ -422,7 +423,7 @@ impl PawshWorkbench {
 
         // -1.05 Blocking in-band ZMODEM / trzsz file transfer modal intercepts all keystrokes
         //       so interactive typing never leaks into the hijacked binary protocol stream.
-        if self.active_transfer.is_some() {
+        if self.sessions.active_transfer.is_some() {
             let ks = &event.keystroke;
             let no_cmd_mods = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
             if ks.key == "escape" && no_cmd_mods {
@@ -431,14 +432,14 @@ impl PawshWorkbench {
                 return;
             }
             if ks.key == "tab" && no_cmd_mods {
-                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                     shift: ks.modifiers.shift,
                 });
                 cx.notify();
                 cx.stop_propagation();
                 return;
             }
-            let focused_node = self.a11y.focus_manager().focused();
+            let focused_node = self.overlays.a11y.focus_manager().focused();
             if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift)) && no_cmd_mods {
                 match focused_node {
                     Some(A11Y_NODE_TRANSFER_CHOOSE) => {
@@ -460,7 +461,7 @@ impl PawshWorkbench {
 
         // -1. Blocking dangerous-command confirmation modal (`P0.5`) intercepts ALL keystrokes
         //     before IME/terminal routing so nothing leaks into protected PROD/STAGING sessions.
-        if self.command_guard_pending.is_some() {
+        if self.overlays.command_guard_pending.is_some() {
             let ks = &event.keystroke;
             let no_cmd_mods = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
             if ks.key == "escape" && no_cmd_mods {
@@ -469,14 +470,14 @@ impl PawshWorkbench {
                 return;
             }
             if ks.key == "tab" && no_cmd_mods {
-                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                     shift: ks.modifiers.shift,
                 });
                 cx.notify();
                 cx.stop_propagation();
                 return;
             }
-            let focused_node = self.a11y.focus_manager().focused();
+            let focused_node = self.overlays.a11y.focus_manager().focused();
             if ks.key == "enter" && no_cmd_mods {
                 match focused_node {
                     Some(A11Y_NODE_COMMAND_GUARD_CLEAR) => {
@@ -491,6 +492,7 @@ impl PawshWorkbench {
                     }
                     _ => {
                         if self
+                            .overlays
                             .command_guard_pending
                             .as_ref()
                             .is_some_and(super::command_guard::PendingCommandGuard::can_execute)
@@ -530,7 +532,7 @@ impl PawshWorkbench {
                         self.handle_command_guard_action(CommandGuardAction::Cancel, window, cx);
                     }
                     Some(A11Y_NODE_COMMAND_GUARD_EXECUTE)
-                        if self.command_guard_pending.as_ref().is_some_and(
+                        if self.overlays.command_guard_pending.as_ref().is_some_and(
                             super::command_guard::PendingCommandGuard::can_execute,
                         ) =>
                     {
@@ -541,12 +543,16 @@ impl PawshWorkbench {
                 cx.stop_propagation();
                 return;
             }
-            let wants_typed = self.command_guard_pending.as_ref().is_some_and(|p| {
-                !p.blocked
-                    && p.require_typed_confirmation
-                        .as_deref()
-                        .is_some_and(|s| !s.trim().is_empty())
-            });
+            let wants_typed = self
+                .overlays
+                .command_guard_pending
+                .as_ref()
+                .is_some_and(|p| {
+                    !p.blocked
+                        && p.require_typed_confirmation
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty())
+                });
             let input_focused =
                 focused_node.is_none() || focused_node == Some(A11Y_NODE_COMMAND_GUARD_INPUT);
             if wants_typed && input_focused {
@@ -557,7 +563,7 @@ impl PawshWorkbench {
                     return;
                 }
                 let mut text_changed = false;
-                if let Some(pending) = self.command_guard_pending.as_mut() {
+                if let Some(pending) = self.overlays.command_guard_pending.as_mut() {
                     match pending.typed_input.handle_keystroke(ks, cx, false) {
                         TextEditOutcome::TextChanged => {
                             text_changed = true;
@@ -580,20 +586,21 @@ impl PawshWorkbench {
         // 0. Blocking close-window confirmation modal intercepts ALL keystrokes (including
         //    printable characters before EntityInputHandler delegation) so nothing leaks into
         //    running terminal shells.
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             let ks = &event.keystroke;
             let no_cmd_mods = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
             if ks.key == "escape" && no_cmd_mods {
                 self.cancel_close_confirm(cx);
             } else if ks.key == "tab" && no_cmd_mods {
-                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                     shift: ks.modifiers.shift,
                 });
                 cx.notify();
             } else if ks.key == "space" && no_cmd_mods && !ks.modifiers.shift {
-                match self.a11y.focus_manager().focused() {
+                match self.overlays.a11y.focus_manager().focused() {
                     Some(A11Y_NODE_CLOSE_CONFIRM_REMEMBER) => {
-                        self.close_confirm_remember = !self.close_confirm_remember;
+                        self.overlays.close_confirm_remember =
+                            !self.overlays.close_confirm_remember;
                         cx.notify();
                     }
                     Some(A11Y_NODE_CLOSE_CONFIRM_CANCEL) => {
@@ -605,7 +612,9 @@ impl PawshWorkbench {
                     _ => {}
                 }
             } else if ks.key == "enter" && no_cmd_mods {
-                if self.a11y.focus_manager().focused() == Some(A11Y_NODE_CLOSE_CONFIRM_CANCEL) {
+                if self.overlays.a11y.focus_manager().focused()
+                    == Some(A11Y_NODE_CLOSE_CONFIRM_CANCEL)
+                {
                     self.cancel_close_confirm(cx);
                 } else {
                     self.confirm_window_close(window, cx);
@@ -654,11 +663,11 @@ impl PawshWorkbench {
         if !self.state.settings_open
             && self.state.active_overlay.is_none()
             && self.state.active_popover.is_none()
-            && self.ime_marked_text.is_empty()
+            && self.layout.ime_marked_text.is_empty()
             && !event.prefer_character_input
             && should_delegate_key_down_to_input_handler(event)
             && let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned()
+            && let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned()
             && let Some(key_char) = event.keystroke.key_char.as_deref()
             && key_char.is_ascii()
         {
@@ -688,9 +697,9 @@ impl PawshWorkbench {
         let active_is_desktop = self
             .state
             .active_pane_and_session()
-            .is_some_and(|(pid, _)| self.desktop_pane_views.contains_key(&pid));
+            .is_some_and(|(pid, _)| self.sessions.desktop_pane_views.contains_key(&pid));
         let allow_alt_compose = if self.state.settings_open
-            || self.profile_editor.is_some()
+            || self.overlays.profile_editor.is_some()
             || self.state.active_overlay.is_some()
             || self.state.active_popover.is_some()
         {
@@ -707,9 +716,9 @@ impl PawshWorkbench {
         let ks = &event.keystroke;
 
         // Cancel active IME preedit composition cleanly on Escape.
-        if !self.ime_marked_text.is_empty() && ks.key == "escape" {
-            self.ime_marked_text.clear();
-            self.ime_marked_selected_utf16 = 0..0;
+        if !self.layout.ime_marked_text.is_empty() && ks.key == "escape" {
+            self.layout.ime_marked_text.clear();
+            self.layout.ime_marked_selected_utf16 = 0..0;
             cx.stop_propagation();
             cx.notify();
             return;
@@ -717,14 +726,14 @@ impl PawshWorkbench {
 
         // 0.72 Local Terminal Profile Appearance editor modal intercepts all keys cleanly,
         //      routing Tab/Shift+Tab through `FOCUS_SCOPE_PROFILE_EDITOR` with visible focus rings.
-        if self.profile_editor.is_some() {
+        if self.overlays.profile_editor.is_some() {
             let no_cmd = !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
             if ks.key == "tab" && no_cmd {
-                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                     shift: ks.modifiers.shift,
                 });
-                let next_focus = self.a11y.focus_manager().focused();
-                if let Some(ed) = self.profile_editor.as_mut() {
+                let next_focus = self.overlays.a11y.focus_manager().focused();
+                if let Some(ed) = self.overlays.profile_editor.as_mut() {
                     ed.focused_a11y_node = next_focus;
                     if next_focus != Some(A11Y_NODE_PROFILE_EDITOR_CONTENT) {
                         ed.focused_field = None;
@@ -734,7 +743,7 @@ impl PawshWorkbench {
                 cx.stop_propagation();
                 return;
             }
-            let focused_node = self.a11y.focus_manager().focused();
+            let focused_node = self.overlays.a11y.focus_manager().focused();
             if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift))
                 && no_cmd
                 && matches!(
@@ -755,6 +764,7 @@ impl PawshWorkbench {
                 return;
             }
             if let Some(outcome) = self
+                .overlays
                 .profile_editor
                 .as_mut()
                 .map(|ed| ed.handle_key_down(ks, cx))
@@ -928,7 +938,7 @@ impl PawshWorkbench {
             && !ks.modifiers.platform
         {
             if ks.key == "tab" {
-                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                     shift: ks.modifiers.shift,
                 });
                 cx.stop_propagation();
@@ -936,7 +946,7 @@ impl PawshWorkbench {
                 return;
             }
             if self.state.settings_open && self.state.active_overlay.is_none() {
-                let focused_node = self.a11y.focus_manager().focused();
+                let focused_node = self.overlays.a11y.focus_manager().focused();
                 if focused_node == Some(A11Y_NODE_SETTINGS_CLOSE)
                     && (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift))
                 {
@@ -948,11 +958,11 @@ impl PawshWorkbench {
                 if focused_node == Some(A11Y_NODE_SETTINGS_NAV)
                     && matches!(ks.key.as_str(), "up" | "down" | "home" | "end")
                 {
-                    let tabs = ordered_settings_tabs(&self.ui_extensions);
+                    let tabs = ordered_settings_tabs(&self.services.ui_extensions);
                     if !tabs.is_empty() {
                         let cur = resolve_active_settings_tab(
                             &self.state.active_settings_tab,
-                            &self.ui_extensions,
+                            &self.services.ui_extensions,
                         );
                         let cur_idx = tabs.iter().position(|&s| s == cur).unwrap_or(0);
                         let next_idx = match ks.key.as_str() {
@@ -979,13 +989,16 @@ impl PawshWorkbench {
             && !ks.modifiers.platform
         {
             if let Some((pane_id, _)) = self.state.active_pane_and_session() {
-                if let Some(pane) = self.pane_views.get(&pane_id).cloned()
-                    && pane.update(cx, super::TerminalPaneView::dismiss_context_menu)
+                if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
+                    && pane.update(
+                        cx,
+                        crate::terminal_pane::TerminalPaneView::dismiss_context_menu,
+                    )
                 {
                     cx.stop_propagation();
                     return;
                 }
-                if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned()
+                if let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned()
                     && desktop.update(cx, crate::desktop_pane::DesktopPaneView::dismiss_popups)
                 {
                     cx.stop_propagation();
@@ -1020,7 +1033,7 @@ impl PawshWorkbench {
 
         // 3.25 In-pane multi-line paste confirmation modal focus-trap Tab / Shift+Tab / Enter / Space traversal.
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
             && pane.read(cx).has_pending_paste()
             && !pane.read(cx).is_paste_editing()
             && !ks.modifiers.control
@@ -1028,31 +1041,37 @@ impl PawshWorkbench {
             && !ks.modifiers.platform
         {
             if ks.key == "tab" {
-                let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+                let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                     shift: ks.modifiers.shift,
                 });
-                let next_focus = self.a11y.focus_manager().focused();
+                let next_focus = self.overlays.a11y.focus_manager().focused();
                 pane.update(cx, |p, cx| p.set_paste_focused_a11y_node(next_focus, cx));
                 cx.stop_propagation();
                 return;
             }
             if ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift) {
-                match self.a11y.focus_manager().focused() {
+                match self.overlays.a11y.focus_manager().focused() {
                     Some(A11Y_NODE_PASTE_CONFIRM_CANCEL) => {
-                        let _ = pane.update(cx, super::TerminalPaneView::cancel_pending_paste);
+                        let _ = pane.update(
+                            cx,
+                            crate::terminal_pane::TerminalPaneView::cancel_pending_paste,
+                        );
                         cx.stop_propagation();
                         return;
                     }
                     Some(A11Y_NODE_PASTE_CONFIRM_SINGLE) => {
                         let _ = pane.update(
                             cx,
-                            super::TerminalPaneView::confirm_pending_paste_single_line,
+                            crate::terminal_pane::TerminalPaneView::confirm_pending_paste_single_line,
                         );
                         cx.stop_propagation();
                         return;
                     }
                     Some(A11Y_NODE_PASTE_CONFIRM_PASTE) => {
-                        let _ = pane.update(cx, super::TerminalPaneView::confirm_pending_paste);
+                        let _ = pane.update(
+                            cx,
+                            crate::terminal_pane::TerminalPaneView::confirm_pending_paste,
+                        );
                         cx.stop_propagation();
                         return;
                     }
@@ -1067,7 +1086,7 @@ impl PawshWorkbench {
         //       raw Ctrl+V inside alt-screen TUIs such as vim/nvim).
         //     - Ctrl+Insert: copy active selection; Shift+Insert: paste clipboard.
         if let Some((pane_id, session_id)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
         {
             let m = &ks.modifiers;
             let key_lower = ks.key.as_str();
@@ -1104,7 +1123,9 @@ impl PawshWorkbench {
                 {
                     let paste_ev = TerminalInputEvent::Paste(text.clone());
                     pane.update(cx, |p, cx| p.send_input(&paste_ev, cx));
-                    self.command_line_tracker.push_paste(session_id, &text);
+                    self.sessions
+                        .command_line_tracker
+                        .push_paste(session_id, &text);
                     self.notify_intellisense_input(
                         session_id,
                         pane_id,
@@ -1134,7 +1155,9 @@ impl PawshWorkbench {
                 {
                     let paste_ev = TerminalInputEvent::Paste(text.clone());
                     pane.update(cx, |p, cx| p.send_input(&paste_ev, cx));
-                    self.command_line_tracker.push_paste(session_id, &text);
+                    self.sessions
+                        .command_line_tracker
+                        .push_paste(session_id, &text);
                     self.notify_intellisense_input(
                         session_id,
                         pane_id,
@@ -1152,13 +1175,13 @@ impl PawshWorkbench {
         //    Vi/Hints toggles, and does NOT call workbench `cx.notify()` unless IntelliSense or
         //    Command Guard triggers!).
         if let Some((pane_id, session_id)) = self.state.active_pane_and_session() {
-            if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+            if let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned() {
                 if desktop.update(cx, |p, cx| p.send_key_down(event, cx)) {
                     cx.stop_propagation();
                 }
                 return;
             }
-            if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+            if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
                 let input_ev = key_down_to_terminal_input_with_policy(event, key_policy);
                 let (pane_in_mode, in_alt_screen) = {
                     let p = pane.read(cx);
@@ -1193,7 +1216,9 @@ impl PawshWorkbench {
                         pane.update(cx, |pane, cx| pane.try_accept_ghost_key(ks, cx))
                 {
                     cx.stop_propagation();
-                    self.command_line_tracker.push_text(session_id, &accepted);
+                    self.sessions
+                        .command_line_tracker
+                        .push_text(session_id, &accepted);
                     self.notify_intellisense_input(
                         session_id,
                         pane_id,
@@ -1212,6 +1237,7 @@ impl PawshWorkbench {
                     && let Some(ref ev) = input_ev
                     && is_plain_enter_input(ev)
                     && self
+                        .services
                         .plugin_host
                         .hook_mask()
                         .is_active(HookFlags::ON_COMMAND_INTERCEPT)
@@ -1222,7 +1248,8 @@ impl PawshWorkbench {
                         .map(|snap| snap.input.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .or_else(|| {
-                            self.command_line_tracker
+                            self.sessions
+                                .command_line_tracker
                                 .current_line(session_id)
                                 .map(ToString::to_string)
                         });
@@ -1245,7 +1272,7 @@ impl PawshWorkbench {
                             env_tag,
                             from_paste: false,
                         };
-                        let decision = self.plugin_host.evaluate_command_intercept(&ctx);
+                        let decision = self.services.plugin_host.evaluate_command_intercept(&ctx);
                         if !matches!(decision, CommandInterceptDecision::Allow) {
                             cx.stop_propagation();
                             self.open_command_guard_modal(
@@ -1282,7 +1309,8 @@ impl PawshWorkbench {
                                 .map(|snap| snap.input.to_string())
                                 .filter(|s| !s.trim().is_empty())
                                 .or_else(|| {
-                                    self.command_line_tracker
+                                    self.sessions
+                                        .command_line_tracker
                                         .raw_current_line(session_id)
                                         .map(ToString::to_string)
                                 });
@@ -1303,14 +1331,14 @@ impl PawshWorkbench {
                                         )
                                     {
                                         meta.last_submitted_remote_command = Some(trimmed_cmd);
-                                        self.fg_cmd_poll_notify.notify_one();
+                                        self.services.fg_cmd_poll_notify.notify_one();
                                     }
                                 }
                             }
                         }
                         // Keep lightweight fallback command-line tracker synchronized on editing/control keys.
                         sync_command_line_tracker_for_input(
-                            &mut self.command_line_tracker,
+                            &mut self.sessions.command_line_tracker,
                             session_id,
                             ev,
                         );
@@ -1330,15 +1358,15 @@ impl PawshWorkbench {
     /// Routes root-level [`KeyUpEvent`]s to the active terminal or graphical desktop pane so
     /// Kitty keyboard protocol `REPORT_EVENT_TYPES` and VNC/RDP sessions receive key releases cleanly.
     pub fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        if self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
-            || self.history_overlay.is_some()
-            || self.clear_history_confirm_open
-            || self.settings_bundle_ui.has_blocking_modal()
-            || self.close_confirm_open
-            || self.profile_editor.is_some()
+            || self.overlays.history_overlay.is_some()
+            || self.overlays.clear_history_confirm_open
+            || self.overlays.settings_bundle_ui.has_blocking_modal()
+            || self.overlays.close_confirm_open
+            || self.overlays.profile_editor.is_some()
             || self.state.settings_open
             || self.state.active_overlay.is_some()
             || self.state.active_popover.is_some()
@@ -1346,11 +1374,11 @@ impl PawshWorkbench {
             return;
         }
         if let Some((pane_id, _)) = self.state.active_pane_and_session() {
-            if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+            if let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned() {
                 if desktop.update(cx, |p, cx| p.send_key_up(event, cx)) {
                     cx.stop_propagation();
                 }
-            } else if let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            } else if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
                 && pane.update(cx, |p, cx| p.send_key_up(event, cx))
             {
                 cx.stop_propagation();
@@ -1367,6 +1395,7 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         if self
+            .services
             .plugin_host
             .hook_mask()
             .is_active(HookFlags::ON_INTELLISENSE)
@@ -1397,29 +1426,29 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         if text.is_empty()
-            || self.close_confirm_open
-            || self.clear_history_confirm_open
-            || self.settings_bundle_ui.has_blocking_modal()
-            || self.workspace_trust_modal.is_some()
-            || self.manage_launch_configs_open
+            || self.overlays.close_confirm_open
+            || self.overlays.clear_history_confirm_open
+            || self.overlays.settings_bundle_ui.has_blocking_modal()
+            || self.overlays.workspace_trust_modal.is_some()
+            || self.overlays.manage_launch_configs_open
         {
             return;
         }
 
         // -1.7 Save Launch Config modal text / IME input
-        if self.save_launch_config_modal.is_some() {
+        if self.overlays.save_launch_config_modal.is_some() {
             self.handle_save_launch_config_committed_text(text, cx);
             return;
         }
 
         // -1.5 Ctrl+R fuzzy history search query input
-        if self.history_overlay.is_some() {
+        if self.overlays.history_overlay.is_some() {
             self.handle_history_overlay_committed_text(text, cx);
             return;
         }
 
         // -1. Dangerous-command confirmation typed input
-        if let Some(pending) = self.command_guard_pending.as_mut() {
+        if let Some(pending) = self.overlays.command_guard_pending.as_mut() {
             let mut changed = false;
             if !pending.blocked
                 && pending
@@ -1438,7 +1467,7 @@ impl PawshWorkbench {
         }
 
         // -0.5. Local Terminal Profile Appearance editor modal text / IME input
-        if let Some(editor) = self.profile_editor.as_mut() {
+        if let Some(editor) = self.overlays.profile_editor.as_mut() {
             if editor.insert_text(text) {
                 cx.notify();
             }
@@ -1652,13 +1681,15 @@ impl PawshWorkbench {
 
         // 4. Direct passthrough to the focused graphical desktop pane OR terminal pane.
         if let Some((pane_id, session_id)) = self.state.active_pane_and_session() {
-            if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+            if let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned() {
                 desktop.read(cx).send_committed_text(text);
                 window.invalidate_character_coordinates();
                 return;
             }
-            if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
-                self.command_line_tracker.push_text(session_id, text);
+            if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
+                self.sessions
+                    .command_line_tracker
+                    .push_text(session_id, text);
                 let input_ev = TerminalInputEvent::Text(text.to_string());
                 pane.update(cx, |pane, cx| {
                     pane.send_input(&input_ev, cx);
@@ -1666,6 +1697,7 @@ impl PawshWorkbench {
                 window.invalidate_character_coordinates();
 
                 if self
+                    .services
                     .plugin_host
                     .hook_mask()
                     .is_active(HookFlags::ON_INTELLISENSE)
@@ -1705,36 +1737,38 @@ impl PawshWorkbench {
         }
         let search_ui = &self.state.settings_search_ui;
         let kb_cfg = &self.state.config.keybindings;
-        let kb_conflicts = &self.cached_keybinding_conflicts;
+        let kb_conflicts = &self.services.cached_keybinding_conflicts;
         let ws_cfg = &self.state.config.workspace;
         let win_cfg = &self.state.config.window;
         let ui_cfg = &self.state.config.ui;
         let log_cfg = &self.state.config.logging;
-        let log_dir = self.log_runtime.log_dir();
+        let log_dir = self.services.log_runtime.log_dir();
         let profiles = &self.state.local_profiles;
-        let upd_snap = self.updater.snapshot();
+        let upd_snap = self.services.updater.snapshot();
         let upd_cfg = &self.state.config.update;
 
-        let active_settings_tab =
-            resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
-                .to_string();
+        let active_settings_tab = resolve_active_settings_tab(
+            &self.state.active_settings_tab,
+            &self.services.ui_extensions,
+        )
+        .to_string();
         let view = pawsh_ui::WorkspaceRenderView {
             window_id: self.state.window_id,
-            theme: &self.theme,
-            motion: &self.motion,
-            i18n: &self.cached_i18n,
-            system_tone: self.system_tone,
-            system_accent: self.system_accent,
+            theme: &self.chrome.theme,
+            motion: &self.chrome.motion,
+            i18n: &self.chrome.cached_i18n,
+            system_tone: self.chrome.system_tone,
+            system_accent: self.chrome.system_accent,
             terminal_settings: &self.state.config.terminal,
             active_sessions_display: self.state.config.ui.active_sessions_display,
             chrome_layout: self.current_chrome_layout(),
-            tabs: &self.cached_tab_summaries,
+            tabs: &self.chrome.cached_tab_summaries,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(p, _)| p),
-            active_session: self.cached_active_session.as_ref(),
+            active_session: self.chrome.cached_active_session.as_ref(),
             active_cursor: None,
             active_env_style: None,
-            all_sessions: &self.cached_all_sessions,
+            all_sessions: &self.chrome.cached_all_sessions,
             zoomed_pane: self.state.zoomed_pane,
             font_zoom_percent: self.state.font_zoom_percent(),
             window_focused: window.is_window_active(),
@@ -1744,14 +1778,14 @@ impl PawshWorkbench {
             settings_open: self.state.settings_open,
             active_settings_tab: Some(active_settings_tab.as_str()),
             reduce_motion: cx.reduce_motion(),
-            commands: self.plugin_host.commands(),
-            quick_connect: self.plugin_host.quick_connect_providers(),
-            plugin_descriptors: &self.cached_plugin_descriptors,
-            services: self.plugin_host.services(),
+            commands: self.services.plugin_host.commands(),
+            quick_connect: self.services.plugin_host.quick_connect_providers(),
+            plugin_descriptors: &self.chrome.cached_plugin_descriptors,
+            services: self.services.plugin_host.services(),
         };
         let ctx = crate::core_settings::search::make_search_context(
             &view,
-            &self.ui_extensions,
+            &self.services.ui_extensions,
             kb_cfg,
             kb_conflicts,
             ws_cfg,
@@ -2423,7 +2457,7 @@ impl EntityInputHandler for PawshWorkbench {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let (clamped, sliced) = slice_utf16_range(&self.ime_marked_text, range_utf16);
+        let (clamped, sliced) = slice_utf16_range(&self.layout.ime_marked_text, range_utf16);
         *adjusted_range = Some(clamped);
         Some(sliced)
     }
@@ -2434,10 +2468,10 @@ impl EntityInputHandler for PawshWorkbench {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let range = if self.ime_marked_text.is_empty() {
+        let range = if self.layout.ime_marked_text.is_empty() {
             0..0
         } else {
-            self.ime_marked_selected_utf16.clone()
+            self.layout.ime_marked_selected_utf16.clone()
         };
         Some(UTF16Selection {
             range,
@@ -2450,13 +2484,14 @@ impl EntityInputHandler for PawshWorkbench {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        (!self.ime_marked_text.is_empty()).then(|| 0..self.ime_marked_text.encode_utf16().count())
+        (!self.layout.ime_marked_text.is_empty())
+            .then(|| 0..self.layout.ime_marked_text.encode_utf16().count())
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.ime_marked_text.is_empty() {
-            self.ime_marked_text.clear();
-            self.ime_marked_selected_utf16 = 0..0;
+        if !self.layout.ime_marked_text.is_empty() {
+            self.layout.ime_marked_text.clear();
+            self.layout.ime_marked_selected_utf16 = 0..0;
             cx.notify();
         }
     }
@@ -2468,9 +2503,9 @@ impl EntityInputHandler for PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let had_marked = !self.ime_marked_text.is_empty();
-        self.ime_marked_text.clear();
-        self.ime_marked_selected_utf16 = 0..0;
+        let had_marked = !self.layout.ime_marked_text.is_empty();
+        self.layout.ime_marked_text.clear();
+        self.layout.ime_marked_selected_utf16 = 0..0;
         if text.is_empty() {
             if had_marked {
                 cx.notify();
@@ -2491,14 +2526,15 @@ impl EntityInputHandler for PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.ime_marked_text.clear();
-        self.ime_marked_text.push_str(new_text);
-        let len_u16 = self.ime_marked_text.encode_utf16().count();
-        self.ime_marked_selected_utf16 = new_selected_range_utf16.map_or(len_u16..len_u16, |r| {
-            let start = r.start.min(len_u16);
-            let end = r.end.min(len_u16).max(start);
-            start..end
-        });
+        self.layout.ime_marked_text.clear();
+        self.layout.ime_marked_text.push_str(new_text);
+        let len_u16 = self.layout.ime_marked_text.encode_utf16().count();
+        self.layout.ime_marked_selected_utf16 =
+            new_selected_range_utf16.map_or(len_u16..len_u16, |r| {
+                let start = r.start.min(len_u16);
+                let end = r.end.min(len_u16).max(start);
+                start..end
+            });
         window.invalidate_character_coordinates();
         cx.notify();
     }
@@ -2513,7 +2549,7 @@ impl EntityInputHandler for PawshWorkbench {
         if !self.state.settings_open
             && self.state.active_overlay.is_none()
             && let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id)
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id)
         {
             let rect = pane.read(cx).cursor_rect();
             if rect.size.height > px(0.0) {
@@ -2529,7 +2565,7 @@ impl EntityInputHandler for PawshWorkbench {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.ime_marked_text.encode_utf16().count())
+        Some(self.layout.ime_marked_text.encode_utf16().count())
     }
 }
 
@@ -2873,16 +2909,16 @@ mod tests {
                 )
             )]
             let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
-            wb.focus_handle.focus(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
 
             #[cfg(feature = "plugin-themes")]
             {
                 let themes_dir = pawsh_plugin_themes::default_themes_dir(&themes_tmp_dir_for_win);
                 let (domain, ui) = pawsh_plugin_themes::create_plugin(themes_dir);
                 let plugin_id = ui.id();
-                wb.plugin_host.register(domain).unwrap();
-                wb.ui_extensions.register(ui);
-                let _ = wb.ui_extensions.activate(
+                wb.services.plugin_host.register(domain).unwrap();
+                wb.services.ui_extensions.register(ui);
+                let _ = wb.services.ui_extensions.activate(
                     &plugin_id,
                     None,
                     &themes_tmp_dir_for_win,
@@ -2944,7 +2980,7 @@ mod tests {
             .update(cx, |wb, window, cx| {
                 assert!(wb.accepts_text_input(window, cx));
                 wb.replace_and_mark_text_in_range(None, "nihao你好", Some(2..5), window, cx);
-                assert_eq!(wb.ime_marked_text, "nihao你好");
+                assert_eq!(wb.layout.ime_marked_text, "nihao你好");
                 assert_eq!(wb.marked_text_range(window, cx), Some(0..7));
                 let sel = wb.selected_text_range(false, window, cx).unwrap();
                 assert_eq!(sel.range, 2..5);
@@ -2956,12 +2992,12 @@ mod tests {
                 );
                 assert!(bounds.is_some());
                 wb.unmark_text(window, cx);
-                assert_eq!(wb.ime_marked_text, "");
+                assert_eq!(wb.layout.ime_marked_text, "");
                 assert_eq!(wb.marked_text_range(window, cx), None);
 
                 wb.replace_and_mark_text_in_range(None, "zhong", None, window, cx);
                 wb.replace_text_in_range(None, "中文字体", window, cx);
-                assert_eq!(wb.ime_marked_text, "");
+                assert_eq!(wb.layout.ime_marked_text, "");
                 assert_eq!(wb.state.terminal_ui.font_input.text(), "a中文字体");
             })
             .unwrap();
@@ -2995,7 +3031,7 @@ mod tests {
 
         let window = cx.open_window(size(px(1000.0), px(700.0)), move |window, cx| {
             let (wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
-            wb.focus_handle.focus(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
             wb
         });
         cx.run_until_parked();
@@ -3131,7 +3167,7 @@ mod tests {
 
         let window = cx.open_window(size(px(1000.0), px(700.0)), move |window, cx| {
             let (wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
-            wb.focus_handle.focus(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
             wb
         });
         cx.run_until_parked();
@@ -3221,7 +3257,7 @@ mod tests {
 
         let window = cx.open_window(size(px(1000.0), px(700.0)), move |window, cx| {
             let (wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
-            wb.focus_handle.focus(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
             wb
         });
 
@@ -3522,10 +3558,13 @@ mod tests {
 
         let window = cx.open_window(size(px(1080.0), px(720.0)), move |window, cx| {
             let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
-            wb.focus_handle.focus(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
             let (domain, ui) = pawsh_plugin_ai::create_plugin();
-            wb.plugin_host.register(domain).expect("register ai");
-            wb.ui_extensions.register(ui);
+            wb.services
+                .plugin_host
+                .register(domain)
+                .expect("register ai");
+            wb.services.ui_extensions.register(ui);
             wb
         });
         cx.run_until_parked();
@@ -3543,7 +3582,7 @@ mod tests {
                 );
                 let stolen_focus = cx.focus_handle();
                 stolen_focus.focus(window, cx);
-                assert!(!wb.focus_handle.is_focused(window));
+                assert!(!wb.layout.focus_handle.is_focused(window));
 
                 wb.dispatch_host_action(
                     HostAction::SetPluginEnabled {
@@ -3555,7 +3594,7 @@ mod tests {
                 );
                 wb.dispatch_host_action(HostAction::OpenSettingsTab(TAB_AI.to_string()), window, cx);
                 assert!(
-                    wb.focus_handle.is_focused(window),
+                    wb.layout.focus_handle.is_focused(window),
                     "workbench focus must be restored after hot-enabling plugin and opening settings tab"
                 );
             })
@@ -3647,7 +3686,7 @@ mod tests {
                     "opening AI Assistant from Preferences must close Preferences modal first"
                 );
                 assert!(wb.state.active_overlay.is_none());
-                assert!(wb.focus_handle.is_focused(window));
+                assert!(wb.layout.focus_handle.is_focused(window));
             })
             .unwrap();
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
@@ -3676,10 +3715,13 @@ mod tests {
 
         let window = cx.open_window(size(px(1080.0), px(720.0)), move |window, cx| {
             let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
-            wb.focus_handle.focus(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
             let (domain, ui) = pawsh_plugin_ai::create_plugin();
-            wb.plugin_host.register(domain).expect("register ai");
-            wb.ui_extensions.register(ui);
+            wb.services
+                .plugin_host
+                .register(domain)
+                .expect("register ai");
+            wb.services.ui_extensions.register(ui);
             wb
         });
         cx.run_until_parked();
@@ -3744,7 +3786,7 @@ mod tests {
                     cx,
                 );
                 assert!(
-                    wb.focus_handle.is_focused(window),
+                    wb.layout.focus_handle.is_focused(window),
                     "workbench focus must remain intact after disabling pawsh.ai live"
                 );
 

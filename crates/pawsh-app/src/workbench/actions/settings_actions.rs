@@ -131,11 +131,13 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state.config.window.quake.enabled && self.quake_controller.visor_active {
-            if self.quake_controller.visible {
-                self.quake_controller.mark_shown(std::time::Instant::now());
+        if self.state.config.window.quake.enabled && self.chrome.quake_controller.visor_active {
+            if self.chrome.quake_controller.visible {
+                self.chrome
+                    .quake_controller
+                    .mark_shown(std::time::Instant::now());
             }
-            self.apply_quake_layout(window, self.quake_controller.visible, cx);
+            self.apply_quake_layout(window, self.chrome.quake_controller.visible, cx);
         }
     }
 
@@ -175,7 +177,9 @@ impl PawshWorkbench {
             CoreTerminalAction::SetShellIntegrationMode(mode) => {
                 if self.state.config.terminal.shell_integration != mode {
                     self.state.config.terminal.shell_integration = mode;
-                    self.sessions.set_auto_shell_integration(mode.is_auto());
+                    self.sessions
+                        .manager
+                        .set_auto_shell_integration(mode.is_auto());
                     persist = true;
                 }
             }
@@ -368,7 +372,7 @@ impl PawshWorkbench {
             CoreTerminalAction::SetShowRunningCommandInTitle(enabled) => {
                 self.state.config.terminal.show_running_command_in_title = enabled;
                 if enabled {
-                    self.fg_cmd_poll_notify.notify_one();
+                    self.services.fg_cmd_poll_notify.notify_one();
                 }
                 self.sync_window_title(window);
                 persist = true;
@@ -376,17 +380,17 @@ impl PawshWorkbench {
             CoreTerminalAction::SetScrollbackLines(lines) => {
                 let clamped = lines.clamp(100, 100_000);
                 self.state.config.terminal.scrollback_lines = clamped;
-                self.sessions.set_scrollback_all(clamped);
+                self.sessions.manager.set_scrollback_all(clamped);
                 persist = true;
             }
             CoreTerminalAction::SetLoggingEnabled(enabled) => {
                 self.state.config.logging.enabled = enabled;
-                self.log_runtime.set_enabled(enabled);
+                self.services.log_runtime.set_enabled(enabled);
                 persist = true;
             }
             CoreTerminalAction::SetLogLevel(level) => {
                 self.state.config.logging.level = level;
-                self.log_runtime.set_level(level);
+                self.services.log_runtime.set_level(level);
                 persist = true;
             }
             CoreTerminalAction::SetLogDir(next_dir) => {
@@ -402,7 +406,7 @@ impl PawshWorkbench {
                 return;
             }
             CoreTerminalAction::OpenLogsDirectory => {
-                self.log_runtime.open_logs_directory();
+                self.services.log_runtime.open_logs_directory();
             }
             CoreTerminalAction::SetLogDirInputFocus(focused) => {
                 if focused {
@@ -684,6 +688,7 @@ impl PawshWorkbench {
                         &TerminalAdvancedAction::SetTerm(raw),
                     ) {
                         self.sessions
+                            .manager
                             .set_terminal_term(self.state.config.terminal.effective_term());
                         persist = true;
                     }
@@ -711,6 +716,7 @@ impl PawshWorkbench {
                     &TerminalAdvancedAction::SetTerm(default_term),
                 ) {
                     self.sessions
+                        .manager
                         .set_terminal_term(self.state.config.terminal.effective_term());
                     persist = true;
                 }
@@ -740,7 +746,7 @@ impl PawshWorkbench {
                         &mut self.state.config.terminal,
                         &TerminalAdvancedAction::SetWordSeparators(raw),
                     ) {
-                        self.sessions.set_word_separators_all(
+                        self.sessions.manager.set_word_separators_all(
                             self.state.config.terminal.word_separators.clone(),
                         );
                         persist = true;
@@ -766,7 +772,7 @@ impl PawshWorkbench {
                     &mut self.state.config.terminal,
                     &TerminalAdvancedAction::SetWordSeparators(String::new()),
                 ) {
-                    self.sessions.set_word_separators_all(String::new());
+                    self.sessions.manager.set_word_separators_all(String::new());
                     persist = true;
                 }
             }
@@ -802,17 +808,17 @@ impl PawshWorkbench {
                             let effective = self.state.config.terminal.effective_term();
                             self.state.terminal_ui.term_input =
                                 TextEditState::new(effective.clone());
-                            self.sessions.set_terminal_term(effective);
+                            self.sessions.manager.set_terminal_term(effective);
                         }
                         TerminalAdvancedAction::SetWordSeparators(_)
                         | TerminalAdvancedAction::ResetWordSeparators => {
                             let seps = self.state.config.terminal.word_separators.clone();
                             self.state.terminal_ui.word_separators_input =
                                 TextEditState::new(seps.clone());
-                            self.sessions.set_word_separators_all(seps);
+                            self.sessions.manager.set_word_separators_all(seps);
                         }
                         TerminalAdvancedAction::SetAmbiguousWidth(width) => {
-                            self.sessions.set_ambiguous_width_all(*width);
+                            self.sessions.manager.set_ambiguous_width_all(*width);
                         }
                         _ => {}
                     }
@@ -1094,8 +1100,8 @@ impl PawshWorkbench {
                 {
                     let hidden = self.state.config.ui.hidden_titlebar_buttons.clone();
                     if cx.has_global::<crate::workspace_hub::AppSharedContext>() {
-                        let mut next_rev = self.last_seen_titlebar_buttons_rev;
-                        let mut next_shared_rev = self.last_seen_shared_rev;
+                        let mut next_rev = self.services.last_seen_titlebar_buttons_rev;
+                        let mut next_shared_rev = self.services.last_seen_shared_rev;
                         cx.update_global::<crate::workspace_hub::AppSharedContext, _>(
                             |shared, _cx| {
                                 shared.publish_hidden_titlebar_buttons(&hidden);
@@ -1103,8 +1109,8 @@ impl PawshWorkbench {
                                 next_shared_rev = shared.revision;
                             },
                         );
-                        self.last_seen_titlebar_buttons_rev = next_rev;
-                        self.last_seen_shared_rev = next_shared_rev;
+                        self.services.last_seen_titlebar_buttons_rev = next_rev;
+                        self.services.last_seen_shared_rev = next_shared_rev;
                     }
                     self.schedule_debounced_save(cx);
                     cx.notify();
@@ -1114,8 +1120,8 @@ impl PawshWorkbench {
             CoreWorkspaceAction::ResetTitlebarButtons => {
                 if self.state.config.ui.reset_hidden_titlebar_buttons() {
                     if cx.has_global::<crate::workspace_hub::AppSharedContext>() {
-                        let mut next_rev = self.last_seen_titlebar_buttons_rev;
-                        let mut next_shared_rev = self.last_seen_shared_rev;
+                        let mut next_rev = self.services.last_seen_titlebar_buttons_rev;
+                        let mut next_shared_rev = self.services.last_seen_shared_rev;
                         cx.update_global::<crate::workspace_hub::AppSharedContext, _>(
                             |shared, _cx| {
                                 shared.publish_hidden_titlebar_buttons(&[]);
@@ -1123,8 +1129,8 @@ impl PawshWorkbench {
                                 next_shared_rev = shared.revision;
                             },
                         );
-                        self.last_seen_titlebar_buttons_rev = next_rev;
-                        self.last_seen_shared_rev = next_shared_rev;
+                        self.services.last_seen_titlebar_buttons_rev = next_rev;
+                        self.services.last_seen_shared_rev = next_shared_rev;
                     }
                     self.schedule_debounced_save(cx);
                     cx.notify();
@@ -1209,14 +1215,14 @@ impl PawshWorkbench {
             CoreWorkspaceAction::SetStartupSizeMode(mode) => {
                 self.state.config.window.startup_size_mode = mode;
                 if mode == pawsh_config::WindowStartupSizeMode::RememberLast
-                    && !self.quake_controller.visor_active
+                    && !self.chrome.quake_controller.visor_active
                     && let Some((w, h, maximized)) =
                         crate::workbench::workspace_persistence::capture_normal_window_size(
                             window,
-                            self.last_normal_window_size,
+                            self.layout.last_normal_window_size,
                         )
                 {
-                    self.last_normal_window_size = (w, h);
+                    self.layout.last_normal_window_size = (w, h);
                     let _ = self
                         .state
                         .config
@@ -1243,16 +1249,16 @@ impl PawshWorkbench {
                 let (w, h, maximized) =
                     crate::workbench::workspace_persistence::capture_normal_window_size(
                         window,
-                        self.last_normal_window_size,
+                        self.layout.last_normal_window_size,
                     )
                     .unwrap_or_else(|| {
                         (
-                            self.last_normal_window_size.0,
-                            self.last_normal_window_size.1,
+                            self.layout.last_normal_window_size.0,
+                            self.layout.last_normal_window_size.1,
                             window.is_maximized(),
                         )
                     });
-                self.last_normal_window_size = (w, h);
+                self.layout.last_normal_window_size = (w, h);
                 self.state.config.window.startup_width = w;
                 self.state.config.window.startup_height = h;
                 if self.state.config.window.startup_size_mode
@@ -1380,14 +1386,14 @@ impl PawshWorkbench {
                 crate::workbench::window_modes::apply_always_on_top(
                     window,
                     enabled,
-                    &self.window_alive,
+                    &self.chrome.window_alive,
                     cx,
                 );
             }
             CoreWorkspaceAction::SetMinimizeToTray(enabled) => {
                 self.state.config.window.minimize_to_tray = enabled;
                 if !enabled {
-                    self.system_tray.remove_tray_icon();
+                    self.chrome.system_tray.remove_tray_icon();
                 }
             }
             CoreWorkspaceAction::SetQuakeEnabled(enabled) => {
@@ -1425,39 +1431,39 @@ impl PawshWorkbench {
             }
             CoreWorkspaceAction::ApplyQuakeLayoutPreset(preset) => {
                 self.state.config.window.quake.layout = preset.layout();
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetQuakeSwapBars(enabled) => {
                 self.state.config.window.quake.layout.swap_bars = enabled;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetQuakeCompactBars(enabled) => {
                 self.state.config.window.quake.layout.compact_bars = enabled;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetQuakeTabBarMode(mode) => {
                 self.state.config.window.quake.layout.tab_bar_mode = mode;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetQuakeStatusBarMode(mode) => {
                 self.state.config.window.quake.layout.status_bar_mode = mode;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetQuakeHideWindowControls(enabled) => {
                 self.state.config.window.quake.layout.hide_window_controls = enabled;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetQuakeHideToolbarActions(enabled) => {
                 self.state.config.window.quake.layout.hide_toolbar_actions = enabled;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetQuakeHideSidebars(enabled) => {
                 self.state.config.window.quake.layout.hide_sidebars = enabled;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetQuakeHideAccessoryBars(enabled) => {
                 self.state.config.window.quake.layout.hide_accessory_bars = enabled;
-                self.quake_controller.saved_pre_zen_layout = None;
+                self.chrome.quake_controller.saved_pre_zen_layout = None;
             }
             CoreWorkspaceAction::SetAudioBellSystem(enabled) => {
                 self.state.config.terminal.audio_bell = if enabled {
@@ -1506,9 +1512,9 @@ impl PawshWorkbench {
         if mode == pawsh_config::ActiveSessionsDisplay::LeftList {
             let ssh_id = PluginId::from("pawsh.ssh");
             let tabs_id = PluginId::from("pawsh.tabs");
-            let open_target = if self.ui_extensions.is_active(&ssh_id) {
+            let open_target = if self.services.ui_extensions.is_active(&ssh_id) {
                 Some((ssh_id, CommandId::new("ssh.open_sidebar")))
-            } else if self.ui_extensions.is_active(&tabs_id) {
+            } else if self.services.ui_extensions.is_active(&tabs_id) {
                 Some((tabs_id, CommandId::new("tabs.open_sidebar")))
             } else {
                 None
@@ -1535,7 +1541,7 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.updater.is_enabled()
+        if !self.services.updater.is_enabled()
             && !matches!(
                 action,
                 CoreUpdateAction::OpenReleaseUrl(_) | CoreUpdateAction::CopyCommand(_)
@@ -1547,27 +1553,29 @@ impl PawshWorkbench {
         match action {
             CoreUpdateAction::CheckNow => {
                 tracing::info!("user triggered manual update check");
-                self.updater.check_now(true);
+                self.services.updater.check_now(true);
             }
             CoreUpdateAction::DownloadUpdate => {
                 tracing::info!("user triggered update download");
-                self.updater.start_download();
+                self.services.updater.start_download();
             }
             CoreUpdateAction::CancelDownload => {
                 tracing::info!("user cancelled update download");
-                self.updater.cancel_download();
+                self.services.updater.cancel_download();
             }
             CoreUpdateAction::InstallAndRestart => {
                 tracing::info!("user triggered update install and restart");
-                let rx = self.updater.install_ready_update();
+                let rx = self.services.updater.install_ready_update();
                 cx.spawn(async move |this, cx| {
                     if let Ok(outcome) = rx.await {
                         let _ = this.update(cx, |wb, cx| match outcome {
                             Ok(ApplyOutcome::RestartRequired) => {
-                                wb.workspace_hub.unregister_window(wb.state.window_id);
-                                wb.plugin_host.shutdown_all();
-                                wb.sessions.close_all();
-                                wb.log_runtime.flush();
+                                wb.services
+                                    .workspace_hub
+                                    .unregister_window(wb.state.window_id);
+                                wb.services.plugin_host.shutdown_all();
+                                wb.sessions.manager.close_all();
+                                wb.services.log_runtime.flush();
                                 cx.quit();
                             }
                             Ok(ApplyOutcome::ManualActionRequired { .. }) | Err(_) => {
@@ -1580,32 +1588,42 @@ impl PawshWorkbench {
             }
             CoreUpdateAction::SkipVersion(ver) => {
                 self.state.config.update.skipped_version = Some(ver);
-                self.updater.update_settings(&self.state.config.update);
+                self.services
+                    .updater
+                    .update_settings(&self.state.config.update);
                 persist = true;
             }
             CoreUpdateAction::ClearSkippedVersion => {
                 self.state.config.update.skipped_version = None;
-                self.updater.update_settings(&self.state.config.update);
+                self.services
+                    .updater
+                    .update_settings(&self.state.config.update);
                 persist = true;
             }
             CoreUpdateAction::SetAutoCheck(enabled) => {
                 self.state.config.update.auto_check = enabled;
-                self.updater.update_settings(&self.state.config.update);
+                self.services
+                    .updater
+                    .update_settings(&self.state.config.update);
                 persist = true;
             }
             CoreUpdateAction::SetChannel(channel) => {
                 tracing::info!(?channel, "update channel changed");
                 self.state.config.update.channel = channel;
-                self.updater.update_settings(&self.state.config.update);
+                self.services
+                    .updater
+                    .update_settings(&self.state.config.update);
                 persist = true;
             }
             CoreUpdateAction::SetIntervalHours(hours) => {
                 self.state.config.update.check_interval_hours = hours;
-                self.updater.update_settings(&self.state.config.update);
+                self.services
+                    .updater
+                    .update_settings(&self.state.config.update);
                 persist = true;
             }
             CoreUpdateAction::OpenReleaseUrl(url) => {
-                self.updater.open_release_url(&url);
+                self.services.updater.open_release_url(&url);
             }
             CoreUpdateAction::RevealFile(path) => {
                 UpdateManager::reveal_file(&path);

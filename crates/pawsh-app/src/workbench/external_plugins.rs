@@ -54,11 +54,16 @@ impl PawshWorkbench {
         #[cfg(feature = "external-plugins")]
         {
             self.sync_external_terminal_bridge_snapshot();
-            if let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() {
+            if let Some(ext_host) = self
+                .services
+                .plugin_host
+                .services()
+                .get::<ExternalPluginHost>()
+            {
                 let bridge: Arc<dyn pawsh_plugin_runtime::TerminalBridge> =
                     Arc::new(WorkbenchExternalTerminalBridge {
-                        workers: Arc::clone(&self.session_workers_map),
-                        snapshot: Arc::clone(&self.external_terminal_snapshot),
+                        workers: Arc::clone(&self.sessions.workers_map),
+                        snapshot: Arc::clone(&self.sessions.external_terminal_snapshot),
                     });
                 ext_host.attach_terminal_bridge(&bridge);
             }
@@ -97,7 +102,7 @@ impl PawshWorkbench {
                     },
                 );
             }
-            *self.external_terminal_snapshot.write() = ExternalTerminalSessionSnapshot {
+            *self.sessions.external_terminal_snapshot.write() = ExternalTerminalSessionSnapshot {
                 active_session_id: active_sid,
                 sessions,
             };
@@ -111,7 +116,7 @@ impl PawshWorkbench {
     /// Clears external declarative drawer input focus and dispatches `session_focused` off the UI
     /// thread to subscribed external plugins when the user focuses a terminal tab or pane.
     pub(crate) fn on_terminal_focus_changed_for_external(&mut self, cx: &mut Context<Self>) {
-        if let Some(drawer) = self.external_drawer.as_mut() {
+        if let Some(drawer) = self.overlays.external_drawer.as_mut() {
             drawer.clear_input_focus();
         }
         #[cfg(feature = "external-plugins")]
@@ -119,13 +124,17 @@ impl PawshWorkbench {
             self.sync_external_terminal_bridge_snapshot();
             if let Some((_, sid)) = self.state.active_pane_and_session()
                 && let Some(meta) = self.state.sessions.get(&sid)
-                && let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>()
+                && let Some(ext_host) = self
+                    .services
+                    .plugin_host
+                    .services()
+                    .get::<ExternalPluginHost>()
                 && ext_host.active_plugin_count() > 0
             {
                 let ext_host_arc = Arc::clone(&ext_host);
                 let title = meta.title.clone();
                 let cwd = meta.cwd.clone();
-                let rt_handle = self.sessions.runtime().handle().clone();
+                let rt_handle = self.sessions.manager.runtime().handle().clone();
                 cx.spawn(async move |this, cx| {
                     let _ = rt_handle
                         .spawn_blocking(move || {
@@ -151,7 +160,12 @@ impl PawshWorkbench {
     pub(crate) fn sync_external_plugins_ui(&mut self) {
         #[cfg(feature = "external-plugins")]
         {
-            let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() else {
+            let Some(ext_host) = self
+                .services
+                .plugin_host
+                .services()
+                .get::<ExternalPluginHost>()
+            else {
                 self.state.plugins_ui.browser.installed.clear();
                 return;
             };
@@ -210,14 +224,14 @@ impl PawshWorkbench {
             }
             self.state.plugins_ui.browser.installed = installed;
 
-            if let Some(active) = self.external_drawer.as_mut() {
+            if let Some(active) = self.overlays.external_drawer.as_mut() {
                 if let Some(updated) = panels
                     .iter()
                     .find(|p| p.owner.as_str() == active.plugin_id && p.id == active.panel_id)
                 {
                     active.update_panel(map_declarative_panel(updated));
                 } else {
-                    self.external_drawer = None;
+                    self.overlays.external_drawer = None;
                 }
             }
         }
@@ -251,7 +265,7 @@ impl PawshWorkbench {
         let list_label = i18n.msg(ExternalPluginKey::ExtPermModalRequestedCaps);
         let cancel_label = i18n.msg(ExternalPluginKey::ExtPermModalCancel);
         a11y::push_plugin_permission_modal_scope(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             &PluginPermissionA11yLabels {
                 title: &title,
                 permissions_list_label: &list_label,
@@ -260,9 +274,11 @@ impl PawshWorkbench {
             },
             can_approve,
         );
-        self.plugin_permission_motion
-            .sync_overlay_policy(&self.motion);
-        self.plugin_permission_motion
+        self.overlays
+            .plugin_permission_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays
+            .plugin_permission_motion
             .set_open_at(true, std::time::Instant::now());
         cx.notify();
     }
@@ -275,7 +291,7 @@ impl PawshWorkbench {
     ) {
         #[cfg(feature = "external-plugins")]
         let discarded_staged_dir = if cleanup_staging {
-            self.pending_staged_plugin.take().map(|staged| {
+            self.overlays.pending_staged_plugin.take().map(|staged| {
                 let dir = staged.staged_dir.clone();
                 cx.background_executor()
                     .spawn(async move {
@@ -303,13 +319,15 @@ impl PawshWorkbench {
                 .detach();
         }
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             FOCUS_SCOPE_PLUGIN_PERMISSION,
             A11Y_NODE_PLUGIN_PERM_DIALOG,
         );
-        self.plugin_permission_motion
-            .sync_overlay_policy(&self.motion);
-        self.plugin_permission_motion
+        self.overlays
+            .plugin_permission_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays
+            .plugin_permission_motion
             .set_open_at(false, std::time::Instant::now());
         cx.notify();
     }
@@ -467,7 +485,7 @@ impl PawshWorkbench {
             self.state.plugins_ui.browser.status_banner = None;
             cx.notify();
 
-            let rt_handle = self.sessions.runtime().handle().clone();
+            let rt_handle = self.sessions.manager.runtime().handle().clone();
             cx.spawn(async move |this, cx| {
                 let res = rt_handle
                     .spawn(async move { fetch_plugin_index(&url, false).await })
@@ -565,7 +583,12 @@ impl PawshWorkbench {
             if self.state.plugins_ui.browser.busy_staging {
                 return;
             }
-            let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() else {
+            let Some(ext_host) = self
+                .services
+                .plugin_host
+                .services()
+                .get::<ExternalPluginHost>()
+            else {
                 return;
             };
             let plugins_root = ext_host.root_dir().to_path_buf();
@@ -581,7 +604,7 @@ impl PawshWorkbench {
             self.state.plugins_ui.browser.status_banner = None;
             cx.notify();
 
-            let rt_handle = self.sessions.runtime().handle().clone();
+            let rt_handle = self.sessions.manager.runtime().handle().clone();
             cx.spawn(async move |this, cx| {
                 let res = rt_handle
                     .spawn(async move {
@@ -677,7 +700,7 @@ impl PawshWorkbench {
                                     .collect(),
                                 staging_dir: staged.staged_dir.clone(),
                             };
-                            wb.pending_staged_plugin = Some(staged);
+                            wb.overlays.pending_staged_plugin = Some(staged);
                             wb.open_plugin_permission_modal(pending, cx);
                         }
                         Ok(Err(err)) => {
@@ -717,11 +740,16 @@ impl PawshWorkbench {
             if !pending.can_approve() {
                 return;
             }
-            let Some(staged) = self.pending_staged_plugin.take() else {
+            let Some(staged) = self.overlays.pending_staged_plugin.take() else {
                 self.close_plugin_permission_modal(true, cx);
                 return;
             };
-            let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() else {
+            let Some(ext_host) = self
+                .services
+                .plugin_host
+                .services()
+                .get::<ExternalPluginHost>()
+            else {
                 staged.discard();
                 self.close_plugin_permission_modal(false, cx);
                 return;
@@ -746,7 +774,7 @@ impl PawshWorkbench {
             self.state.plugins_ui.browser.busy_staging = true;
             cx.notify();
 
-            let rt_handle = self.sessions.runtime().handle().clone();
+            let rt_handle = self.sessions.manager.runtime().handle().clone();
             cx.spawn(async move |this, cx| {
                 let res = rt_handle
                     .spawn_blocking(move || {
@@ -808,13 +836,18 @@ impl PawshWorkbench {
     ) {
         #[cfg(feature = "external-plugins")]
         {
-            let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() else {
+            let Some(ext_host) = self
+                .services
+                .plugin_host
+                .services()
+                .get::<ExternalPluginHost>()
+            else {
                 return;
             };
             let ext_host_arc = Arc::clone(&ext_host);
             let cap = ExternalCapabilities::from_bits_truncate(cap_bit);
             let pid = PluginId::new(plugin_id.to_string());
-            let rt_handle = self.sessions.runtime().handle().clone();
+            let rt_handle = self.sessions.manager.runtime().handle().clone();
             cx.spawn(async move |this, cx| {
                 let res = rt_handle
                     .spawn_blocking(move || ext_host_arc.set_plugin_capability(&pid, cap, granted))
@@ -850,7 +883,12 @@ impl PawshWorkbench {
     fn start_uninstall_external_plugin_async(&mut self, plugin_id: &str, cx: &mut Context<Self>) {
         #[cfg(feature = "external-plugins")]
         {
-            let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() else {
+            let Some(ext_host) = self
+                .services
+                .plugin_host
+                .services()
+                .get::<ExternalPluginHost>()
+            else {
                 return;
             };
             let pid = PluginId::new(plugin_id.to_string());
@@ -865,7 +903,7 @@ impl PawshWorkbench {
             let plugins_root = ext_host.root_dir().to_path_buf();
             let config_dir = ext_host.config_dir().to_path_buf();
             let ext_host_arc = Arc::clone(&ext_host);
-            let rt_handle = self.sessions.runtime().handle().clone();
+            let rt_handle = self.sessions.manager.runtime().handle().clone();
             cx.spawn(async move |this, cx| {
                 let res = rt_handle
                     .spawn_blocking(move || {
@@ -879,11 +917,12 @@ impl PawshWorkbench {
                         Ok(Ok(uninstalled_id)) => {
                             let i18n = wb.i18n_snapshot();
                             if wb
+                                .overlays
                                 .external_drawer
                                 .as_ref()
                                 .is_some_and(|d| d.plugin_id == uninstalled_id)
                             {
-                                wb.external_drawer = None;
+                                wb.overlays.external_drawer = None;
                             }
                             wb.state.plugins_ui.browser.status_banner = Some((
                                 Tone::Success,
@@ -926,13 +965,18 @@ impl PawshWorkbench {
         #[cfg(feature = "external-plugins")]
         {
             self.sync_external_terminal_bridge_snapshot();
-            let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() else {
+            let Some(ext_host) = self
+                .services
+                .plugin_host
+                .services()
+                .get::<ExternalPluginHost>()
+            else {
                 return;
             };
             let ext_host_arc = Arc::clone(&ext_host);
             let pid = PluginId::new(plugin_id.to_string());
             let panel_id_owned = panel_id.to_string();
-            let rt_handle = self.sessions.runtime().handle().clone();
+            let rt_handle = self.sessions.manager.runtime().handle().clone();
             cx.spawn(async move |this, cx| {
                 let res = rt_handle
                     .spawn_blocking(move || {
@@ -961,13 +1005,14 @@ impl PawshWorkbench {
                         }
                         if let Some(panel) = panel_opt {
                             let mapped = map_declarative_panel(&panel);
-                            if let Some(active) = wb.external_drawer.as_mut()
+                            if let Some(active) = wb.overlays.external_drawer.as_mut()
                                 && active.plugin_id == mapped.plugin_id
                                 && active.panel_id == mapped.id
                             {
                                 active.update_panel(mapped);
                             } else {
-                                wb.external_drawer = Some(ActiveExternalDrawerState::open(mapped));
+                                wb.overlays.external_drawer =
+                                    Some(ActiveExternalDrawerState::open(mapped));
                             }
                             wb.set_settings_open(false, cx);
                             cx.notify();
@@ -995,10 +1040,10 @@ impl PawshWorkbench {
     ) {
         match action {
             ExternalPanelAction::Close => {
-                self.external_drawer = None;
+                self.overlays.external_drawer = None;
             }
             ExternalPanelAction::FocusField(field_key) => {
-                if let Some(drawer) = self.external_drawer.as_mut() {
+                if let Some(drawer) = self.overlays.external_drawer.as_mut() {
                     drawer.clear_input_focus();
                     drawer.focused_field = Some(field_key);
                 }
@@ -1008,7 +1053,7 @@ impl PawshWorkbench {
                 anchor,
                 cursor,
             } => {
-                if let Some(drawer) = self.external_drawer.as_mut() {
+                if let Some(drawer) = self.overlays.external_drawer.as_mut() {
                     drawer.focused_field = Some(field_key.clone());
                     if let Some(ed) = drawer.text_fields.get_mut(&field_key) {
                         ed.set_selection(anchor, cursor);
@@ -1016,20 +1061,20 @@ impl PawshWorkbench {
                 }
             }
             ExternalPanelAction::ClearField(field_key) => {
-                if let Some(drawer) = self.external_drawer.as_mut()
+                if let Some(drawer) = self.overlays.external_drawer.as_mut()
                     && let Some(ed) = drawer.text_fields.get_mut(&field_key)
                 {
                     ed.clear();
                 }
             }
             ExternalPanelAction::ToggleCheckbox(field_key) => {
-                if let Some(drawer) = self.external_drawer.as_mut() {
+                if let Some(drawer) = self.overlays.external_drawer.as_mut() {
                     let entry = drawer.checkbox_fields.entry(field_key).or_insert(false);
                     *entry = !*entry;
                 }
             }
             ExternalPanelAction::SelectFieldOption { field_key, value } => {
-                if let Some(drawer) = self.external_drawer.as_mut() {
+                if let Some(drawer) = self.overlays.external_drawer.as_mut() {
                     drawer
                         .text_fields
                         .insert(field_key, pawsh_components::TextEditState::new(value));
@@ -1040,7 +1085,7 @@ impl PawshWorkbench {
                 command,
                 payload,
             } => {
-                if let Some(drawer) = self.external_drawer.as_mut() {
+                if let Some(drawer) = self.overlays.external_drawer.as_mut() {
                     drawer.clear_input_focus();
                 }
                 self.invoke_external_plugin_command_and_refresh(&plugin_id, &command, &payload, cx);
@@ -1052,7 +1097,7 @@ impl PawshWorkbench {
                 command,
             } => {
                 let mut map = serde_json::Map::new();
-                if let Some(drawer) = self.external_drawer.as_mut() {
+                if let Some(drawer) = self.overlays.external_drawer.as_mut() {
                     drawer.clear_input_focus();
                     let prefix = format!("{form_id}::");
                     for (k, ed) in &drawer.text_fields {
@@ -1087,7 +1132,12 @@ impl PawshWorkbench {
         #[cfg(feature = "external-plugins")]
         {
             self.sync_external_terminal_bridge_snapshot();
-            let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() else {
+            let Some(ext_host) = self
+                .services
+                .plugin_host
+                .services()
+                .get::<ExternalPluginHost>()
+            else {
                 return;
             };
             let ext_host_arc = Arc::clone(&ext_host);
@@ -1095,11 +1145,12 @@ impl PawshWorkbench {
             let cmd_name = command.to_string();
             let payload_owned = payload.to_string();
             let drawer_target = self
+                .overlays
                 .external_drawer
                 .as_ref()
                 .map(|d| (PluginId::new(d.plugin_id.clone()), d.panel_id.clone()));
             let _ = plugin_id;
-            let rt_handle = self.sessions.runtime().handle().clone();
+            let rt_handle = self.sessions.manager.runtime().handle().clone();
             cx.spawn(async move |this, cx| {
                 let res = rt_handle
                     .spawn_blocking(move || {
@@ -1162,12 +1213,17 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         self.sync_external_terminal_bridge_snapshot();
-        let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() else {
+        let Some(ext_host) = self
+            .services
+            .plugin_host
+            .services()
+            .get::<ExternalPluginHost>()
+        else {
             return;
         };
         let ext_host_arc = Arc::clone(&ext_host);
         let owner = ext_host.owner_of_command(&cmd_id);
-        let rt_handle = self.sessions.runtime().handle().clone();
+        let rt_handle = self.sessions.manager.runtime().handle().clone();
         cx.spawn(async move |this, cx| {
             let res = rt_handle
                 .spawn_blocking(move || {
@@ -1196,13 +1252,14 @@ impl PawshWorkbench {
                         );
                     } else if let Some(panel) = owned_panel {
                         let mapped = map_declarative_panel(&panel);
-                        if let Some(active) = wb.external_drawer.as_mut()
+                        if let Some(active) = wb.overlays.external_drawer.as_mut()
                             && active.plugin_id == mapped.plugin_id
                             && active.panel_id == mapped.id
                         {
                             active.update_panel(mapped);
                         } else {
-                            wb.external_drawer = Some(ActiveExternalDrawerState::open(mapped));
+                            wb.overlays.external_drawer =
+                                Some(ActiveExternalDrawerState::open(mapped));
                         }
                     }
                     wb.sync_external_plugins_ui();
@@ -1229,8 +1286,13 @@ impl PawshWorkbench {
     /// Synchronizes external plugin commands & keybindings directly in this active window.
     #[cfg(feature = "external-plugins")]
     pub(crate) fn sync_external_commands_now(&mut self, cx: &mut Context<Self>) {
-        if let Some(ext_host) = self.plugin_host.services().get::<ExternalPluginHost>() {
-            ext_host.sync_into_command_registry(self.plugin_host.commands_mut());
+        if let Some(ext_host) = self
+            .services
+            .plugin_host
+            .services()
+            .get::<ExternalPluginHost>()
+        {
+            ext_host.sync_into_command_registry(self.services.plugin_host.commands_mut());
             self.resync_keybindings(cx);
         }
     }
@@ -1247,12 +1309,13 @@ impl PawshWorkbench {
             self.init_external_plugins_bridge();
             self.sync_external_commands_now(cx);
         } else {
-            self.external_drawer = None;
+            self.overlays.external_drawer = None;
             if self.state.plugins_ui.browser.pending_approval.is_some() {
                 self.close_plugin_permission_modal(true, cx);
             }
             if let Some(ext_host) = prev_ext_host {
-                ext_host.unregister_all_from_command_registry(self.plugin_host.commands_mut());
+                ext_host
+                    .unregister_all_from_command_registry(self.services.plugin_host.commands_mut());
             }
             self.sync_external_plugins_ui();
         }
@@ -1265,7 +1328,7 @@ impl PawshWorkbench {
             cx.update_global::<crate::workspace_hub::AppSharedContext, _>(|shared, _| {
                 shared.bump_external_plugins_revision();
             });
-            self.last_seen_external_plugins_rev = cx
+            self.services.last_seen_external_plugins_rev = cx
                 .global::<crate::workspace_hub::AppSharedContext>()
                 .external_plugins_revision;
         }
@@ -1277,7 +1340,8 @@ impl PawshWorkbench {
     ) -> Vec<super::external_ui::ExternalStatusItemUi> {
         #[cfg(feature = "external-plugins")]
         {
-            self.plugin_host
+            self.services
+                .plugin_host
                 .services()
                 .get::<ExternalPluginHost>()
                 .map_or_default(|h| super::external_ui::collect_external_status_items(&h))

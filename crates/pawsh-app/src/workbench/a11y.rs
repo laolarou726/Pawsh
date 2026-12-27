@@ -1515,7 +1515,7 @@ mod tests {
         let mut ids = None;
         let win = cx.open_window(size(px(1024.0), px(700.0)), |window, cx| {
             let (mut wb, p1, s1, p2, s2) = PawshWorkbench::new_split_for_test(window, cx);
-            wb.focus_handle.focus(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
             wb.set_a11y_controller(A11yController::with_bridge(
                 "Pawsh Test",
                 Locale::En,
@@ -1533,9 +1533,12 @@ mod tests {
 
         // 1. First render attached window, registered A11Y_BUNDLES, and focused active terminal.
         win.update(cx, |wb, _, _| {
-            assert!(wb.a11y_window_attached);
-            assert_eq!(wb.a11y.focus_manager().focused(), Some(pane_2_node));
-            assert_eq!(wb.a11y.tree().focus(), Some(pane_2_node));
+            assert!(wb.overlays.a11y_window_attached);
+            assert_eq!(
+                wb.overlays.a11y.focus_manager().focused(),
+                Some(pane_2_node)
+            );
+            assert_eq!(wb.overlays.a11y.tree().focus(), Some(pane_2_node));
             assert!(matches!(
                 global_i18n().t("a11y.role.terminal").as_ref(),
                 "Terminal" | "终端"
@@ -1579,7 +1582,7 @@ mod tests {
 
         let pane_2_entity = win
             .update(cx, |wb, _, cx| {
-                let entity = wb.pane_views[&pane_2].clone();
+                let entity = wb.sessions.pane_views[&pane_2].clone();
                 entity.update(cx, |pane, cx| {
                     pane.bind_worker(worker.clone(), Arc::clone(&dirty_notify), cx);
                     pane.refresh_snapshot_from_worker(cx);
@@ -1591,6 +1594,7 @@ mod tests {
 
         win.update(cx, |wb, _, _| {
             let term_node = wb
+                .overlays
                 .a11y
                 .tree()
                 .node(pane_2_node)
@@ -1671,11 +1675,11 @@ mod tests {
         );
         win.update(cx, |wb, _, _| {
             assert_eq!(
-                wb.a11y.focus_manager().active_scope(),
+                wb.overlays.a11y.focus_manager().active_scope(),
                 FOCUS_SCOPE_PASTE_CONFIRM
             );
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_PASTE_CONFIRM_CANCEL)
             );
         })
@@ -1688,7 +1692,7 @@ mod tests {
         );
         win.update(cx, |wb, _, _| {
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_PASTE_CONFIRM_SINGLE)
             );
         })
@@ -1701,8 +1705,11 @@ mod tests {
         );
         cx.run_until_parked();
         win.update(cx, |wb, _, _| {
-            assert!(!wb.a11y.focus_manager().is_trapped());
-            assert_eq!(wb.a11y.focus_manager().focused(), Some(pane_2_node));
+            assert!(!wb.overlays.a11y.focus_manager().is_trapped());
+            assert_eq!(
+                wb.overlays.a11y.focus_manager().focused(),
+                Some(pane_2_node)
+            );
         })
         .unwrap();
 
@@ -1805,11 +1812,11 @@ mod tests {
         );
         win.update(cx, |wb, _, _| {
             assert_eq!(
-                wb.a11y.focus_manager().active_scope(),
+                wb.overlays.a11y.focus_manager().active_scope(),
                 FOCUS_SCOPE_COMMAND_GUARD
             );
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_COMMAND_GUARD_INPUT)
             );
         })
@@ -1827,7 +1834,7 @@ mod tests {
                 .unwrap()
             );
             win.update(cx, |wb, _, _| {
-                assert_eq!(wb.a11y.focus_manager().focused(), Some(expected));
+                assert_eq!(wb.overlays.a11y.focus_manager().focused(), Some(expected));
             })
             .unwrap();
         }
@@ -1848,7 +1855,7 @@ mod tests {
                 .unwrap()
             );
             win.update(cx, |wb, _, _| {
-                assert_eq!(wb.a11y.focus_manager().focused(), Some(expected));
+                assert_eq!(wb.overlays.a11y.focus_manager().focused(), Some(expected));
             })
             .unwrap();
         }
@@ -1860,10 +1867,13 @@ mod tests {
             .unwrap()
         );
         win.update(cx, |wb, _, _| {
-            assert!(wb.command_guard_pending.is_none());
-            assert!(!wb.a11y.focus_manager().is_trapped());
-            assert_eq!(wb.a11y.focus_manager().focused(), Some(pane_2_node));
-            assert_eq!(wb.a11y.tree().focus(), Some(pane_2_node));
+            assert!(wb.overlays.command_guard_pending.is_none());
+            assert!(!wb.overlays.a11y.focus_manager().is_trapped());
+            assert_eq!(
+                wb.overlays.a11y.focus_manager().focused(),
+                Some(pane_2_node)
+            );
+            assert_eq!(wb.overlays.a11y.tree().focus(), Some(pane_2_node));
         })
         .unwrap();
 
@@ -1881,16 +1891,16 @@ mod tests {
                 .unwrap()
             );
             win.update(cx, |wb, _, _| {
-                assert_eq!(wb.a11y.focus_manager().focused(), Some(expected));
+                assert_eq!(wb.overlays.a11y.focus_manager().focused(), Some(expected));
             })
             .unwrap();
         }
         // Open Close Confirm nested above Preferences
         win.update(cx, |wb, window, cx| {
             wb.open_close_confirm(CloseConfirmIntent::CloseWindow, window, cx);
-            assert_eq!(wb.a11y.focus_manager().modal_depth(), 2);
+            assert_eq!(wb.overlays.a11y.focus_manager().modal_depth(), 2);
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_CLOSE_CONFIRM_REMEMBER)
             );
         })
@@ -1909,9 +1919,9 @@ mod tests {
             .unwrap()
         );
         win.update(cx, |wb, _, _| {
-            assert!(wb.close_confirm_remember);
+            assert!(wb.overlays.close_confirm_remember);
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_CLOSE_CONFIRM_CONFIRM)
             );
         })
@@ -1924,10 +1934,13 @@ mod tests {
             .unwrap()
         );
         win.update(cx, |wb, _, _| {
-            assert!(!wb.close_confirm_open);
-            assert_eq!(wb.a11y.focus_manager().active_scope(), FOCUS_SCOPE_SETTINGS);
+            assert!(!wb.overlays.close_confirm_open);
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().active_scope(),
+                FOCUS_SCOPE_SETTINGS
+            );
+            assert_eq!(
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_SETTINGS_CLOSE)
             );
         })
@@ -1941,8 +1954,11 @@ mod tests {
         );
         win.update(cx, |wb, _, _| {
             assert!(!wb.state.settings_open);
-            assert!(!wb.a11y.focus_manager().is_trapped());
-            assert_eq!(wb.a11y.focus_manager().focused(), Some(pane_2_node));
+            assert!(!wb.overlays.a11y.focus_manager().is_trapped());
+            assert_eq!(
+                wb.overlays.a11y.focus_manager().focused(),
+                Some(pane_2_node)
+            );
         })
         .unwrap();
 
@@ -1950,11 +1966,11 @@ mod tests {
         win.update(cx, |wb, _, cx| {
             wb.set_active_overlay(Some(OverlayId::new("pawsh.command_palette")), cx);
             assert_eq!(
-                wb.a11y.focus_manager().active_scope(),
+                wb.overlays.a11y.focus_manager().active_scope(),
                 FOCUS_SCOPE_PLUGIN_OVERLAY
             );
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
             );
         })
@@ -1967,7 +1983,7 @@ mod tests {
         );
         win.update(cx, |wb, _, _| {
             assert_eq!(
-                wb.a11y.focus_manager().focused(),
+                wb.overlays.a11y.focus_manager().focused(),
                 Some(A11Y_NODE_PLUGIN_OVERLAY_LIST)
             );
         })
@@ -1980,7 +1996,10 @@ mod tests {
         );
         win.update(cx, |wb, _, _| {
             assert!(wb.state.active_overlay.is_none());
-            assert_eq!(wb.a11y.focus_manager().focused(), Some(pane_2_node));
+            assert_eq!(
+                wb.overlays.a11y.focus_manager().focused(),
+                Some(pane_2_node)
+            );
         })
         .unwrap();
 
@@ -2002,7 +2021,7 @@ mod tests {
                 window,
                 cx,
             );
-            assert_eq!(wb.a11y.terminal().pending_count(), 0);
+            assert_eq!(wb.overlays.a11y.terminal().pending_count(), 0);
         })
         .unwrap();
         assert!(

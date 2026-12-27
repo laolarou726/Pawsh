@@ -445,7 +445,7 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
                     let (tab_id, pane_id, session_id) =
                         wb.open_new_tab_returning_ids(&target, window, cx);
                     if is_exec && !hold {
-                        wb.auto_close_sessions.insert(session_id);
+                        wb.sessions.auto_close_sessions.insert(session_id);
                     }
                     wb.ensure_quake_visible(window, cx);
                     window.activate_window();
@@ -460,7 +460,7 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
                                 .timer(Duration::from_millis(220))
                                 .await;
                             let _ = this.update(cx, |wb, _cx| {
-                                wb.sessions.write_bytes(session_id, bytes);
+                                wb.sessions.manager.write_bytes(session_id, bytes);
                             });
                         })
                         .detach();
@@ -611,6 +611,7 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
                 .workbench
                 .read(cx)
                 .sessions
+                .manager
                 .get(located.session_id)
                 .cloned();
             let Some(worker) = worker else {
@@ -683,7 +684,11 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
 
             let primary_res = primary_handle.update(cx, |_, window, cx| {
                 primary_wb.update(cx, |wb, cx| {
-                    if !wb.plugin_host.is_active(&PluginId::new("pawsh.themes")) {
+                    if !wb
+                        .services
+                        .plugin_host
+                        .is_active(&PluginId::new("pawsh.themes"))
+                    {
                         return Err(IpcError::unavailable(
                             "theme plugin 'pawsh.themes' is not active",
                         ));
@@ -700,13 +705,13 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
                     }
                     wb.refresh_appearance(window, cx);
 
-                    if !matches_theme_query(&wb.theme.palette, trimmed) {
+                    if !matches_theme_query(&wb.chrome.theme.palette, trimmed) {
                         return Err(IpcError::not_found(format!(
                             "theme '{trimmed}' was not found"
                         )));
                     }
 
-                    let resolved_id = wb.theme.palette.id.clone();
+                    let resolved_id = wb.chrome.theme.palette.id.clone();
                     let mut tbl = wb
                         .state
                         .config
@@ -820,8 +825,8 @@ fn handle_ipc_request_inner(request: IpcRequest, cx: &mut App) -> IpcResponse {
             cx.activate(true);
             let update_res = target_handle.update(cx, |_, window, cx| {
                 target_wb.update(cx, |wb, cx| {
-                    if wb.system_tray.in_tray {
-                        wb.system_tray.restore_from_tray(window);
+                    if wb.chrome.system_tray.in_tray {
+                        wb.chrome.system_tray.restore_from_tray(window);
                     }
                     wb.ensure_quake_visible(window, cx);
                     window.activate_window();
@@ -937,6 +942,7 @@ fn handle_ipc_launch_config_async(
                     let trusted = cx.update(|cx| {
                         target_wb
                             .read(cx)
+                            .services
                             .launch_configs_state
                             .read()
                             .trust_file
@@ -985,8 +991,8 @@ fn handle_ipc_launch_config_async(
         cx.activate(true);
         let update_res = target_handle.update(cx, |_, window, cx| {
             target_wb.update(cx, |wb, cx| {
-                if wb.system_tray.in_tray {
-                    wb.system_tray.restore_from_tray(window);
+                if wb.chrome.system_tray.in_tray {
+                    wb.chrome.system_tray.restore_from_tray(window);
                 }
                 wb.ensure_quake_visible(window, cx);
                 window.activate_window();
@@ -1073,8 +1079,8 @@ fn handle_ipc_launch_config_async(
                 cx.activate(true);
                 let update_res = target_handle.update(cx, |_, window, cx| {
                     target_wb.update(cx, |wb, cx| {
-                        if wb.system_tray.in_tray {
-                            wb.system_tray.restore_from_tray(window);
+                        if wb.chrome.system_tray.in_tray {
+                            wb.chrome.system_tray.restore_from_tray(window);
                         }
                         wb.ensure_quake_visible(window, cx);
                         window.activate_window();
@@ -1249,8 +1255,8 @@ pub fn handle_ipc_request_async_in_app(
     let mut enqueue_slot = Some(enqueue_req);
     let update_res = modal_handle.update(cx, |_, window, cx| {
         modal_wb.update(cx, |wb, cx| {
-            if wb.system_tray.in_tray {
-                wb.system_tray.restore_from_tray(window);
+            if wb.chrome.system_tray.in_tray {
+                wb.chrome.system_tray.restore_from_tray(window);
             }
             wb.ensure_quake_visible(window, cx);
             if let Some(req) = enqueue_slot.take() {
@@ -1373,7 +1379,7 @@ pub fn execute_approved_mcp_tool_in_app(
             let (worker, redactor) = {
                 let wb = located.workbench.read(cx);
                 (
-                    wb.sessions.get(located.session_id).cloned(),
+                    wb.sessions.manager.get(located.session_id).cloned(),
                     crate::mcp_server::build_pawsh_mcp_redactor(&wb.state.config),
                 )
             };

@@ -31,7 +31,7 @@ impl PawshWorkbench {
         let next = !self.state.always_on_top;
         self.state.always_on_top = next;
         self.state.config.window.always_on_top = next;
-        window_modes::apply_always_on_top(window, next, &self.window_alive, cx);
+        window_modes::apply_always_on_top(window, next, &self.chrome.window_alive, cx);
         self.schedule_debounced_save(cx);
         cx.notify();
     }
@@ -81,8 +81,8 @@ impl PawshWorkbench {
             &self.state.config.window.quake,
             visible,
             can_hide,
-            Some(&self.quake_controller.saved_macos_collection_behavior),
-            &self.window_alive,
+            Some(&self.chrome.quake_controller.saved_macos_collection_behavior),
+            &self.chrome.window_alive,
             cx,
         );
     }
@@ -96,33 +96,33 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         if enabled {
-            if !self.quake_controller.visor_active
-                && self.quake_controller.saved_normal_bounds.is_none()
+            if !self.chrome.quake_controller.visor_active
+                && self.chrome.quake_controller.saved_normal_bounds.is_none()
             {
-                self.quake_controller.saved_normal_bounds =
+                self.chrome.quake_controller.saved_normal_bounds =
                     Some(persisted_bounds_from_window(window));
             }
             self.state.config.window.quake.enabled = true;
-            self.quake_controller.visor_active = true;
-            self.quake_controller.mark_shown(Instant::now());
+            self.chrome.quake_controller.visor_active = true;
+            self.chrome.quake_controller.mark_shown(Instant::now());
             self.sync_quake_global_hotkey(window, cx);
             self.apply_quake_layout(window, true, cx);
         } else {
-            let was_visor = self.quake_controller.visor_active;
+            let was_visor = self.chrome.quake_controller.visor_active;
             self.state.config.window.quake.enabled = false;
-            self.quake_controller.visor_active = false;
-            self.quake_controller.visible = true;
-            self.quake_controller.keep_open_pinned = false;
-            self.quake_controller.saved_pre_zen_layout = None;
+            self.chrome.quake_controller.visor_active = false;
+            self.chrome.quake_controller.visible = true;
+            self.chrome.quake_controller.keep_open_pinned = false;
+            self.chrome.quake_controller.saved_pre_zen_layout = None;
             self.sync_quake_global_hotkey(window, cx);
             if was_visor {
-                let saved = self.quake_controller.saved_normal_bounds.take();
+                let saved = self.chrome.quake_controller.saved_normal_bounds.take();
                 window_modes::restore_normal_window_geometry(
                     window,
                     saved,
                     self.state.always_on_top,
-                    Some(&self.quake_controller.saved_macos_collection_behavior),
-                    &self.window_alive,
+                    Some(&self.chrome.quake_controller.saved_macos_collection_behavior),
+                    &self.chrome.window_alive,
                     cx,
                 );
             } else {
@@ -131,7 +131,7 @@ impl PawshWorkbench {
                 let other_visors: Vec<(AnyWindowHandle, Entity<Self>)> =
                     other_workbench_windows(window.window_handle(), cx)
                         .into_iter()
-                        .filter(|(_, wb)| wb.read(cx).quake_controller.visor_active)
+                        .filter(|(_, wb)| wb.read(cx).chrome.quake_controller.visor_active)
                         .collect();
                 if !other_visors.is_empty() {
                     cx.spawn(async move |_, cx| {
@@ -160,24 +160,24 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) -> bool {
         let now = Instant::now();
-        if self.quake_controller.should_debounce_toggle(now) {
-            return self.quake_controller.visible;
+        if self.chrome.quake_controller.should_debounce_toggle(now) {
+            return self.chrome.quake_controller.visible;
         }
-        if !self.state.config.window.quake.enabled || !self.quake_controller.visor_active {
+        if !self.state.config.window.quake.enabled || !self.chrome.quake_controller.visor_active {
             self.set_quake_enabled(true, window, cx);
             self.schedule_debounced_save(cx);
             cx.notify();
             return true;
         }
         let _ = self.sync_quake_global_hotkey(window, cx);
-        let currently_hidden = !self.quake_controller.visible
+        let currently_hidden = !self.chrome.quake_controller.visible
             || window_modes::is_native_window_hidden_or_minimized(window);
         let next_visible = currently_hidden;
         if next_visible {
-            self.quake_controller.mark_shown(now);
+            self.chrome.quake_controller.mark_shown(now);
             self.apply_quake_layout(window, true, cx);
         } else {
-            self.quake_controller.visible = false;
+            self.chrome.quake_controller.visible = false;
             self.apply_quake_layout(window, false, cx);
         }
         cx.notify();
@@ -201,11 +201,11 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.quake_controller.visor_active
-            && (!self.quake_controller.visible
+        if self.chrome.quake_controller.visor_active
+            && (!self.chrome.quake_controller.visible
                 || window_modes::is_native_window_hidden_or_minimized(window))
         {
-            self.quake_controller.mark_shown(Instant::now());
+            self.chrome.quake_controller.mark_shown(Instant::now());
             self.apply_quake_layout(window, true, cx);
             cx.notify();
             true
@@ -217,8 +217,8 @@ impl PawshWorkbench {
     // --- P0.7 External Configuration Hot-Reload & P1.2 Config Recovery ---
 
     pub(crate) fn sync_config_recovery_a11y(&mut self) {
-        let Some(recovery) = self.config_recovery.clone() else {
-            a11y::sync_config_recovery_a11y(&mut self.a11y, None);
+        let Some(recovery) = self.chrome.config_recovery.clone() else {
+            a11y::sync_config_recovery_a11y(&mut self.overlays.a11y, None);
             return;
         };
         let i18n = self.i18n_snapshot();
@@ -228,20 +228,20 @@ impl PawshWorkbench {
         let reload_label = i18n.msg(WorkbenchKey::ConfigRecoveryReload);
         let reset_label = i18n.msg(WorkbenchKey::ConfigRecoveryReset);
         a11y::sync_config_recovery_a11y(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             Some(a11y::ConfigRecoveryA11yLabels {
                 banner_label: banner_label.as_str(),
                 open_file_label: open_label.as_str(),
                 reload_label: reload_label.as_str(),
                 reset_label: reset_label.as_str(),
-                busy: self.config_recovery_busy,
+                busy: self.chrome.config_recovery_busy,
             }),
         );
     }
 
     pub(crate) fn sync_update_rollback_a11y(&mut self) {
-        let Some(notice) = self.updater.snapshot().rollback_notice else {
-            a11y::sync_update_rollback_a11y(&mut self.a11y, None);
+        let Some(notice) = self.services.updater.snapshot().rollback_notice else {
+            a11y::sync_update_rollback_a11y(&mut self.overlays.a11y, None);
             return;
         };
         let i18n = self.i18n_snapshot();
@@ -250,7 +250,7 @@ impl PawshWorkbench {
         let releases_label = i18n.msg(WorkbenchKey::UpdateRollbackViewReleases);
         let dismiss_label = i18n.msg(WorkbenchKey::UpdateRollbackDismiss);
         a11y::sync_update_rollback_a11y(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             Some(a11y::UpdateRollbackA11yLabels {
                 banner: banner_label.as_str(),
                 view_releases: releases_label.as_str(),
@@ -260,11 +260,11 @@ impl PawshWorkbench {
     }
 
     pub(crate) fn announce_config_recovery_alert(&mut self) {
-        if let Some(recovery) = self.config_recovery.clone() {
+        if let Some(recovery) = self.chrome.config_recovery.clone() {
             let i18n = self.i18n_snapshot();
             let detail = format_recovery_detail(&recovery, &i18n);
             let msg = i18n.fmt(WorkbenchKey::config_recovery_banner_a11y(detail.as_str()));
-            a11y::announce_config_recovery(&self.a11y, msg.as_str(), true);
+            a11y::announce_config_recovery(&self.overlays.a11y, msg.as_str(), true);
         }
     }
 
@@ -274,15 +274,15 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         if cx.has_global::<AppSharedContext>() {
-            let mut next_watch_rev = self.last_seen_config_watch_rev;
-            let mut next_shared_rev = self.last_seen_shared_rev;
+            let mut next_watch_rev = self.services.last_seen_config_watch_rev;
+            let mut next_shared_rev = self.services.last_seen_shared_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.publish_config_watch_event(event);
                 next_watch_rev = shared.config_watch_revision;
                 next_shared_rev = shared.revision;
             });
-            self.last_seen_config_watch_rev = next_watch_rev;
-            self.last_seen_shared_rev = next_shared_rev;
+            self.services.last_seen_config_watch_rev = next_watch_rev;
+            self.services.last_seen_shared_rev = next_shared_rev;
         }
     }
 
@@ -299,9 +299,10 @@ impl PawshWorkbench {
         let prev_always_on_top = self.state.config.window.always_on_top;
         let prev_quake = self.state.config.window.quake.clone();
 
-        self.suppress_config_saved_event = true;
+        self.services.suppress_config_saved_event = true;
         self.state.config = next_cfg;
-        self.panel_dock_registry
+        self.layout
+            .panel_dock_registry
             .sync_from(&self.state.config.ui.plugin_panel_docks);
         self.sync_local_profile_appearances();
         self.state.base_font_size = self.state.config.terminal.font_size;
@@ -311,19 +312,25 @@ impl PawshWorkbench {
             .sync_inputs_from_terminal(&self.state.config.terminal);
         self.state.always_on_top = self.state.config.window.always_on_top;
 
-        self.last_sync_config_hash = None;
-        self.last_sync_baseline_config = Some(self.state.config.clone());
+        self.services.last_sync_config_hash = None;
+        self.services.last_sync_baseline_config = Some(self.state.config.clone());
         let _ = self
+            .services
             .settings_snapshot_mirror
             .write()
             .update_lazy(self.state.config.clone());
 
         // Live-apply logging & updater preferences.
-        self.log_runtime
+        self.services
+            .log_runtime
             .set_enabled(self.state.config.logging.enabled);
-        self.log_runtime.set_level(self.state.config.logging.level);
-        self.log_runtime.update_rotation(&self.state.config.logging);
-        match self.log_runtime.set_log_dir(
+        self.services
+            .log_runtime
+            .set_level(self.state.config.logging.level);
+        self.services
+            .log_runtime
+            .update_rotation(&self.state.config.logging);
+        match self.services.log_runtime.set_log_dir(
             &self.state.config.logging,
             self.state.config_store.root_dir(),
         ) {
@@ -341,7 +348,9 @@ impl PawshWorkbench {
         self.state
             .terminal_ui
             .sync_inputs_from_logging(&self.state.config.logging);
-        self.updater.update_settings(&self.state.config.update);
+        self.services
+            .updater
+            .update_settings(&self.state.config.update);
 
         let mut follow = VecDeque::new();
         if self.state.config.ui.locale != prev_locale {
@@ -349,11 +358,14 @@ impl PawshWorkbench {
             self.sync_active_locale(resolved, true, &mut follow, window, cx);
         }
         if self.should_poll_foreground_process() {
-            self.fg_cmd_poll_notify.notify_one();
+            self.services.fg_cmd_poll_notify.notify_one();
         }
 
         // Apply plugin enable/disable diffs and per-plugin config updates.
-        let descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
+        let descriptors = self
+            .services
+            .plugin_host
+            .descriptors(&self.state.config.plugins);
         for desc in descriptors {
             let pid_str = desc.manifest.id.as_str();
             let was_enabled = prev_plugins.is_enabled(pid_str, desc.manifest.enabled_by_default);
@@ -382,7 +394,8 @@ impl PawshWorkbench {
             .collect();
         for (pid_str, val) in updated_settings {
             if prev_plugins.raw_settings(&pid_str) != Some(&val) {
-                self.plugin_host
+                self.services
+                    .plugin_host
                     .notify_config_changed(&PluginId::from(pid_str.as_str()), &val);
             }
         }
@@ -396,7 +409,7 @@ impl PawshWorkbench {
             window_modes::apply_always_on_top(
                 window,
                 self.state.always_on_top,
-                &self.window_alive,
+                &self.chrome.window_alive,
                 cx,
             );
         }
@@ -404,7 +417,7 @@ impl PawshWorkbench {
             let now_enabled = self.state.config.window.quake.enabled;
             if now_enabled != prev_quake.enabled {
                 if now_enabled {
-                    if self.quake_controller.visor_active
+                    if self.chrome.quake_controller.visor_active
                         || !any_other_workbench_visor_active(window.window_handle(), cx)
                     {
                         self.set_quake_enabled(true, window, cx);
@@ -412,31 +425,36 @@ impl PawshWorkbench {
                 } else {
                     self.set_quake_enabled(false, window, cx);
                 }
-            } else if self.quake_controller.visor_active {
+            } else if self.chrome.quake_controller.visor_active {
                 self.sync_quake_global_hotkey(window, cx);
                 let geom_changed = self.state.config.window.quake.edge != prev_quake.edge
                     || self.state.config.window.quake.height_percent != prev_quake.height_percent
                     || self.state.config.window.quake.width_percent != prev_quake.width_percent
                     || self.state.config.window.quake.edge_margin_px != prev_quake.edge_margin_px
                     || self.state.config.window.quake.monitor != prev_quake.monitor;
-                if geom_changed && self.quake_controller.visible {
-                    self.quake_controller.mark_shown(Instant::now());
+                if geom_changed && self.chrome.quake_controller.visible {
+                    self.chrome.quake_controller.mark_shown(Instant::now());
                     self.apply_quake_layout(window, true, cx);
                 }
             }
-        } else if self.quake_controller.visor_active {
+        } else if self.chrome.quake_controller.visor_active {
             self.sync_quake_global_hotkey(window, cx);
         }
         self.sessions
+            .manager
             .set_scrollback_all(self.state.config.terminal.scrollback_lines);
         self.sessions
+            .manager
             .set_auto_shell_integration(self.state.config.terminal.shell_integration.is_auto());
         self.sync_history_settings_to_service_and_panes(cx);
         self.sessions
+            .manager
             .set_terminal_term(self.state.config.terminal.effective_term());
         self.sessions
+            .manager
             .set_word_separators_all(self.state.config.terminal.word_separators.clone());
         self.sessions
+            .manager
             .set_ambiguous_width_all(self.state.config.terminal.ambiguous_width);
         self.resync_keybindings(cx);
         self.sync_panel_dock_commands();
@@ -457,7 +475,7 @@ impl PawshWorkbench {
         if !follow.is_empty() {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
-        self.suppress_config_saved_event = false;
+        self.services.suppress_config_saved_event = false;
     }
 
     pub(super) fn apply_external_config_watch_event(
@@ -468,18 +486,18 @@ impl PawshWorkbench {
     ) {
         match event {
             SharedConfigWatchEvent::ConfigReloaded { revision, config } => {
-                let was_in_recovery = self.config_recovery.is_some();
-                self.config_recovery = self.state.config_store.recovery_state();
+                let was_in_recovery = self.chrome.config_recovery.is_some();
+                self.chrome.config_recovery = self.state.config_store.recovery_state();
                 self.apply_reloaded_config(config.as_ref(), *revision, window, cx);
                 self.sync_config_recovery_a11y();
                 self.refresh_config_load_report();
                 if self.should_show_unknown_keys_banner() {
                     self.announce_unknown_keys_warning();
                 }
-                if was_in_recovery && self.config_recovery.is_none() {
+                if was_in_recovery && self.chrome.config_recovery.is_none() {
                     let i18n = self.i18n_snapshot();
                     let msg = i18n.msg(WorkbenchKey::ConfigRecoveryReloadSuccess);
-                    a11y::announce_config_recovery(&self.a11y, msg.as_str(), false);
+                    a11y::announce_config_recovery(&self.overlays.a11y, msg.as_str(), false);
                     let notice_sid = self
                         .state
                         .active_pane_and_session()
@@ -488,7 +506,7 @@ impl PawshWorkbench {
                 }
                 tracing::info!(
                     revision = *revision,
-                    recovered = was_in_recovery && self.config_recovery.is_none(),
+                    recovered = was_in_recovery && self.chrome.config_recovery.is_none(),
                     "applied external config.toml hot-reload"
                 );
                 cx.notify();
@@ -503,7 +521,8 @@ impl PawshWorkbench {
                     .raw_settings("pawsh.themes")
                     .unwrap_or(&empty)
                     .clone();
-                self.plugin_host
+                self.services
+                    .plugin_host
                     .notify_config_changed(&PluginId::from("pawsh.themes"), &theme_cfg);
                 let mut follow = VecDeque::new();
                 self.broadcast_host_event(
@@ -533,7 +552,7 @@ impl PawshWorkbench {
                     %error,
                     "external configuration hot-reload failed; keeping active settings and entering recovery mode"
                 );
-                self.config_recovery = Some(recovery.clone());
+                self.chrome.config_recovery = Some(recovery.clone());
                 self.sync_config_recovery_a11y();
                 self.announce_config_recovery_alert();
                 let i18n = self.i18n_snapshot();
@@ -560,6 +579,7 @@ impl PawshWorkbench {
         match action {
             ConfigRecoveryAction::OpenFile => {
                 let target_path = self
+                    .chrome
                     .config_recovery
                     .as_ref()
                     .map_or_else(|| store.config_path(), |r| r.config_path.clone());
@@ -596,15 +616,15 @@ impl PawshWorkbench {
                 .detach();
             }
             ConfigRecoveryAction::Reload => {
-                if self.config_recovery_busy {
+                if self.chrome.config_recovery_busy {
                     return;
                 }
-                self.config_recovery_busy = true;
+                self.chrome.config_recovery_busy = true;
                 self.sync_config_recovery_a11y();
                 cx.notify();
 
                 let win_handle = window.window_handle();
-                self.config_recovery_task = Some(cx.spawn(async move |this, cx| {
+                self.services.config_recovery_task = Some(cx.spawn(async move |this, cx| {
                     let reload_res = cx
                         .background_executor()
                         .spawn(async move {
@@ -616,11 +636,11 @@ impl PawshWorkbench {
 
                     if let Err(win_err) = win_handle.update(cx, |_, window, cx| {
                         if let Err(ent_err) = this.update(cx, |wb, cx| {
-                            wb.config_recovery_busy = false;
+                            wb.chrome.config_recovery_busy = false;
                             match reload_res {
                                 (Ok(cfg), next_recovery) => {
-                                    wb.config_recovery = next_recovery;
-                                    let rev = wb.last_seen_config_watch_rev.saturating_add(1);
+                                    wb.chrome.config_recovery = next_recovery;
+                                    let rev = wb.services.last_seen_config_watch_rev.saturating_add(1);
                                     wb.apply_reloaded_config(&cfg, rev, window, cx);
                                     wb.sync_config_recovery_a11y();
                                     wb.refresh_config_load_report();
@@ -632,7 +652,7 @@ impl PawshWorkbench {
                                     let msg =
                                         i18n.msg(WorkbenchKey::ConfigRecoveryReloadSuccess);
                                     a11y::announce_config_recovery(
-                                        &wb.a11y,
+                                        &wb.overlays.a11y,
                                         msg.as_str(),
                                         false,
                                     );
@@ -648,10 +668,10 @@ impl PawshWorkbench {
                                 }
                                 (Err(err), next_recovery) => {
                                     tracing::warn!(%err, "manual config.toml recovery reload failed");
-                                    wb.config_recovery = next_recovery;
+                                    wb.chrome.config_recovery = next_recovery;
                                     wb.sync_config_recovery_a11y();
                                     let i18n = wb.i18n_snapshot();
-                                    let msg = if let Some(ref rec) = wb.config_recovery {
+                                    let msg = if let Some(ref rec) = wb.chrome.config_recovery {
                                         format_recovery_reload_error(rec, &i18n)
                                     } else {
                                         let err_text = err.to_string();
@@ -659,7 +679,7 @@ impl PawshWorkbench {
                                             err_text.as_str(),
                                         ))
                                     };
-                                    if let Some(rec) = wb.config_recovery.clone() {
+                                    if let Some(rec) = wb.chrome.config_recovery.clone() {
                                         wb.publish_config_watch_event_to_siblings(
                                             ConfigWatchEvent::ReloadFailed {
                                                 path: rec.config_path.clone(),
@@ -669,7 +689,7 @@ impl PawshWorkbench {
                                             cx,
                                         );
                                     }
-                                    a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                    a11y::announce_config_recovery(&wb.overlays.a11y, msg.as_str(), true);
                                     let sid = wb
                                         .state
                                         .active_pane_and_session()
@@ -695,19 +715,20 @@ impl PawshWorkbench {
                 }));
             }
             ConfigRecoveryAction::ResetToDefaults => {
-                if self.config_recovery_busy {
+                if self.chrome.config_recovery_busy {
                     return;
                 }
                 let preserved_backup = self
+                    .chrome
                     .config_recovery
                     .as_ref()
                     .and_then(|r| r.backup_file_name().map(str::to_string));
-                self.config_recovery_busy = true;
+                self.chrome.config_recovery_busy = true;
                 self.sync_config_recovery_a11y();
                 cx.notify();
 
                 let win_handle = window.window_handle();
-                self.config_recovery_task = Some(cx.spawn(async move |this, cx| {
+                self.services.config_recovery_task = Some(cx.spawn(async move |this, cx| {
                     let reset_res = cx
                         .background_executor()
                         .spawn(async move {
@@ -719,11 +740,11 @@ impl PawshWorkbench {
 
                     if let Err(win_err) = win_handle.update(cx, |_, window, cx| {
                         if let Err(ent_err) = this.update(cx, |wb, cx| {
-                            wb.config_recovery_busy = false;
+                            wb.chrome.config_recovery_busy = false;
                             match reset_res {
                                 (Ok(defaults), next_recovery) => {
-                                    wb.config_recovery = next_recovery;
-                                    let rev = wb.last_seen_config_watch_rev.saturating_add(1);
+                                    wb.chrome.config_recovery = next_recovery;
+                                    let rev = wb.services.last_seen_config_watch_rev.saturating_add(1);
                                     wb.apply_reloaded_config(&defaults, rev, window, cx);
                                     wb.sync_config_recovery_a11y();
                                     wb.refresh_config_load_report();
@@ -743,7 +764,7 @@ impl PawshWorkbench {
                                             .into_owned()
                                     };
                                     a11y::announce_config_recovery(
-                                        &wb.a11y,
+                                        &wb.overlays.a11y,
                                         msg.as_str(),
                                         false,
                                     );
@@ -759,14 +780,14 @@ impl PawshWorkbench {
                                 }
                                 (Err(err), next_recovery) => {
                                     tracing::error!(%err, "failed to reset config.toml to defaults");
-                                    wb.config_recovery = next_recovery;
+                                    wb.chrome.config_recovery = next_recovery;
                                     wb.sync_config_recovery_a11y();
                                     let i18n = wb.i18n_snapshot();
                                     let err_text = err.to_string();
                                     let msg = i18n.fmt(WorkbenchKey::config_recovery_reset_failed(
                                         err_text.as_str(),
                                     ));
-                                    a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                    a11y::announce_config_recovery(&wb.overlays.a11y, msg.as_str(), true);
                                     let sid = wb
                                         .state
                                         .active_pane_and_session()
@@ -813,38 +834,42 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.force_closing {
+        if self.chrome.force_closing {
             return true;
         }
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return false;
         }
         if self.state.config.ui.window_close_behavior == WindowCloseBehavior::ExitImmediately
             || self.state.active_sessions_for_close_confirm().is_empty()
         {
-            let has_other_windows = self.workspace_hub.window_count() > 1;
+            let has_other_windows = self.services.workspace_hub.window_count() > 1;
             if has_other_windows {
-                self.workspace_hub.unregister_window(self.state.window_id);
+                self.services
+                    .workspace_hub
+                    .unregister_window(self.state.window_id);
                 self.flush_workspace_state_sync_excluding(self.state.window_id, window);
             } else {
                 self.flush_workspace_state_sync(window);
-                self.workspace_hub.unregister_window(self.state.window_id);
+                self.services
+                    .workspace_hub
+                    .unregister_window(self.state.window_id);
             }
-            self.force_closing = true;
+            self.chrome.force_closing = true;
             tracing::info!(
                 window_id = %self.state.window_id,
                 open_tabs = self.state.tabs.len(),
                 has_other_windows,
                 "closing Pawsh window"
             );
-            self.window_alive.store(false, Ordering::Release);
-            self.last_applied_taskbar_progress = Some(TerminalProgressUpdate::hidden());
+            self.chrome.window_alive.store(false, Ordering::Release);
+            self.chrome.last_applied_taskbar_progress = Some(TerminalProgressUpdate::hidden());
             window_modes::apply_taskbar_progress(window, TerminalProgressUpdate::hidden());
-            self.system_tray.remove_tray_icon();
+            self.chrome.system_tray.remove_tray_icon();
             self.bump_shared_ui_revision(cx);
             backdrop_blur::remove_window_backdrop_blur(window, cx);
-            self.observer_bridge.detach_all();
-            self.sessions.close_all();
+            self.sessions.observer_bridge.detach_all();
+            self.sessions.manager.close_all();
             return true;
         }
         self.open_close_confirm(CloseConfirmIntent::CloseWindow, window, cx);
@@ -859,7 +884,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.force_closing
+        if self.chrome.force_closing
             || self.state.config.ui.window_close_behavior == WindowCloseBehavior::ExitImmediately
             || self
                 .collect_sessions_for_close_confirm(intent, window.window_handle(), cx)
@@ -868,7 +893,7 @@ impl PawshWorkbench {
             self.perform_window_close(intent, window, cx);
             return;
         }
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.open_close_confirm(intent, window, cx);
@@ -880,9 +905,9 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_confirm_intent = intent;
-        self.close_confirm_remember = false;
-        self.close_confirm_open = true;
+        self.overlays.close_confirm_intent = intent;
+        self.overlays.close_confirm_remember = false;
+        self.overlays.close_confirm_open = true;
         let i18n = self.i18n_snapshot();
         let (title_key, confirm_key) = match intent {
             CloseConfirmIntent::CloseWindow => (
@@ -895,43 +920,44 @@ impl PawshWorkbench {
             ),
         };
         a11y::push_close_confirm_modal_scope(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             &i18n.msg(title_key),
             &i18n.msg(WorkbenchKey::CloseConfirmDontAskAgain),
             &i18n.msg(WorkbenchKey::CloseConfirmCancel),
             &i18n.msg(confirm_key),
         );
-        if self.ui_extensions.has_modifier_observers() {
-            let actions = self.ui_extensions.dispatch_modifier_gesture_cancel(
-                ModifierCancelReason::WindowBlur,
-                window,
-                cx,
-            );
+        if self.services.ui_extensions.has_modifier_observers() {
+            let actions = self
+                .services
+                .ui_extensions
+                .dispatch_modifier_gesture_cancel(ModifierCancelReason::WindowBlur, window, cx);
             if !actions.is_empty() {
                 self.dispatch_host_actions(actions, window, cx);
             }
         }
         let now = cx.background_executor().now();
-        self.close_confirm_motion.sync_overlay_policy(&self.motion);
-        self.close_confirm_motion.set_open_at(true, now);
+        self.overlays
+            .close_confirm_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays.close_confirm_motion.set_open_at(true, now);
         self.sync_pane_scroll_suppression(cx);
         cx.notify();
     }
 
     /// Dismisses the close-window confirmation modal without closing the window.
     pub(super) fn cancel_close_confirm(&mut self, cx: &mut Context<Self>) {
-        if !self.close_confirm_open {
+        if !self.overlays.close_confirm_open {
             return;
         }
-        self.close_confirm_open = false;
-        self.close_confirm_remember = false;
+        self.overlays.close_confirm_open = false;
+        self.overlays.close_confirm_remember = false;
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             a11y::FOCUS_SCOPE_CLOSE_CONFIRM,
             a11y::A11Y_NODE_CLOSE_CONFIRM_DIALOG,
         );
         let now = cx.background_executor().now();
-        self.close_confirm_motion.set_open_at(false, now);
+        self.overlays.close_confirm_motion.set_open_at(false, now);
         self.sync_pane_scroll_suppression(cx);
         cx.notify();
     }
@@ -939,20 +965,20 @@ impl PawshWorkbench {
     /// Confirms window close (or app quit), synchronously flushing any "Don't ask again"
     /// preference before closing sessions and removing the window.
     pub(super) fn confirm_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_remember {
+        if self.overlays.close_confirm_remember {
             self.state.config.ui.window_close_behavior = WindowCloseBehavior::ExitImmediately;
             if let Err(err) = self.state.config_store.save_config(&self.state.config) {
                 tracing::warn!(%err, "failed to flush ExitImmediately close behavior before exit");
             }
         }
-        self.close_confirm_open = false;
-        self.close_confirm_remember = false;
+        self.overlays.close_confirm_open = false;
+        self.overlays.close_confirm_remember = false;
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             a11y::FOCUS_SCOPE_CLOSE_CONFIRM,
             a11y::A11Y_NODE_CLOSE_CONFIRM_DIALOG,
         );
-        let intent = self.close_confirm_intent;
+        let intent = self.overlays.close_confirm_intent;
         self.perform_window_close(intent, window, cx);
     }
 
@@ -968,24 +994,29 @@ impl PawshWorkbench {
             open_tabs = self.state.tabs.len(),
             "performing window close"
         );
-        self.force_closing = true;
-        self.system_tray.remove_tray_icon();
+        self.chrome.force_closing = true;
+        self.chrome.system_tray.remove_tray_icon();
         backdrop_blur::remove_window_backdrop_blur(window, cx);
         match intent {
             CloseConfirmIntent::CloseWindow => {
-                let has_other_windows = self.workspace_hub.window_count() > 1;
+                let has_other_windows = self.services.workspace_hub.window_count() > 1;
                 if has_other_windows {
-                    self.workspace_hub.unregister_window(self.state.window_id);
-                    self.workspace_hub
+                    self.services
+                        .workspace_hub
+                        .unregister_window(self.state.window_id);
+                    self.services
+                        .workspace_hub
                         .remove_window_snapshot(self.state.window_id);
                     self.flush_workspace_state_sync_excluding(self.state.window_id, window);
                 } else {
                     self.flush_workspace_state_sync(window);
-                    self.workspace_hub.unregister_window(self.state.window_id);
+                    self.services
+                        .workspace_hub
+                        .unregister_window(self.state.window_id);
                 }
-                self.window_alive.store(false, Ordering::Release);
+                self.chrome.window_alive.store(false, Ordering::Release);
                 self.bump_shared_ui_revision(cx);
-                self.sessions.close_all();
+                self.sessions.manager.close_all();
                 window.remove_window();
             }
             CloseConfirmIntent::QuitApp => {
@@ -995,6 +1026,7 @@ impl PawshWorkbench {
                         let wb = wb_entity.read(cx);
                         if wb.state.window_id != self.state.window_id {
                             let tab_org = wb
+                                .services
                                 .plugin_host
                                 .services()
                                 .get::<Arc<dyn TabOrganizationProvider>>()
@@ -1002,11 +1034,11 @@ impl PawshWorkbench {
                             let bounds =
                                 wb.state.config.workspace.restore_window_bounds.then(|| {
                                     pawsh_config::WindowBoundsState {
-                                        x: f32::from(wb.last_window_bounds.origin.x),
-                                        y: f32::from(wb.last_window_bounds.origin.y),
-                                        width: f32::from(wb.last_window_bounds.size.width)
+                                        x: f32::from(wb.layout.last_window_bounds.origin.x),
+                                        y: f32::from(wb.layout.last_window_bounds.origin.y),
+                                        width: f32::from(wb.layout.last_window_bounds.size.width)
                                             .max(720.0),
-                                        height: f32::from(wb.last_window_bounds.size.height)
+                                        height: f32::from(wb.layout.last_window_bounds.size.height)
                                             .max(480.0),
                                         maximized: false,
                                         fullscreen: false,
@@ -1014,17 +1046,20 @@ impl PawshWorkbench {
                                     }
                                 });
                             let snap = capture_window_snapshot(&wb.state, bounds, tab_org.as_ref());
-                            self.workspace_hub
+                            self.services
+                                .workspace_hub
                                 .update_window_snapshot(wb.state.window_id, snap);
                         }
                     }
                 }
                 self.flush_workspace_state_sync(window);
-                self.workspace_hub.unregister_window(self.state.window_id);
+                self.services
+                    .workspace_hub
+                    .unregister_window(self.state.window_id);
                 self.bump_shared_ui_revision(cx);
-                self.plugin_host.shutdown_all();
-                self.sessions.close_all();
-                self.log_runtime.flush();
+                self.services.plugin_host.shutdown_all();
+                self.sessions.manager.close_all();
+                self.services.log_runtime.flush();
                 cx.quit();
             }
         }
@@ -1038,7 +1073,7 @@ impl PawshWorkbench {
                 let _ = weak.update(app, |wb, cx| match action {
                     CloseConfirmAction::Cancel => wb.cancel_close_confirm(cx),
                     CloseConfirmAction::ToggleRemember => {
-                        wb.close_confirm_remember = !wb.close_confirm_remember;
+                        wb.overlays.close_confirm_remember = !wb.overlays.close_confirm_remember;
                         cx.notify();
                     }
                     CloseConfirmAction::Confirm => wb.confirm_window_close(window, cx),
@@ -1101,9 +1136,10 @@ impl PawshWorkbench {
             tracing::warn!(%err, "failed to persist synced config.toml");
         }
 
-        self.suppress_config_saved_event = true;
+        self.services.suppress_config_saved_event = true;
         self.state.config = next_cfg;
-        self.panel_dock_registry
+        self.layout
+            .panel_dock_registry
             .sync_from(&self.state.config.ui.plugin_panel_docks);
         self.publish_panel_docks_to_siblings(cx);
         self.sync_local_profile_appearances();
@@ -1113,14 +1149,15 @@ impl PawshWorkbench {
             .terminal_ui
             .sync_inputs_from_terminal(&self.state.config.terminal);
 
-        self.last_sync_config_hash = None;
-        self.last_sync_baseline_config = Some(self.state.config.clone());
+        self.services.last_sync_config_hash = None;
+        self.services.last_sync_baseline_config = Some(self.state.config.clone());
         let _ = self
+            .services
             .settings_snapshot_mirror
             .write()
             .update_lazy(self.state.config.clone());
         if self.should_poll_foreground_process() {
-            self.fg_cmd_poll_notify.notify_one();
+            self.services.fg_cmd_poll_notify.notify_one();
         }
 
         let mut follow = VecDeque::new();
@@ -1129,7 +1166,10 @@ impl PawshWorkbench {
         }
 
         // Apply plugin enable/disable diffs (never disabling `pawsh.cloud_sync` mid-pull).
-        let descriptors = self.plugin_host.descriptors(&self.state.config.plugins);
+        let descriptors = self
+            .services
+            .plugin_host
+            .descriptors(&self.state.config.plugins);
         for desc in descriptors {
             let pid_str = desc.manifest.id.as_str();
             if pid_str == "pawsh.cloud_sync" {
@@ -1166,7 +1206,8 @@ impl PawshWorkbench {
             let changed = prev_plugins.raw_settings(&pid_str) != Some(&val)
                 || (reload_custom_themes && pid_str == "pawsh.themes");
             if changed {
-                self.plugin_host
+                self.services
+                    .plugin_host
                     .notify_config_changed(&PluginId::from(pid_str.as_str()), &val);
                 if cx.has_global::<AppSharedContext>() {
                     cx.update_global::<AppSharedContext, _>(|shared, _cx| {
@@ -1184,20 +1225,26 @@ impl PawshWorkbench {
                 .contains_key("pawsh.themes")
         {
             let empty = toml::Value::Table(toml::Table::new());
-            self.plugin_host
+            self.services
+                .plugin_host
                 .notify_config_changed(&PluginId::from("pawsh.themes"), &empty);
         }
 
         self.sessions
+            .manager
             .set_scrollback_all(self.state.config.terminal.scrollback_lines);
         self.sessions
+            .manager
             .set_auto_shell_integration(self.state.config.terminal.shell_integration.is_auto());
         self.sync_history_settings_to_service_and_panes(cx);
         self.sessions
+            .manager
             .set_terminal_term(self.state.config.terminal.effective_term());
         self.sessions
+            .manager
             .set_word_separators_all(self.state.config.terminal.word_separators.clone());
         self.sessions
+            .manager
             .set_ambiguous_width_all(self.state.config.terminal.ambiguous_width);
         self.sync_panel_dock_commands();
         // Live-resync user keybindings & Quake global hotkey immediately on synced pull!
@@ -1216,7 +1263,7 @@ impl PawshWorkbench {
             let _ = this.update(cx, |this, cx| match load_res {
                 Ok(reloaded_lc) => {
                     {
-                        let mut guard = this.launch_configs_state.write();
+                        let mut guard = this.services.launch_configs_state.write();
                         guard.user_file = reloaded_lc;
                         guard.revision = guard.revision.saturating_add(1);
                     }
@@ -1241,7 +1288,7 @@ impl PawshWorkbench {
         if !follow.is_empty() {
             self.dispatch_host_actions(follow.into(), window, cx);
         }
-        self.suppress_config_saved_event = false;
+        self.services.suppress_config_saved_event = false;
         cx.notify();
     }
 }

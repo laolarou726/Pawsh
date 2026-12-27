@@ -26,7 +26,7 @@ impl PawshWorkbench {
     // --- Core GPUI Action Handlers ---
 
     pub fn act_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.request_window_close(CloseConfirmIntent::QuitApp, window, cx);
@@ -38,7 +38,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.dispatch_host_action(HostAction::OpenLocalTab, window, cx);
@@ -50,7 +50,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.open_workspace_folder_picker_for_target(None, None, window, cx);
@@ -62,7 +62,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.dispatch_host_action(
@@ -78,7 +78,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         if let Some(profile) = self.state.local_profiles.profiles.get(index) {
@@ -88,17 +88,17 @@ impl PawshWorkbench {
     }
 
     pub fn act_new_window(&mut self, _: &NewWindow, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.dispatch_host_action(HostAction::OpenNewWindow, window, cx);
     }
 
     pub fn act_close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        if self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
         {
             return;
@@ -113,10 +113,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        if self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
         {
             return;
@@ -130,10 +130,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        if self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
         {
             return;
@@ -147,10 +147,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        if self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
         {
             return;
@@ -159,14 +159,14 @@ impl PawshWorkbench {
     }
 
     pub fn act_next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.cycle_tab(true, window, cx);
     }
 
     pub fn act_prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.cycle_tab(false, window, cx);
@@ -178,7 +178,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         if let Some(tab) = self.state.tabs.get(index) {
@@ -193,7 +193,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.dispatch_host_action(HostAction::ToggleSettings, window, cx);
@@ -205,7 +205,7 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.adjust_font_size(0.5, cx);
@@ -217,7 +217,7 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.adjust_font_size(-0.5, cx);
@@ -229,21 +229,21 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.reset_font_zoom(cx);
     }
 
     pub fn act_copy(&mut self, _: &CopySelection, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open
-            || self.clear_history_confirm_open
-            || self.workspace_trust_modal.is_some()
-            || self.manage_launch_configs_open
+        if self.overlays.close_confirm_open
+            || self.overlays.clear_history_confirm_open
+            || self.overlays.workspace_trust_modal.is_some()
+            || self.overlays.manage_launch_configs_open
         {
             return;
         }
-        if let Some(modal) = self.save_launch_config_modal.as_ref() {
+        if let Some(modal) = self.overlays.save_launch_config_modal.as_ref() {
             let active = if modal.focus_field == 0 {
                 &modal.name_input
             } else {
@@ -256,7 +256,7 @@ impl PawshWorkbench {
             }
             return;
         }
-        if let Some(overlay) = &self.history_overlay {
+        if let Some(overlay) = &self.overlays.history_overlay {
             if let Some(selected) = overlay.query.copy_text(false)
                 && !selected.is_empty()
             {
@@ -358,7 +358,7 @@ impl PawshWorkbench {
             }
             return;
         }
-        if let Some(drawer) = self.external_drawer.as_ref()
+        if let Some(drawer) = self.overlays.external_drawer.as_ref()
             && let Some(field_key) = drawer.focused_field.as_ref()
             && let Some(input) = drawer.text_fields.get(field_key)
         {
@@ -388,12 +388,12 @@ impl PawshWorkbench {
 
         // 4. Focused terminal or graphical desktop pane
         if let Some((pane_id, _)) = self.state.active_pane_and_session() {
-            if let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
                 && let Some(text) = pane.update(cx, TerminalPaneView::copy_selection_and_clear)
                 && !text.is_empty()
             {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-            } else if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+            } else if let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned() {
                 desktop.update(
                     cx,
                     crate::desktop_pane::DesktopPaneView::flush_remote_clipboard_now,
@@ -403,10 +403,10 @@ impl PawshWorkbench {
     }
 
     pub fn act_paste(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open
-            || self.clear_history_confirm_open
-            || self.workspace_trust_modal.is_some()
-            || self.manage_launch_configs_open
+        if self.overlays.close_confirm_open
+            || self.overlays.clear_history_confirm_open
+            || self.overlays.workspace_trust_modal.is_some()
+            || self.overlays.manage_launch_configs_open
         {
             return;
         }
@@ -416,11 +416,11 @@ impl PawshWorkbench {
         if text.is_empty() {
             return;
         }
-        if self.save_launch_config_modal.is_some() {
+        if self.overlays.save_launch_config_modal.is_some() {
             self.handle_save_launch_config_committed_text(&text, cx);
             return;
         }
-        if self.history_overlay.is_some() {
+        if self.overlays.history_overlay.is_some() {
             self.handle_history_overlay_committed_text(&text, cx);
             return;
         }
@@ -559,16 +559,19 @@ impl PawshWorkbench {
 
         // 4. Focused terminal or graphical desktop pane
         if let Some((pane_id, session_id)) = self.state.active_pane_and_session() {
-            if let Some(desktop) = self.desktop_pane_views.get(&pane_id).cloned() {
+            if let Some(desktop) = self.sessions.desktop_pane_views.get(&pane_id).cloned() {
                 desktop.update(cx, |p, _| p.handle_host_paste(text));
                 return;
             }
-            if let Some(pane) = self.pane_views.get(&pane_id).cloned() {
+            if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
                 pane.update(cx, |pane, cx| {
                     pane.paste_text(text.clone(), cx);
                 });
-                self.command_line_tracker.push_paste(session_id, &text);
+                self.sessions
+                    .command_line_tracker
+                    .push_paste(session_id, &text);
                 if self
+                    .services
                     .plugin_host
                     .hook_mask()
                     .is_active(HookFlags::ON_INTELLISENSE)
@@ -593,19 +596,19 @@ impl PawshWorkbench {
     }
 
     pub fn act_select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_confirm_open
-            || self.clear_history_confirm_open
-            || self.workspace_trust_modal.is_some()
-            || self.manage_launch_configs_open
+        if self.overlays.close_confirm_open
+            || self.overlays.clear_history_confirm_open
+            || self.overlays.workspace_trust_modal.is_some()
+            || self.overlays.manage_launch_configs_open
         {
             return;
         }
-        if let Some(modal) = self.save_launch_config_modal.as_mut() {
+        if let Some(modal) = self.overlays.save_launch_config_modal.as_mut() {
             modal.active_edit_mut().select_all();
             cx.notify();
             return;
         }
-        if let Some(overlay) = self.history_overlay.as_mut() {
+        if let Some(overlay) = self.overlays.history_overlay.as_mut() {
             overlay.query.select_all();
             cx.notify();
             return;
@@ -614,7 +617,7 @@ impl PawshWorkbench {
             return;
         }
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
         {
             pane.update(cx, TerminalPaneView::select_all);
         }
@@ -626,7 +629,7 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         self.clear_active_scrollback(cx);
@@ -638,11 +641,11 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
         {
             pane.update(cx, TerminalPaneView::scroll_page_up);
         }
@@ -654,11 +657,11 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
         {
             pane.update(cx, TerminalPaneView::scroll_page_down);
         }
@@ -670,11 +673,11 @@ impl PawshWorkbench {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open {
+        if self.overlays.close_confirm_open {
             return;
         }
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
         {
             pane.update(cx, TerminalPaneView::scroll_to_bottom);
         }
@@ -686,10 +689,10 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_confirm_open
-            || self.command_guard_pending.is_some()
-            || self.mcp_approval_pending.is_some()
-            || self.active_transfer.is_some()
+        if self.overlays.close_confirm_open
+            || self.overlays.command_guard_pending.is_some()
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
             || self.has_blocking_launch_modal()
         {
             return;
@@ -715,7 +718,7 @@ impl PawshWorkbench {
                 return;
             }
             if let Some((pane_id, _)) = self.state.active_pane_and_session()
-                && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+                && let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
             {
                 let (in_alt_screen, pane_in_mode) = {
                     let p = pane.read(cx);
@@ -740,7 +743,7 @@ impl PawshWorkbench {
 
     pub(super) fn clear_active_scrollback(&mut self, cx: &mut Context<Self>) {
         if let Some((pane_id, _)) = self.state.active_pane_and_session()
-            && let Some(pane) = self.pane_views.get(&pane_id).cloned()
+            && let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned()
         {
             pane.update(cx, TerminalPaneView::clear_scrollback);
         }

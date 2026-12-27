@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **`PawshWorkbench` Sub-Entity Split & Workspace Safety Hygiene (`pawsh-app`, `Cargo.toml`)**: Decomposed `PawshWorkbench`'s 145 flat runtime fields into 5 cohesive sub-state structs (`SessionsState`, `LayoutState`, `ChromeState`, `OverlayState`, `ServicesState`) and slimmed `workbench/mod.rs` under 1,500 lines (`appearance.rs`, `window_ops.rs`); verified 0 non-test `.unwrap()` calls across all 911 `.rs` files, documented all 539 `unsafe` blocks (including Windows/Linux/wasm32 `#[cfg]` blocks), 19 `unsafe impl`s, and 40 non-bench `unsafe fn`s, promoted `clippy::undocumented_unsafe_blocks = "deny"`, and isolated bilingual unit tests to eliminate global locale leakage.
 - **Core Large-File Modularization (`pawsh-term`, `pawsh-ssh`, `pawsh-app`)**: Refactored six large core modules (`pawsh-term` OSC 133 engine, `pawsh-ssh` SFTP client, and `pawsh-app` OOBE view, Terminal settings tab, Preferences global search, and cross-platform window modes) into 45 cohesive submodules strictly under 1,500 lines each with zero behavior changes.
 - **Plugin Large-File Modularization (`pawsh.sftp`, `pawsh.cloud_sync`, `pawsh.ssh`, `pawsh.intellisense`)**: Refactored six large plugin modules (`pawsh-plugin-sftp` state, `pawsh-plugin-cloud-sync` state, `pawsh-plugin-ssh` sidebar & UI plugin, and `pawsh-plugin-intellisense` engine & dynamic path providers) into 42 cohesive submodules strictly under 1,500 lines each with zero behavior changes.
 

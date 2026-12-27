@@ -1334,7 +1334,7 @@ mod platform_impl {
         }
         // SAFETY: `dpy` is non-null and owned exclusively by this thread.
         let root = unsafe { (xlib.default_root_window)(dpy) };
-        // SAFETY: `dpy` is non-null.
+        // SAFETY: `dpy` is non-null and owned exclusively by this thread; `XConnectionNumber` returns its socket fd.
         let xfd = unsafe { (xlib.connection_number)(dpy) };
         let _ = ready_tx.send(true);
 

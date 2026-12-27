@@ -58,6 +58,9 @@ impl Drop for AutoreleasePool {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `target` and a registered
+/// selector `sel` returning `id`.
 unsafe fn msg_send_0_id(target: ObjcId, sel: ObjcSel) -> ObjcId {
     let raw_send: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Caller guarantees `target` and `sel` match an Objective-C method returning `id`.
@@ -70,6 +73,9 @@ unsafe fn msg_send_0_id(target: ObjcId, sel: ObjcSel) -> ObjcId {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `target` and a registered
+/// selector `sel` returning `BOOL`.
 unsafe fn msg_send_0_bool(target: ObjcId, sel: ObjcSel) -> bool {
     let raw_send: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Caller guarantees `target` and `sel` match an Objective-C method returning `BOOL`.
@@ -82,6 +88,9 @@ unsafe fn msg_send_0_bool(target: ObjcId, sel: ObjcSel) -> bool {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `target`, a registered selector
+/// `sel` taking `const char *` and returning `id`, and a valid NUL-terminated C string `arg`.
 unsafe fn msg_send_1_ptr(target: ObjcId, sel: ObjcSel, arg: *const c_char) -> ObjcId {
     let raw_send: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Caller guarantees `target` and `sel` match a single `const char *` method returning `id`.
@@ -94,6 +103,9 @@ unsafe fn msg_send_1_ptr(target: ObjcId, sel: ObjcSel, arg: *const c_char) -> Ob
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with a live receiver `target` and a registered
+/// selector `sel` taking `NSInteger` and returning `id`.
 unsafe fn msg_send_1_isize(target: ObjcId, sel: ObjcSel, arg: isize) -> ObjcId {
     let raw_send: unsafe extern "C" fn() = objc_msgSend;
     // SAFETY: Caller guarantees `target` and `sel` match a single `NSInteger` method returning `id`.
@@ -106,6 +118,9 @@ unsafe fn msg_send_1_isize(target: ObjcId, sel: ObjcSel, arg: isize) -> ObjcId {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread with class `cls`, selector `sel`, and `objects`/`keys`
+/// each pointing to `count` valid Objective-C object pointers.
 unsafe fn msg_send_dict_for_keys(
     cls: ObjcId,
     sel: ObjcSel,
@@ -124,6 +139,8 @@ unsafe fn msg_send_dict_for_keys(
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread within an active autorelease pool.
 unsafe fn ns_string(text: &str) -> ObjcId {
     let Ok(cstr) = CString::new(text.replace('\0', " ")) else {
         return std::ptr::null_mut();
@@ -139,6 +156,8 @@ unsafe fn ns_string(text: &str) -> ObjcId {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread within an active autorelease pool.
 unsafe fn ns_number_isize(val: isize) -> ObjcId {
     // SAFETY: `NSNumber` and `numberWithInteger:` are standard Foundation symbols.
     unsafe {
@@ -151,6 +170,8 @@ unsafe fn ns_number_isize(val: isize) -> ObjcId {
     }
 }
 
+/// # Safety
+/// Must be called on the AppKit main thread.
 unsafe fn voiceover_is_enabled() -> bool {
     let _pool = AutoreleasePool::push();
     // SAFETY: Queries `[[NSWorkspace sharedWorkspace] isVoiceOverEnabled]` (macOS 10.13+).
@@ -219,6 +240,8 @@ impl MacOsA11yBridge {
         self.snapshot.lock().last_selection_utf16
     }
 
+    /// # Safety
+    /// Must be called on the AppKit main thread while any attached `NSView` handle remains alive.
     unsafe fn target_element(&self) -> ObjcId {
         let raw = self.ns_view.load(Ordering::Acquire);
         if raw != 0 {

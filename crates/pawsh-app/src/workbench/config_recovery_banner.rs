@@ -373,9 +373,17 @@ pub fn render_config_recovery_banner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::init_app_i18n;
-    use pawsh_core::{Locale, global_i18n};
+    use pawsh_core::{I18nRegistry, Locale, PluginId};
     use std::path::PathBuf;
+
+    fn local_app_i18n(locale: Locale) -> I18nSnapshot {
+        let reg = I18nRegistry::with_core_bundles(locale);
+        reg.register_bundles(
+            &PluginId::new(crate::i18n::APP_I18N_OWNER),
+            crate::i18n::APP_BUNDLES,
+        );
+        reg.snapshot().as_ref().clone()
+    }
 
     #[test]
     fn sanitize_error_snippet_collapses_control_chars_and_bounds_length() {
@@ -403,16 +411,14 @@ mod tests {
             error_column: Some(13),
         };
 
-        init_app_i18n(Some(Locale::En));
-        let en = global_i18n().snapshot();
+        let en = local_app_i18n(Locale::En);
         let en_detail = format_recovery_detail(&state, &en);
         assert!(en_detail.contains("config.toml.broken-20261226-120105"));
         assert!(en_detail.contains("invalid type"));
         let en_reload = format_recovery_reload_error(&state, &en);
         assert!(en_reload.contains("line 4, col 13"));
 
-        init_app_i18n(Some(Locale::ZhCn));
-        let zh = global_i18n().snapshot();
+        let zh = local_app_i18n(Locale::ZhCn);
         let zh_detail = format_recovery_detail(&state, &zh);
         assert!(zh_detail.contains("config.toml.broken-20261226-120105"));
         assert!(zh_detail.contains("备份已保存至"));

@@ -58,21 +58,21 @@ use std::sync::Arc;
 
 impl Focusable for PawshWorkbench {
     fn focus_handle(&self, _cx: &gpui_kit::App) -> FocusHandle {
-        self.focus_handle.clone()
+        self.layout.focus_handle.clone()
     }
 }
 
 impl Render for PawshWorkbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         pawsh_ui::UiScale::new(self.state.config.ui.resolved_ui_scale()).apply_to_window(window);
-        if !self.a11y_window_attached {
-            self.a11y.attach_gpui_window(window);
-            self.a11y_window_attached = true;
+        if !self.overlays.a11y_window_attached {
+            self.overlays.a11y.attach_gpui_window(window);
+            self.overlays.a11y_window_attached = true;
         }
         self.ensure_workbench_focus(window, cx);
-        self.last_window_bounds = window.bounds();
-        self.last_viewport_size = window.viewport_size();
-        self.native_hwnd = window_drag::resolve_window_native_hwnd(window);
+        self.layout.last_window_bounds = window.bounds();
+        self.layout.last_viewport_size = window.viewport_size();
+        self.chrome.native_hwnd = window_drag::resolve_window_native_hwnd(window);
         if self.refresh_a11y_active_hint() {
             self.sync_active_terminal_a11y(cx);
         }
@@ -83,66 +83,98 @@ impl Render for PawshWorkbench {
         let plugins_cb = Self::make_plugins_settings_callback(cx);
         let ws_cb = Self::make_workspace_settings_callback(cx);
         let update_cb = Self::make_update_settings_callback(cx);
-        let update_snap = self.updater.snapshot();
+        let update_snap = self.services.updater.snapshot();
         let reduce_motion = cx.reduce_motion();
 
         // Advance presence & page-transition controllers for this frame (0 frames when settled or Off).
-        let settings_progress = self
-            .settings_motion
-            .tick_with_cx(window, cx, &self.motion, true);
-        let settings_phase = self.settings_motion.phase();
+        let settings_progress =
+            self.overlays
+                .settings_motion
+                .tick_with_cx(window, cx, &self.chrome.motion, true);
+        let settings_phase = self.overlays.settings_motion.phase();
         let close_confirm_progress =
-            self.close_confirm_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let close_confirm_phase = self.close_confirm_motion.phase();
+            self.overlays
+                .close_confirm_motion
+                .tick_with_cx(window, cx, &self.chrome.motion, true);
+        let close_confirm_phase = self.overlays.close_confirm_motion.phase();
         let command_guard_progress =
-            self.command_guard_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let command_guard_phase = self.command_guard_motion.phase();
+            self.overlays
+                .command_guard_motion
+                .tick_with_cx(window, cx, &self.chrome.motion, true);
+        let command_guard_phase = self.overlays.command_guard_motion.phase();
         let mcp_approval_progress =
-            self.mcp_approval_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let mcp_approval_phase = self.mcp_approval_motion.phase();
-        let plugin_permission_progress =
-            self.plugin_permission_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let plugin_permission_phase = self.plugin_permission_motion.phase();
+            self.overlays
+                .mcp_approval_motion
+                .tick_with_cx(window, cx, &self.chrome.motion, true);
+        let mcp_approval_phase = self.overlays.mcp_approval_motion.phase();
+        let plugin_permission_progress = self.overlays.plugin_permission_motion.tick_with_cx(
+            window,
+            cx,
+            &self.chrome.motion,
+            true,
+        );
+        let plugin_permission_phase = self.overlays.plugin_permission_motion.phase();
         let transfer_modal_progress =
-            self.transfer_modal_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let transfer_modal_phase = self.transfer_modal_motion.phase();
-        let history_overlay_progress =
-            self.history_overlay_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let history_overlay_phase = self.history_overlay_motion.phase();
-        let clear_history_progress =
-            self.clear_history_confirm_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let clear_history_phase = self.clear_history_confirm_motion.phase();
-        let save_launch_progress =
-            self.save_launch_config_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let save_launch_phase = self.save_launch_config_motion.phase();
-        let workspace_trust_progress =
-            self.workspace_trust_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let workspace_trust_phase = self.workspace_trust_motion.phase();
-        let manage_launch_progress =
-            self.manage_launch_configs_motion
-                .tick_with_cx(window, cx, &self.motion, true);
-        let manage_launch_phase = self.manage_launch_configs_motion.phase();
+            self.overlays
+                .transfer_modal_motion
+                .tick_with_cx(window, cx, &self.chrome.motion, true);
+        let transfer_modal_phase = self.overlays.transfer_modal_motion.phase();
+        let history_overlay_progress = self.overlays.history_overlay_motion.tick_with_cx(
+            window,
+            cx,
+            &self.chrome.motion,
+            true,
+        );
+        let history_overlay_phase = self.overlays.history_overlay_motion.phase();
+        let clear_history_progress = self.overlays.clear_history_confirm_motion.tick_with_cx(
+            window,
+            cx,
+            &self.chrome.motion,
+            true,
+        );
+        let clear_history_phase = self.overlays.clear_history_confirm_motion.phase();
+        let save_launch_progress = self.overlays.save_launch_config_motion.tick_with_cx(
+            window,
+            cx,
+            &self.chrome.motion,
+            true,
+        );
+        let save_launch_phase = self.overlays.save_launch_config_motion.phase();
+        let workspace_trust_progress = self.overlays.workspace_trust_motion.tick_with_cx(
+            window,
+            cx,
+            &self.chrome.motion,
+            true,
+        );
+        let workspace_trust_phase = self.overlays.workspace_trust_motion.phase();
+        let manage_launch_progress = self.overlays.manage_launch_configs_motion.tick_with_cx(
+            window,
+            cx,
+            &self.chrome.motion,
+            true,
+        );
+        let manage_launch_phase = self.overlays.manage_launch_configs_motion.phase();
         if self.state.settings_open {
-            self.state.terminal_ui.history_entry_count = self.history_service.cached_len();
+            self.state.terminal_ui.history_entry_count = self.services.history_service.cached_len();
         }
-        let popover_progress = self.popover_slot.tick_with_cx(window, cx, &self.motion);
-        let overlay_progress = self.overlay_slot.tick_with_cx(window, cx, &self.motion);
-        let notice_progress = self.notice_slot.tick_with_cx(window, cx, &self.motion);
+        let popover_progress =
+            self.overlays
+                .popover_slot
+                .tick_with_cx(window, cx, &self.chrome.motion);
+        let overlay_progress =
+            self.overlays
+                .overlay_slot
+                .tick_with_cx(window, cx, &self.chrome.motion);
+        let notice_progress = self
+            .chrome
+            .notice_slot
+            .tick_with_cx(window, cx, &self.chrome.motion);
 
         // Advance smooth-scroll on animating visible panes BEFORE building overlays or
         // WorkspaceRenderView so Command Blocks, Minimap, and TerminalCanvas read the exact
         // same frame snapshot & sub-pixel offset (0-frame lag).
-        let has_pane_overlays = self.ui_extensions.has_pane_overlays();
-        let has_custom_scrollbar = self.ui_extensions.has_pane_scrollbar();
+        let has_pane_overlays = self.services.ui_extensions.has_pane_overlays();
+        let has_custom_scrollbar = self.services.ui_extensions.has_pane_scrollbar();
         if has_pane_overlays || has_custom_scrollbar {
             let active_leaf_panes: Vec<PaneId> =
                 self.state.active_tab_ref().map_or_default(|tab| {
@@ -152,7 +184,7 @@ impl Render for PawshWorkbench {
                         .collect()
                 });
             for pid in active_leaf_panes {
-                if let Some(pane_entity) = self.pane_views.get(&pid).cloned()
+                if let Some(pane_entity) = self.sessions.pane_views.get(&pid).cloned()
                     && pane_entity.read(cx).is_scroll_animating()
                 {
                     pane_entity.update(cx, |p, cx| {
@@ -170,37 +202,43 @@ impl Render for PawshWorkbench {
         self.sync_external_terminal_bridge_snapshot();
         let active_cursor = self.build_active_cursor_context(cx);
         let active_env_style = self.resolve_active_env_style();
-        let active_settings_tab =
-            resolve_active_settings_tab(&self.state.active_settings_tab, &self.ui_extensions)
-                .to_string();
+        let active_settings_tab = resolve_active_settings_tab(
+            &self.state.active_settings_tab,
+            &self.services.ui_extensions,
+        )
+        .to_string();
 
         if settings_phase.is_mounted() {
-            if self.settings_page_transition.current().as_str() != active_settings_tab.as_str() {
-                self.settings_page_transition
+            if self.overlays.settings_page_transition.current().as_str()
+                != active_settings_tab.as_str()
+            {
+                self.overlays
+                    .settings_page_transition
                     .snap_to(active_settings_tab.clone());
             }
-            self.settings_page_transition
-                .tick_with_cx(window, cx, &self.motion);
+            self.overlays
+                .settings_page_transition
+                .tick_with_cx(window, cx, &self.chrome.motion);
         }
 
-        let i18n: &Arc<I18nSnapshot> = &self.cached_i18n;
+        let i18n: &Arc<I18nSnapshot> = &self.chrome.cached_i18n;
         let view = WorkspaceRenderView {
             window_id: self.state.window_id,
-            theme: &self.theme,
-            motion: &self.motion,
+            theme: &self.chrome.theme,
+            motion: &self.chrome.motion,
             i18n,
-            system_tone: self.system_tone,
-            system_accent: self.system_accent,
+            system_tone: self.chrome.system_tone,
+            system_accent: self.chrome.system_accent,
             terminal_settings: &self.state.config.terminal,
             active_sessions_display: self.state.config.ui.active_sessions_display,
             chrome_layout: self.current_chrome_layout(),
-            tabs: &self.cached_tab_summaries,
+            tabs: &self.chrome.cached_tab_summaries,
             active_tab: self.state.active_tab,
             active_pane: self.state.active_pane_and_session().map(|(pid, _)| pid),
-            active_session: self.cached_active_session.as_ref(),
+            active_session: self.chrome.cached_active_session.as_ref(),
             active_cursor: active_cursor.as_ref(),
             active_env_style: active_env_style.as_ref(),
-            all_sessions: &self.cached_all_sessions,
+            all_sessions: &self.chrome.cached_all_sessions,
             zoomed_pane: self.state.zoomed_pane,
             font_zoom_percent: self.state.font_zoom_percent(),
             window_focused: window.is_window_active(),
@@ -210,10 +248,10 @@ impl Render for PawshWorkbench {
             settings_open: self.state.settings_open,
             active_settings_tab: Some(active_settings_tab.as_str()),
             reduce_motion,
-            commands: self.plugin_host.commands(),
-            quick_connect: self.plugin_host.quick_connect_providers(),
-            plugin_descriptors: &self.cached_plugin_descriptors,
-            services: self.plugin_host.services(),
+            commands: self.services.plugin_host.commands(),
+            quick_connect: self.services.plugin_host.quick_connect_providers(),
+            plugin_descriptors: &self.chrome.cached_plugin_descriptors,
+            services: self.services.plugin_host.services(),
         };
 
         // 1. Core Titlebar (38px normal / 30px compact) + Plugin Slots + Environment Isolation tint/badge
@@ -228,20 +266,21 @@ impl Render for PawshWorkbench {
         let titlebar = if chrome_layout.show_tab_bar {
             Some(titlebar::render_core_titlebar_with_drag(
                 &view,
-                &mut self.ui_extensions,
+                &mut self.services.ui_extensions,
                 window,
                 local_profiles_open,
                 window.is_maximized(),
                 self.state.always_on_top,
-                self.quake_controller.visor_active,
+                self.chrome.quake_controller.visor_active,
                 &self.state.tab_progress,
                 titlebar_update_badge.as_ref(),
-                self.core_tab_drag_indicator,
+                self.layout.core_tab_drag_indicator,
                 &self.state.config.ui.hidden_titlebar_buttons,
                 &sink,
             ))
         } else {
-            self.workspace_hub
+            self.services
+                .workspace_hub
                 .update_window_tab_slots(self.state.window_id, Vec::new());
             None
         };
@@ -251,12 +290,13 @@ impl Render for PawshWorkbench {
         let (sidebars, right_drawers) = if chrome_layout.hide_sidebars {
             (Vec::new(), Vec::new())
         } else {
-            self.ui_extensions
+            self.services
+                .ui_extensions
                 .render_docked_side_panels_detailed(&view, window, &sink)
         };
         let external_drawer_el = (!chrome_layout.hide_sidebars)
             .then(|| {
-                self.external_drawer.as_ref().map(|ext_drawer| {
+                self.overlays.external_drawer.as_ref().map(|ext_drawer| {
                     let ext_cb = Self::make_external_panel_callback(cx);
                     let drawer_w = view
                         .viewport_metrics()
@@ -265,8 +305,8 @@ impl Render for PawshWorkbench {
                         ext_drawer,
                         f32::from(drawer_w),
                         i18n,
-                        &self.theme,
-                        self.motion,
+                        &self.chrome.theme,
+                        self.chrome.motion,
                         &ext_cb,
                     )
                 })
@@ -275,9 +315,9 @@ impl Render for PawshWorkbench {
         let has_right_drawer = !right_drawers.is_empty() || external_drawer_el.is_some();
         let drawer_animating = sidebars.iter().any(|s| s.output.is_animating)
             || right_drawers.iter().any(|d| d.output.is_animating);
-        if drawer_animating != self.last_drawer_animating {
-            self.last_drawer_animating = drawer_animating;
-            for pane in self.pane_views.values() {
+        if drawer_animating != self.layout.last_drawer_animating {
+            self.layout.last_drawer_animating = drawer_animating;
+            for pane in self.sessions.pane_views.values() {
                 pane.update(cx, |p, cx| p.set_sidebar_animating(drawer_animating, cx));
             }
         }
@@ -287,29 +327,36 @@ impl Render for PawshWorkbench {
             (Vec::new(), Vec::new())
         } else {
             (
-                self.ui_extensions
+                self.services
+                    .ui_extensions
                     .render_terminal_bar(TerminalBarDock::Top, &view, &sink),
-                self.ui_extensions
-                    .render_terminal_bar(TerminalBarDock::Bottom, &view, &sink),
+                self.services.ui_extensions.render_terminal_bar(
+                    TerminalBarDock::Bottom,
+                    &view,
+                    &sink,
+                ),
             )
         };
         if !chrome_layout.hide_accessory_bars {
             let ext_status = self.collect_external_status_items_for_render();
-            if let Some(strip) =
-                render_external_status_strip(&ext_status, &self.theme, self.motion, &sink)
-            {
+            if let Some(strip) = render_external_status_strip(
+                &ext_status,
+                &self.chrome.theme,
+                self.chrome.motion,
+                &sink,
+            ) {
                 bottom_terminal_bars.push(strip);
             }
         }
 
         // 4. Workspace Content Area: Plugin View Tab OR Terminal Layout with Per-Pane Overlays & Minimap
-        let padding = self.theme.surface_style.terminal_padding;
-        let term_bg = self.theme.term_bg;
+        let padding = self.chrome.theme.surface_style.terminal_padding;
+        let term_bg = self.chrome.theme.term_bg;
 
         // Pre-build decorated leaf elements for the active tab before `render_workspace_layout`
-        // so `render_pane_scrollbar(&mut self, ...)` can borrow `&mut self.ui_extensions` cleanly.
+        // so `render_pane_scrollbar(&mut self, ...)` can borrow `&mut self.services.ui_extensions` cleanly.
         let scrollbar_visual_inset = if has_custom_scrollbar {
-            self.ui_extensions.pane_scrollbar_visual_width_px()
+            self.services.ui_extensions.pane_scrollbar_visual_width_px()
         } else {
             0.0
         };
@@ -319,7 +366,7 @@ impl Render for PawshWorkbench {
         {
             let focused_pane = active_tab.focused_pane;
             for (pane_id, session_id) in active_tab.terminal_leaves() {
-                if let Some(desktop_entity) = self.desktop_pane_views.get(&pane_id) {
+                if let Some(desktop_entity) = self.sessions.desktop_pane_views.get(&pane_id) {
                     let drawer_open = desktop_entity.read(cx).is_settings_drawer_open();
                     if !drawer_open {
                         prebuilt_leaves.insert(pane_id, desktop_entity.clone().into_any_element());
@@ -337,9 +384,10 @@ impl Render for PawshWorkbench {
                             d.is_toolbar_collapsed(),
                         )
                     };
-                    let protocol_controls = self.ui_extensions.render_desktop_session_controls(
-                        session_id, &target, &live, &telemetry, &view, &sink,
-                    );
+                    let protocol_controls =
+                        self.services.ui_extensions.render_desktop_session_controls(
+                            session_id, &target, &live, &telemetry, &view, &sink,
+                        );
                     let drawer_props = DesktopToolbarProps {
                         session_id,
                         target: &target,
@@ -351,9 +399,9 @@ impl Render for PawshWorkbench {
                         toolbar_collapsed: tb_collapsed,
                         settings_open: true,
                         special_keys_open: false,
-                        theme: &self.theme,
-                        motion: self.motion,
-                        i18n: &self.cached_i18n,
+                        theme: &self.chrome.theme,
+                        motion: self.chrome.motion,
+                        i18n: &self.chrome.cached_i18n,
                     };
                     let weak_desktop = desktop_entity.downgrade();
                     let drawer_el = render_live_settings_drawer(
@@ -375,7 +423,7 @@ impl Render for PawshWorkbench {
                     prebuilt_leaves.insert(pane_id, wrapped);
                     continue;
                 }
-                let Some(pane_entity) = self.pane_views.get(&pane_id).cloned() else {
+                let Some(pane_entity) = self.sessions.pane_views.get(&pane_id).cloned() else {
                     continue;
                 };
                 let pane_context_menu = if pane_entity.read(cx).has_visible_context_menu() {
@@ -402,6 +450,7 @@ impl Render for PawshWorkbench {
                     self.state.sessions.get(&session_id)
                 {
                     let pane_env = self
+                        .services
                         .ui_extensions
                         .resolve_environment_style_for_session(session_id, &meta.target)
                         .map(|s| s.clamped());
@@ -427,14 +476,19 @@ impl Render for PawshWorkbench {
                         active_env_style: pane_env.as_ref(),
                     };
                     let ov = if has_pane_overlays {
-                        self.ui_extensions
+                        self.services
+                            .ui_extensions
                             .render_pane_overlay(&overlay_ctx, &view, &sink)
                     } else {
                         Vec::new()
                     };
                     let sb = if has_custom_scrollbar {
-                        self.ui_extensions
-                            .render_pane_scrollbar(&overlay_ctx, &view, window, &sink)
+                        self.services.ui_extensions.render_pane_scrollbar(
+                            &overlay_ctx,
+                            &view,
+                            window,
+                            &sink,
+                        )
                     } else {
                         None
                     };
@@ -467,7 +521,7 @@ impl Render for PawshWorkbench {
             }
         }
 
-        let ui_ext_ref = &self.ui_extensions;
+        let ui_ext_ref = &self.services.ui_extensions;
         let mut render_leaf_with_overlays =
             |pane_id: PaneId, _session_id: SessionId, _focused: bool| -> AnyElement {
                 prebuilt_leaves
@@ -490,25 +544,25 @@ impl Render for PawshWorkbench {
                     .unwrap_or_else(|| {
                         div()
                             .size_full()
-                            .bg(self.theme.window_bg)
+                            .bg(self.chrome.theme.window_bg)
                             .p(px(24.0))
                             .flex()
                             .items_center()
                             .justify_center()
                             .child(
                                 div().w_full().max_w(ui_rem(360.0)).child(
-                                    Card::new(&self.theme.components)
+                                    Card::new(&self.chrome.theme.components)
                                         .padding(16.0)
-                                        .motion(self.motion)
+                                        .motion(self.chrome.motion)
                                         .child(
                                             EmptyState::new(
                                                 i18n.msg_shared(
                                                     WorkbenchKey::PluginViewUnavailable,
                                                 ),
-                                                &self.theme.components,
+                                                &self.chrome.theme.components,
                                             )
                                             .icon(IconName::Puzzle)
-                                            .motion(self.motion)
+                                            .motion(self.chrome.motion)
                                             .action(
                                                 i18n.msg_shared(WorkbenchKey::TooltipCloseTab),
                                                 move |window, cx| {
@@ -531,7 +585,7 @@ impl Render for PawshWorkbench {
                     .child(plugin_el)
                     .motion_enter(
                         ElementId::from(("plugin-tab-reveal", active_tab.id.as_u64())),
-                        &self.motion,
+                        &self.chrome.motion,
                         TransitionPreset::Fade,
                     )
             } else {
@@ -562,33 +616,39 @@ impl Render for PawshWorkbench {
                         ))
                         .into_any_element()
                 } else {
-                    div().size_full().bg(self.theme.term_bg).into_any_element()
+                    div()
+                        .size_full()
+                        .bg(self.chrome.theme.term_bg)
+                        .into_any_element()
                 }
             }
         } else {
-            div().size_full().bg(self.theme.term_bg).into_any_element()
+            div()
+                .size_full()
+                .bg(self.chrome.theme.term_bg)
+                .into_any_element()
         };
 
         // 5. Core Preferences Floating Centered Modal (presence-driven enter & click-through exit!)
         let keybinding_conflicts: &[KeybindingConflict] = if settings_phase.is_mounted() {
-            &self.cached_keybinding_conflicts
+            &self.services.cached_keybinding_conflicts
         } else {
             &[]
         };
         let bundle_cb = Self::make_settings_bundle_callback(cx);
         let keyboard_focused_a11y_node = window
             .last_input_was_keyboard()
-            .then_some(self.a11y.focus_manager().focused())
+            .then_some(self.overlays.a11y.focus_manager().focused())
             .flatten();
         self.state.settings_search_ui.focused_a11y_node = keyboard_focused_a11y_node;
-        if let Some(editor) = self.profile_editor.as_mut() {
+        if let Some(editor) = self.overlays.profile_editor.as_mut() {
             editor.focused_a11y_node = keyboard_focused_a11y_node;
         }
         let settings_modal = settings_phase.is_mounted().then(|| {
             let modal_motion = SettingsModalMotion {
                 presence_phase: settings_phase,
                 presence_progress: settings_progress,
-                page_transition: &self.settings_page_transition,
+                page_transition: &self.overlays.settings_page_transition,
             };
             render_core_settings_modal(
                 &active_settings_tab,
@@ -598,20 +658,20 @@ impl Render for PawshWorkbench {
                 &self.state.keybindings_ui,
                 &self.state.plugins_ui,
                 &self.state.workspace_ui,
-                &self.settings_bundle_ui,
-                self.last_normal_window_size,
+                &self.overlays.settings_bundle_ui,
+                self.layout.last_normal_window_size,
                 &self.state.config.keybindings,
                 keybinding_conflicts,
                 &self.state.config.workspace,
                 &self.state.config.window,
                 &self.state.config.ui,
                 &self.state.config.logging,
-                &self.log_runtime.log_dir(),
+                &self.services.log_runtime.log_dir(),
                 &self.state.local_profiles,
                 &update_snap,
                 &self.state.config.update,
                 &view,
-                &self.ui_extensions,
+                &self.services.ui_extensions,
                 &sink,
                 &search_cb,
                 &term_cb,
@@ -624,47 +684,50 @@ impl Render for PawshWorkbench {
         });
 
         // 6. Optional Bottom Status Bar (completely omitted when `pawsh.status_bar` is disabled!)
-        let bottom_bar = self.ui_extensions.render_bottom_bar(&view, &sink);
+        let bottom_bar = self.services.ui_extensions.render_bottom_bar(&view, &sink);
 
         // Publish downsampled blurred workspace snapshot before painting floating modals/popovers/toasts.
         let has_pane_context_menu = self
+            .sessions
             .pane_views
             .values()
             .any(|p| p.read(cx).has_context_menu());
         let has_visible_pane_context_menu = self
+            .sessions
             .pane_views
             .values()
             .any(|p| p.read(cx).has_visible_context_menu());
         let has_active_overlay = settings_phase.is_mounted()
-            || self.profile_editor.is_some()
-            || self.popover_slot.rendered().is_some()
-            || self.overlay_slot.rendered().is_some()
+            || self.overlays.profile_editor.is_some()
+            || self.overlays.popover_slot.rendered().is_some()
+            || self.overlays.overlay_slot.rendered().is_some()
             || close_confirm_phase.is_mounted()
-            || (command_guard_phase.is_mounted() && self.command_guard_pending.is_some())
-            || (mcp_approval_phase.is_mounted() && self.mcp_approval_pending.is_some())
+            || (command_guard_phase.is_mounted() && self.overlays.command_guard_pending.is_some())
+            || (mcp_approval_phase.is_mounted() && self.overlays.mcp_approval_pending.is_some())
             || (plugin_permission_phase.is_mounted()
                 && self.state.plugins_ui.browser.pending_approval.is_some())
-            || (transfer_modal_phase.is_mounted() && self.active_transfer.is_some())
-            || (history_overlay_phase.is_mounted() && self.history_overlay.is_some())
+            || (transfer_modal_phase.is_mounted() && self.sessions.active_transfer.is_some())
+            || (history_overlay_phase.is_mounted() && self.overlays.history_overlay.is_some())
             || clear_history_phase.is_mounted()
-            || self.settings_bundle_ui.has_blocking_modal()
-            || (save_launch_phase.is_mounted() && self.save_launch_config_modal.is_some())
-            || (workspace_trust_phase.is_mounted() && self.workspace_trust_modal.is_some())
-            || (manage_launch_phase.is_mounted() && self.manage_launch_configs_open)
-            || self.notice_slot.rendered().is_some()
+            || self.overlays.settings_bundle_ui.has_blocking_modal()
+            || (save_launch_phase.is_mounted() && self.overlays.save_launch_config_modal.is_some())
+            || (workspace_trust_phase.is_mounted()
+                && self.overlays.workspace_trust_modal.is_some())
+            || (manage_launch_phase.is_mounted() && self.overlays.manage_launch_configs_open)
+            || self.chrome.notice_slot.rendered().is_some()
             || update_snap
                 .should_show_toast(&self.state.config.update)
                 .is_some()
             || has_visible_pane_context_menu;
         let backdrop_tier = pawsh_ui::BackdropQualityTier::from_policy(
-            &self.motion,
-            self.theme.palette.high_contrast,
+            &self.chrome.motion,
+            self.chrome.theme.palette.high_contrast,
         );
         backdrop_blur::sync_window_backdrop_blur(
-            &mut self.backdrop_blur_cache,
-            &self.theme,
+            &mut self.chrome.backdrop_blur_cache,
+            &self.chrome.theme,
             self.state.active_tab_ref(),
-            &self.pane_views,
+            &self.sessions.pane_views,
             !sidebars.is_empty(),
             has_right_drawer,
             bottom_bar.is_some(),
@@ -676,69 +739,108 @@ impl Render for PawshWorkbench {
         );
 
         let has_interactive_overlay = (settings_phase.is_mounted() && !settings_phase.is_exiting())
-            || self.profile_editor.is_some()
-            || (self.popover_slot.rendered().is_some() && !self.popover_slot.is_exiting())
-            || (self.overlay_slot.rendered().is_some() && !self.overlay_slot.is_exiting())
+            || self.overlays.profile_editor.is_some()
+            || (self.overlays.popover_slot.rendered().is_some()
+                && !self.overlays.popover_slot.is_exiting())
+            || (self.overlays.overlay_slot.rendered().is_some()
+                && !self.overlays.overlay_slot.is_exiting())
             || (close_confirm_phase.is_mounted() && !close_confirm_phase.is_exiting())
             || (command_guard_phase.is_mounted()
                 && !command_guard_phase.is_exiting()
-                && self.command_guard_pending.is_some())
+                && self.overlays.command_guard_pending.is_some())
             || (mcp_approval_phase.is_mounted()
                 && !mcp_approval_phase.is_exiting()
-                && self.mcp_approval_pending.is_some())
+                && self.overlays.mcp_approval_pending.is_some())
             || (plugin_permission_phase.is_mounted()
                 && !plugin_permission_phase.is_exiting()
                 && self.state.plugins_ui.browser.pending_approval.is_some())
             || (transfer_modal_phase.is_mounted()
                 && !transfer_modal_phase.is_exiting()
-                && self.active_transfer.is_some())
+                && self.sessions.active_transfer.is_some())
             || (history_overlay_phase.is_mounted()
                 && !history_overlay_phase.is_exiting()
-                && self.history_overlay.is_some())
+                && self.overlays.history_overlay.is_some())
             || (clear_history_phase.is_mounted() && !clear_history_phase.is_exiting())
-            || self.settings_bundle_ui.has_blocking_modal()
+            || self.overlays.settings_bundle_ui.has_blocking_modal()
             || (save_launch_phase.is_mounted()
                 && !save_launch_phase.is_exiting()
-                && self.save_launch_config_modal.is_some())
+                && self.overlays.save_launch_config_modal.is_some())
             || (workspace_trust_phase.is_mounted()
                 && !workspace_trust_phase.is_exiting()
-                && self.workspace_trust_modal.is_some())
+                && self.overlays.workspace_trust_modal.is_some())
             || (manage_launch_phase.is_mounted()
                 && !manage_launch_phase.is_exiting()
-                && self.manage_launch_configs_open)
+                && self.overlays.manage_launch_configs_open)
             || has_pane_context_menu;
-        if has_interactive_overlay != self.last_has_interactive_overlay {
-            self.last_has_interactive_overlay = has_interactive_overlay;
-            let hwnd = self.native_hwnd;
+        if has_interactive_overlay != self.overlays.last_has_interactive_overlay {
+            self.overlays.last_has_interactive_overlay = has_interactive_overlay;
+            let hwnd = self.chrome.native_hwnd;
             window.defer(cx, move |window, _cx| {
                 window_modes::refresh_native_cursor_if_hovered(hwnd, window);
             });
         }
 
         // 7. Floating Popover & Modal Overlays via PresenceSlot (smooth click-through exits!)
-        let popover_phase = self.popover_slot.phase();
-        let popover_exiting = self.popover_slot.is_exiting();
-        let popover_el = self.popover_slot.rendered().and_then(|rendered_id| {
-            if rendered_id.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES {
-                let active_local_cwd = self.active_local_working_dir(cx);
-                Some(titlebar::render_local_profiles_popover(
-                    &self.state.local_profiles,
-                    self.state.effective_default_profile_id(),
-                    &self.state.recent_workspaces,
-                    &self.state.popover_working_dir,
-                    active_local_cwd.as_deref(),
-                    (popover_phase, popover_progress),
-                    &view,
-                    &sink,
-                ))
-            } else {
-                self.ui_extensions
+        let popover_phase = self.overlays.popover_slot.phase();
+        let popover_exiting = self.overlays.popover_slot.is_exiting();
+        let popover_el = self
+            .overlays
+            .popover_slot
+            .rendered()
+            .and_then(|rendered_id| {
+                if rendered_id.as_str() == titlebar::CORE_POPOVER_LOCAL_PROFILES {
+                    let active_local_cwd = self.active_local_working_dir(cx);
+                    Some(titlebar::render_local_profiles_popover(
+                        &self.state.local_profiles,
+                        self.state.effective_default_profile_id(),
+                        &self.state.recent_workspaces,
+                        &self.state.popover_working_dir,
+                        active_local_cwd.as_deref(),
+                        (popover_phase, popover_progress),
+                        &view,
+                        &sink,
+                    ))
+                } else {
+                    self.services
+                        .ui_extensions
+                        .render_overlay(rendered_id, &view, &sink)
+                        .map(|el| {
+                            if popover_exiting {
+                                let p = popover_progress.clamp(0.0, 1.0);
+                                let exit_dy = if self.chrome.motion.should_animate_overlay()
+                                    && self.chrome.motion.page_slide_motion
+                                {
+                                    MotionTokens::DEFAULT.slide_sm * (1.0 - p)
+                                } else {
+                                    0.0
+                                };
+                                PrepaintMotionElement::new(
+                                    div().absolute().inset_0().opacity(p).child(el),
+                                    point(px(0.0), px(exit_dy)),
+                                    false,
+                                )
+                                .into_any_element()
+                            } else {
+                                el
+                            }
+                        })
+                }
+            });
+
+        let overlay_exiting = self.overlays.overlay_slot.is_exiting();
+        let overlay_el = self
+            .overlays
+            .overlay_slot
+            .rendered()
+            .and_then(|rendered_id| {
+                self.services
+                    .ui_extensions
                     .render_overlay(rendered_id, &view, &sink)
                     .map(|el| {
-                        if popover_exiting {
-                            let p = popover_progress.clamp(0.0, 1.0);
-                            let exit_dy = if self.motion.should_animate_overlay()
-                                && self.motion.page_slide_motion
+                        if overlay_exiting {
+                            let p = overlay_progress.clamp(0.0, 1.0);
+                            let exit_dy = if self.chrome.motion.should_animate_overlay()
+                                && self.chrome.motion.page_slide_motion
                             {
                                 MotionTokens::DEFAULT.slide_sm * (1.0 - p)
                             } else {
@@ -754,46 +856,19 @@ impl Render for PawshWorkbench {
                             el
                         }
                     })
-            }
-        });
+            });
 
-        let overlay_exiting = self.overlay_slot.is_exiting();
-        let overlay_el = self.overlay_slot.rendered().and_then(|rendered_id| {
-            self.ui_extensions
-                .render_overlay(rendered_id, &view, &sink)
-                .map(|el| {
-                    if overlay_exiting {
-                        let p = overlay_progress.clamp(0.0, 1.0);
-                        let exit_dy = if self.motion.should_animate_overlay()
-                            && self.motion.page_slide_motion
-                        {
-                            MotionTokens::DEFAULT.slide_sm * (1.0 - p)
-                        } else {
-                            0.0
-                        };
-                        PrepaintMotionElement::new(
-                            div().absolute().inset_0().opacity(p).child(el),
-                            point(px(0.0), px(exit_dy)),
-                            false,
-                        )
-                        .into_any_element()
-                    } else {
-                        el
-                    }
-                })
-        });
+        let focused_a11y_node = self.overlays.a11y.focus_manager().focused();
 
-        let focused_a11y_node = self.a11y.focus_manager().focused();
-
-        let config_recovery_banner = self.config_recovery.as_ref().map(|recovery| {
+        let config_recovery_banner = self.chrome.config_recovery.as_ref().map(|recovery| {
             let cb = Self::make_config_recovery_callback(cx);
             let props = ConfigRecoveryBannerProps {
                 recovery,
-                busy: self.config_recovery_busy,
+                busy: self.chrome.config_recovery_busy,
                 focused_a11y_node,
                 i18n,
-                theme: &self.theme,
-                motion: self.motion,
+                theme: &self.chrome.theme,
+                motion: self.chrome.motion,
             };
             render_config_recovery_banner(&props, &cb)
         });
@@ -803,10 +878,10 @@ impl Render for PawshWorkbench {
             let cb: UpdateRollbackBannerCallback = Rc::new(move |action, _window, cx| {
                 let _ = weak_wb.update(cx, |wb, cx| match action {
                     UpdateRollbackBannerAction::OpenReleases => {
-                        wb.updater.open_release_url(&releases_url);
+                        wb.services.updater.open_release_url(&releases_url);
                     }
                     UpdateRollbackBannerAction::Dismiss => {
-                        wb.updater.dismiss_rollback_notice();
+                        wb.services.updater.dismiss_rollback_notice();
                         wb.sync_update_rollback_a11y();
                         cx.notify();
                     }
@@ -816,8 +891,8 @@ impl Render for PawshWorkbench {
                 notice,
                 focused_a11y_node,
                 i18n,
-                theme: &self.theme,
-                motion: self.motion,
+                theme: &self.chrome.theme,
+                motion: self.chrome.motion,
             };
             render_update_rollback_banner(&props, &cb)
         });
@@ -825,44 +900,49 @@ impl Render for PawshWorkbench {
             let cb = Self::make_unknown_keys_banner_callback(cx);
             let cfg_path = self.state.config_store.config_path();
             let props = UnknownKeysBannerProps {
-                report: &self.config_load_report,
+                report: &self.chrome.config_load_report,
                 config_path: &cfg_path,
                 focused_a11y_node,
                 i18n,
-                theme: &self.theme,
-                motion: self.motion,
+                theme: &self.chrome.theme,
+                motion: self.chrome.motion,
             };
             render_unknown_keys_banner(&props, &cb)
         });
-        let settings_import_preview_modal =
-            self.settings_bundle_ui
-                .import_preview
-                .as_ref()
-                .map(|preview| {
-                    let props = SettingsImportPreviewModalProps {
-                        preview,
-                        busy: self.settings_bundle_ui.busy,
-                        focused_a11y_node,
-                        viewport_metrics: view.viewport_metrics(),
-                        i18n,
-                        theme: &self.theme,
-                        motion: self.motion,
-                    };
-                    render_settings_import_preview_modal(&props, &bundle_cb)
-                });
-        let settings_reset_confirm_modal = self.settings_bundle_ui.reset_confirm_open.then(|| {
-            let cfg_path = self.state.config_store.config_path();
-            let props = SettingsResetConfirmModalProps {
-                config_path: &cfg_path,
-                busy: self.settings_bundle_ui.busy,
-                focused_a11y_node,
-                viewport_metrics: view.viewport_metrics(),
-                i18n,
-                theme: &self.theme,
-                motion: self.motion,
-            };
-            render_settings_reset_confirm_modal(&props, &bundle_cb)
-        });
+        let settings_import_preview_modal = self
+            .overlays
+            .settings_bundle_ui
+            .import_preview
+            .as_ref()
+            .map(|preview| {
+                let props = SettingsImportPreviewModalProps {
+                    preview,
+                    busy: self.overlays.settings_bundle_ui.busy,
+                    focused_a11y_node,
+                    viewport_metrics: view.viewport_metrics(),
+                    i18n,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
+                };
+                render_settings_import_preview_modal(&props, &bundle_cb)
+            });
+        let settings_reset_confirm_modal = self
+            .overlays
+            .settings_bundle_ui
+            .reset_confirm_open
+            .then(|| {
+                let cfg_path = self.state.config_store.config_path();
+                let props = SettingsResetConfirmModalProps {
+                    config_path: &cfg_path,
+                    busy: self.overlays.settings_bundle_ui.busy,
+                    focused_a11y_node,
+                    viewport_metrics: view.viewport_metrics(),
+                    i18n,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
+                };
+                render_settings_reset_confirm_modal(&props, &bundle_cb)
+            });
         // Match CSS `:focus-visible` for button/checkbox confirmation dialogs so opening the modal
         // via mouse click does not immediately draw a keyboard focus ring on the first control.
         let close_confirm_focused_node = window
@@ -872,25 +952,25 @@ impl Render for PawshWorkbench {
 
         let close_confirm_modal = close_confirm_phase.is_mounted().then(|| {
             let active_sessions = self.collect_sessions_for_close_confirm(
-                self.close_confirm_intent,
+                self.overlays.close_confirm_intent,
                 window.window_handle(),
                 cx,
             );
             let cb = Self::make_close_confirm_callback(cx);
             render_close_confirm_modal(
-                self.close_confirm_intent,
+                self.overlays.close_confirm_intent,
                 &active_sessions,
-                self.close_confirm_remember,
+                self.overlays.close_confirm_remember,
                 close_confirm_focused_node,
                 (close_confirm_phase, close_confirm_progress),
                 i18n,
-                &self.theme,
-                self.motion,
+                &self.chrome.theme,
+                self.chrome.motion,
                 &cb,
             )
         });
 
-        let profile_editor_modal = self.profile_editor.as_ref().map(|editor| {
+        let profile_editor_modal = self.overlays.profile_editor.as_ref().map(|editor| {
             let weak_pe = cx.weak_entity();
             let cb: crate::core_settings::CoreProfileEditorCallback =
                 Rc::new(move |action, window, cx| {
@@ -900,16 +980,17 @@ impl Render for PawshWorkbench {
                 });
             let props = crate::core_settings::LocalProfileEditorModalProps {
                 editor,
-                global_theme: &self.theme,
+                global_theme: &self.chrome.theme,
                 global_terminal: &self.state.config.terminal,
-                services: self.plugin_host.services(),
+                services: self.services.plugin_host.services(),
                 i18n,
-                motion: self.motion,
+                motion: self.chrome.motion,
             };
             crate::core_settings::render_local_profile_editor_modal(&props, &cb)
         });
 
         let command_guard_modal = self
+            .overlays
             .command_guard_pending
             .as_ref()
             .filter(|_| command_guard_phase.is_mounted())
@@ -920,13 +1001,14 @@ impl Render for PawshWorkbench {
                     focused_a11y_node,
                     (command_guard_phase, command_guard_progress),
                     i18n,
-                    &self.theme,
-                    self.motion,
+                    &self.chrome.theme,
+                    self.chrome.motion,
                     &cb,
                 )
             });
 
         let mcp_approval_modal = self
+            .overlays
             .mcp_approval_pending
             .as_ref()
             .filter(|_| mcp_approval_phase.is_mounted())
@@ -937,8 +1019,8 @@ impl Render for PawshWorkbench {
                     focused_a11y_node: close_confirm_focused_node,
                     presence: (mcp_approval_phase, mcp_approval_progress),
                     i18n,
-                    theme: &self.theme,
-                    motion: self.motion,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
                 };
                 render_mcp_approval_modal(&props, &cb)
             });
@@ -956,13 +1038,14 @@ impl Render for PawshWorkbench {
                     focused_a11y_node: close_confirm_focused_node,
                     presence: (plugin_permission_phase, plugin_permission_progress),
                     i18n,
-                    theme: &self.theme,
-                    motion: self.motion,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
                 };
                 render_plugin_permission_modal(&props, &plugins_cb)
             });
 
         let transfer_progress_modal = self
+            .sessions
             .active_transfer
             .as_ref()
             .filter(|_| transfer_modal_phase.is_mounted())
@@ -973,13 +1056,14 @@ impl Render for PawshWorkbench {
                     focused_a11y_node: close_confirm_focused_node,
                     presence: (transfer_modal_phase, transfer_modal_progress),
                     i18n,
-                    theme: &self.theme,
-                    motion: self.motion,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
                 };
                 render_transfer_progress_modal(&props, &cb)
             });
 
         let history_search_modal = self
+            .overlays
             .history_overlay
             .as_ref()
             .filter(|_| history_overlay_phase.is_mounted())
@@ -991,8 +1075,8 @@ impl Render for PawshWorkbench {
                     viewport_size: window.viewport_size(),
                     presence: (history_overlay_phase, history_overlay_progress),
                     i18n,
-                    theme: &self.theme,
-                    motion: self.motion,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
                 };
                 render_history_search_overlay(&props, &cb)
             });
@@ -1003,13 +1087,14 @@ impl Render for PawshWorkbench {
                 focused_a11y_node,
                 (clear_history_phase, clear_history_progress),
                 i18n,
-                &self.theme,
-                self.motion,
+                &self.chrome.theme,
+                self.chrome.motion,
                 &cb,
             )
         });
 
         let save_launch_config_modal = self
+            .overlays
             .save_launch_config_modal
             .as_ref()
             .filter(|_| save_launch_phase.is_mounted())
@@ -1020,13 +1105,14 @@ impl Render for PawshWorkbench {
                     focused_a11y_node,
                     presence: (save_launch_phase, save_launch_progress),
                     i18n,
-                    theme: &self.theme,
-                    motion: self.motion,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
                 };
                 render_save_launch_config_modal(&props, &cb)
             });
 
         let workspace_trust_modal = self
+            .overlays
             .workspace_trust_modal
             .as_ref()
             .filter(|_| workspace_trust_phase.is_mounted())
@@ -1037,14 +1123,15 @@ impl Render for PawshWorkbench {
                     focused_a11y_node: close_confirm_focused_node,
                     presence: (workspace_trust_phase, workspace_trust_progress),
                     i18n,
-                    theme: &self.theme,
-                    motion: self.motion,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
                 };
                 render_workspace_trust_modal(&props, &cb)
             });
 
-        let manage_launch_configs_modal =
-            (manage_launch_phase.is_mounted() && self.manage_launch_configs_open).then(|| {
+        let manage_launch_configs_modal = (manage_launch_phase.is_mounted()
+            && self.overlays.manage_launch_configs_open)
+            .then(|| {
                 let configs = self.launch_config_summaries();
                 let trusted = self.trusted_workspace_entries();
                 let cb = Self::make_manage_launch_configs_callback(cx);
@@ -1054,8 +1141,8 @@ impl Render for PawshWorkbench {
                     focused_a11y_node: close_confirm_focused_node,
                     presence: (manage_launch_phase, manage_launch_progress),
                     i18n,
-                    theme: &self.theme,
-                    motion: self.motion,
+                    theme: &self.chrome.theme,
+                    motion: self.chrome.motion,
                 };
                 render_manage_launch_configs_modal(&props, &cb)
             });
@@ -1122,9 +1209,9 @@ impl Render for PawshWorkbench {
         );
         let toast_max_w = center_metrics.clamp_width_px(360.0, 180.0, 360.0, 30.0);
         let toast_full_w = true;
-        if let Some(notice_item) = self.notice_slot.rendered().cloned() {
-            let notice_phase = self.notice_slot.phase();
-            let notice_exiting = self.notice_slot.is_exiting();
+        if let Some(notice_item) = self.chrome.notice_slot.rendered().cloned() {
+            let notice_phase = self.chrome.notice_slot.phase();
+            let notice_exiting = self.chrome.notice_slot.is_exiting();
             let (tone, icon) = match notice_item.level {
                 NoticeLevel::Info => (Tone::Accent, IconName::Info),
                 NoticeLevel::Success => (Tone::Success, IconName::Check),
@@ -1135,7 +1222,7 @@ impl Render for PawshWorkbench {
             let mut toast = Toast::new(
                 ElementId::from(("pawsh-session-notice-toast", notice_item.seq)),
                 notice_item.message,
-                &self.theme.components,
+                &self.chrome.theme.components,
             )
             .tone(tone)
             .full_width(toast_full_w)
@@ -1143,7 +1230,7 @@ impl Render for PawshWorkbench {
             .close_icon(IconName::Close)
             .dismiss_tooltip(i18n.msg_shared(WorkbenchKey::TooltipDismiss))
             .presence(notice_phase, notice_progress)
-            .motion(self.motion);
+            .motion(self.chrome.motion);
             if !notice_exiting {
                 toast = toast.on_dismiss(move |_window, cx| {
                     let _ = weak_dismiss.update(cx, |wb, cx| {
@@ -1170,26 +1257,30 @@ impl Render for PawshWorkbench {
             let toast_msg =
                 i18n.fmt_shared(AppSettingsKey::updates_toast_message(&release.version));
             let update_btn_label = i18n.msg_shared(AppSettingsKey::UpdatesToastAction);
-            let update_toast = Toast::new("pawsh-update-toast", toast_msg, &self.theme.components)
-                .tone(Tone::Accent)
-                .full_width(toast_full_w)
-                .icon(IconName::Download)
-                .action(update_btn_label, move |window, cx| {
-                    open_sink(
-                        HostAction::OpenSettingsTab(TAB_ABOUT.to_string()),
-                        window,
-                        cx,
-                    );
-                })
-                .close_icon(IconName::Close)
-                .dismiss_tooltip(i18n.msg_shared(WorkbenchKey::TooltipDismiss))
-                .motion(self.motion)
-                .on_dismiss(move |_window, cx| {
-                    let _ = weak_dismiss.update(cx, |wb, cx| {
-                        wb.updater.dismiss_banner_for(&dismiss_ver);
-                        cx.notify();
-                    });
+            let update_toast = Toast::new(
+                "pawsh-update-toast",
+                toast_msg,
+                &self.chrome.theme.components,
+            )
+            .tone(Tone::Accent)
+            .full_width(toast_full_w)
+            .icon(IconName::Download)
+            .action(update_btn_label, move |window, cx| {
+                open_sink(
+                    HostAction::OpenSettingsTab(TAB_ABOUT.to_string()),
+                    window,
+                    cx,
+                );
+            })
+            .close_icon(IconName::Close)
+            .dismiss_tooltip(i18n.msg_shared(WorkbenchKey::TooltipDismiss))
+            .motion(self.chrome.motion)
+            .on_dismiss(move |_window, cx| {
+                let _ = weak_dismiss.update(cx, |wb, cx| {
+                    wb.services.updater.dismiss_banner_for(&dismiss_ver);
+                    cx.notify();
                 });
+            });
             viewport_box = viewport_box.child(
                 div()
                     .absolute()
@@ -1248,7 +1339,7 @@ impl Render for PawshWorkbench {
         }
 
         // Root window container with Core + dynamic plugin GPUI action bindings
-        let opaque_mode = self.theme.surface_style.backdrop_mode == BackdropMode::Opaque;
+        let opaque_mode = self.chrome.theme.surface_style.backdrop_mode == BackdropMode::Opaque;
         let drag_release_wb = cx.weak_entity();
         let drag_release_bridge = canvas(
             |_, _, _| {},
@@ -1260,7 +1351,7 @@ impl Render for PawshWorkbench {
                         let wb_cleanup = wb_capture.clone();
                         window.defer(cx, move |_window, cx| {
                             let _ = wb_cleanup.update(cx, |wb, cx| {
-                                if wb.active_tab_drag.is_some() && !cx.has_active_drag() {
+                                if wb.layout.active_tab_drag.is_some() && !cx.has_active_drag() {
                                     wb.cancel_active_tab_drag(cx);
                                 }
                             });
@@ -1271,7 +1362,7 @@ impl Render for PawshWorkbench {
                             let pos = ev.position;
                             let wb_fin = wb_bubble.clone();
                             let _ = wb_fin.update(cx, |wb, cx| {
-                                if wb.active_tab_drag.is_some() {
+                                if wb.layout.active_tab_drag.is_some() {
                                     wb.complete_tab_drag_on_mouse_up(pos, window, cx);
                                 }
                             });
@@ -1287,14 +1378,14 @@ impl Render for PawshWorkbench {
         let mut root = div()
             .id("pawsh-root")
             .key_context("PawshWorkbench")
-            .track_focus(&self.focus_handle)
+            .track_focus(&self.layout.focus_handle)
             .size_full()
             .relative()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(opaque_mode, |d| d.bg(self.theme.window_bg))
-            .text_color(self.theme.text)
+            .when(opaque_mode, |d| d.bg(self.chrome.theme.window_bg))
+            .text_color(self.chrome.theme.text)
             .when_some(
                 pawsh_ui::resolve_ui_font(window.text_system()),
                 Styled::font,
@@ -1421,20 +1512,21 @@ impl Render for PawshWorkbench {
             }
         }
 
-        let has_modifier_observers = self.ui_extensions.has_modifier_observers();
-        if has_modifier_observers || !self.desktop_pane_views.is_empty() {
+        let has_modifier_observers = self.services.ui_extensions.has_modifier_observers();
+        if has_modifier_observers || !self.sessions.desktop_pane_views.is_empty() {
             root = root.on_modifiers_changed(cx.listener(
                 move |this, ev: &ModifiersChangedEvent, window, cx| {
-                    if this.close_confirm_open {
+                    if this.overlays.close_confirm_open {
                         return;
                     }
                     if !this.state.settings_open
                         && this.state.active_overlay.is_none()
                         && this.state.active_popover.is_none()
-                        && this.history_overlay.is_none()
-                        && !this.clear_history_confirm_open
+                        && this.overlays.history_overlay.is_none()
+                        && !this.overlays.clear_history_confirm_open
                         && let Some((pane_id, _)) = this.state.active_pane_and_session()
-                        && let Some(desktop) = this.desktop_pane_views.get(&pane_id).cloned()
+                        && let Some(desktop) =
+                            this.sessions.desktop_pane_views.get(&pane_id).cloned()
                     {
                         desktop.update(cx, |p, _| p.send_modifiers_changed(ev));
                     }
@@ -1460,11 +1552,14 @@ impl Render for PawshWorkbench {
         if has_modifier_observers {
             root = root.capture_any_mouse_down(cx.listener(
                 |this, _ev: &MouseDownEvent, window, cx| {
-                    let actions = this.ui_extensions.dispatch_modifier_gesture_cancel(
-                        ModifierCancelReason::MouseDown,
-                        window,
-                        cx,
-                    );
+                    let actions = this
+                        .services
+                        .ui_extensions
+                        .dispatch_modifier_gesture_cancel(
+                            ModifierCancelReason::MouseDown,
+                            window,
+                            cx,
+                        );
                     if !actions.is_empty() {
                         this.dispatch_host_actions(actions, window, cx);
                     }
@@ -1613,35 +1708,35 @@ impl Render for PawshWorkbench {
             root = root.child(modal);
         }
 
-        if !self.ime_marked_text.is_empty() {
+        if !self.layout.ime_marked_text.is_empty() {
             let anchor = (!self.state.settings_open
                 && self.state.active_overlay.is_none()
-                && self.history_overlay.is_none()
-                && !self.clear_history_confirm_open
-                && !self.settings_bundle_ui.has_blocking_modal()
-                && !self.close_confirm_open
-                && self.command_guard_pending.is_none()
-                && self.mcp_approval_pending.is_none()
-                && self.active_transfer.is_none()
+                && self.overlays.history_overlay.is_none()
+                && !self.overlays.clear_history_confirm_open
+                && !self.overlays.settings_bundle_ui.has_blocking_modal()
+                && !self.overlays.close_confirm_open
+                && self.overlays.command_guard_pending.is_none()
+                && self.overlays.mcp_approval_pending.is_none()
+                && self.sessions.active_transfer.is_none()
                 && !self.has_blocking_launch_modal())
             .then(|| {
                 self.state
                     .active_pane_and_session()
-                    .and_then(|(pane_id, _)| self.pane_views.get(&pane_id))
+                    .and_then(|(pane_id, _)| self.sessions.pane_views.get(&pane_id))
                     .map(|pane| pane.read(cx).cursor_rect())
             })
             .flatten()
             .filter(|r| r.size.height > px(0.0));
             root = root.child(input::render_ime_preedit_overlay(
-                &self.ime_marked_text,
+                &self.layout.ime_marked_text,
                 anchor,
                 window.viewport_size(),
-                &self.theme,
+                &self.chrome.theme,
             ));
         }
 
         let ime_entity = cx.entity();
-        let ime_focus = self.focus_handle.clone();
+        let ime_focus = self.layout.focus_handle.clone();
         let ime_bridge = canvas(
             |_, _, _| {},
             move |bounds, (), window, cx| {
@@ -1653,6 +1748,7 @@ impl Render for PawshWorkbench {
         root = root.child(ime_bridge);
 
         if let Some(preview) = self
+            .services
             .workspace_hub
             .cross_window_drag_preview_for(self.state.window_id)
         {
@@ -1662,10 +1758,11 @@ impl Render for PawshWorkbench {
         }
 
         let assembled = root.children(render_client_resize_handles(window));
-        if let Some(reveal_dur) = self.initial_reveal_duration {
+        if let Some(reveal_dur) = self.chrome.initial_reveal_duration {
             let anim = self
+                .chrome
                 .motion
-                .build_animation(reveal_dur, self.motion.panel_easing);
+                .build_animation(reveal_dur, self.chrome.motion.panel_easing);
             assembled
                 .with_animation("pawsh-workbench-initial-reveal", anim, |el, t| {
                     el.opacity(t.clamp(0.0, 1.0))

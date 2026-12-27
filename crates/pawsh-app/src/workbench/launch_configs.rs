@@ -101,21 +101,26 @@ impl PawshWorkbench {
     /// Returns `true` when any Launch Config or Workspace Trust blocking Z5 modal is open.
     #[inline]
     pub(super) fn has_blocking_launch_modal(&self) -> bool {
-        self.workspace_trust_modal.is_some()
-            || self.save_launch_config_modal.is_some()
-            || self.manage_launch_configs_open
+        self.overlays.workspace_trust_modal.is_some()
+            || self.overlays.save_launch_config_modal.is_some()
+            || self.overlays.manage_launch_configs_open
     }
 
     /// Returns live summaries of all user-saved and active project-workspace launch configs.
     #[must_use]
     pub fn launch_config_summaries(&self) -> Vec<LaunchConfigSummary> {
-        self.launch_configs_state.read().summaries()
+        self.services.launch_configs_state.read().summaries()
     }
 
     /// Returns all persisted trusted workspace entries.
     #[must_use]
     pub fn trusted_workspace_entries(&self) -> Vec<WorkspaceTrustEntry> {
-        self.launch_configs_state.read().trust_file.entries.clone()
+        self.services
+            .launch_configs_state
+            .read()
+            .trust_file
+            .entries
+            .clone()
     }
 
     /// Synchronizes dynamic launch-config commands into `CommandRegistry` using the active locale
@@ -125,7 +130,7 @@ impl PawshWorkbench {
         let summaries = self.launch_config_summaries();
         let i18n = self.i18n_snapshot();
         let owner = PluginId::from("pawsh.core.launch_configs");
-        let cmds = self.plugin_host.commands_mut();
+        let cmds = self.services.plugin_host.commands_mut();
         cmds.unregister_plugin(&owner);
         for item in summaries {
             let cmd_id = item.launch_command_id();
@@ -165,7 +170,7 @@ impl PawshWorkbench {
     /// Collects live pane CWDs from mounted `TerminalPaneView`s for accurate layout snapshotting.
     fn collect_live_pane_cwds(&self, cx: &Context<Self>) -> HashMap<PaneId, String> {
         let mut out = HashMap::new();
-        for (&pane_id, pane) in &self.pane_views {
+        for (&pane_id, pane) in &self.sessions.pane_views {
             let pane_ref = pane.read(cx);
             if let Some(osc) = pane_ref.snapshot().cwd.as_deref()
                 && !osc.trim().is_empty()
@@ -183,7 +188,7 @@ impl PawshWorkbench {
     /// Opens the "Save Current Layout as Launch Config…" Z5 modal populated from open tabs/splits.
     pub fn open_save_launch_config_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_manage_launch_configs_modal(cx);
-        if self.save_launch_config_modal.is_some() {
+        if self.overlays.save_launch_config_modal.is_some() {
             self.close_save_launch_config_modal(cx);
         }
         let live_cwds = self.collect_live_pane_cwds(cx);
@@ -195,6 +200,7 @@ impl PawshWorkbench {
         let captured =
             snapshot_current_layout_as_launch_config(&self.state, &live_cwds, default_name, "");
         let existing_names: Vec<String> = self
+            .services
             .launch_configs_state
             .read()
             .user_file
@@ -202,11 +208,11 @@ impl PawshWorkbench {
             .iter()
             .map(|c| c.name.clone())
             .collect();
-        self.save_launch_config_modal =
+        self.overlays.save_launch_config_modal =
             Some(SaveLaunchConfigModalState::new(captured, existing_names));
         let i18n = self.i18n_snapshot();
         a11y::push_save_launch_config_modal_scope(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             &a11y::SaveLaunchConfigA11yLabels {
                 title: i18n.msg(WorkbenchKey::LaunchSaveTitle).as_ref(),
                 name_label: i18n.msg(WorkbenchKey::LaunchSaveNameLabel).as_ref(),
@@ -216,24 +222,28 @@ impl PawshWorkbench {
             },
         );
         let now = std::time::Instant::now();
-        self.save_launch_config_motion
-            .sync_overlay_policy(&self.motion);
-        self.save_launch_config_motion.set_open_at(true, now);
+        self.overlays
+            .save_launch_config_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays
+            .save_launch_config_motion
+            .set_open_at(true, now);
         self.ensure_workbench_focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn close_save_launch_config_modal(&mut self, cx: &mut Context<Self>) {
-        if self.save_launch_config_modal.is_none() {
+        if self.overlays.save_launch_config_modal.is_none() {
             return;
         }
-        self.save_launch_config_modal = None;
+        self.overlays.save_launch_config_modal = None;
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             a11y::FOCUS_SCOPE_SAVE_LAUNCH_CONFIG,
             a11y::A11Y_NODE_SAVE_LAUNCH_DIALOG,
         );
-        self.save_launch_config_motion
+        self.overlays
+            .save_launch_config_motion
             .set_open_at(false, std::time::Instant::now());
         cx.notify();
     }
@@ -257,7 +267,7 @@ impl PawshWorkbench {
     ) {
         match action {
             SaveLaunchConfigAction::FocusField(field) => {
-                if let Some(modal) = self.save_launch_config_modal.as_mut() {
+                if let Some(modal) = self.overlays.save_launch_config_modal.as_mut() {
                     let clamped = field.min(1);
                     modal.focus_field = clamped;
                     let node = if clamped == 0 {
@@ -265,7 +275,7 @@ impl PawshWorkbench {
                     } else {
                         a11y::A11Y_NODE_SAVE_LAUNCH_DESC
                     };
-                    a11y::focus_a11y_node(&mut self.a11y, node);
+                    a11y::focus_a11y_node(&mut self.overlays.a11y, node);
                     cx.notify();
                 }
             }
@@ -274,7 +284,7 @@ impl PawshWorkbench {
                 anchor,
                 cursor,
             } => {
-                if let Some(modal) = self.save_launch_config_modal.as_mut() {
+                if let Some(modal) = self.overlays.save_launch_config_modal.as_mut() {
                     let clamped = field.min(1);
                     modal.focus_field = clamped;
                     modal.active_edit_mut().set_selection(anchor, cursor);
@@ -283,7 +293,7 @@ impl PawshWorkbench {
                     } else {
                         a11y::A11Y_NODE_SAVE_LAUNCH_DESC
                     };
-                    a11y::focus_a11y_node(&mut self.a11y, node);
+                    a11y::focus_a11y_node(&mut self.overlays.a11y, node);
                     cx.notify();
                 }
             }
@@ -301,7 +311,7 @@ impl PawshWorkbench {
             .i18n_snapshot()
             .msg(WorkbenchKey::LaunchSaveEmptyError)
             .into_owned();
-        let Some(modal) = self.save_launch_config_modal.as_mut() else {
+        let Some(modal) = self.overlays.save_launch_config_modal.as_mut() else {
             return;
         };
         let name = modal.name_input.text().trim().to_string();
@@ -320,7 +330,7 @@ impl PawshWorkbench {
         }
 
         let updated_file = {
-            let mut guard = self.launch_configs_state.write();
+            let mut guard = self.services.launch_configs_state.write();
             if let Err(err) = guard.user_file.upsert(&cfg) {
                 modal.error = Some(err.to_string());
                 cx.notify();
@@ -351,7 +361,7 @@ impl PawshWorkbench {
         text: &str,
         cx: &mut Context<Self>,
     ) {
-        if let Some(modal) = self.save_launch_config_modal.as_mut()
+        if let Some(modal) = self.overlays.save_launch_config_modal.as_mut()
             && modal.focus_field < 2
             && modal.active_edit_mut().insert_single_line(text)
         {
@@ -374,11 +384,11 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "tab" && no_cmd_mods {
-            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+            let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                 shift: ks.modifiers.shift,
             });
-            let focused_node = self.a11y.focus_manager().focused();
-            if let Some(modal) = self.save_launch_config_modal.as_mut() {
+            let focused_node = self.overlays.a11y.focus_manager().focused();
+            if let Some(modal) = self.overlays.save_launch_config_modal.as_mut() {
                 modal.focus_field = match focused_node {
                     Some(a11y::A11Y_NODE_SAVE_LAUNCH_NAME) => 0,
                     Some(a11y::A11Y_NODE_SAVE_LAUNCH_DESC) => 1,
@@ -390,7 +400,9 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "enter" && no_cmd_mods {
-            if self.a11y.focus_manager().focused() == Some(a11y::A11Y_NODE_SAVE_LAUNCH_CANCEL) {
+            if self.overlays.a11y.focus_manager().focused()
+                == Some(a11y::A11Y_NODE_SAVE_LAUNCH_CANCEL)
+            {
                 self.close_save_launch_config_modal(cx);
             } else {
                 self.submit_save_launch_config(window, cx);
@@ -402,11 +414,12 @@ impl PawshWorkbench {
             && no_cmd_mods
             && !ks.modifiers.shift
             && self
+                .overlays
                 .save_launch_config_modal
                 .as_ref()
                 .is_some_and(|m| m.focus_field >= 2)
         {
-            match self.a11y.focus_manager().focused() {
+            match self.overlays.a11y.focus_manager().focused() {
                 Some(a11y::A11Y_NODE_SAVE_LAUNCH_CANCEL) => {
                     self.close_save_launch_config_modal(cx);
                 }
@@ -419,6 +432,7 @@ impl PawshWorkbench {
             return;
         }
         if self
+            .overlays
             .save_launch_config_modal
             .as_ref()
             .is_some_and(|m| m.focus_field >= 2)
@@ -432,7 +446,7 @@ impl PawshWorkbench {
         ) {
             return;
         }
-        if let Some(modal) = self.save_launch_config_modal.as_mut() {
+        if let Some(modal) = self.overlays.save_launch_config_modal.as_mut() {
             match modal.active_edit_mut().handle_keystroke(ks, cx, false) {
                 TextEditOutcome::TextChanged => {
                     modal.error = None;
@@ -453,36 +467,39 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.manage_launch_configs_open {
+        if self.overlays.manage_launch_configs_open {
             self.close_manage_launch_configs_modal(cx);
         }
-        self.manage_launch_configs_open = true;
+        self.overlays.manage_launch_configs_open = true;
         let i18n = self.i18n_snapshot();
         a11y::push_manage_launch_configs_modal_scope(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             i18n.msg(WorkbenchKey::LaunchManageTitle).as_ref(),
             i18n.msg(WorkbenchKey::LaunchSaveCurrentBtn).as_ref(),
             i18n.msg(WorkbenchKey::LaunchManageCloseBtn).as_ref(),
         );
-        self.manage_launch_configs_motion
-            .sync_overlay_policy(&self.motion);
-        self.manage_launch_configs_motion
+        self.overlays
+            .manage_launch_configs_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays
+            .manage_launch_configs_motion
             .set_open_at(true, std::time::Instant::now());
         self.ensure_workbench_focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn close_manage_launch_configs_modal(&mut self, cx: &mut Context<Self>) {
-        if !self.manage_launch_configs_open {
+        if !self.overlays.manage_launch_configs_open {
             return;
         }
-        self.manage_launch_configs_open = false;
+        self.overlays.manage_launch_configs_open = false;
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             a11y::FOCUS_SCOPE_MANAGE_LAUNCH_CONFIGS,
             a11y::A11Y_NODE_MANAGE_LAUNCH_DIALOG,
         );
-        self.manage_launch_configs_motion
+        self.overlays
+            .manage_launch_configs_motion
             .set_open_at(false, std::time::Instant::now());
         cx.notify();
     }
@@ -538,7 +555,7 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "tab" && no_cmd_mods {
-            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+            let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                 shift: ks.modifiers.shift,
             });
             cx.notify();
@@ -546,7 +563,7 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "enter" && no_cmd_mods {
-            match self.a11y.focus_manager().focused() {
+            match self.overlays.a11y.focus_manager().focused() {
                 Some(a11y::A11Y_NODE_MANAGE_LAUNCH_SAVE) => {
                     self.open_save_launch_config_modal(window, cx);
                 }
@@ -567,7 +584,7 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         let updated = {
-            let mut guard = self.launch_configs_state.write();
+            let mut guard = self.services.launch_configs_state.write();
             if !guard.user_file.remove(name) {
                 return;
             }
@@ -597,7 +614,7 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         let updated = {
-            let mut guard = self.launch_configs_state.write();
+            let mut guard = self.services.launch_configs_state.write();
             if !guard.trust_file.revoke_trust(repo_root) {
                 return;
             }
@@ -627,17 +644,17 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.workspace_trust_modal.is_some() {
+        if self.overlays.workspace_trust_modal.is_some() {
             self.close_workspace_trust_modal(cx);
         }
-        self.workspace_trust_modal = Some(WorkspaceTrustModalState {
+        self.overlays.workspace_trust_modal = Some(WorkspaceTrustModalState {
             repo_workspace,
             requested_config_name,
             trust_status,
         });
         let i18n = self.i18n_snapshot();
         a11y::push_workspace_trust_modal_scope(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             &a11y::WorkspaceTrustA11yLabels {
                 title: i18n.msg(WorkbenchKey::WorkspaceTrustTitle).as_ref(),
                 cancel_label: i18n.msg(WorkbenchKey::WorkspaceTrustCancelBtn).as_ref(),
@@ -645,25 +662,28 @@ impl PawshWorkbench {
                 approve_label: i18n.msg(WorkbenchKey::WorkspaceTrustApproveBtn).as_ref(),
             },
         );
-        self.workspace_trust_motion
-            .sync_overlay_policy(&self.motion);
-        self.workspace_trust_motion
+        self.overlays
+            .workspace_trust_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays
+            .workspace_trust_motion
             .set_open_at(true, std::time::Instant::now());
         self.ensure_workbench_focus(window, cx);
         cx.notify();
     }
 
     pub(super) fn close_workspace_trust_modal(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_trust_modal.is_none() {
+        if self.overlays.workspace_trust_modal.is_none() {
             return;
         }
-        self.workspace_trust_modal = None;
+        self.overlays.workspace_trust_modal = None;
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             a11y::FOCUS_SCOPE_WORKSPACE_TRUST,
             a11y::A11Y_NODE_WORKSPACE_TRUST_DIALOG,
         );
-        self.workspace_trust_motion
+        self.overlays
+            .workspace_trust_motion
             .set_open_at(false, std::time::Instant::now());
         cx.notify();
     }
@@ -683,7 +703,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(modal) = self.workspace_trust_modal.clone() else {
+        let Some(modal) = self.overlays.workspace_trust_modal.clone() else {
             return;
         };
         self.close_workspace_trust_modal(cx);
@@ -712,7 +732,7 @@ impl PawshWorkbench {
             }
             WorkspaceTrustAction::TrustAndOpen => {
                 let updated_trust = {
-                    let mut guard = self.launch_configs_state.write();
+                    let mut guard = self.services.launch_configs_state.write();
                     guard.trust_file.grant_trust(
                         &modal.repo_workspace.repo_root,
                         &modal.repo_workspace.sha256_hex,
@@ -764,7 +784,7 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "tab" && no_cmd_mods {
-            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+            let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                 shift: ks.modifiers.shift,
             });
             cx.notify();
@@ -772,7 +792,7 @@ impl PawshWorkbench {
             return;
         }
         if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift)) && no_cmd_mods {
-            match self.a11y.focus_manager().focused() {
+            match self.overlays.a11y.focus_manager().focused() {
                 Some(a11y::A11Y_NODE_WORKSPACE_TRUST_CANCEL) => {
                     self.handle_workspace_trust_action(WorkspaceTrustAction::Cancel, window, cx);
                 }
@@ -818,7 +838,7 @@ impl PawshWorkbench {
                 let _ = this.update(cx, |wb, cx| match probe_res {
                     Ok(Some(repo_ws)) => {
                         let status = {
-                            let mut guard = wb.launch_configs_state.write();
+                            let mut guard = wb.services.launch_configs_state.write();
                             let st = guard
                                 .trust_file
                                 .check_trust(&repo_ws.repo_root, &repo_ws.sha256_hex);
@@ -860,7 +880,8 @@ impl PawshWorkbench {
 
     #[must_use]
     pub(super) fn has_user_launch_config(&self, name: &str) -> bool {
-        self.launch_configs_state
+        self.services
+            .launch_configs_state
             .read()
             .user_file
             .find(name)
@@ -869,7 +890,8 @@ impl PawshWorkbench {
 
     #[must_use]
     pub(super) fn find_active_repo_root_for_config(&self, name: &str) -> Option<PathBuf> {
-        self.launch_configs_state
+        self.services
+            .launch_configs_state
             .read()
             .active_repo_workspaces
             .iter()
@@ -886,6 +908,7 @@ impl PawshWorkbench {
     ) -> Option<LaunchConfigInvokeOutcome> {
         let name = raw_name.trim();
         let cfg = self
+            .services
             .launch_configs_state
             .read()
             .user_file
@@ -988,7 +1011,7 @@ impl PawshWorkbench {
             ));
         };
         let status = {
-            let mut guard = self.launch_configs_state.write();
+            let mut guard = self.services.launch_configs_state.write();
             let st = guard
                 .trust_file
                 .check_trust(&repo_ws.repo_root, &repo_ws.sha256_hex);
@@ -1207,7 +1230,12 @@ impl PawshWorkbench {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if self.plugin_host.transport_provider("ssh").is_none() {
+            if self
+                .services
+                .plugin_host
+                .transport_provider("ssh")
+                .is_none()
+            {
                 let notice_sid = self
                     .state
                     .active_pane_and_session()
@@ -1219,6 +1247,7 @@ impl PawshWorkbench {
                 return None;
             }
             let ssh_provider = self
+                .services
                 .plugin_host
                 .quick_connect_providers()
                 .iter()
@@ -1331,14 +1360,14 @@ impl PawshWorkbench {
                 env_tag,
                 from_paste: false,
             };
-            let decision = self.plugin_host.evaluate_command_intercept(&ctx);
+            let decision = self.services.plugin_host.evaluate_command_intercept(&ctx);
             match decision {
                 CommandInterceptDecision::Allow => {
                     allowed_cmds.push(cmd);
                 }
                 CommandInterceptDecision::Confirm { .. }
                 | CommandInterceptDecision::Block { .. } => {
-                    if self.command_guard_pending.is_some() {
+                    if self.overlays.command_guard_pending.is_some() {
                         let msg = self
                             .i18n_snapshot()
                             .fmt(WorkbenchKey::launch_startup_guard_busy_toast(&cmd));
@@ -1382,8 +1411,8 @@ impl PawshWorkbench {
                 let bytes = ipc_handler::format_send_text_bytes(&cmd, true);
                 let still_alive = this
                     .update(cx, |wb, _cx| {
-                        if wb.sessions.get(session_id).is_some() {
-                            wb.sessions.write_bytes(session_id, bytes);
+                        if wb.sessions.manager.get(session_id).is_some() {
+                            wb.sessions.manager.write_bytes(session_id, bytes);
                             true
                         } else {
                             false
@@ -1400,7 +1429,7 @@ impl PawshWorkbench {
 
     fn persist_launch_configs_async(&mut self, file: LaunchConfigsFile, cx: &mut Context<Self>) {
         let store = self.state.config_store.clone();
-        self.launch_configs_save_task = Some(cx.spawn(async move |this, cx| {
+        self.services.launch_configs_save_task = Some(cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { store.save_launch_configs(&file) })
@@ -1420,7 +1449,7 @@ impl PawshWorkbench {
 
     fn persist_workspace_trust_async(&mut self, file: WorkspaceTrustFile, cx: &mut Context<Self>) {
         let store = self.state.config_store.clone();
-        self.workspace_trust_save_task = Some(cx.spawn(async move |this, cx| {
+        self.services.workspace_trust_save_task = Some(cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { store.save_workspace_trust(&file) })
@@ -1445,7 +1474,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let revision = self.launch_configs_state.read().revision;
+        let revision = self.services.launch_configs_state.read().revision;
         let mut follow = VecDeque::new();
         self.broadcast_host_event(
             &HostEvent::ConfigSaved { revision },

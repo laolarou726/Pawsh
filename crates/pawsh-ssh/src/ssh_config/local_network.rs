@@ -246,6 +246,8 @@ fn enumerate_windows_interface_ips() -> Vec<IpAddr> {
                             if family == AF_INET {
                                 // SAFETY: `sa_family == AF_INET` guarantees `SOCKADDR_IN`.
                                 let sin = unsafe { &*sa.cast::<SOCKADDR_IN>() };
+                                // SAFETY: `GetAdaptersAddresses` initialized `sin_addr` as an IPv4 address;
+                                // reading the plain `u32` union field `S_addr` has no invalid bit patterns.
                                 let bytes = unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes();
                                 let ip = IpAddr::V4(Ipv4Addr::from(bytes));
                                 if !ips.contains(&ip) {
@@ -254,6 +256,8 @@ fn enumerate_windows_interface_ips() -> Vec<IpAddr> {
                             } else if family == AF_INET6 {
                                 // SAFETY: `sa_family == AF_INET6` guarantees `SOCKADDR_IN6`.
                                 let sin6 = unsafe { &*sa.cast::<SOCKADDR_IN6>() };
+                                // SAFETY: `GetAdaptersAddresses` initialized `sin6_addr` as an IPv6 address;
+                                // reading the plain `[u8; 16]` union field `Byte` has no invalid bit patterns.
                                 let bytes = unsafe { sin6.sin6_addr.u.Byte };
                                 let ip = IpAddr::V6(Ipv6Addr::from(bytes));
                                 if !ips.contains(&ip) {

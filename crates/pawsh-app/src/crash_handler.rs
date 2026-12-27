@@ -462,6 +462,9 @@ mod win32 {
         }
     }
 
+    /// # Safety
+    /// `path_ptr` must be null or point to a valid NUL-terminated UTF-16 path string that
+    /// remains readable for the duration of this call.
     unsafe fn append_bytes_wide(path_ptr: *const u16, data: &[u8]) {
         if path_ptr.is_null() || data.is_empty() {
             return;
@@ -636,6 +639,9 @@ mod unix {
         }
     }
 
+    /// # Safety
+    /// `path_ptr` must be null or point to a valid NUL-terminated C path string that remains
+    /// readable for the duration of this async-signal-safe call.
     unsafe fn append_bytes_fd(path_ptr: *const libc::c_char, data: &[u8]) {
         if path_ptr.is_null() || data.is_empty() {
             return;
@@ -715,6 +721,9 @@ mod unix {
         }
     }
 
+    /// # Safety
+    /// `info` must be a valid non-null `siginfo_t` pointer supplied by the kernel for an
+    /// `SA_SIGINFO` signal handler invocation.
     unsafe fn extract_fault_addr(info: *mut libc::siginfo_t) -> usize {
         #[cfg(target_os = "linux")]
         {

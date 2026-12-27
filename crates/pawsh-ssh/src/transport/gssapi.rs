@@ -418,6 +418,9 @@ mod unix_gssapi {
 
     static GSSAPI_LIB: OnceLock<Option<GssapiVtable>> = OnceLock::new();
 
+    /// # Safety
+    /// `handle` must be a valid `dlopen` handle and the exported symbol `name` must have the exact
+    /// C ABI signature of function pointer type `F`.
     unsafe fn resolve_symbol<F: Copy>(handle: *mut c_void, name: &CStr) -> Option<F> {
         // SAFETY: `handle` is a valid `dlopen` handle and `name` is NUL-terminated.
         let sym = unsafe { libc::dlsym(handle, name.as_ptr()) };
@@ -882,6 +885,9 @@ mod windows_sspi {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// # Safety
+    /// `module` must be a valid loaded DLL handle and the exported symbol `name` must have the
+    /// exact ABI signature of function pointer type `F`.
     unsafe fn resolve_win<F: Copy>(module: HMODULE, name: &std::ffi::CStr) -> Option<F> {
         // SAFETY: `module` is a valid loaded DLL handle and `name` is NUL-terminated.
         let sym = unsafe { GetProcAddress(module, PCSTR::from_raw(name.as_ptr().cast())) }?;

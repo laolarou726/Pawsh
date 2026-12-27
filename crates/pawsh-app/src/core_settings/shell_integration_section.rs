@@ -320,7 +320,6 @@ fn should_show_legacy_clean_banner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::init_app_i18n;
     use pawsh_core::{I18nRegistry, Locale, SurfaceStyle, ThemePalette};
     use pawsh_term::{LegacyRcMatch, LegacyRcRemovalReport, LegacyRcScanReport, RcFileShell};
     use std::path::PathBuf;
@@ -330,7 +329,6 @@ mod tests {
     fn shell_integration_section_renders_all_modes_and_migration_states_bilingual_and_high_contrast()
      {
         for locale in [Locale::En, Locale::ZhCn] {
-            let _ = init_app_i18n(Some(locale));
             let reg = I18nRegistry::with_core_bundles(locale);
             reg.register_bundles(
                 &pawsh_core::PluginId::new(crate::i18n::APP_I18N_OWNER),

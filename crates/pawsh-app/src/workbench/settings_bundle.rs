@@ -43,42 +43,42 @@ impl PawshWorkbench {
     /// warning signature).
     #[must_use]
     pub(crate) fn should_show_unknown_keys_banner(&self) -> bool {
-        if self.config_recovery.is_some() {
+        if self.chrome.config_recovery.is_some() {
             return false;
         }
-        let Some(sig) = self.config_load_report.warning_signature() else {
+        let Some(sig) = self.chrome.config_load_report.warning_signature() else {
             return false;
         };
-        self.unknown_keys_dismissed_sig.as_deref() != Some(sig.as_str())
+        self.chrome.unknown_keys_dismissed_sig.as_deref() != Some(sig.as_str())
     }
 
-    /// Refreshes `self.config_load_report` from `ConfigStore`, clearing any prior dismissal once
+    /// Refreshes `self.chrome.config_load_report` from `ConfigStore`, clearing any prior dismissal once
     /// warnings resolve (or when a different set of unknown keys appears on hot-reload).
     pub(crate) fn refresh_config_load_report(&mut self) {
         let next = self.state.config_store.last_load_report();
         let next_sig = next.warning_signature();
-        if next_sig.is_none() || self.unknown_keys_dismissed_sig != next_sig {
-            self.unknown_keys_dismissed_sig = None;
+        if next_sig.is_none() || self.chrome.unknown_keys_dismissed_sig != next_sig {
+            self.chrome.unknown_keys_dismissed_sig = None;
         }
-        self.config_load_report = next;
+        self.chrome.config_load_report = next;
         self.sync_unknown_keys_a11y();
     }
 
     /// Synchronizes the unknown-keys warning banner's accessibility subtree (`A11yRole::Alert`).
     pub(crate) fn sync_unknown_keys_a11y(&mut self) {
         if !self.should_show_unknown_keys_banner() {
-            a11y::sync_unknown_keys_a11y(&mut self.a11y, None);
+            a11y::sync_unknown_keys_a11y(&mut self.overlays.a11y, None);
             return;
         }
         let i18n = self.i18n_snapshot();
-        let detail = format_unknown_keys_detail(&self.config_load_report, &i18n);
+        let detail = format_unknown_keys_detail(&self.chrome.config_load_report, &i18n);
         let banner_label = i18n.fmt(WorkbenchKey::config_unknown_keys_banner_a11y(
             detail.as_str(),
         ));
         let open_label = i18n.msg(WorkbenchKey::ConfigUnknownKeysOpenConfig);
         let dismiss_label = i18n.msg(WorkbenchKey::ConfigUnknownKeysDismiss);
         a11y::sync_unknown_keys_a11y(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             Some(UnknownKeysA11yLabels {
                 banner: banner_label.as_str(),
                 open_config: open_label.as_ref(),
@@ -93,11 +93,11 @@ impl PawshWorkbench {
             return;
         }
         let i18n = self.i18n_snapshot();
-        let detail = format_unknown_keys_detail(&self.config_load_report, &i18n);
+        let detail = format_unknown_keys_detail(&self.chrome.config_load_report, &i18n);
         let msg = i18n.fmt(WorkbenchKey::config_unknown_keys_banner_a11y(
             detail.as_str(),
         ));
-        a11y::announce_unknown_keys(&self.a11y, msg.as_str());
+        a11y::announce_unknown_keys(&self.overlays.a11y, msg.as_str());
     }
 
     /// Handles **Open `config.toml`** and **Dismiss** actions from the unknown-keys warning banner.
@@ -136,7 +136,8 @@ impl PawshWorkbench {
                 .detach();
             }
             UnknownKeysBannerAction::Dismiss => {
-                self.unknown_keys_dismissed_sig = self.config_load_report.warning_signature();
+                self.chrome.unknown_keys_dismissed_sig =
+                    self.chrome.config_load_report.warning_signature();
                 self.sync_unknown_keys_a11y();
                 cx.notify();
             }
@@ -191,7 +192,7 @@ impl PawshWorkbench {
     ) {
         match action {
             CoreSettingsBundleAction::ExportSettings => {
-                if self.settings_bundle_ui.busy {
+                if self.overlays.settings_bundle_ui.busy {
                     return;
                 }
                 let default_dir = default_settings_picker_dir();
@@ -199,15 +200,15 @@ impl PawshWorkbench {
                 let rx = cx.prompt_for_new_path(&default_dir, Some(suggested.as_str()));
                 let store = self.state.config_store.clone();
 
-                self.settings_bundle_ui.busy = true;
+                self.overlays.settings_bundle_ui.busy = true;
                 cx.notify();
 
-                self.settings_bundle_task = Some(cx.spawn(async move |this, cx| {
+                self.services.settings_bundle_task = Some(cx.spawn(async move |this, cx| {
                     let dest_path = match rx.await {
                         Ok(Ok(Some(path))) => path,
                         Ok(Ok(None)) | Err(_) => {
                             let _ = this.update(cx, |wb, cx| {
-                                wb.settings_bundle_ui.busy = false;
+                                wb.overlays.settings_bundle_ui.busy = false;
                                 cx.notify();
                             });
                             return;
@@ -219,17 +220,21 @@ impl PawshWorkbench {
                             );
                             let err_text = picker_err.to_string();
                             let _ = this.update(cx, |wb, cx| {
-                                wb.settings_bundle_ui.busy = false;
+                                wb.overlays.settings_bundle_ui.busy = false;
                                 let i18n = wb.i18n_snapshot();
                                 let msg = i18n.fmt(WorkbenchKey::settings_bundle_export_failed(
                                     err_text.as_str(),
                                 ));
-                                wb.settings_bundle_ui.status_banner =
+                                wb.overlays.settings_bundle_ui.status_banner =
                                     Some(SettingsBundleStatusBanner {
                                         tone: Tone::Danger,
                                         message: msg.clone(),
                                     });
-                                a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                a11y::announce_config_recovery(
+                                    &wb.overlays.a11y,
+                                    msg.as_str(),
+                                    true,
+                                );
                                 wb.show_config_notice(NoticeLevel::Error, msg, 6500, cx);
                                 cx.notify();
                             });
@@ -243,7 +248,7 @@ impl PawshWorkbench {
                         .await;
 
                     let _ = this.update(cx, |wb, cx| {
-                        wb.settings_bundle_ui.busy = false;
+                        wb.overlays.settings_bundle_ui.busy = false;
                         let i18n = wb.i18n_snapshot();
                         match res {
                             Ok(summary) => {
@@ -258,12 +263,12 @@ impl PawshWorkbench {
                                         display_path.as_str(),
                                     ))
                                 };
-                                wb.settings_bundle_ui.status_banner =
+                                wb.overlays.settings_bundle_ui.status_banner =
                                     Some(SettingsBundleStatusBanner {
                                         tone: Tone::Success,
                                         message: msg.clone(),
                                     });
-                                a11y::announce_unknown_keys(&wb.a11y, msg.as_str());
+                                a11y::announce_unknown_keys(&wb.overlays.a11y, msg.as_str());
                                 wb.show_config_notice(NoticeLevel::Success, msg, 5500, cx);
                             }
                             Err(err) => {
@@ -272,12 +277,16 @@ impl PawshWorkbench {
                                 let msg = i18n.fmt(WorkbenchKey::settings_bundle_export_failed(
                                     err_text.as_str(),
                                 ));
-                                wb.settings_bundle_ui.status_banner =
+                                wb.overlays.settings_bundle_ui.status_banner =
                                     Some(SettingsBundleStatusBanner {
                                         tone: Tone::Danger,
                                         message: msg.clone(),
                                     });
-                                a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                a11y::announce_config_recovery(
+                                    &wb.overlays.a11y,
+                                    msg.as_str(),
+                                    true,
+                                );
                                 wb.show_config_notice(NoticeLevel::Error, msg, 6500, cx);
                             }
                         }
@@ -286,7 +295,7 @@ impl PawshWorkbench {
                 }));
             }
             CoreSettingsBundleAction::ImportSettings => {
-                if self.settings_bundle_ui.busy {
+                if self.overlays.settings_bundle_ui.busy {
                     return;
                 }
                 let i18n = self.i18n_snapshot();
@@ -300,17 +309,17 @@ impl PawshWorkbench {
                 let store = self.state.config_store.clone();
                 let win_handle = window.window_handle();
 
-                self.settings_bundle_ui.busy = true;
+                self.overlays.settings_bundle_ui.busy = true;
                 cx.notify();
 
-                self.settings_bundle_task = Some(cx.spawn(async move |this, cx| {
+                self.services.settings_bundle_task = Some(cx.spawn(async move |this, cx| {
                     let zip_path = match rx.await {
                         Ok(Ok(Some(paths))) => {
                             if let Some(path) = paths.into_iter().next() {
                                 path
                             } else {
                                 let _ = this.update(cx, |wb, cx| {
-                                    wb.settings_bundle_ui.busy = false;
+                                    wb.overlays.settings_bundle_ui.busy = false;
                                     cx.notify();
                                 });
                                 return;
@@ -318,7 +327,7 @@ impl PawshWorkbench {
                         }
                         Ok(Ok(None)) | Err(_) => {
                             let _ = this.update(cx, |wb, cx| {
-                                wb.settings_bundle_ui.busy = false;
+                                wb.overlays.settings_bundle_ui.busy = false;
                                 cx.notify();
                             });
                             return;
@@ -330,18 +339,22 @@ impl PawshWorkbench {
                             );
                             let err_text = picker_err.to_string();
                             let _ = this.update(cx, |wb, cx| {
-                                wb.settings_bundle_ui.busy = false;
+                                wb.overlays.settings_bundle_ui.busy = false;
                                 let i18n = wb.i18n_snapshot();
                                 let msg =
                                     i18n.fmt(WorkbenchKey::settings_bundle_import_inspect_failed(
                                         err_text.as_str(),
                                     ));
-                                wb.settings_bundle_ui.status_banner =
+                                wb.overlays.settings_bundle_ui.status_banner =
                                     Some(SettingsBundleStatusBanner {
                                         tone: Tone::Danger,
                                         message: msg.clone(),
                                     });
-                                a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                a11y::announce_config_recovery(
+                                    &wb.overlays.a11y,
+                                    msg.as_str(),
+                                    true,
+                                );
                                 wb.show_config_notice(NoticeLevel::Error, msg, 6500, cx);
                                 cx.notify();
                             });
@@ -356,7 +369,7 @@ impl PawshWorkbench {
 
                     if let Err(win_err) = win_handle.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |wb, cx| {
-                            wb.settings_bundle_ui.busy = false;
+                            wb.overlays.settings_bundle_ui.busy = false;
                             match inspect_res {
                                 Ok(preview) => {
                                     window.activate_window();
@@ -374,12 +387,16 @@ impl PawshWorkbench {
                                             err_text.as_str(),
                                         ),
                                     );
-                                    wb.settings_bundle_ui.status_banner =
+                                    wb.overlays.settings_bundle_ui.status_banner =
                                         Some(SettingsBundleStatusBanner {
                                             tone: Tone::Danger,
                                             message: msg.clone(),
                                         });
-                                    a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                    a11y::announce_config_recovery(
+                                        &wb.overlays.a11y,
+                                        msg.as_str(),
+                                        true,
+                                    );
                                     wb.show_config_notice(NoticeLevel::Error, msg, 6500, cx);
                                 }
                             }
@@ -394,44 +411,45 @@ impl PawshWorkbench {
                 }));
             }
             CoreSettingsBundleAction::CancelImport => {
-                if !self.settings_bundle_ui.busy {
+                if !self.overlays.settings_bundle_ui.busy {
                     self.close_settings_import_preview(cx);
                 }
             }
             CoreSettingsBundleAction::ConfirmImport => {
-                if self.settings_bundle_ui.busy {
+                if self.overlays.settings_bundle_ui.busy {
                     return;
                 }
-                let Some(preview) = self.settings_bundle_ui.import_preview.clone() else {
+                let Some(preview) = self.overlays.settings_bundle_ui.import_preview.clone() else {
                     return;
                 };
-                self.settings_bundle_ui.busy = true;
+                self.overlays.settings_bundle_ui.busy = true;
                 cx.notify();
 
                 let store = self.state.config_store.clone();
                 let win_handle = window.window_handle();
 
-                self.settings_bundle_task =
-                    Some(cx.spawn(async move |this, cx| {
-                        let apply_res = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let res = apply_settings_bundle_import(&store, &preview)?;
-                                let reloaded_launch = res
-                                    .launch_configs_updated
-                                    .then(|| store.load_launch_configs_or_default());
-                                Ok::<_, pawsh_config::BundleError>((res, reloaded_launch))
-                            })
-                            .await;
+                self.services.settings_bundle_task = Some(cx.spawn(async move |this, cx| {
+                    let apply_res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let res = apply_settings_bundle_import(&store, &preview)?;
+                            let reloaded_launch = res
+                                .launch_configs_updated
+                                .then(|| store.load_launch_configs_or_default());
+                            Ok::<_, pawsh_config::BundleError>((res, reloaded_launch))
+                        })
+                        .await;
 
-                        if let Err(win_err) = win_handle.update(cx, |_, window, cx| {
-                            let _ = this.update(cx, |wb, cx| {
-                            wb.settings_bundle_ui.busy = false;
+                    if let Err(win_err) = win_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |wb, cx| {
+                            wb.overlays.settings_bundle_ui.busy = false;
                             match apply_res {
                                 Ok((result, reloaded_launch)) => {
                                     wb.close_settings_import_preview(cx);
-                                    wb.config_recovery = wb.state.config_store.recovery_state();
-                                    let rev = wb.last_seen_config_watch_rev.saturating_add(1);
+                                    wb.chrome.config_recovery =
+                                        wb.state.config_store.recovery_state();
+                                    let rev =
+                                        wb.services.last_seen_config_watch_rev.saturating_add(1);
                                     wb.apply_reloaded_config(&result.config, rev, window, cx);
                                     wb.sync_config_recovery_a11y();
                                     wb.refresh_config_load_report();
@@ -446,61 +464,69 @@ impl PawshWorkbench {
                                         wb.reload_imported_themes(window, cx);
                                     }
                                     if let Some(launch_file) = reloaded_launch {
-                                        let mut guard = wb.launch_configs_state.write();
+                                        let mut guard = wb.services.launch_configs_state.write();
                                         guard.user_file = launch_file;
                                         guard.revision = guard.revision.saturating_add(1);
                                     }
                                     let i18n = wb.i18n_snapshot();
                                     let backup_label = short_backup_label(&result.backup_path);
-                                    let msg = i18n.fmt(WorkbenchKey::settings_bundle_import_success(
-                                        result.applied_files.len(),
-                                        backup_label.as_str(),
-                                    ));
-                                    wb.settings_bundle_ui.status_banner =
+                                    let msg =
+                                        i18n.fmt(WorkbenchKey::settings_bundle_import_success(
+                                            result.applied_files.len(),
+                                            backup_label.as_str(),
+                                        ));
+                                    wb.overlays.settings_bundle_ui.status_banner =
                                         Some(SettingsBundleStatusBanner {
                                             tone: Tone::Success,
                                             message: msg.clone(),
                                         });
-                                    a11y::announce_unknown_keys(&wb.a11y, msg.as_str());
+                                    a11y::announce_unknown_keys(&wb.overlays.a11y, msg.as_str());
                                     wb.show_config_notice(NoticeLevel::Success, msg, 6000, cx);
                                 }
                                 Err(err) => {
                                     tracing::error!(%err, "failed to apply settings bundle import");
                                     let i18n = wb.i18n_snapshot();
                                     let err_text = err.to_string();
-                                    let msg = i18n.fmt(WorkbenchKey::settings_bundle_import_failed(
-                                        err_text.as_str(),
-                                    ));
-                                    wb.settings_bundle_ui.status_banner =
+                                    let msg =
+                                        i18n.fmt(WorkbenchKey::settings_bundle_import_failed(
+                                            err_text.as_str(),
+                                        ));
+                                    wb.overlays.settings_bundle_ui.status_banner =
                                         Some(SettingsBundleStatusBanner {
                                             tone: Tone::Danger,
                                             message: msg.clone(),
                                         });
-                                    a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                    a11y::announce_config_recovery(
+                                        &wb.overlays.a11y,
+                                        msg.as_str(),
+                                        true,
+                                    );
                                     wb.show_config_notice(NoticeLevel::Error, msg, 6500, cx);
                                 }
                             }
                             cx.notify();
                         });
-                        }) {
-                            tracing::debug!(
-                                error = %win_err,
-                                "window closed before applying settings bundle import result"
-                            );
-                        }
-                    }));
+                    }) {
+                        tracing::debug!(
+                            error = %win_err,
+                            "window closed before applying settings bundle import result"
+                        );
+                    }
+                }));
             }
             CoreSettingsBundleAction::RequestResetAll => {
-                if self.settings_bundle_ui.busy || self.settings_bundle_ui.reset_confirm_open {
+                if self.overlays.settings_bundle_ui.busy
+                    || self.overlays.settings_bundle_ui.reset_confirm_open
+                {
                     return;
                 }
-                self.settings_bundle_ui.reset_confirm_open = true;
+                self.overlays.settings_bundle_ui.reset_confirm_open = true;
                 let i18n = self.i18n_snapshot();
                 let title = i18n.msg(AppSettingsKey::AboutSettingsBundleResetModalTitle);
                 let cancel = i18n.msg(CoreKey::ActionCancel);
                 let confirm = i18n.msg(AppSettingsKey::AboutSettingsBundleResetModalConfirm);
                 a11y::push_settings_reset_modal_scope(
-                    &mut self.a11y,
+                    &mut self.overlays.a11y,
                     title.as_ref(),
                     cancel.as_ref(),
                     confirm.as_ref(),
@@ -510,21 +536,21 @@ impl PawshWorkbench {
                 cx.notify();
             }
             CoreSettingsBundleAction::CancelResetAll => {
-                if !self.settings_bundle_ui.busy {
+                if !self.overlays.settings_bundle_ui.busy {
                     self.close_settings_reset_confirm(cx);
                 }
             }
             CoreSettingsBundleAction::ConfirmResetAll => {
-                if self.settings_bundle_ui.busy {
+                if self.overlays.settings_bundle_ui.busy {
                     return;
                 }
-                self.settings_bundle_ui.busy = true;
+                self.overlays.settings_bundle_ui.busy = true;
                 cx.notify();
 
                 let store = self.state.config_store.clone();
                 let win_handle = window.window_handle();
 
-                self.settings_bundle_task = Some(cx.spawn(async move |this, cx| {
+                self.services.settings_bundle_task = Some(cx.spawn(async move |this, cx| {
                     let reset_res = cx
                         .background_executor()
                         .spawn(async move { reset_all_settings_with_backup(&store) })
@@ -532,12 +558,14 @@ impl PawshWorkbench {
 
                     if let Err(win_err) = win_handle.update(cx, |_, window, cx| {
                         let _ = this.update(cx, |wb, cx| {
-                            wb.settings_bundle_ui.busy = false;
+                            wb.overlays.settings_bundle_ui.busy = false;
                             match reset_res {
                                 Ok(result) => {
                                     wb.close_settings_reset_confirm(cx);
-                                    wb.config_recovery = wb.state.config_store.recovery_state();
-                                    let rev = wb.last_seen_config_watch_rev.saturating_add(1);
+                                    wb.chrome.config_recovery =
+                                        wb.state.config_store.recovery_state();
+                                    let rev =
+                                        wb.services.last_seen_config_watch_rev.saturating_add(1);
                                     wb.apply_reloaded_config(&result.config, rev, window, cx);
                                     wb.sync_config_recovery_a11y();
                                     wb.refresh_config_load_report();
@@ -560,12 +588,12 @@ impl PawshWorkbench {
                                         i18n.msg(WorkbenchKey::SettingsBundleResetSuccess)
                                             .into_owned()
                                     };
-                                    wb.settings_bundle_ui.status_banner =
+                                    wb.overlays.settings_bundle_ui.status_banner =
                                         Some(SettingsBundleStatusBanner {
                                             tone: Tone::Success,
                                             message: msg.clone(),
                                         });
-                                    a11y::announce_unknown_keys(&wb.a11y, msg.as_str());
+                                    a11y::announce_unknown_keys(&wb.overlays.a11y, msg.as_str());
                                     wb.show_config_notice(NoticeLevel::Success, msg, 6500, cx);
                                 }
                                 Err(err) => {
@@ -575,12 +603,16 @@ impl PawshWorkbench {
                                     let msg = i18n.fmt(WorkbenchKey::settings_bundle_reset_failed(
                                         err_text.as_str(),
                                     ));
-                                    wb.settings_bundle_ui.status_banner =
+                                    wb.overlays.settings_bundle_ui.status_banner =
                                         Some(SettingsBundleStatusBanner {
                                             tone: Tone::Danger,
                                             message: msg.clone(),
                                         });
-                                    a11y::announce_config_recovery(&wb.a11y, msg.as_str(), true);
+                                    a11y::announce_config_recovery(
+                                        &wb.overlays.a11y,
+                                        msg.as_str(),
+                                        true,
+                                    );
                                     wb.show_config_notice(NoticeLevel::Error, msg, 6500, cx);
                                 }
                             }
@@ -603,15 +635,15 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let already_open = self.settings_bundle_ui.import_preview.is_some();
-        self.settings_bundle_ui.import_preview = Some(preview);
+        let already_open = self.overlays.settings_bundle_ui.import_preview.is_some();
+        self.overlays.settings_bundle_ui.import_preview = Some(preview);
         if !already_open {
             let i18n = self.i18n_snapshot();
             let title = i18n.msg(AppSettingsKey::AboutSettingsBundleImportModalTitle);
             let cancel = i18n.msg(CoreKey::ActionCancel);
             let apply = i18n.msg(AppSettingsKey::AboutSettingsBundleImportModalApply);
             a11y::push_settings_import_modal_scope(
-                &mut self.a11y,
+                &mut self.overlays.a11y,
                 title.as_ref(),
                 cancel.as_ref(),
                 apply.as_ref(),
@@ -623,11 +655,17 @@ impl PawshWorkbench {
     }
 
     pub(crate) fn close_settings_import_preview(&mut self, cx: &mut Context<Self>) {
-        if self.settings_bundle_ui.import_preview.take().is_none() {
+        if self
+            .overlays
+            .settings_bundle_ui
+            .import_preview
+            .take()
+            .is_none()
+        {
             return;
         }
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             FOCUS_SCOPE_SETTINGS_IMPORT,
             A11Y_NODE_SETTINGS_IMPORT_DIALOG,
         );
@@ -636,12 +674,12 @@ impl PawshWorkbench {
     }
 
     pub(crate) fn close_settings_reset_confirm(&mut self, cx: &mut Context<Self>) {
-        if !self.settings_bundle_ui.reset_confirm_open {
+        if !self.overlays.settings_bundle_ui.reset_confirm_open {
             return;
         }
-        self.settings_bundle_ui.reset_confirm_open = false;
+        self.overlays.settings_bundle_ui.reset_confirm_open = false;
         a11y::pop_modal_scope_with_nodes(
-            &mut self.a11y,
+            &mut self.overlays.a11y,
             FOCUS_SCOPE_SETTINGS_RESET,
             A11Y_NODE_SETTINGS_RESET_DIALOG,
         );
@@ -663,7 +701,7 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "tab" && no_cmd_mods {
-            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+            let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                 shift: ks.modifiers.shift,
             });
             cx.notify();
@@ -671,7 +709,7 @@ impl PawshWorkbench {
             return;
         }
         if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift)) && no_cmd_mods {
-            match self.a11y.focus_manager().focused() {
+            match self.overlays.a11y.focus_manager().focused() {
                 Some(A11Y_NODE_SETTINGS_IMPORT_CANCEL) => {
                     self.handle_settings_bundle_action(
                         CoreSettingsBundleAction::CancelImport,
@@ -710,7 +748,7 @@ impl PawshWorkbench {
             return;
         }
         if ks.key == "tab" && no_cmd_mods {
-            let _ = self.a11y.handle_focus_key(FocusKeyEvent::Tab {
+            let _ = self.overlays.a11y.handle_focus_key(FocusKeyEvent::Tab {
                 shift: ks.modifiers.shift,
             });
             cx.notify();
@@ -718,7 +756,7 @@ impl PawshWorkbench {
             return;
         }
         if (ks.key == "enter" || (ks.key == "space" && !ks.modifiers.shift)) && no_cmd_mods {
-            match self.a11y.focus_manager().focused() {
+            match self.overlays.a11y.focus_manager().focused() {
                 Some(A11Y_NODE_SETTINGS_RESET_CANCEL) => {
                     self.handle_settings_bundle_action(
                         CoreSettingsBundleAction::CancelResetAll,
@@ -748,7 +786,8 @@ impl PawshWorkbench {
             .raw_settings("pawsh.themes")
             .unwrap_or(&empty)
             .clone();
-        self.plugin_host
+        self.services
+            .plugin_host
             .notify_config_changed(&PluginId::from("pawsh.themes"), &theme_cfg);
         let mut follow = VecDeque::new();
         self.broadcast_host_event(

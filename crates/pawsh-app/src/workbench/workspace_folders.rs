@@ -55,12 +55,12 @@ impl PawshWorkbench {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.state.config.workspace.restore_workspace || self.ephemeral_exec_window {
+        if !self.state.config.workspace.restore_workspace || self.chrome.ephemeral_exec_window {
             return;
         }
         let bounds = self.state.config.workspace.restore_window_bounds.then(|| {
-            if self.quake_controller.visor_active
-                && let Some(saved) = self.quake_controller.saved_normal_bounds
+            if self.chrome.quake_controller.visor_active
+                && let Some(saved) = self.chrome.quake_controller.saved_normal_bounds
             {
                 saved
             } else {
@@ -68,15 +68,18 @@ impl PawshWorkbench {
             }
         });
         let tab_org = self
+            .services
             .plugin_host
             .services()
             .get::<Arc<dyn TabOrganizationProvider>>()
             .map(|p| p.snapshot());
         let snap = capture_window_snapshot(&self.state, bounds, tab_org.as_ref());
-        self.workspace_hub
+        self.services
+            .workspace_hub
             .update_window_snapshot(self.state.window_id, snap);
 
         let ws = self
+            .services
             .workspace_hub
             .collect_workspace_state(self.state.window_id, unix_epoch_ms());
         let store = self.state.config_store.clone();
@@ -89,7 +92,7 @@ impl PawshWorkbench {
         } else {
             Vec::new()
         };
-        self.workspace_save_task = Some(cx.spawn(async move |this, cx| {
+        self.services.workspace_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
                 .await;
@@ -158,7 +161,7 @@ impl PawshWorkbench {
                 continue;
             }
             for (pane_id, session_id) in tab.terminal_leaves() {
-                if let Some(worker) = self.sessions.get(session_id) {
+                if let Some(worker) = self.sessions.manager.get(session_id) {
                     out.push((format!("pane-{}", pane_id.as_u64()), worker.clone()));
                 }
             }
@@ -173,8 +176,8 @@ impl PawshWorkbench {
             return;
         }
         let bounds = self.state.config.workspace.restore_window_bounds.then(|| {
-            if self.quake_controller.visor_active
-                && let Some(saved) = self.quake_controller.saved_normal_bounds
+            if self.chrome.quake_controller.visor_active
+                && let Some(saved) = self.chrome.quake_controller.saved_normal_bounds
             {
                 saved
             } else {
@@ -182,14 +185,17 @@ impl PawshWorkbench {
             }
         });
         let tab_org = self
+            .services
             .plugin_host
             .services()
             .get::<Arc<dyn TabOrganizationProvider>>()
             .map(|p| p.snapshot());
         let snap = capture_window_snapshot(&self.state, bounds, tab_org.as_ref());
-        self.workspace_hub
+        self.services
+            .workspace_hub
             .update_window_snapshot(self.state.window_id, snap);
         let ws = self
+            .services
             .workspace_hub
             .collect_workspace_state(self.state.window_id, unix_epoch_ms());
         if let Err(err) = self.state.config_store.save_workspace_state(&ws) {
@@ -281,7 +287,7 @@ impl PawshWorkbench {
             return None;
         }
 
-        if let Some(pane) = self.pane_views.get(&pane_id) {
+        if let Some(pane) = self.sessions.pane_views.get(&pane_id) {
             let pane_ref = pane.read(cx);
             if let Some(osc_cwd) = pane_ref.snapshot().cwd.as_deref()
                 && let Some(clean) =
@@ -677,7 +683,7 @@ impl PawshWorkbench {
     }
 
     pub(super) fn format_log_dir_fallback_warning(&mut self) -> Option<String> {
-        let (failed_dir, err_msg) = self.log_runtime.fallback_warning()?;
+        let (failed_dir, err_msg) = self.services.log_runtime.fallback_warning()?;
         let i18n = self.i18n_snapshot();
         let path_display = failed_dir.display().to_string();
         Some(i18n.fmt(AppSettingsKey::logging_dir_fallback_warning(
@@ -721,6 +727,7 @@ impl PawshWorkbench {
 
         let i18n = self.i18n_snapshot();
         match self
+            .services
             .log_runtime
             .set_log_dir(&candidate, self.state.config_store.root_dir())
         {
@@ -766,24 +773,25 @@ impl PawshWorkbench {
     }
 
     pub(super) fn publish_and_save_recent_workspaces(&mut self, cx: &mut Context<Self>) {
-        self.workspace_hub
+        self.services
+            .workspace_hub
             .set_recent_workspaces(self.state.recent_workspaces.clone());
         if cx.has_global::<AppSharedContext>() {
-            let mut next_rev = self.last_seen_recent_workspaces_rev;
+            let mut next_rev = self.services.last_seen_recent_workspaces_rev;
             cx.update_global::<AppSharedContext, _>(|shared, _cx| {
                 shared.bump_recent_workspaces_revision();
                 next_rev = shared.recent_workspaces_revision;
             });
-            self.last_seen_recent_workspaces_rev = next_rev;
+            self.services.last_seen_recent_workspaces_rev = next_rev;
         }
         self.schedule_recent_workspaces_save(cx);
     }
 
     pub(super) fn schedule_recent_workspaces_save(&mut self, cx: &mut Context<Self>) {
-        self.recent_workspaces_dirty = true;
+        self.services.recent_workspaces_dirty = true;
         let store = self.state.config_store.clone();
         let snapshot = self.state.recent_workspaces.clone();
-        self.recent_workspaces_save_task = Some(cx.spawn(async move |this, cx| {
+        self.services.recent_workspaces_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(100))
                 .await;
@@ -794,7 +802,7 @@ impl PawshWorkbench {
             match saved {
                 Ok(()) => {
                     let _ = this.update(cx, |wb, _| {
-                        wb.recent_workspaces_dirty = false;
+                        wb.services.recent_workspaces_dirty = false;
                     });
                 }
                 Err(err) => {
@@ -807,15 +815,15 @@ impl PawshWorkbench {
     /// Tracks normal window dimensions & maximized state on live bounds changes, persisting
     /// memorized startup dimensions with a 600ms debounce when `RememberLast` mode is active.
     pub(crate) fn on_window_bounds_observed(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.force_closing || self.quake_controller.visor_active {
+        if self.chrome.force_closing || self.chrome.quake_controller.visor_active {
             return;
         }
         let Some((w, h, maximized)) =
-            capture_normal_window_size(window, self.last_normal_window_size)
+            capture_normal_window_size(window, self.layout.last_normal_window_size)
         else {
             return;
         };
-        self.last_normal_window_size = (w, h);
+        self.layout.last_normal_window_size = (w, h);
         if self.state.config.window.startup_size_mode
             != pawsh_config::WindowStartupSizeMode::RememberLast
         {
@@ -829,7 +837,7 @@ impl PawshWorkbench {
         {
             return;
         }
-        self.window_size_dirty = true;
+        self.layout.window_size_dirty = true;
         self.schedule_remembered_window_size_save(cx);
         if self.state.settings_open
             && self.state.active_settings_tab == crate::core_settings::TAB_WORKSPACE
@@ -841,7 +849,7 @@ impl PawshWorkbench {
     pub(super) fn schedule_remembered_window_size_save(&mut self, cx: &mut Context<Self>) {
         let store = self.state.config_store.clone();
         let config = self.state.config.clone();
-        self.window_size_save_task = Some(cx.spawn(async move |this, cx| {
+        self.services.window_size_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(600))
                 .await;
@@ -852,7 +860,7 @@ impl PawshWorkbench {
             match save_res {
                 Ok(()) => {
                     let _ = this.update(cx, |wb, _| {
-                        wb.window_size_dirty = false;
+                        wb.layout.window_size_dirty = false;
                     });
                 }
                 Err(err) => {
@@ -867,36 +875,36 @@ impl PawshWorkbench {
     pub fn flush_remembered_window_size_sync(&mut self, window: Option<&Window>) {
         if self.state.config.window.startup_size_mode
             == pawsh_config::WindowStartupSizeMode::RememberLast
-            && !self.quake_controller.visor_active
+            && !self.chrome.quake_controller.visor_active
             && let Some(win) = window
             && let Some((w, h, maximized)) =
-                capture_normal_window_size(win, self.last_normal_window_size)
+                capture_normal_window_size(win, self.layout.last_normal_window_size)
         {
-            self.last_normal_window_size = (w, h);
+            self.layout.last_normal_window_size = (w, h);
             if self
                 .state
                 .config
                 .window
                 .record_remembered_size(w, h, maximized)
             {
-                self.window_size_dirty = true;
+                self.layout.window_size_dirty = true;
             }
         }
 
-        if !self.window_size_dirty {
+        if !self.layout.window_size_dirty {
             return;
         }
-        self.window_size_save_task = None;
+        self.services.window_size_save_task = None;
         if let Err(err) = self.state.config_store.save_config(&self.state.config) {
             tracing::warn!(%err, "failed to flush memorized window size before close");
         } else {
-            self.window_size_dirty = false;
+            self.layout.window_size_dirty = false;
         }
     }
 
     /// Applies the configured starting window size immediately to the live window.
     pub(crate) fn apply_startup_size_to_window(&mut self, window: &mut Window) {
-        if self.quake_controller.visor_active {
+        if self.chrome.quake_controller.visor_active {
             return;
         }
         let (w, h, want_maximized) = self.state.config.window.resolved_startup_size();
@@ -910,16 +918,16 @@ impl PawshWorkbench {
                 pawsh_ui::window_chrome::toggle_window_maximize(window);
             }
             window.resize(target);
-            self.last_normal_window_size = (w, h);
+            self.layout.last_normal_window_size = (w, h);
         }
     }
 
     /// Synchronously flushes any pending recent/pinned workspace folders to disk before exit.
     pub fn flush_recent_workspaces_sync(&mut self) {
-        if !self.recent_workspaces_dirty {
+        if !self.services.recent_workspaces_dirty {
             return;
         }
-        self.recent_workspaces_save_task = None;
+        self.services.recent_workspaces_save_task = None;
         if let Err(err) = self
             .state
             .config_store
@@ -927,7 +935,7 @@ impl PawshWorkbench {
         {
             tracing::warn!(%err, "failed to flush recent_workspaces.json before close");
         } else {
-            self.recent_workspaces_dirty = false;
+            self.services.recent_workspaces_dirty = false;
         }
     }
 
@@ -941,9 +949,11 @@ impl PawshWorkbench {
         if !self.state.config.workspace.restore_workspace {
             return;
         }
-        self.workspace_hub
+        self.services
+            .workspace_hub
             .remove_window_snapshot(excluded_window_id);
         let ws = self
+            .services
             .workspace_hub
             .collect_workspace_state(self.state.window_id, unix_epoch_ms());
         if let Err(err) = self.state.config_store.save_workspace_state(&ws) {

@@ -22,17 +22,17 @@ impl PawshWorkbench {
     pub(super) fn sync_window_title(&mut self, window: &mut Window) {
         let title = self.state.active_window_title();
         window.set_window_title(&title);
-        a11y::sync_window_root_title(&mut self.a11y, &title);
+        a11y::sync_window_root_title(&mut self.overlays.a11y, &title);
     }
 
     /// Synchronizes OS taskbar progress (`OSC 9;4`) with this window's live session progress,
     /// deduplicating steady-state no-op updates.
     pub(super) fn sync_taskbar_progress(&mut self, window: &Window) {
         let next = self.state.effective_window_taskbar_progress();
-        if self.last_applied_taskbar_progress == Some(next) {
+        if self.chrome.last_applied_taskbar_progress == Some(next) {
             return;
         }
-        self.last_applied_taskbar_progress = Some(next);
+        self.chrome.last_applied_taskbar_progress = Some(next);
         window_modes::apply_taskbar_progress(window, next);
     }
 
@@ -40,7 +40,7 @@ impl PawshWorkbench {
     /// (used at startup and on window activation to recover cleanly if Explorer restarted).
     pub(super) fn force_sync_taskbar_progress(&mut self, window: &Window) {
         let next = self.state.effective_window_taskbar_progress();
-        self.last_applied_taskbar_progress = Some(next);
+        self.chrome.last_applied_taskbar_progress = Some(next);
         window_modes::apply_taskbar_progress(window, next);
     }
 
@@ -56,6 +56,7 @@ impl PawshWorkbench {
     ) -> bool {
         let engine_cleared = self
             .sessions
+            .manager
             .get(session_id)
             .is_some_and(SessionWorkerHandle::clear_progress);
         let meta_cleared = self
@@ -164,7 +165,7 @@ impl PawshWorkbench {
                             && !meta.has_osc133
                             && self.should_poll_foreground_process()
                         {
-                            self.fg_cmd_poll_notify.notify_one();
+                            self.services.fg_cmd_poll_notify.notify_one();
                         }
                         needs_notify = true;
                         hub_dirty = true;
@@ -186,7 +187,7 @@ impl PawshWorkbench {
                     {
                         needs_notify = true;
                     }
-                    for desktop in self.desktop_pane_views.values() {
+                    for desktop in self.sessions.desktop_pane_views.values() {
                         if desktop.read(cx).session_id == session_id {
                             desktop
                                 .update(cx, |p, cx| p.set_connection_state(new_state.clone(), cx));
@@ -255,6 +256,7 @@ impl PawshWorkbench {
                         Osc133Marker::CommandExecuted => {
                             let raw_cmd = self
                                 .sessions
+                                .manager
                                 .get(session_id)
                                 .and_then(SessionWorkerHandle::running_command);
                             if let Some(meta) = self.state.sessions.get_mut(&session_id)
@@ -316,6 +318,7 @@ impl PawshWorkbench {
                     if let Osc133Marker::CommandFinished { exit_code } = marker {
                         let a11y_active = self.refresh_a11y_active_hint();
                         let plugin_wants = self
+                            .services
                             .plugin_host
                             .hook_mask()
                             .is_active(HookFlags::ON_COMMAND_FINISHED);
@@ -327,30 +330,30 @@ impl PawshWorkbench {
                                 // broadcasting `CommandFinished` so failed command diagnosis captures the full tail.
                                 self.drain_observer_lines(window, cx);
                             }
-                            let (command, started_with_space, duration_ms, cwd) = match self
-                                .sessions
-                                .get(session_id)
-                            {
-                                Some(worker) => worker.with_engine(|engine| {
-                                    let block = engine
-                                        .command_blocks()
-                                        .iter()
-                                        .rev()
-                                        .find(|b| b.id == block_id);
-                                    let cmd = block
-                                        .map(|b| b.command_text.clone())
-                                        .filter(|s| !s.trim().is_empty())
-                                        .or(prev_running_cmd)
-                                        .unwrap_or_default();
-                                    let space = engine.block_started_with_space(block_id);
-                                    let dur = block.and_then(|b| b.duration_ms);
-                                    let cwd = block
-                                        .and_then(|b| b.cwd.clone())
-                                        .or_else(|| engine.cwd().map(ToOwned::to_owned));
-                                    (cmd, space, dur, cwd)
-                                }),
-                                None => (prev_running_cmd.unwrap_or_default(), false, None, None),
-                            };
+                            let (command, started_with_space, duration_ms, cwd) =
+                                match self.sessions.manager.get(session_id) {
+                                    Some(worker) => worker.with_engine(|engine| {
+                                        let block = engine
+                                            .command_blocks()
+                                            .iter()
+                                            .rev()
+                                            .find(|b| b.id == block_id);
+                                        let cmd = block
+                                            .map(|b| b.command_text.clone())
+                                            .filter(|s| !s.trim().is_empty())
+                                            .or(prev_running_cmd)
+                                            .unwrap_or_default();
+                                        let space = engine.block_started_with_space(block_id);
+                                        let dur = block.and_then(|b| b.duration_ms);
+                                        let cwd = block
+                                            .and_then(|b| b.cwd.clone())
+                                            .or_else(|| engine.cwd().map(ToOwned::to_owned));
+                                        (cmd, space, dur, cwd)
+                                    }),
+                                    None => {
+                                        (prev_running_cmd.unwrap_or_default(), false, None, None)
+                                    }
+                                };
                             if history_wants {
                                 self.record_osc133_completed_command(
                                     session_id,
@@ -364,12 +367,12 @@ impl PawshWorkbench {
                             if a11y_active {
                                 let cmd_opt =
                                     (!command.trim().is_empty()).then_some(command.as_str());
-                                let _ = self.a11y.terminal_mut().announce_command_finished(
-                                    cmd_opt,
-                                    exit_code,
-                                    unix_epoch_ms(),
-                                );
-                                let _ = self.a11y.flush_announcements();
+                                let _ = self
+                                    .overlays
+                                    .a11y
+                                    .terminal_mut()
+                                    .announce_command_finished(cmd_opt, exit_code, unix_epoch_ms());
+                                let _ = self.overlays.a11y.flush_announcements();
                             }
                             if plugin_wants && let Some((tab_id, pane_id)) = tab_pane {
                                 let session_title = self
@@ -406,12 +409,13 @@ impl PawshWorkbench {
                             }
                         }
                     }
-                    if self.ui_extensions.has_pane_overlays() {
+                    if self.services.ui_extensions.has_pane_overlays() {
                         needs_notify = true;
                     }
                 }
                 SessionControlEvent::BackgroundActivity => {
                     if self
+                        .services
                         .plugin_host
                         .hook_mask()
                         .is_active(HookFlags::ON_OUTPUT_BURST)
@@ -427,6 +431,7 @@ impl PawshWorkbench {
                 }
                 SessionControlEvent::ClipboardStore(text) => {
                     let allow_clipboard = if let Some(desktop) = self
+                        .sessions
                         .desktop_pane_views
                         .values()
                         .find(|p| p.read(cx).session_id == session_id)
@@ -505,7 +510,7 @@ impl PawshWorkbench {
                             }
                             self.sync_taskbar_progress(window);
                             if wake_fg_poll {
-                                self.fg_cmd_poll_notify.notify_one();
+                                self.services.fg_cmd_poll_notify.notify_one();
                             }
                             self.broadcast_host_event(
                                 &HostEvent::TerminalProgressChanged {
@@ -523,10 +528,11 @@ impl PawshWorkbench {
                         Some(TerminalProtocolEvent::Notification(notif)) => {
                             if self.refresh_a11y_active_hint() {
                                 let _ = self
+                                    .overlays
                                     .a11y
                                     .terminal_mut()
                                     .announce_notification(&notif, unix_epoch_ms());
-                                let _ = self.a11y.flush_announcements();
+                                let _ = self.overlays.a11y.flush_announcements();
                             }
                             let source = match notif.protocol {
                                 NotificationProtocol::Osc9 => TerminalNotificationSource::Osc9,
@@ -600,7 +606,7 @@ impl PawshWorkbench {
                 }
                 SessionControlEvent::Exited { code } => {
                     let should_auto_close =
-                        self.auto_close_sessions.remove(&session_id) && code == Some(0);
+                        self.sessions.auto_close_sessions.remove(&session_id) && code == Some(0);
                     if code.is_some_and(|c| c != 0) {
                         tracing::warn!(%session_id, exit_code = ?code, auto_closed = should_auto_close, "session exited with non-zero status");
                     } else {
@@ -619,25 +625,30 @@ impl PawshWorkbench {
                                         t.id == tab_id && t.layout.pane_count() <= 1
                                     });
                             if is_sole_pane_in_window {
-                                self.observer_bridge.cleanup_session(session_id);
-                                self.session_workers_map.write().remove(&session_id);
-                                self.search_overlay_store.remove(session_id);
-                                self.command_line_tracker.remove_session(session_id);
-                                self.sessions.close_session(session_id);
+                                self.sessions.observer_bridge.cleanup_session(session_id);
+                                self.sessions.workers_map.write().remove(&session_id);
+                                self.overlays.search_overlay_store.remove(session_id);
+                                self.sessions
+                                    .command_line_tracker
+                                    .remove_session(session_id);
+                                self.sessions.manager.close_session(session_id);
                                 self.state.sessions.remove(&session_id);
-                                self.force_closing = true;
-                                self.last_applied_taskbar_progress =
+                                self.chrome.force_closing = true;
+                                self.chrome.last_applied_taskbar_progress =
                                     Some(TerminalProgressUpdate::hidden());
                                 window_modes::apply_taskbar_progress(
                                     window,
                                     TerminalProgressUpdate::hidden(),
                                 );
-                                self.system_tray.remove_tray_icon();
-                                self.window_alive.store(false, Ordering::Release);
-                                self.workspace_hub.unregister_window(self.state.window_id);
-                                self.workspace_hub
+                                self.chrome.system_tray.remove_tray_icon();
+                                self.chrome.window_alive.store(false, Ordering::Release);
+                                self.services
+                                    .workspace_hub
+                                    .unregister_window(self.state.window_id);
+                                self.services
+                                    .workspace_hub
                                     .remove_window_snapshot(self.state.window_id);
-                                if !self.ephemeral_exec_window {
+                                if !self.chrome.ephemeral_exec_window {
                                     self.flush_workspace_state_sync_excluding(
                                         self.state.window_id,
                                         window,
@@ -667,7 +678,7 @@ impl PawshWorkbench {
                     if self.clear_session_progress(session_id, &mut follow, window, cx) {
                         needs_notify = true;
                     }
-                    for desktop in self.desktop_pane_views.values() {
+                    for desktop in self.sessions.desktop_pane_views.values() {
                         if desktop.read(cx).session_id == session_id {
                             desktop.update(cx, |p, cx| p.set_connection_state(next.clone(), cx));
                             break;
@@ -704,7 +715,7 @@ impl PawshWorkbench {
                     {
                         needs_notify = true;
                     }
-                    for desktop in self.desktop_pane_views.values() {
+                    for desktop in self.sessions.desktop_pane_views.values() {
                         if desktop.read(cx).session_id == session_id {
                             desktop.update(cx, |p, cx| p.set_connection_state(next.clone(), cx));
                             break;

@@ -107,6 +107,9 @@ pub(super) fn find_next_ground_trigger_scalar(rem: &[u8], start: usize) -> Groun
     GroundScanResult::None
 }
 
+/// # Safety
+/// Caller must verify runtime CPU support for `avx2` (`is_x86_feature_detected!("avx2")`) before
+/// calling this function.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[allow(

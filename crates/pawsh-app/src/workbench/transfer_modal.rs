@@ -502,14 +502,15 @@ impl PawshWorkbench {
             TerminalTransferEvent::PromptRequired(req) => {
                 // Consume pre-staged drag-and-drop paths immediately when uploading!
                 if req.direction == TransferDirection::Upload
-                    && let Some((paths, staged_at)) = self.pending_drop_upload.remove(&session_id)
+                    && let Some((paths, staged_at)) =
+                        self.sessions.pending_drop_upload.remove(&session_id)
                     && staged_at.elapsed() <= PENDING_DROP_UPLOAD_TTL
                     && !paths.is_empty()
                 {
                     let mut ui = ActiveTerminalTransferUi::from_prompt(session_id, &req);
                     ui.stage = TransferStage::Negotiating;
                     self.present_transfer_modal(ui, cx);
-                    if let Some(worker) = self.sessions.get(session_id) {
+                    if let Some(worker) = self.sessions.manager.get(session_id) {
                         let _ = worker.respond_transfer_decision(
                             req.transfer_id,
                             TransferDecision::AcceptUpload(paths),
@@ -523,7 +524,7 @@ impl PawshWorkbench {
                 self.open_transfer_native_picker(session_id, &req, window, cx);
             }
             TerminalTransferEvent::Progress(prog) => {
-                if let Some(active) = self.active_transfer.as_mut()
+                if let Some(active) = self.sessions.active_transfer.as_mut()
                     && active.session_id == session_id
                     && active.transfer_id == prog.transfer_id
                 {
@@ -574,22 +575,25 @@ impl PawshWorkbench {
             choose_files_label: &choose_str,
             cancel_label: &cancel_str,
         };
-        let already_open = self.active_transfer.is_some();
-        self.active_transfer = Some(ui);
+        let already_open = self.sessions.active_transfer.is_some();
+        self.sessions.active_transfer = Some(ui);
         if already_open {
-            a11y::update_transfer_modal_entries(&mut self.a11y, &labels, show_choose);
+            a11y::update_transfer_modal_entries(&mut self.overlays.a11y, &labels, show_choose);
         } else {
-            a11y::push_transfer_modal_scope(&mut self.a11y, &labels, show_choose);
+            a11y::push_transfer_modal_scope(&mut self.overlays.a11y, &labels, show_choose);
         }
         let now = cx.background_executor().now();
-        self.transfer_modal_motion.sync_overlay_policy(&self.motion);
-        self.transfer_modal_motion.set_open_at(true, now);
+        self.overlays
+            .transfer_modal_motion
+            .sync_overlay_policy(&self.chrome.motion);
+        self.overlays.transfer_modal_motion.set_open_at(true, now);
         self.sync_pane_scroll_suppression(cx);
         cx.notify();
     }
 
     fn sync_transfer_modal_a11y_entries(&mut self) {
         let Some((show_choose, direction)) = self
+            .sessions
             .active_transfer
             .as_ref()
             .map(|active| (active.awaiting_upload_selection(), active.direction))
@@ -608,18 +612,18 @@ impl PawshWorkbench {
             choose_files_label: &choose_str,
             cancel_label: &cancel_str,
         };
-        a11y::update_transfer_modal_entries(&mut self.a11y, &labels, show_choose);
+        a11y::update_transfer_modal_entries(&mut self.overlays.a11y, &labels, show_choose);
     }
 
     fn dismiss_transfer_modal(&mut self, cx: &mut Context<Self>) {
-        if self.active_transfer.take().is_some() {
+        if self.sessions.active_transfer.take().is_some() {
             a11y::pop_modal_scope_with_nodes(
-                &mut self.a11y,
+                &mut self.overlays.a11y,
                 FOCUS_SCOPE_TRANSFER_MODAL,
                 A11Y_NODE_TRANSFER_DIALOG,
             );
             let now = cx.background_executor().now();
-            self.transfer_modal_motion.set_open_at(false, now);
+            self.overlays.transfer_modal_motion.set_open_at(false, now);
             self.sync_pane_scroll_suppression(cx);
             cx.notify();
         }
@@ -632,6 +636,7 @@ impl PawshWorkbench {
         cx: &mut Context<Self>,
     ) {
         if self
+            .sessions
             .active_transfer
             .as_ref()
             .is_some_and(|a| a.session_id == session_id && a.transfer_id == comp.transfer_id)
@@ -787,7 +792,7 @@ impl PawshWorkbench {
         decision: TransferDecision,
         cx: &mut Context<Self>,
     ) {
-        let Some(active) = self.active_transfer.as_mut() else {
+        let Some(active) = self.sessions.active_transfer.as_mut() else {
             return;
         };
         if active.session_id != session_id || active.transfer_id != transfer_id {
@@ -801,12 +806,12 @@ impl PawshWorkbench {
         }
 
         let is_cancel = matches!(decision, TransferDecision::Cancel);
-        if let Some(worker) = self.sessions.get(session_id) {
+        if let Some(worker) = self.sessions.manager.get(session_id) {
             let _ = worker.respond_transfer_decision(transfer_id, decision);
         }
         if is_cancel {
             self.dismiss_transfer_modal(cx);
-        } else if let Some(active) = self.active_transfer.as_mut() {
+        } else if let Some(active) = self.sessions.active_transfer.as_mut() {
             active.stage = TransferStage::Negotiating;
             self.sync_transfer_modal_a11y_entries();
             cx.notify();
@@ -819,7 +824,7 @@ impl PawshWorkbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(active) = self.active_transfer.clone() else {
+        let Some(active) = self.sessions.active_transfer.clone() else {
             return;
         };
         match action {
@@ -847,7 +852,7 @@ impl PawshWorkbench {
                 }
             }
             TransferModalAction::Cancel => {
-                if let Some(worker) = self.sessions.get(active.session_id) {
+                if let Some(worker) = self.sessions.manager.get(active.session_id) {
                     let _ = worker.cancel_active_transfer();
                 }
                 self.dismiss_transfer_modal(cx);
@@ -861,11 +866,12 @@ impl PawshWorkbench {
         session_id: SessionId,
         cx: &mut Context<Self>,
     ) {
-        self.pending_drop_upload.remove(&session_id);
-        if let Some(worker) = self.sessions.get(session_id) {
+        self.sessions.pending_drop_upload.remove(&session_id);
+        if let Some(worker) = self.sessions.manager.get(session_id) {
             let _ = worker.cancel_active_transfer();
         }
         if self
+            .sessions
             .active_transfer
             .as_ref()
             .is_some_and(|a| a.session_id == session_id)
@@ -889,7 +895,7 @@ impl PawshWorkbench {
         }
 
         // 1. Active transfer awaiting upload selection on this session -> accept immediately!
-        if let Some(active) = self.active_transfer.as_ref()
+        if let Some(active) = self.sessions.active_transfer.as_ref()
             && active.session_id == session_id
             && active.awaiting_upload_selection()
         {
@@ -912,7 +918,8 @@ impl PawshWorkbench {
             .and_then(|m| m.running_command.as_deref())
             .is_some_and(command_is_trz_or_rz);
         if running_trz_or_rz {
-            self.pending_drop_upload
+            self.sessions
+                .pending_drop_upload
                 .insert(session_id, (paths.to_vec(), Instant::now()));
             return true;
         }
@@ -924,15 +931,19 @@ impl PawshWorkbench {
         let is_remote =
             session_meta.is_some_and(|m| !m.target.is_local() && m.target.transport_id != "serial");
         let running_command = session_meta.and_then(|m| m.running_command.as_deref());
-        let scp_active = self.plugin_host.is_active(&PluginId::new("pawsh.scp"));
-        if let Some(worker) = self.sessions.get(session_id) {
+        let scp_active = self
+            .services
+            .plugin_host
+            .is_active(&PluginId::new("pawsh.scp"));
+        if let Some(worker) = self.sessions.manager.get(session_id) {
             let in_alt_screen = worker
                 .latest_snapshot()
                 .mode
                 .contains(TerminalModeFlags::ALT_SCREEN);
             if can_auto_launch_trz_on_drop(is_remote, scp_active, running_command, in_alt_screen) {
                 let drop_paths = paths.to_vec();
-                self.pending_drop_upload
+                self.sessions
+                    .pending_drop_upload
                     .insert(session_id, (drop_paths.clone(), Instant::now()));
                 let bg = cx
                     .background_executor()
@@ -947,8 +958,8 @@ impl PawshWorkbench {
                             .sessions
                             .get(&session_id)
                             .is_some_and(|m| m.running_command.is_none());
-                        let Some(worker) = wb.sessions.get(session_id) else {
-                            wb.pending_drop_upload.remove(&session_id);
+                        let Some(worker) = wb.sessions.manager.get(session_id) else {
+                            wb.sessions.pending_drop_upload.remove(&session_id);
                             return;
                         };
                         let still_normal_screen = !worker
@@ -963,7 +974,7 @@ impl PawshWorkbench {
                             };
                             worker.write_bytes(cmd);
                         } else {
-                            wb.pending_drop_upload.remove(&session_id);
+                            wb.sessions.pending_drop_upload.remove(&session_id);
                         }
                     });
                 })

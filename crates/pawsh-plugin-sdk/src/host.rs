@@ -45,8 +45,8 @@ pub fn log(level: LogLevel, message: &str) {
 pub fn register_command(spec: &CommandSpec) -> Result<(), SdkError> {
     call_json_import("register_command", spec, |ptr, len| {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
         {
+            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             unsafe { raw::register_command(ptr, len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -60,8 +60,8 @@ pub fn register_command(spec: &CommandSpec) -> Result<(), SdkError> {
 pub fn register_keybinding(spec: &KeybindingSpec) -> Result<(), SdkError> {
     call_json_import("register_keybinding", spec, |ptr, len| {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
         {
+            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             unsafe { raw::register_keybinding(ptr, len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -75,8 +75,8 @@ pub fn register_keybinding(spec: &KeybindingSpec) -> Result<(), SdkError> {
 pub fn set_status_segment(segment: &StatusSegment) -> Result<(), SdkError> {
     call_json_import("set_status_segment", segment, |ptr, len| {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
         {
+            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             unsafe { raw::set_status_segment(ptr, len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -90,8 +90,8 @@ pub fn set_status_segment(segment: &StatusSegment) -> Result<(), SdkError> {
 pub fn add_highlight_rule(rule: &HighlightRule) -> Result<(), SdkError> {
     call_json_import("add_highlight_rule", rule, |ptr, len| {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
         {
+            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             unsafe { raw::add_highlight_rule(ptr, len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -116,8 +116,8 @@ pub fn on_session_event(event_name: &str, handler: &str) -> Result<(), SdkError>
         },
         |ptr, len| {
             #[cfg(target_arch = "wasm32")]
-            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             {
+                // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
                 unsafe { raw::on_session_event(ptr, len) }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -141,8 +141,8 @@ pub fn emit_toast(
     };
     call_json_import("emit_toast", &payload, |ptr, len| {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
         {
+            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             unsafe { raw::emit_toast(ptr, len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -156,8 +156,8 @@ pub fn emit_toast(
 pub fn set_declarative_panel(panel: &DeclarativePanel) -> Result<(), SdkError> {
     call_json_import("set_declarative_panel", panel, |ptr, len| {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
         {
+            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             unsafe { raw::set_declarative_panel(ptr, len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -203,8 +203,8 @@ pub fn terminal_read_scrollback(req: &ScrollbackRequest) -> Result<ScrollbackRes
 pub fn terminal_write(req: &TerminalWriteRequest) -> Result<(), SdkError> {
     call_json_import("terminal_write", req, |ptr, len| {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
         {
+            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             unsafe { raw::terminal_write(ptr, len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -272,8 +272,8 @@ pub fn write_result_json(json: &str) -> Result<(), SdkError> {
     let (ptr, len) = bytes_to_ptr_len(json.as_bytes());
     let code = {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: `(ptr, len)` references the valid UTF-8 `json` slice for this host call.
         {
+            // SAFETY: `(ptr, len)` references the valid UTF-8 `json` slice for this host call.
             unsafe { raw::write_result_json(ptr, len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -359,8 +359,8 @@ pub fn i18n_register(
         },
         |ptr, len| {
             #[cfg(target_arch = "wasm32")]
-            // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
             {
+                // SAFETY: `(ptr, len)` points to valid UTF-8 JSON bytes for the duration of the call.
                 unsafe { raw::i18n_register(ptr, len) }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -402,8 +402,8 @@ pub fn kv_set(key: &str, value: &str) -> Result<(), SdkError> {
     let (val_ptr, val_len) = bytes_to_ptr_len(value.as_bytes());
     let code = {
         #[cfg(target_arch = "wasm32")]
-        // SAFETY: Key and value slices are valid for the duration of the host call.
         {
+            // SAFETY: Key and value slices are valid for the duration of the host call.
             unsafe { raw::kv_set(key_ptr, key_len, val_ptr, val_len) }
         }
         #[cfg(not(target_arch = "wasm32"))]
