@@ -1,7 +1,11 @@
 //! Zero-copy translation values (`LocalizedText`), compile-time typed keys (`MessageKey`),
-//! stack-allocated formatting arguments (`FormatArg` / `FormattedMessage`), static bundle
-//! descriptors (`TranslationBundle`), and the `define_catalog!` / `assert_catalog_valid!` macros.
+//! stack-allocated formatting arguments (`FormatArg` / `FormattedMessage`), Fluent-backed
+//! static bundle descriptors (`TranslationBundle`), and the `define_catalog!` /
+//! `define_fluent_catalog!` / `assert_catalog_valid!` macros.
 
+use super::fluent_runtime::{
+    cached_static_fluent_resource, format_fluent_message, new_fluent_bundle,
+};
 use super::format::format_template_with_locale;
 use super::locale::Locale;
 use std::borrow::{Borrow, Cow};
@@ -12,11 +16,11 @@ use std::sync::Arc;
 
 /// Zero-copy resolved translation text.
 ///
-/// - [`Self::Static`] backs 100% of built-in Core, App, OOBE, A11y, and built-in plugin strings,
-///   cloning as a plain fat pointer (0 allocations, 0 atomic ops) and converting directly into
-///   GPUI's `SharedString::new_static` in `pawsh-ui`.
-/// - [`Self::Shared`] backs dynamic / external (WASM/Lua) plugin translations, cloning cheaply
-///   via a single `Arc<str>` refcount increment without copying bytes.
+/// - [`Self::Static`] backs built-in Core, App, OOBE, A11y, and built-in plugin strings cached
+///   inside each catalog's `OnceLock<FluentCatalogRuntime>`, cloning as a plain fat pointer
+///   (0 allocations, 0 atomic ops) and converting directly into GPUI's `SharedString::new_static`.
+/// - [`Self::Shared`] backs dynamic / runtime-loaded `.ftl` folders and external (WASM/Lua)
+///   plugin translations, cloning cheaply via a single `Arc<str>` refcount increment.
 #[derive(Clone, Debug)]
 pub enum LocalizedText {
     Static(&'static str),
@@ -209,16 +213,51 @@ impl PartialEq<LocalizedText> for String {
     }
 }
 
-/// Compile-time typed translation key implemented by catalogs generated via [`crate::define_catalog!`].
+/// Compile-time typed translation key implemented by Fluent catalogs generated via
+/// [`crate::define_catalog!`] / [`crate::define_fluent_catalog!`].
 ///
-/// Enables direct `O(1)` static resolution (`~1ns`, zero hashing, zero heap allocation) while
-/// still carrying the canonical qualified key string for runtime overrides and dynamic lookup.
+/// Enables direct `O(1)` Fluent-cached static resolution (zero hashing, zero heap allocation)
+/// while carrying both the canonical qualified key (`"core.preferences"`) and Fluent message ID
+/// (`"core-preferences"`) for runtime overrides, dynamic `.ftl` packs, and formatting.
 pub trait MessageKey: Copy + Eq + fmt::Debug + 'static {
     /// Full qualified dot-separated key string (e.g. `"core.preferences"`).
     fn full_key(self) -> &'static str;
 
-    /// Direct compile-time static lookup for `locale`.
+    /// Canonical Fluent `.ftl` message ID (e.g. `"core-preferences"`).
+    fn fluent_id(self) -> &'static str;
+
+    /// Direct compile-time verified, Fluent-cached lookup for `locale`.
     fn resolve_static(self, locale: Locale) -> &'static str;
+
+    /// Direct Fluent-cached lookup strictly in `locale` (no fallback to `en`).
+    #[inline]
+    fn resolve_static_exact(self, locale: Locale) -> Option<&'static str> {
+        if locale == Locale::En {
+            Some(self.resolve_static(Locale::En))
+        } else {
+            None
+        }
+    }
+
+    /// Formats this message via `fluent_bundle::FluentBundle` with named `FormatArg` arguments
+    /// and automatic BCP-47 fallback to `en`.
+    fn format_static_args(self, locale: Locale, args: &[(&str, FormatArg<'_>)]) -> String {
+        format_template_with_locale(locale, self.resolve_static(locale), args)
+    }
+
+    /// Formats this message strictly in `locale`'s embedded Fluent bundle (no fallback to `en`).
+    #[inline]
+    fn format_static_exact_args(
+        self,
+        locale: Locale,
+        args: &[(&str, FormatArg<'_>)],
+    ) -> Option<String> {
+        if locale == Locale::En {
+            Some(self.format_static_args(Locale::En, args))
+        } else {
+            None
+        }
+    }
 }
 
 /// Stack-allocated interpolation argument avoiding intermediate `String` allocations
@@ -251,7 +290,7 @@ impl FormatArg<'_> {
         }
     }
 
-    /// Extracts an unsigned integer count when evaluating `{var, plural, ...}` expressions.
+    /// Extracts an unsigned integer count when evaluating legacy `{var, plural, ...}` expressions.
     #[inline]
     pub fn as_plural_count(&self) -> Option<u64> {
         match *self {
@@ -273,7 +312,7 @@ impl FormatArg<'_> {
 
     /// Rough byte-length estimate for single-allocation output buffer sizing.
     #[inline]
-    pub const fn estimated_len(&self) -> usize {
+    pub fn estimated_len(&self) -> usize {
         match *self {
             Self::Str(s) => s.len(),
             Self::Int(_) | Self::UInt(_) => 8,
@@ -417,26 +456,43 @@ impl<'a, K: MessageKey, const N: usize> FormattedMessage<'a, K, N> {
         Self { key, args }
     }
 
-    /// Formats this message directly against `key.resolve_static(locale)` without a registry.
+    /// Formats this message directly via `fluent_bundle::FluentBundle` for `locale` without
+    /// requiring a registry snapshot (falling back along `locale.fallback_chain()` to `en`).
     #[inline]
     pub fn format_static(&self, locale: Locale) -> String {
-        format_template_with_locale(locale, self.key.resolve_static(locale), &self.args)
+        self.key.format_static_args(locale, &self.args)
     }
 }
 
-/// Zero-allocation static translation bundle contributed by Core or any plugin.
+/// Static translation bundle contributed by Core or any plugin.
 ///
-/// Keys are indexed as `"<namespace>.<entry_key>"` when `namespace` is non-empty and
-/// `entry_key` does not already begin with `"<namespace>."`, or verbatim as `entry_key`
-/// when `namespace` is empty or already qualified (as produced by [`crate::define_catalog!`]).
+/// Supports both:
+/// - **Fluent `.ftl` bundles** ([`Self::from_fluent`] / [`Self::from_fluent_tag`]) emitted by
+///   [`crate::define_catalog!`] embedding `locales/<lang>/<catalog>.ftl` via `include_str!`.
+/// - **Key-value bundles** ([`Self::new`]) used by structured metadata tables and tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TranslationBundle {
     pub namespace: &'static str,
     pub locale: Locale,
+    /// Optional BCP-47 tag override for non-built-in discovered locale folders (e.g. `"ja"`).
+    pub locale_tag: Option<&'static str>,
+    /// Optional custom endonym read from `<lang>/locale.toml` (`native_name = "..."`).
+    pub locale_native_name: Option<&'static str>,
+    /// Legacy static `(key, value)` entries (empty for Fluent `.ftl` bundles).
     pub entries: &'static [(&'static str, &'static str)],
+    /// Embedded Fluent `.ftl` resource text when backed by Fluent (`Some(include_str!(...))`).
+    pub ftl_source: Option<&'static str>,
+    /// Pre-declared `(full_dot_key, fluent_id)` index mapping emitted by [`crate::define_catalog!`].
+    pub fluent_keys: &'static [(&'static str, &'static str)],
 }
 
+/// Sentinel empty [`TranslationBundle`] used internally by [`crate::concat_bundles!`] during
+/// compile-time slice concatenation.
+#[doc(hidden)]
+pub const EMPTY_TRANSLATION_BUNDLE: TranslationBundle = TranslationBundle::new("", Locale::En, &[]);
+
 impl TranslationBundle {
+    /// Creates a legacy static key-value translation bundle.
     pub const fn new(
         namespace: &'static str,
         locale: Locale,
@@ -445,81 +501,142 @@ impl TranslationBundle {
         Self {
             namespace,
             locale,
+            locale_tag: None,
+            locale_native_name: None,
             entries,
+            ftl_source: None,
+            fluent_keys: &[],
         }
+    }
+
+    /// Creates a Fluent `.ftl`-backed static translation bundle for a built-in [`Locale`].
+    pub const fn from_fluent(
+        namespace: &'static str,
+        locale: Locale,
+        ftl_source: &'static str,
+        fluent_keys: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self {
+            namespace,
+            locale,
+            locale_tag: None,
+            locale_native_name: None,
+            entries: &[],
+            ftl_source: Some(ftl_source),
+            fluent_keys,
+        }
+    }
+
+    /// Creates a Fluent `.ftl`-backed static translation bundle for any discovered BCP-47 tag
+    /// (e.g. `"ja"`, `"fr"`, `"zh-TW"`).
+    pub const fn from_fluent_tag(
+        namespace: &'static str,
+        locale_tag: &'static str,
+        ftl_source: &'static str,
+        fluent_keys: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self::from_fluent_tag_with_name(namespace, locale_tag, None, ftl_source, fluent_keys)
+    }
+
+    /// Creates a Fluent `.ftl`-backed static translation bundle for any discovered BCP-47 tag
+    /// carrying an optional custom `native_name` read from `<lang>/locale.toml`.
+    pub const fn from_fluent_tag_with_name(
+        namespace: &'static str,
+        locale_tag: &'static str,
+        locale_native_name: Option<&'static str>,
+        ftl_source: &'static str,
+        fluent_keys: &'static [(&'static str, &'static str)],
+    ) -> Self {
+        Self {
+            namespace,
+            locale: Locale::En,
+            locale_tag: Some(locale_tag),
+            locale_native_name,
+            entries: &[],
+            ftl_source: Some(ftl_source),
+            fluent_keys,
+        }
+    }
+
+    /// Resolves the effective [`Locale`] for this bundle (interning `locale_tag` and its
+    /// optional `locale_native_name` without mutating global [`Locale::available`]).
+    #[inline]
+    pub fn resolved_locale(&self) -> Locale {
+        self.resolve_and_register_locale(false)
+    }
+
+    /// Resolves the effective [`Locale`] for this bundle, optionally registering any non-builtin
+    /// `locale_tag` (with its `locale_native_name`) into [`Locale::available`].
+    #[inline]
+    pub fn resolve_and_register_locale(&self, register_globally: bool) -> Locale {
+        self.locale_tag
+            .and_then(|tag| {
+                Locale::intern_with_metadata(tag, self.locale_native_name, register_globally)
+            })
+            .unwrap_or(self.locale)
+    }
+
+    /// Materializes `(full_key, rendered_text)` pairs for both legacy key-value bundles and
+    /// Fluent `.ftl` bundles (used by integrity tests and diagnostics).
+    pub fn collect_entries(&self) -> Vec<(String, String)> {
+        if let Some(ftl) = self.ftl_source {
+            let loc = self.resolved_locale();
+            let res = cached_static_fluent_resource(ftl);
+            let mut bundle = new_fluent_bundle(loc.lang_id());
+            bundle.add_resource_overriding(res);
+            let mut out = Vec::with_capacity(self.fluent_keys.len());
+            for &(full_key, fluent_id) in self.fluent_keys {
+                if let Some(rendered) = format_fluent_message(&bundle, fluent_id, None) {
+                    out.push((full_key.to_string(), rendered));
+                }
+            }
+            return out;
+        }
+        self.entries
+            .iter()
+            .map(|&(k, v)| {
+                let full = if self.namespace.is_empty()
+                    || k.strip_prefix(self.namespace)
+                        .is_some_and(|rest| rest.starts_with('.'))
+                {
+                    k.to_string()
+                } else {
+                    format!("{}.{k}", self.namespace)
+                };
+                (full, v.to_string())
+            })
+            .collect()
     }
 }
 
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __pawsh_i18n_count {
-    () => {
-        0usize
-    };
-    ($head:ident $(, $tail:ident)*) => {
-        1usize + $crate::__pawsh_i18n_count!($($tail),*)
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __pawsh_i18n_ctor {
-    ($enum_name:ident, $variant:ident) => {};
-    ($enum_name:ident, $variant:ident, fn $fn_name:ident ( $($arg:ident),+ $(,)? )) => {
-        #[inline]
-        #[must_use]
-        #[allow(
-            clippy::needless_lifetimes,
-            reason = "macro-generated constructor binds explicit lifetime 'a across variadic FormatArg<'a> parameters"
-        )]
-        pub fn $fn_name<'a>(
-            $($arg: impl Into<$crate::i18n::FormatArg<'a>>),+
-        ) -> $crate::i18n::FormattedMessage<'a, Self, { $crate::__pawsh_i18n_count!($($arg),+) }> {
-            $crate::i18n::FormattedMessage::new(
-                Self::$variant,
-                [
-                    $((stringify!($arg), $arg.into())),+
-                ],
-            )
-        }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __pawsh_i18n_expected_args {
-    () => {
-        &[]
-    };
-    (fn $fn_name:ident ( $($arg:ident),+ $(,)? )) => {
-        &[$(stringify!($arg)),+]
-    };
-}
-
-/// Defines a compile-time checked, co-located bilingual (`en` + `zh-CN`) translation catalog.
+/// Defines a compile-time verified, Fluent (`.ftl`)-backed translation catalog.
+///
+/// At compile time, `pawsh-i18n-macros` parses every discovered `locales/<lang>/<catalog>.ftl`
+/// file via pure-Rust `fluent-syntax`, verifying that:
+/// - Every `.ftl` resource has valid Fluent syntax and zero duplicate message IDs.
+/// - Every Rust key variant exists in `locales/en/<catalog>.ftl` with a non-empty value.
+/// - Every parameterized constructor `(fn foo(arg1, arg2))` matches the exact set of `$var`
+///   placeholders referenced in `locales/en/<catalog>.ftl`.
 ///
 /// Generates:
-/// - A `Copy` enum implementing [`crate::i18n::MessageKey`] with `const fn key(self)` (using
-///   compile-time `concat!`) and `const fn resolve(self, locale)` (`O(1)`, zero hashing, zero alloc).
-/// - Associated `NAMESPACE`, `ALL`, `BUNDLE_EN`, `BUNDLE_ZH_CN`, and `BUNDLES` constants with
-///   pre-qualified `'static` keys (zero `format!()` allocation on registry insertion).
-/// - Compile-time checked typed constructor methods for parameterized entries (`(fn foo(arg1, arg2))`).
-/// - `const fn expected_args(self)` validated by [`crate::assert_catalog_valid!`].
+/// - A `Copy` enum implementing [`crate::i18n::MessageKey`] with `key()`, `fluent_id()`,
+///   `resolve(locale)` (cached `O(1)` `&'static str`), and `format_args(locale, args)`.
+/// - Associated `NAMESPACE`, `CATALOG_NAME`, `ALL`, `FLUENT_KEYS`, `FLUENT_SOURCES`,
+///   `BUNDLE_EN`, `BUNDLE_ZH_CN`, and `BUNDLES` constants.
+/// - Typed zero-allocation constructor methods for parameterized messages.
 ///
 /// # Example
 /// ```
 /// use pawsh_core::{I18nRegistry, Locale};
 ///
 /// pawsh_core::define_catalog! {
-///     pub catalog DemoKey (namespace = "demo") {
-///         Title => "title" {
-///             en: "Demo Title",
-///             zh_cn: "示例标题",
-///         },
-///         Greeting => "greeting" (fn greeting(name, count)) {
-///             en: "Hello, {name}! ({count, plural, one {# item} other {# items}})",
-///             zh_cn: "你好，{name}！（共 {count} 项）",
-///         },
+///     pub catalog DemoKey (
+///         namespace = "demo",
+///         en_ftl = "demo-title = Demo Title\ndemo-greeting = Hello, { $name }! ({ $count ->\n    [one] { $count } item\n   *[other] { $count } items\n})\n",
+///         zh_cn_ftl = "demo-title = 示例标题\ndemo-greeting = 你好，{ $name }！（共 { $count } 项）\n",
+///     ) {
+///         Title => "title",
+///         Greeting => "greeting" (fn greeting(name, count)),
 ///     }
 /// }
 ///
@@ -529,120 +646,84 @@ macro_rules! __pawsh_i18n_expected_args {
 /// assert_eq!(snap.fmt(DemoKey::greeting("Pawsh", 1usize)), "Hello, Pawsh! (1 item)");
 /// assert_eq!(snap.fmt(DemoKey::greeting("Pawsh", 3usize)), "Hello, Pawsh! (3 items)");
 /// ```
+///
+/// Missing English keys fail to compile:
+/// ```compile_fail
+/// pawsh_core::define_catalog! {
+///     pub catalog BrokenKey (
+///         namespace = "broken",
+///         en_ftl = "broken-existing = Present\n",
+///     ) {
+///         Missing => "nonexistent",
+///     }
+/// }
+/// ```
+///
+/// Mismatched `$variable` placeholders between Rust and `.ftl` also fail to compile:
+/// ```compile_fail
+/// pawsh_core::define_catalog! {
+///     pub catalog BadPlaceholderKey (
+///         namespace = "bad",
+///         en_ftl = "bad-greet = Hello, { $name }!\n",
+///     ) {
+///         Greet => "greet" (fn greet(wrong_arg)),
+///     }
+/// }
+/// ```
 #[macro_export]
 macro_rules! define_catalog {
-    (
-        $(#[$meta:meta])*
-        $vis:vis catalog $name:ident (namespace = $ns:literal) {
-            $(
-                $(#[$vmeta:meta])*
-                $variant:ident => $subkey:literal $((fn $fn_name:ident ( $($arg:ident),+ $(,)? )))? {
-                    en: $en:expr,
-                    zh_cn: $zh_cn:expr $(,)?
-                }
-            ),* $(,)?
-        }
-    ) => {
-        $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        $vis enum $name {
-            $(
-                $(#[$vmeta])*
-                $variant,
-            )*
-        }
-
-        impl $name {
-            /// Canonical dot-separated namespace for this catalog.
-            pub const NAMESPACE: &'static str = $ns;
-
-            /// Ordered slice of every key variant in this catalog.
-            pub const ALL: &'static [Self] = &[
-                $(Self::$variant),*
-            ];
-
-            /// Pre-qualified English (`en`) static [`TranslationBundle`].
-            pub const BUNDLE_EN: $crate::i18n::TranslationBundle =
-                $crate::i18n::TranslationBundle::new(
-                    $ns,
-                    $crate::i18n::Locale::En,
-                    &[
-                        $((concat!($ns, ".", $subkey), $en)),*
-                    ],
-                );
-
-            /// Pre-qualified Simplified Chinese (`zh-CN`) static [`TranslationBundle`].
-            pub const BUNDLE_ZH_CN: $crate::i18n::TranslationBundle =
-                $crate::i18n::TranslationBundle::new(
-                    $ns,
-                    $crate::i18n::Locale::ZhCn,
-                    &[
-                        $((concat!($ns, ".", $subkey), $zh_cn)),*
-                    ],
-                );
-
-            /// Combined static translation bundles (`en` + `zh-CN`) for registry registration.
-            pub const BUNDLES: &'static [$crate::i18n::TranslationBundle] = &[
-                Self::BUNDLE_EN,
-                Self::BUNDLE_ZH_CN,
-            ];
-
-            /// Full qualified key string (`"<namespace>.<subkey>"`) built at compile time.
-            #[inline]
-            #[must_use]
-            pub const fn key(self) -> &'static str {
-                match self {
-                    $(Self::$variant => concat!($ns, ".", $subkey),)*
-                }
-            }
-
-            /// Direct compile-time `O(1)` static translation lookup for `locale`.
-            #[inline]
-            #[must_use]
-            pub const fn resolve(self, locale: $crate::i18n::Locale) -> &'static str {
-                match (self, locale) {
-                    $(
-                        (Self::$variant, $crate::i18n::Locale::En) => $en,
-                        (Self::$variant, $crate::i18n::Locale::ZhCn) => $zh_cn,
-                    )*
-                }
-            }
-
-            /// Declared placeholder argument names expected by this message's templates.
-            #[inline]
-            #[must_use]
-            pub const fn expected_args(self) -> &'static [&'static str] {
-                match self {
-                    $(
-                        Self::$variant => $crate::__pawsh_i18n_expected_args!($(fn $fn_name($($arg),+))?),
-                    )*
-                }
-            }
-
-            $(
-                $crate::__pawsh_i18n_ctor!($name, $variant $(, fn $fn_name($($arg),+))?);
-            )*
-        }
-
-        impl $crate::i18n::MessageKey for $name {
-            #[inline]
-            fn full_key(self) -> &'static str {
-                self.key()
-            }
-
-            #[inline]
-            fn resolve_static(self, locale: $crate::i18n::Locale) -> &'static str {
-                self.resolve(locale)
-            }
+    ($($tt:tt)*) => {
+        $crate::__define_fluent_catalog_impl! {
+            @crate_path ($crate)
+            $($tt)*
         }
     };
 }
 
-/// Runtime test assertion validating a [`crate::define_catalog!`] enum's integrity:
-/// - No empty or duplicate full keys.
-/// - Non-empty values across every supported [`Locale`].
-/// - Valid template / ICU-plural syntax and exact placeholder parity across all locales AND
-///   with each variant's declared `expected_args()`.
+/// Concatenates one or more `&'static [TranslationBundle]` slices into a single `const` slice
+/// at compile time so crate/plugin `BUNDLES` exports automatically include every compile-time
+/// discovered `locales/<lang>/*.ftl` resource without hardcoding `[BUNDLE_EN, BUNDLE_ZH_CN]`.
+#[macro_export]
+macro_rules! concat_bundles {
+    ($($slice:expr),+ $(,)?) => {{
+        const TOTAL: usize = 0 $(+ $slice.len())+;
+        const COMBINED: [$crate::i18n::TranslationBundle; TOTAL] = {
+            let mut out = [$crate::i18n::EMPTY_TRANSLATION_BUNDLE; TOTAL];
+            let mut idx = 0usize;
+            $(
+                {
+                    let s: &[$crate::i18n::TranslationBundle] = $slice;
+                    let mut i = 0usize;
+                    while i < s.len() {
+                        out[idx] = s[i];
+                        idx += 1;
+                        i += 1;
+                    }
+                }
+            )+
+            out
+        };
+        &COMBINED
+    }};
+}
+
+/// Alias for [`crate::define_catalog!`] emphasizing Fluent `.ftl`-backed catalog declarations.
+#[macro_export]
+macro_rules! define_fluent_catalog {
+    ($($tt:tt)*) => {
+        $crate::__define_fluent_catalog_impl! {
+            @crate_path ($crate)
+            $($tt)*
+        }
+    };
+}
+
+/// Runtime test assertion validating a [`crate::define_catalog!`] Fluent catalog's integrity:
+/// - Every embedded `.ftl` resource parses cleanly with zero syntax errors and zero duplicate IDs.
+/// - Every variant key exists in every embedded locale (`en`, `zh-CN`, and any added locale)
+///   with a non-empty value.
+/// - Exact Fluent `$var` placeholder parity across all embedded locales AND with each variant's
+///   declared `expected_args()`.
 #[macro_export]
 macro_rules! assert_catalog_valid {
     ($catalog:ty) => {{
@@ -659,42 +740,51 @@ macro_rules! assert_catalog_valid {
                 "duplicate key `{full_key}` in catalog {}",
                 stringify!($catalog)
             );
+        }
 
-            let declared: ::std::collections::BTreeSet<&str> =
-                variant.expected_args().iter().copied().collect();
-            let mut baseline_placeholders: Option<::std::collections::BTreeSet<String>> = None;
+        let mut parsed_locales = ::std::vec::Vec::new();
+        for &(tag, src) in <$catalog>::FLUENT_SOURCES {
+            let vars_map = $crate::i18n::parse_ftl_message_variables(src).unwrap_or_else(|err| {
+                panic!(
+                    "invalid Fluent .ftl resource for catalog {} locale `{tag}`: {err}",
+                    stringify!($catalog)
+                )
+            });
+            parsed_locales.push((tag, vars_map));
+        }
+        assert!(
+            !parsed_locales.is_empty(),
+            "catalog {} has no embedded Fluent sources",
+            stringify!($catalog)
+        );
 
-            for locale in $crate::i18n::Locale::ALL {
-                let text = variant.resolve(locale);
-                assert!(
-                    !text.trim().is_empty(),
-                    "empty translation for `{full_key}` in locale `{locale}`"
+        for &variant in <$catalog>::ALL {
+            let full_key = variant.key();
+            let fluent_id = variant.fluent_id();
+            let declared: ::std::collections::BTreeSet<::std::string::String> = variant
+                .expected_args()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+
+            for &(tag, ref vars_map) in &parsed_locales {
+                let actual_vars = vars_map.get(fluent_id).unwrap_or_else(|| {
+                    panic!(
+                        "missing Fluent message `{fluent_id}` (key `{full_key}`) in catalog {} locale `{tag}`",
+                        stringify!($catalog)
+                    )
+                });
+                assert_eq!(
+                    actual_vars,
+                    &declared,
+                    "placeholder mismatch for `{full_key}` (`{fluent_id}`) in catalog {} locale `{tag}`",
+                    stringify!($catalog)
                 );
-                let parsed = $crate::i18n::validate_template_placeholders(text).unwrap_or_else(
-                    |err| {
-                        panic!(
-                            "invalid template syntax for `{full_key}` in locale `{locale}` (`{text}`): {err}"
-                        )
-                    },
-                );
-                let set: ::std::collections::BTreeSet<String> = parsed.into_iter().collect();
-                if let Some(ref expected) = baseline_placeholders {
-                    assert_eq!(
-                        &set, expected,
-                        "placeholder mismatch for `{full_key}` in locale `{locale}` (`{text}`)"
-                    );
-                } else {
-                    baseline_placeholders = Some(set.clone());
-                }
-
-                if !declared.is_empty() || !set.is_empty() {
-                    let declared_owned: ::std::collections::BTreeSet<String> =
-                        declared.iter().map(|s| (*s).to_string()).collect();
-                    assert_eq!(
-                        set, declared_owned,
-                        "declared args {:?} do not match template placeholders {:?} for `{full_key}` in locale `{locale}`",
-                        variant.expected_args(),
-                        set
+                if let Some(locale) = $crate::i18n::Locale::from_bcp47(tag) {
+                    let text = variant.resolve(locale);
+                    assert!(
+                        !text.trim().is_empty(),
+                        "empty rendered translation for `{full_key}` in locale `{tag}`"
                     );
                 }
             }

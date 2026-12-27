@@ -302,13 +302,13 @@ pub fn package_manager_update_notice(
         InstallKind::LinuxFlatpak => {
             let cmd = format!("flatpak update {FLATPAK_APP_ID}");
             let (label, msg) = match locale {
-                Locale::En => (
-                    "Flatpak",
-                    format!("Managed by Flatpak — run `{cmd}` to update Pawsh."),
-                ),
                 Locale::ZhCn => (
                     "Flatpak",
                     format!("当前由 Flatpak 管理 — 请运行 `{cmd}` 更新 Pawsh。"),
+                ),
+                _ => (
+                    "Flatpak",
+                    format!("Managed by Flatpak — run `{cmd}` to update Pawsh."),
                 ),
             };
             Some(PackageManagerUpdateNotice {
@@ -320,13 +320,13 @@ pub fn package_manager_update_notice(
         InstallKind::LinuxDeb => {
             let cmd = "sudo apt update && sudo apt upgrade pawsh".to_string();
             let (label, msg) = match locale {
-                Locale::En => (
-                    "APT (.deb)",
-                    format!("Managed by APT — run `{cmd}` to update Pawsh."),
-                ),
                 Locale::ZhCn => (
                     "APT (.deb)",
                     format!("当前由 APT 包管理器管理 — 请运行 `{cmd}` 更新 Pawsh。"),
+                ),
+                _ => (
+                    "APT (.deb)",
+                    format!("Managed by APT — run `{cmd}` to update Pawsh."),
                 ),
             };
             Some(PackageManagerUpdateNotice {
@@ -338,13 +338,13 @@ pub fn package_manager_update_notice(
         InstallKind::LinuxRpm => {
             let cmd = "sudo dnf upgrade pawsh".to_string();
             let (label, msg) = match locale {
-                Locale::En => (
-                    "DNF / RPM",
-                    format!("Managed by DNF/RPM — run `{cmd}` to update Pawsh."),
-                ),
                 Locale::ZhCn => (
                     "DNF / RPM",
                     format!("当前由 DNF/RPM 包管理器管理 — 请运行 `{cmd}` 更新 Pawsh。"),
+                ),
+                _ => (
+                    "DNF / RPM",
+                    format!("Managed by DNF/RPM — run `{cmd}` to update Pawsh."),
                 ),
             };
             Some(PackageManagerUpdateNotice {
@@ -356,13 +356,13 @@ pub fn package_manager_update_notice(
         InstallKind::LinuxAur => {
             let cmd = "paru -Syu pawsh-bin".to_string();
             let (label, msg) = match locale {
-                Locale::En => (
-                    "AUR / pacman",
-                    format!("Managed by Arch AUR — run `{cmd}` to update Pawsh."),
-                ),
                 Locale::ZhCn => (
                     "AUR / pacman",
                     format!("当前由 Arch AUR 管理 — 请运行 `{cmd}` 更新 Pawsh。"),
+                ),
+                _ => (
+                    "AUR / pacman",
+                    format!("Managed by Arch AUR — run `{cmd}` to update Pawsh."),
                 ),
             };
             Some(PackageManagerUpdateNotice {
@@ -374,15 +374,15 @@ pub fn package_manager_update_notice(
         InstallKind::LinuxNix => {
             let cmd = "nix flake update && nix profile upgrade pawsh".to_string();
             let (label, msg) = match locale {
-                Locale::En => (
+                Locale::ZhCn => (
+                    "Nix",
+                    format!("当前由 Nix 管理 — 请运行 `{cmd}`（或重新构建 Nix Flake）更新 Pawsh。"),
+                ),
+                _ => (
                     "Nix",
                     format!(
                         "Managed by Nix — run `{cmd}` (or rebuild your flake) to update Pawsh."
                     ),
-                ),
-                Locale::ZhCn => (
-                    "Nix",
-                    format!("当前由 Nix 管理 — 请运行 `{cmd}`（或重新构建 Nix Flake）更新 Pawsh。"),
                 ),
             };
             Some(PackageManagerUpdateNotice {

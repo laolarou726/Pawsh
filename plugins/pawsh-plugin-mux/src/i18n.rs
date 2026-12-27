@@ -4,232 +4,73 @@ use pawsh_core::TranslationBundle;
 
 pawsh_core::define_catalog! {
     /// Typed translation catalog for `"pawsh.mux"` (`mux.*` namespace).
-    pub catalog MuxKey (namespace = "mux") {
+    pub catalog MuxKey (namespace = "mux", catalog = "mux") {
         // Mode labels
-        ModeTmuxCc => "mode.tmux_cc" {
-            en: "tmux -CC",
-            zh_cn: "tmux -CC",
-        },
-        ModePawshMux => "mode.pawsh_mux" {
-            en: "Pawsh Mux",
-            zh_cn: "Pawsh 复用器",
-        },
+        ModeTmuxCc => "mode.tmux_cc",
+        ModePawshMux => "mode.pawsh_mux",
 
         // Status bar badge
-        StatusTmuxBadge => "status.tmux_badge" (fn status_tmux_badge(session, windows, panes)) {
-            en: "tmux -CC · {session} ({windows}w/{panes}p)",
-            zh_cn: "tmux -CC · {session} ({windows}窗/{panes}格)",
-        },
-        StatusTmuxBadgeShort => "status.tmux_badge_short" (fn status_tmux_badge_short(session)) {
-            en: "tmux -CC · {session}",
-            zh_cn: "tmux -CC · {session}",
-        },
-        StatusMuxBadge => "status.mux_badge" (fn status_mux_badge(session, clients)) {
-            en: "Mux · {session} ({clients})",
-            zh_cn: "Mux · {session} ({clients})",
-        },
-        StatusMuxBadgeShort => "status.mux_badge_short" (fn status_mux_badge_short(session)) {
-            en: "Mux · {session}",
-            zh_cn: "Mux · {session}",
-        },
-        StatusPaused => "status.paused" {
-            en: "paused",
-            zh_cn: "已暂停",
-        },
+        StatusTmuxBadge => "status.tmux_badge" (fn status_tmux_badge(session, windows, panes)),
+        StatusTmuxBadgeShort => "status.tmux_badge_short" (fn status_tmux_badge_short(session)),
+        StatusMuxBadge => "status.mux_badge" (fn status_mux_badge(session, clients)),
+        StatusMuxBadgeShort => "status.mux_badge_short" (fn status_mux_badge_short(session)),
+        StatusPaused => "status.paused",
 
         // Panel modal
-        PanelTitle => "panel.title" {
-            en: "Terminal Multiplexer",
-            zh_cn: "终端复用器",
-        },
-        PanelTabTmux => "panel.tab_tmux" {
-            en: "tmux -CC",
-            zh_cn: "tmux -CC",
-        },
-        PanelTabDaemon => "panel.tab_daemon" {
-            en: "Pawsh Mux",
-            zh_cn: "Pawsh Mux",
-        },
-        PanelSecTmuxAttach => "panel.sec_tmux_attach" {
-            en: "tmux -CC Session",
-            zh_cn: "tmux -CC 会话",
-        },
-        PanelSecDaemonAttach => "panel.sec_daemon_attach" {
-            en: "Pawsh Mux Session",
-            zh_cn: "Pawsh Mux 会话",
-        },
-        PanelSecActiveSessions => "panel.sec_active_sessions" {
-            en: "Active Mux Sessions",
-            zh_cn: "活动复用器会话",
-        },
-        PanelNoActive => "panel.no_active" {
-            en: "No active multiplexer sessions.",
-            zh_cn: "当前暂无活动的终端复用器会话。",
-        },
-        PanelFieldSession => "panel.field_session" {
-            en: "Session Name",
-            zh_cn: "会话名称",
-        },
-        PanelPlaceholderSession => "panel.placeholder_session" {
-            en: "main",
-            zh_cn: "main",
-        },
-        PanelFieldSshHost => "panel.field_ssh_host" {
-            en: "SSH Host",
-            zh_cn: "SSH 主机",
-        },
-        PanelPlaceholderSshHost => "panel.placeholder_ssh_host" {
-            en: "ubuntu@prod-01",
-            zh_cn: "ubuntu@prod-01",
-        },
-        PanelFieldEndpoint => "panel.field_endpoint" {
-            en: "Endpoint",
-            zh_cn: "端点",
-        },
-        PanelPlaceholderEndpoint => "panel.placeholder_endpoint" {
-            en: "127.0.0.1:0 or local socket path",
-            zh_cn: "127.0.0.1:0 或本地套接字路径",
-        },
-        PanelBtnAttachTmux => "panel.btn_attach_tmux" {
-            en: "Attach tmux -CC",
-            zh_cn: "接入 tmux -CC",
-        },
-        PanelBtnAttachMux => "panel.btn_attach_mux" {
-            en: "Attach / Create Mux",
-            zh_cn: "接入 / 创建 Mux",
-        },
-        PanelBtnDetach => "panel.btn_detach" {
-            en: "Detach Active",
-            zh_cn: "分离当前会话",
-        },
-        PanelBtnClose => "panel.btn_close" {
-            en: "Close",
-            zh_cn: "关闭",
-        },
-        PanelTooltipClose => "panel.tooltip_close" {
-            en: "Close",
-            zh_cn: "关闭",
-        },
-        PanelFooterHint => "panel.footer_hint" {
-            en: "Tab next field · ↵ Attach · Esc Close",
-            zh_cn: "Tab 切换输入框 · ↵ 接入 · Esc 关闭",
-        },
-        PanelErrorSessionRequired => "panel.error_session_required" {
-            en: "Session name is required.",
-            zh_cn: "请填写会话名称。",
-        },
-        PanelErrorSessionInvalid => "panel.error_session_invalid" {
-            en: "Session name may only contain letters, digits, '.', '_', '-', or ':'.",
-            zh_cn: "会话名称仅支持字母、数字及 '.'、'_'、'-'、':'。",
-        },
-        PanelInfoWindowsPanes => "panel.info_windows_panes" (fn panel_info_windows_panes(windows, panes)) {
-            en: "{windows, plural, one {# window} other {# windows}} · {panes, plural, one {# pane} other {# panes}}",
-            zh_cn: "{windows} 个窗口 · {panes} 个窗格",
-        },
-        PanelInfoClients => "panel.info_clients" (fn panel_info_clients(clients)) {
-            en: "{clients, plural, one {# attached client} other {# attached clients}}",
-            zh_cn: "{clients} 个已连接客户端",
-        },
+        PanelTitle => "panel.title",
+        PanelTabTmux => "panel.tab_tmux",
+        PanelTabDaemon => "panel.tab_daemon",
+        PanelSecTmuxAttach => "panel.sec_tmux_attach",
+        PanelSecDaemonAttach => "panel.sec_daemon_attach",
+        PanelSecActiveSessions => "panel.sec_active_sessions",
+        PanelNoActive => "panel.no_active",
+        PanelFieldSession => "panel.field_session",
+        PanelPlaceholderSession => "panel.placeholder_session",
+        PanelFieldSshHost => "panel.field_ssh_host",
+        PanelPlaceholderSshHost => "panel.placeholder_ssh_host",
+        PanelFieldEndpoint => "panel.field_endpoint",
+        PanelPlaceholderEndpoint => "panel.placeholder_endpoint",
+        PanelBtnAttachTmux => "panel.btn_attach_tmux",
+        PanelBtnAttachMux => "panel.btn_attach_mux",
+        PanelBtnDetach => "panel.btn_detach",
+        PanelBtnClose => "panel.btn_close",
+        PanelTooltipClose => "panel.tooltip_close",
+        PanelFooterHint => "panel.footer_hint",
+        PanelErrorSessionRequired => "panel.error_session_required",
+        PanelErrorSessionInvalid => "panel.error_session_invalid",
+        PanelInfoWindowsPanes => "panel.info_windows_panes" (fn panel_info_windows_panes(windows, panes)),
+        PanelInfoClients => "panel.info_clients" (fn panel_info_clients(clients)),
 
         // Settings tab
-        SettingsTabLabel => "settings.tab_label" {
-            en: "Multiplexer",
-            zh_cn: "终端复用器",
-        },
-        SettingsSecTmux => "settings.sec_tmux" {
-            en: "TMUX -CC CONTROL MODE",
-            zh_cn: "TMUX -CC 控制模式",
-        },
-        SettingsSecDaemon => "settings.sec_daemon" {
-            en: "PAWSH MUX SERVER",
-            zh_cn: "PAWSH MUX 服务",
-        },
-        SettingsTmuxBinaryTitle => "settings.tmux_binary_title" {
-            en: "tmux Executable",
-            zh_cn: "tmux 可执行文件",
-        },
-        SettingsSyncLayoutTitle => "settings.sync_layout_title" {
-            en: "Sync Split-Pane Layout",
-            zh_cn: "同步分屏布局",
-        },
-        SettingsScrollbackTitle => "settings.scrollback_title" {
-            en: "Scrollback Replay Buffer",
-            zh_cn: "历史回放缓冲",
-        },
-        SettingsScrollbackKb => "settings.scrollback_kb" (fn settings_scrollback_kb(kb)) {
-            en: "{kb} KiB",
-            zh_cn: "{kb} KiB",
-        },
-        SettingsOpenPanel => "settings.open_panel" {
-            en: "Open Multiplexer",
-            zh_cn: "打开复用器",
-        },
-        SettingsSavedProfiles => "settings.saved_profiles" (fn settings_saved_profiles(count)) {
-            en: "{count, plural, one {# saved mux profile} other {# saved mux profiles}}",
-            zh_cn: "已保存 {count} 个复用器配置",
-        },
-        SidebarShortName => "sidebar.short_name" {
-            en: "Mux",
-            zh_cn: "复用器",
-        },
-        QcTmuxMainTitle => "qc.tmux_main_title" {
-            en: "tmux -CC (main)",
-            zh_cn: "tmux -CC (main)",
-        },
-        QcTmuxMainSubtitle => "qc.tmux_main_subtitle" {
-            en: "Local control mode",
-            zh_cn: "本地控制模式",
-        },
-        QcMuxMainTitle => "qc.mux_main_title" {
-            en: "Pawsh Mux (main)",
-            zh_cn: "Pawsh Mux (main)",
-        },
-        QcMuxMainSubtitle => "qc.mux_main_subtitle" {
-            en: "Persistent local session",
-            zh_cn: "持久化本地会话",
-        },
-        MenuNewMux => "menu.new_mux" {
-            en: "Terminal Multiplexer",
-            zh_cn: "终端复用器",
-        },
-        MenuNewMuxDesc => "menu.new_mux_desc" {
-            en: "Attach tmux -CC or persistent Pawsh Mux",
-            zh_cn: "接入 tmux -CC 或持久化 Pawsh Mux 会话",
-        },
+        SettingsTabLabel => "settings.tab_label",
+        SettingsSecTmux => "settings.sec_tmux",
+        SettingsSecDaemon => "settings.sec_daemon",
+        SettingsTmuxBinaryTitle => "settings.tmux_binary_title",
+        SettingsSyncLayoutTitle => "settings.sync_layout_title",
+        SettingsScrollbackTitle => "settings.scrollback_title",
+        SettingsScrollbackKb => "settings.scrollback_kb" (fn settings_scrollback_kb(kb)),
+        SettingsOpenPanel => "settings.open_panel",
+        SettingsSavedProfiles => "settings.saved_profiles" (fn settings_saved_profiles(count)),
+        SidebarShortName => "sidebar.short_name",
+        QcTmuxMainTitle => "qc.tmux_main_title",
+        QcTmuxMainSubtitle => "qc.tmux_main_subtitle",
+        QcMuxMainTitle => "qc.mux_main_title",
+        QcMuxMainSubtitle => "qc.mux_main_subtitle",
+        MenuNewMux => "menu.new_mux",
+        MenuNewMuxDesc => "menu.new_mux_desc",
     }
 }
 
 pawsh_core::define_catalog! {
     /// Command-palette translation catalog for `"pawsh.mux"` (`cmd.*` namespace).
-    pub catalog MuxCmdKey (namespace = "cmd") {
-        CategoryMux => "category.mux" {
-            en: "Multiplexer",
-            zh_cn: "终端复用器",
-        },
-        OpenPanelTitle => "pawsh.mux.open_panel.title" {
-            en: "Open Multiplexer Control Panel",
-            zh_cn: "打开终端复用器控制面板",
-        },
-        OpenPanelDesc => "pawsh.mux.open_panel.desc" {
-            en: "Manage tmux -CC and Pawsh Mux sessions",
-            zh_cn: "管理 tmux -CC 与 Pawsh Mux 会话",
-        },
-        AttachTmuxCcTitle => "pawsh.mux.attach_tmux_cc.title" {
-            en: "Attach tmux -CC Control Mode",
-            zh_cn: "接入 tmux -CC 控制模式",
-        },
-        AttachTmuxCcDesc => "pawsh.mux.attach_tmux_cc.desc" {
-            en: "Attach to or create a tmux -CC session",
-            zh_cn: "接入或创建 tmux -CC 会话",
-        },
-        DetachTitle => "pawsh.mux.detach.title" {
-            en: "Detach Active Multiplexer Session",
-            zh_cn: "分离当前复用器会话",
-        },
-        DetachDesc => "pawsh.mux.detach.desc" {
-            en: "Detach from the active multiplexer session",
-            zh_cn: "分离当前活动的复用器会话",
-        },
+    pub catalog MuxCmdKey (namespace = "cmd", catalog = "cmd") {
+        CategoryMux => "category.mux",
+        OpenPanelTitle => "pawsh.mux.open_panel.title",
+        OpenPanelDesc => "pawsh.mux.open_panel.desc",
+        AttachTmuxCcTitle => "pawsh.mux.attach_tmux_cc.title",
+        AttachTmuxCcDesc => "pawsh.mux.attach_tmux_cc.desc",
+        DetachTitle => "pawsh.mux.detach.title",
+        DetachDesc => "pawsh.mux.detach.desc",
     }
 }
 
@@ -239,7 +80,7 @@ pub const CMD_BUNDLE_EN: TranslationBundle = MuxCmdKey::BUNDLE_EN;
 pub const CMD_BUNDLE_ZH_CN: TranslationBundle = MuxCmdKey::BUNDLE_ZH_CN;
 
 pub const BUNDLES: &[TranslationBundle] =
-    &[BUNDLE_EN, BUNDLE_ZH_CN, CMD_BUNDLE_EN, CMD_BUNDLE_ZH_CN];
+    pawsh_core::concat_bundles!(MuxKey::BUNDLES, MuxCmdKey::BUNDLES);
 
 #[cfg(test)]
 mod tests {

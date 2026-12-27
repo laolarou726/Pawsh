@@ -2,6 +2,7 @@
 resolver = "2"
 exclude = ["fuzz"]
 members = [
+    "crates/pawsh-i18n-macros",
     "crates/pawsh-core",
     "crates/pawsh-config",
     "crates/pawsh-plugin-api",
@@ -59,6 +60,7 @@ authors = ["Pawsh Contributors"]
 
 [workspace.dependencies]
 # Core & Foundation workspace crates (Layers 0-2)
+pawsh-i18n-macros = { path = "crates/pawsh-i18n-macros" }
 pawsh-core = { path = "crates/pawsh-core" }
 pawsh-config = { path = "crates/pawsh-config" }
 pawsh-plugin-api = { path = "crates/pawsh-plugin-api" }
@@ -150,6 +152,11 @@ arc-swap = "1.9"
 lru = "0.19"
 image = { version = "0.25", default-features = false }
 smallvec = "1.16"
+
+# Pure-Rust Project Fluent localization runtime & Unicode BCP-47 language identifiers (MIT/Apache-2.0)
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
+unic-langid = "0.9"
 
 # Config, serialization, errors, logging & utilities
 redb = "5.0.1"

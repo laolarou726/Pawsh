@@ -1,0 +1,23 @@
+# Fluent translation catalog `PaletteKey` (`palette.*`) — Simplified Chinese (`zh-CN`)
+palette-placeholder-with_providers = 连接、搜索主机，或 > 命令…
+palette-placeholder-commands_only = 搜索命令…
+palette-empty-title = 无匹配结果
+palette-empty-with_providers = 输入 user@host[:port] 直接连接。
+palette-section-direct_connect = 直连目标
+palette-section-quick_connect = 快速连接
+palette-section-snippets = 命令片段
+palette-section-commands = 命令
+palette-badge-snippet = 片段
+palette-footer-with_providers = ↑↓ 选择   ↵ 打开   ⇧↵ 分屏   Esc 关闭
+palette-footer-with_providers_no_split = ↑↓ 选择   ↵ 打开   Esc 关闭
+palette-footer-commands_only = ↑↓ 选择   ↵ 执行   Esc 关闭
+palette-footer-commands_prefix = > 命令模式
+palette-local_tab-title = 新建本地终端标签页
+palette-local_tab-desc = 打开新的本地终端标签页
+palette-tooltip-open_in_split = 在分屏中打开
+palette-tooltip-clear = 清空
+palette-tooltip-pin_to_top_bar = 固定到顶栏
+palette-tooltip-unpin_from_top_bar = 取消固定到顶栏
+palette-tooltip-pinned_limit_reached = 顶栏固定命令已达上限 (16)
+palette-tooltip-pinned_command_hint = { $title } · 右键取消固定
+palette-titlebar-search_label = 命令面板

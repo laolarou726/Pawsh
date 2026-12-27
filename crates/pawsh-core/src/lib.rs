@@ -87,12 +87,14 @@ pub use history::{
     validate_exclude_pattern,
 };
 pub use i18n::{
-    CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, CoreKey, FormatArg, FormattedMessage,
-    I18nBatch, I18nError, I18nRegistry, I18nScopeId, I18nSnapshot, Locale, LocalizedText,
-    MessageKey, PluralCategory, TranslationBundle, current_locale, format_template,
-    format_template_with_locale, global_i18n, global_i18n_arc, interpolate_template,
-    set_global_locale, t, t_args, t_static, validate_template_placeholders,
+    CORE_BUNDLE_EN, CORE_BUNDLE_ZH_CN, CORE_BUNDLES, ConcurrentFluentBundle, CoreKey,
+    FluentCatalogRuntime, FormatArg, FormattedMessage, I18nBatch, I18nError, I18nRegistry,
+    I18nScopeId, I18nSnapshot, Locale, LocalizedText, MAX_FTL_FILE_BYTES, MAX_FTL_FILES_PER_LOCALE,
+    MAX_LOCALE_META_BYTES, MessageKey, PluralCategory, TranslationBundle, current_locale,
+    format_template, format_template_with_locale, global_i18n, global_i18n_arc,
+    interpolate_template, set_global_locale, t, t_args, t_static, validate_template_placeholders,
 };
+
 pub use id::{PaneId, PluginId, SessionId, TabId, WindowId};
 pub use layout::{
     ExtractedPane, LayoutNode, PaneBounds, PaneRect, SpatialDirection, SplitDirection,
@@ -115,6 +117,8 @@ pub use palette::{
     SurfaceStyle, SystemHighContrast, ThemeColorGroup, ThemeColorSlot, ThemeColors, ThemePalette,
     ThemeTone, adapt_accent_for_tone, is_valid_theme_id, slugify_theme_id,
 };
+#[doc(hidden)]
+pub use pawsh_i18n_macros::__define_fluent_catalog_impl;
 pub use redaction::{
     REDACTED_PEM_PLACEHOLDER, REDACTED_PLACEHOLDER, RedactionCategory, RedactionPatternError,
     RedactionResult, SecretRedactor, StreamingRedactor, validate_custom_pattern,

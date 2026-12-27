@@ -1,298 +1,108 @@
-//! Built-in Core (`core.*`) typed translation catalog and shared common UI vocabulary.
+//! Built-in Core (`core.*`) typed Fluent translation catalog and shared common UI vocabulary.
+//!
+//! Backed by `crates/pawsh-core/locales/{en,zh-CN}/core.ftl` and verified at compile time.
 
 use super::text::TranslationBundle;
 
 crate::define_catalog! {
     /// Built-in Core translation keys (`core.*` namespace), including shared common action
     /// and state vocabulary reusable across `pawsh-app` and all plugins.
-    pub catalog CoreKey (namespace = "core") {
+    pub catalog CoreKey (namespace = "core", catalog = "core") {
         // Preferences & navigation
-        Preferences => "preferences" {
-            en: "Preferences",
-            zh_cn: "偏好设置",
-        },
-        TabTerminal => "tab.terminal" {
-            en: "Terminal",
-            zh_cn: "终端",
-        },
-        TabPlugins => "tab.plugins" {
-            en: "Plugins",
-            zh_cn: "插件",
-        },
+        Preferences => "preferences",
+        TabTerminal => "tab.terminal",
+        TabPlugins => "tab.plugins",
 
         // Language
-        Language => "language" {
-            en: "Language",
-            zh_cn: "界面语言",
-        },
-        LanguageFollowSystem => "language.follow_system" {
-            en: "Follow System",
-            zh_cn: "跟随系统",
-        },
+        Language => "language",
+        LanguageFollowSystem => "language.follow_system",
 
         // Cursor
-        CursorStyle => "cursor.style" {
-            en: "Cursor Style",
-            zh_cn: "光标样式",
-        },
-        CursorBlinkStyle => "cursor.blink_style" {
-            en: "Cursor Blink Style",
-            zh_cn: "光标闪烁模式",
-        },
-        CursorBlinkSolid => "cursor.blink.solid" {
-            en: "Solid",
-            zh_cn: "常亮",
-        },
-        CursorBlinkStepBlink => "cursor.blink.step_blink" {
-            en: "Blink",
-            zh_cn: "闪烁",
-        },
-        CursorBlinkSmoothFade => "cursor.blink.smooth_fade" {
-            en: "Fade",
-            zh_cn: "淡入淡出",
-        },
-        CursorBlinkPulse => "cursor.blink.pulse" {
-            en: "Pulse",
-            zh_cn: "呼吸脉冲",
-        },
-        CursorBlinkRate => "cursor.blink_rate" {
-            en: "Blink Rate",
-            zh_cn: "闪烁频率",
-        },
+        CursorStyle => "cursor.style",
+        CursorBlinkStyle => "cursor.blink_style",
+        CursorBlinkSolid => "cursor.blink.solid",
+        CursorBlinkStepBlink => "cursor.blink.step_blink",
+        CursorBlinkSmoothFade => "cursor.blink.smooth_fade",
+        CursorBlinkPulse => "cursor.blink.pulse",
+        CursorBlinkRate => "cursor.blink_rate",
 
         // Logging
-        LoggingTitle => "logging.title" {
-            en: "Application Logging",
-            zh_cn: "应用日志",
-        },
-        LoggingLevel => "logging.level" {
-            en: "Log Level",
-            zh_cn: "日志级别",
-        },
-        LoggingOpenDir => "logging.open_dir" {
-            en: "Open Logs Folder",
-            zh_cn: "打开日志目录",
-        },
+        LoggingTitle => "logging.title",
+        LoggingLevel => "logging.level",
+        LoggingOpenDir => "logging.open_dir",
 
         // Connection status
-        StatusConnected => "status.connected" {
-            en: "Connected",
-            zh_cn: "已连接",
-        },
-        StatusConnecting => "status.connecting" {
-            en: "Connecting…",
-            zh_cn: "正在连接…",
-        },
-        StatusAuthenticating => "status.authenticating" {
-            en: "Authenticating…",
-            zh_cn: "正在认证…",
-        },
-        StatusReconnecting => "status.reconnecting" (fn status_reconnecting(attempt)) {
-            en: "Reconnecting (#{attempt})…",
-            zh_cn: "正在重连 (#{attempt})…",
-        },
-        StatusDisconnected => "status.disconnected" {
-            en: "Disconnected",
-            zh_cn: "已断开",
-        },
-        StatusError => "status.error" (fn status_error(message)) {
-            en: "Error · {message}",
-            zh_cn: "错误 · {message}",
-        },
+        StatusConnected => "status.connected",
+        StatusConnecting => "status.connecting",
+        StatusAuthenticating => "status.authenticating",
+        StatusReconnecting => "status.reconnecting" (fn status_reconnecting(attempt)),
+        StatusDisconnected => "status.disconnected",
+        StatusError => "status.error" (fn status_error(message)),
 
         // Plugins lifecycle
-        PluginsEnableAll => "plugins.enable_all" {
-            en: "Enable All",
-            zh_cn: "全部启用",
-        },
-        PluginsDisableAll => "plugins.disable_all" {
-            en: "Disable All",
-            zh_cn: "全部禁用",
-        },
-        PluginsActive => "plugins.active" {
-            en: "Active",
-            zh_cn: "已启用",
-        },
-        PluginsDisabled => "plugins.disabled" {
-            en: "Disabled",
-            zh_cn: "已禁用",
-        },
-        PluginsFaulted => "plugins.faulted" {
-            en: "Faulted",
-            zh_cn: "异常",
-        },
+        PluginsEnableAll => "plugins.enable_all",
+        PluginsDisableAll => "plugins.disable_all",
+        PluginsActive => "plugins.active",
+        PluginsDisabled => "plugins.disabled",
+        PluginsFaulted => "plugins.faulted",
 
         // Core actions
-        ActionNewTab => "action.new_tab" {
-            en: "New Tab",
-            zh_cn: "新建标签页",
-        },
-        ActionNewWindow => "action.new_window" {
-            en: "New Window",
-            zh_cn: "新建窗口",
-        },
-        ActionClose => "action.close" {
-            en: "Close",
-            zh_cn: "关闭",
-        },
-        ActionCloseTab => "action.close_tab" {
-            en: "Close Current Tab",
-            zh_cn: "关闭当前标签页",
-        },
-        ActionClearScrollback => "action.clear_scrollback" {
-            en: "Clear Scrollback",
-            zh_cn: "清空滚动历史",
-        },
-        ActionCopy => "action.copy" {
-            en: "Copy",
-            zh_cn: "复制",
-        },
-        ActionPaste => "action.paste" {
-            en: "Paste",
-            zh_cn: "粘贴",
-        },
-        ActionCancel => "action.cancel" {
-            en: "Cancel",
-            zh_cn: "取消",
-        },
-        ActionSave => "action.save" {
-            en: "Save",
-            zh_cn: "保存",
-        },
-        ActionReset => "action.reset" {
-            en: "Reset",
-            zh_cn: "重置",
-        },
+        ActionNewTab => "action.new_tab",
+        ActionNewWindow => "action.new_window",
+        ActionClose => "action.close",
+        ActionCloseTab => "action.close_tab",
+        ActionClearScrollback => "action.clear_scrollback",
+        ActionCopy => "action.copy",
+        ActionPaste => "action.paste",
+        ActionCancel => "action.cancel",
+        ActionSave => "action.save",
+        ActionReset => "action.reset",
 
         // Terminal modes & protocol prompts
-        ViMode => "vi.mode" {
-            en: "Copy / Vi Mode",
-            zh_cn: "复制 / Vi 模式",
-        },
-        ViVisualChar => "vi.visual_char" {
-            en: "Visual",
-            zh_cn: "字符选择",
-        },
-        ViVisualLine => "vi.visual_line" {
-            en: "Visual Line",
-            zh_cn: "行选择",
-        },
-        ViVisualBlock => "vi.visual_block" {
-            en: "Visual Block",
-            zh_cn: "块选择",
-        },
-        ViYanked => "vi.yanked" {
-            en: "Copied selection",
-            zh_cn: "已复制选区",
-        },
-        HintsTitle => "hints.title" {
-            en: "Quick Select Hints",
-            zh_cn: "快速选择提示",
-        },
-        ClipboardReadPrompt => "clipboard.read_prompt" {
-            en: "Allow terminal program to read clipboard?",
-            zh_cn: "是否允许终端程序读取剪贴板？",
-        },
+        ViMode => "vi.mode",
+        ViVisualChar => "vi.visual_char",
+        ViVisualLine => "vi.visual_line",
+        ViVisualBlock => "vi.visual_block",
+        ViYanked => "vi.yanked",
+        HintsTitle => "hints.title",
+        ClipboardReadPrompt => "clipboard.read_prompt",
 
         // Progress states
-        ProgressHidden => "progress.hidden" {
-            en: "Idle",
-            zh_cn: "空闲",
-        },
-        ProgressNormal => "progress.normal" {
-            en: "In Progress",
-            zh_cn: "进行中",
-        },
-        ProgressError => "progress.error" {
-            en: "Error",
-            zh_cn: "错误",
-        },
-        ProgressIndeterminate => "progress.indeterminate" {
-            en: "Working…",
-            zh_cn: "处理中…",
-        },
-        ProgressPaused => "progress.paused" {
-            en: "Paused",
-            zh_cn: "已暂停",
-        },
+        ProgressHidden => "progress.hidden",
+        ProgressNormal => "progress.normal",
+        ProgressError => "progress.error",
+        ProgressIndeterminate => "progress.indeterminate",
+        ProgressPaused => "progress.paused",
 
         // Pane layout
-        LayoutEqualize => "layout.equalize" {
-            en: "Equalize Split Panes",
-            zh_cn: "均分分屏窗格",
-        },
-        LayoutSwapPanes => "layout.swap_panes" {
-            en: "Swap Panes",
-            zh_cn: "交换窗格",
-        },
-        LayoutBreakPane => "layout.break_pane" {
-            en: "Break Pane to New Tab",
-            zh_cn: "将窗格拆分为新标签页",
-        },
+        LayoutEqualize => "layout.equalize",
+        LayoutSwapPanes => "layout.swap_panes",
+        LayoutBreakPane => "layout.break_pane",
 
         // Shared common UI vocabulary (reusable across App & all plugins)
-        CommonClose => "common.close" {
-            en: "Close",
-            zh_cn: "关闭",
-        },
-        CommonCancel => "common.cancel" {
-            en: "Cancel",
-            zh_cn: "取消",
-        },
-        CommonSave => "common.save" {
-            en: "Save",
-            zh_cn: "保存",
-        },
-        CommonDelete => "common.delete" {
-            en: "Delete",
-            zh_cn: "删除",
-        },
-        CommonClear => "common.clear" {
-            en: "Clear",
-            zh_cn: "清除",
-        },
-        CommonEdit => "common.edit" {
-            en: "Edit",
-            zh_cn: "编辑",
-        },
-        CommonCopy => "common.copy" {
-            en: "Copy",
-            zh_cn: "复制",
-        },
-        CommonPaste => "common.paste" {
-            en: "Paste",
-            zh_cn: "粘贴",
-        },
-        CommonReset => "common.reset" {
-            en: "Reset",
-            zh_cn: "重置",
-        },
-        CommonNone => "common.none" {
-            en: "None",
-            zh_cn: "无",
-        },
-        CommonAuto => "common.auto" {
-            en: "Auto",
-            zh_cn: "自动",
-        },
-        CommonCustom => "common.custom" {
-            en: "Custom",
-            zh_cn: "自定义",
-        },
-        CommonActive => "common.active" {
-            en: "Active",
-            zh_cn: "已启用",
-        },
+        CommonClose => "common.close",
+        CommonCancel => "common.cancel",
+        CommonSave => "common.save",
+        CommonDelete => "common.delete",
+        CommonClear => "common.clear",
+        CommonEdit => "common.edit",
+        CommonCopy => "common.copy",
+        CommonPaste => "common.paste",
+        CommonReset => "common.reset",
+        CommonNone => "common.none",
+        CommonAuto => "common.auto",
+        CommonCustom => "common.custom",
+        CommonActive => "common.active",
     }
 }
 
-/// Built-in Core English (`en`) translation bundle.
+/// Built-in Core English (`en`) Fluent translation bundle.
 pub const CORE_BUNDLE_EN: TranslationBundle = CoreKey::BUNDLE_EN;
 
-/// Built-in Core Simplified Chinese (`zh-CN`) translation bundle.
+/// Built-in Core Simplified Chinese (`zh-CN`) Fluent translation bundle.
 pub const CORE_BUNDLE_ZH_CN: TranslationBundle = CoreKey::BUNDLE_ZH_CN;
 
-/// Combined Core built-in bundles (`en` + `zh-CN`).
+/// Combined Core built-in Fluent bundles (`en`, `zh-CN`, plus any discovered locales).
 pub const CORE_BUNDLES: &[TranslationBundle] = CoreKey::BUNDLES;
 
 #[cfg(test)]

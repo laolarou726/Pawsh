@@ -70,17 +70,42 @@ pub fn ensure_schema_directive(toml_text: &str, preserved_directive: Option<&str
     }
 }
 
-/// JSON Schema proxy matching [`pawsh_core::Locale`] serde representation (`"en"`, `"zh-CN"`).
+/// JSON Schema proxy matching [`pawsh_core::Locale`] serde representation (`"en"`, `"zh-CN"`,
+/// or any valid BCP-47 language tag such as `"ja"`, `"de"`, `"fr"`, `"zh-TW"`).
 #[doc(hidden)]
-#[derive(JsonSchema)]
-#[schemars(rename = "Locale")]
-pub enum LocaleSchema {
-    /// English UI locale.
-    #[schemars(rename = "en")]
-    En,
-    /// Simplified Chinese UI locale.
-    #[schemars(rename = "zh-CN")]
-    ZhCn,
+pub struct LocaleSchema;
+
+impl JsonSchema for LocaleSchema {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("Locale")
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        Cow::Borrowed(concat!(module_path!(), "::Locale"))
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "UI locale BCP-47 language tag (built-in: \"en\", \"zh-CN\", or any installed BCP-47 locale folder such as \"ja\", \"de\", \"fr\", \"zh-TW\").",
+            "anyOf": [
+                {
+                    "const": "en",
+                    "description": "English UI locale.",
+                    "type": "string"
+                },
+                {
+                    "const": "zh-CN",
+                    "description": "Simplified Chinese UI locale.",
+                    "type": "string"
+                },
+                {
+                    "description": "Any valid BCP-47 language tag (e.g. \"ja\", \"fr\", \"zh-TW\").",
+                    "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+                    "type": "string"
+                }
+            ]
+        })
+    }
 }
 
 /// JSON Schema proxy matching [`pawsh_core::LogLevel`] serde representation.

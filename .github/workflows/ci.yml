@@ -420,3 +420,16 @@ jobs:
             bench-report.json
           if-no-files-found: ignore
           retention-days: 14
+
+  i18n-keys:
+    name: i18n Fluent Key & Placeholder Check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Validate all Fluent (.ftl) resources across crates/ and plugins/
+        shell: bash
+        run: |
+          python3 scripts/check-i18n-keys.py
+          python3 -m unittest discover -s scripts/tests -p 'test_check_i18n_keys.py' -v

@@ -2497,8 +2497,8 @@ mod tests {
                 let seg_h = f32::from(seg_b.size.height);
                 let row_w = f32::from(row_b.size.width);
                 let min_seg_w = match locale {
-                    Locale::En => 80.0,
                     Locale::ZhCn => 56.0,
+                    _ => 80.0,
                 };
                 assert!(
                     seg_w >= min_seg_w && seg_w < row_w && (18.0..=28.0).contains(&seg_h),

@@ -5,280 +5,97 @@
 //! `const fn` lookup and zero-allocation static [`TranslationBundle`]s ready for registration
 //! into [`pawsh_core::I18nRegistry`].
 
-use pawsh_core::{Locale, TranslationBundle, interpolate_template};
+use pawsh_core::{FormatArg, Locale, TranslationBundle, interpolate_template};
 
 pawsh_core::define_catalog! {
     /// Compile-time typed bilingual accessibility message keys (`a11y.*` namespace).
-    pub catalog A11yKey (namespace = "a11y") {
+    pub catalog A11yKey (namespace = "a11y", catalog = "a11y") {
         // Role names
-        RoleWindow => "role.window" {
-            en: "Window",
-            zh_cn: "窗口",
-        },
-        RoleTerminal => "role.terminal" {
-            en: "Terminal",
-            zh_cn: "终端",
-        },
-        RoleDocument => "role.document" {
-            en: "Document",
-            zh_cn: "文档",
-        },
-        RoleDialog => "role.dialog" {
-            en: "Dialog",
-            zh_cn: "对话框",
-        },
-        RoleNavigation => "role.navigation" {
-            en: "Navigation",
-            zh_cn: "导航",
-        },
-        RoleToolbar => "role.toolbar" {
-            en: "Toolbar",
-            zh_cn: "工具栏",
-        },
-        RoleTabList => "role.tab_list" {
-            en: "Tab bar",
-            zh_cn: "标签栏",
-        },
-        RoleTab => "role.tab" {
-            en: "Tab",
-            zh_cn: "标签页",
-        },
-        RoleButton => "role.button" {
-            en: "Button",
-            zh_cn: "按钮",
-        },
-        RoleTextField => "role.text_field" {
-            en: "Text field",
-            zh_cn: "文本框",
-        },
-        RoleCheckbox => "role.checkbox" {
-            en: "Checkbox",
-            zh_cn: "复选框",
-        },
-        RoleList => "role.list" {
-            en: "List",
-            zh_cn: "列表",
-        },
-        RoleListItem => "role.list_item" {
-            en: "List item",
-            zh_cn: "列表项",
-        },
-        RoleStatus => "role.status" {
-            en: "Status bar",
-            zh_cn: "状态栏",
-        },
-        RoleAlert => "role.alert" {
-            en: "Alert",
-            zh_cn: "警告",
-        },
-        RoleLiveRegion => "role.live_region" {
-            en: "Live region",
-            zh_cn: "实时区域",
-        },
-        RoleRegion => "role.region" {
-            en: "Region",
-            zh_cn: "区域",
-        },
+        RoleWindow => "role.window",
+        RoleTerminal => "role.terminal",
+        RoleDocument => "role.document",
+        RoleDialog => "role.dialog",
+        RoleNavigation => "role.navigation",
+        RoleToolbar => "role.toolbar",
+        RoleTabList => "role.tab_list",
+        RoleTab => "role.tab",
+        RoleButton => "role.button",
+        RoleTextField => "role.text_field",
+        RoleCheckbox => "role.checkbox",
+        RoleList => "role.list",
+        RoleListItem => "role.list_item",
+        RoleStatus => "role.status",
+        RoleAlert => "role.alert",
+        RoleLiveRegion => "role.live_region",
+        RoleRegion => "role.region",
 
         // Terminal cursor & selection summaries
-        TerminalDefaultLabel => "terminal.default_label" {
-            en: "Terminal viewport",
-            zh_cn: "终端视口",
-        },
-        TerminalCursorPos => "terminal.cursor_pos" (fn terminal_cursor_pos(row, col)) {
-            en: "Row {row}, column {col}",
-            zh_cn: "第 {row} 行，第 {col} 列",
-        },
-        TerminalCursorChar => "terminal.cursor_char" (fn terminal_cursor_char(ch)) {
-            en: "character \"{ch}\"",
-            zh_cn: "字符“{ch}”",
-        },
-        TerminalCursorBlank => "terminal.cursor_blank" {
-            en: "blank",
-            zh_cn: "空白",
-        },
-        TerminalHyperlink => "terminal.hyperlink" (fn terminal_hyperlink(uri)) {
-            en: "link {uri}",
-            zh_cn: "链接 {uri}",
-        },
-        TerminalViActive => "terminal.vi_active" {
-            en: "Vi mode",
-            zh_cn: "Vi 模式",
-        },
-        TerminalHintsActive => "terminal.hints_active" {
-            en: "Hints mode",
-            zh_cn: "快速提示模式",
-        },
-        TerminalSelectionInline => "terminal.selection_inline" (fn terminal_selection_inline(chars, preview)) {
-            en: "selected {chars} characters: {preview}",
-            zh_cn: "已选中 {chars} 个字符：{preview}",
-        },
-        TerminalSelectionMultiline => "terminal.selection_multiline" (fn terminal_selection_multiline(chars, lines)) {
-            en: "selected {chars} characters across {lines} lines",
-            zh_cn: "已跨 {lines} 行选中 {chars} 个字符",
-        },
+        TerminalDefaultLabel => "terminal.default_label",
+        TerminalCursorPos => "terminal.cursor_pos" (fn terminal_cursor_pos(row, col)),
+        TerminalCursorChar => "terminal.cursor_char" (fn terminal_cursor_char(ch)),
+        TerminalCursorBlank => "terminal.cursor_blank",
+        TerminalHyperlink => "terminal.hyperlink" (fn terminal_hyperlink(uri)),
+        TerminalViActive => "terminal.vi_active",
+        TerminalHintsActive => "terminal.hints_active",
+        TerminalSelectionInline => "terminal.selection_inline" (fn terminal_selection_inline(chars, preview)),
+        TerminalSelectionMultiline => "terminal.selection_multiline" (fn terminal_selection_multiline(chars, lines)),
 
         // Command completion
-        AnnounceCommandOk => "announce.command_ok" {
-            en: "Command succeeded",
-            zh_cn: "命令执行成功",
-        },
-        AnnounceCommandOkNamed => "announce.command_ok_named" (fn announce_command_ok_named(cmd)) {
-            en: "Command \"{cmd}\" succeeded",
-            zh_cn: "命令“{cmd}”执行成功",
-        },
-        AnnounceCommandExit => "announce.command_exit" (fn announce_command_exit(code)) {
-            en: "Command exited with code {code}",
-            zh_cn: "命令已退出，退出码 {code}",
-        },
-        AnnounceCommandExitNamed => "announce.command_exit_named" (fn announce_command_exit_named(cmd, code)) {
-            en: "Command \"{cmd}\" exited with code {code}",
-            zh_cn: "命令“{cmd}”已退出，退出码 {code}",
-        },
+        AnnounceCommandOk => "announce.command_ok",
+        AnnounceCommandOkNamed => "announce.command_ok_named" (fn announce_command_ok_named(cmd)),
+        AnnounceCommandExit => "announce.command_exit" (fn announce_command_exit(code)),
+        AnnounceCommandExitNamed => "announce.command_exit_named" (fn announce_command_exit_named(cmd, code)),
 
         // Terminal notifications (OSC 9 / 99 / 777)
-        AnnounceNotificationBody => "announce.notification_body" (fn announce_notification_body(body)) {
-            en: "Terminal notification: {body}",
-            zh_cn: "终端通知：{body}",
-        },
-        AnnounceNotificationTitled => "announce.notification_titled" (fn announce_notification_titled(title, body)) {
-            en: "Terminal notification: {title} — {body}",
-            zh_cn: "终端通知：{title} — {body}",
-        },
+        AnnounceNotificationBody => "announce.notification_body" (fn announce_notification_body(body)),
+        AnnounceNotificationTitled => "announce.notification_titled" (fn announce_notification_titled(title, body)),
 
         // Mode transitions
-        AnnounceViEntered => "announce.vi_entered" {
-            en: "Entered Copy / Vi mode",
-            zh_cn: "已进入复制 / Vi 模式",
-        },
-        AnnounceViExited => "announce.vi_exited" {
-            en: "Exited Copy / Vi mode",
-            zh_cn: "已退出复制 / Vi 模式",
-        },
-        AnnounceHintsEntered => "announce.hints_entered" (fn announce_hints_entered(count)) {
-            en: "Entered Quick Select Hints mode ({count} hints)",
-            zh_cn: "已进入快速选择提示模式（共 {count} 个提示）",
-        },
-        AnnounceHintsEnteredEmpty => "announce.hints_entered_empty" {
-            en: "Entered Quick Select Hints mode",
-            zh_cn: "已进入快速选择提示模式",
-        },
-        AnnounceHintsExited => "announce.hints_exited" {
-            en: "Exited Quick Select Hints mode",
-            zh_cn: "已退出快速选择提示模式",
-        },
-        AnnounceAltScreenEntered => "announce.alt_screen_entered" {
-            en: "Entered full-screen terminal application",
-            zh_cn: "已进入全屏终端应用",
-        },
-        AnnounceAltScreenExited => "announce.alt_screen_exited" {
-            en: "Returned to main terminal",
-            zh_cn: "已返回主终端",
-        },
+        AnnounceViEntered => "announce.vi_entered",
+        AnnounceViExited => "announce.vi_exited",
+        AnnounceHintsEntered => "announce.hints_entered" (fn announce_hints_entered(count)),
+        AnnounceHintsEnteredEmpty => "announce.hints_entered_empty",
+        AnnounceHintsExited => "announce.hints_exited",
+        AnnounceAltScreenEntered => "announce.alt_screen_entered",
+        AnnounceAltScreenExited => "announce.alt_screen_exited",
 
         // Confirmations
-        AnnouncePasteConfirm => "announce.paste_confirm" (fn announce_paste_confirm(lines, chars)) {
-            en: "Multi-line paste confirmation: {lines} lines, {chars} characters",
-            zh_cn: "多行粘贴确认：共 {lines} 行，{chars} 个字符",
-        },
-        AnnounceDangerConfirm => "announce.danger_confirm" (fn announce_danger_confirm(summary)) {
-            en: "Confirm dangerous action: {summary}",
-            zh_cn: "高危操作确认：{summary}",
-        },
+        AnnouncePasteConfirm => "announce.paste_confirm" (fn announce_paste_confirm(lines, chars)),
+        AnnounceDangerConfirm => "announce.danger_confirm" (fn announce_danger_confirm(summary)),
 
         // Bounded output deltas
-        AnnounceOutputLines => "announce.output_lines" (fn announce_output_lines(lines, preview)) {
-            en: "{lines} new lines of output: {preview}",
-            zh_cn: "新增 {lines} 行输出：{preview}",
-        },
+        AnnounceOutputLines => "announce.output_lines" (fn announce_output_lines(lines, preview)),
 
         // Focus / dialog announcements
-        AnnounceModalOpened => "announce.modal_opened" (fn announce_modal_opened(title)) {
-            en: "Dialog opened: {title}",
-            zh_cn: "已打开对话框：{title}",
-        },
-        AnnounceModalClosed => "announce.modal_closed" {
-            en: "Dialog closed",
-            zh_cn: "已关闭对话框",
-        },
+        AnnounceModalOpened => "announce.modal_opened" (fn announce_modal_opened(title)),
+        AnnounceModalClosed => "announce.modal_closed",
 
         // Root workbench chrome accessible labels
-        ChromeNewTab => "chrome.new_tab" {
-            en: "New Local Tab",
-            zh_cn: "新建本地标签页",
-        },
-        ChromeSettings => "chrome.settings" {
-            en: "Preferences",
-            zh_cn: "偏好设置",
-        },
+        ChromeNewTab => "chrome.new_tab",
+        ChromeSettings => "chrome.settings",
 
         // Preferences modal accessible scope labels
-        ModalSettingsTitle => "modal.settings.title" {
-            en: "Preferences",
-            zh_cn: "偏好设置",
-        },
-        ModalSettingsNav => "modal.settings.nav" {
-            en: "Settings navigation",
-            zh_cn: "设置分类",
-        },
-        ModalSettingsContent => "modal.settings.content" {
-            en: "Settings panel",
-            zh_cn: "设置选项",
-        },
-        ModalSettingsClose => "modal.settings.close" {
-            en: "Close",
-            zh_cn: "关闭",
-        },
+        ModalSettingsTitle => "modal.settings.title",
+        ModalSettingsNav => "modal.settings.nav",
+        ModalSettingsContent => "modal.settings.content",
+        ModalSettingsClose => "modal.settings.close",
 
         // Plugin Z5 overlay modal accessible scope labels
-        ModalOverlayInput => "modal.overlay.input" {
-            en: "Search input",
-            zh_cn: "搜索输入",
-        },
-        ModalOverlayList => "modal.overlay.list" {
-            en: "Results list",
-            zh_cn: "结果列表",
-        },
-        ModalOverlayClose => "modal.overlay.close" {
-            en: "Close",
-            zh_cn: "关闭",
-        },
+        ModalOverlayInput => "modal.overlay.input",
+        ModalOverlayList => "modal.overlay.list",
+        ModalOverlayClose => "modal.overlay.close",
 
         // Dangerous Command Guard modal accessible scope labels
-        ModalGuardInput => "modal.guard.input" {
-            en: "Confirmation phrase",
-            zh_cn: "确认短语输入",
-        },
-        ModalGuardClear => "modal.guard.clear" {
-            en: "Clear Line & Cancel",
-            zh_cn: "清空命令行并取消",
-        },
-        ModalGuardCancel => "modal.guard.cancel" {
-            en: "Cancel",
-            zh_cn: "取消",
-        },
-        ModalGuardExecute => "modal.guard.execute" {
-            en: "Execute Anyway",
-            zh_cn: "仍然执行",
-        },
+        ModalGuardInput => "modal.guard.input",
+        ModalGuardClear => "modal.guard.clear",
+        ModalGuardCancel => "modal.guard.cancel",
+        ModalGuardExecute => "modal.guard.execute",
 
         // Multi-line Paste Confirmation modal accessible scope labels
-        ModalPasteTitle => "modal.paste.title" {
-            en: "Confirm Multi-Line Paste",
-            zh_cn: "确认多行粘贴",
-        },
-        ModalPasteCancel => "modal.paste.cancel" {
-            en: "Cancel",
-            zh_cn: "取消",
-        },
-        ModalPasteSingle => "modal.paste.single" {
-            en: "Paste Single Line",
-            zh_cn: "合并单行粘贴",
-        },
-        ModalPasteConfirm => "modal.paste.confirm" {
-            en: "Paste",
-            zh_cn: "直接粘贴",
-        },
+        ModalPasteTitle => "modal.paste.title",
+        ModalPasteCancel => "modal.paste.cancel",
+        ModalPasteSingle => "modal.paste.single",
+        ModalPasteConfirm => "modal.paste.confirm",
     }
 }
 
@@ -372,11 +189,15 @@ pub fn a11y_text(locale: Locale, key: &str) -> &str {
     A11yKey::from_key(key).map_or(key, |k| k.resolve(locale))
 }
 
-/// Resolves and interpolates a bilingual accessibility template with `{name}` arguments.
+/// Resolves and interpolates a localized accessibility Fluent message with named arguments.
 #[must_use]
 pub fn a11y_format(locale: Locale, key: &str, args: &[(&str, &str)]) -> String {
-    let template = a11y_text(locale, key);
-    interpolate_template(template, args)
+    if let Some(a11y_key) = A11yKey::from_key(key) {
+        let format_args: Vec<(&str, FormatArg<'_>)> =
+            args.iter().map(|&(k, v)| (k, FormatArg::from(v))).collect();
+        return a11y_key.format_args(locale, &format_args);
+    }
+    interpolate_template(key, args)
 }
 
 #[cfg(test)]

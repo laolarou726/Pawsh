@@ -23,19 +23,18 @@ impl OobeWindowView {
         let follow_title =
             i18n.fmt_shared(OobeKey::lang_follow_system_badge(detected.native_name()));
 
-        let options: [(Option<Locale>, &'static str, SharedString); 3] = [
-            (None, "auto", follow_title),
-            (
-                Some(Locale::En),
-                "en",
-                i18n.msg_shared(OobeKey::LangEnTitle),
-            ),
-            (
-                Some(Locale::ZhCn),
-                "zh",
-                i18n.msg_shared(OobeKey::LangZhTitle),
-            ),
-        ];
+        let available = Locale::available();
+        let mut options: Vec<(Option<Locale>, &'static str, SharedString)> =
+            Vec::with_capacity(available.len() + 1);
+        options.push((None, "auto", follow_title));
+        for loc in available {
+            let slug = match loc {
+                Locale::En => "en",
+                Locale::ZhCn => "zh",
+                other => other.code(),
+            };
+            options.push((Some(loc), slug, SharedString::new_static(loc.native_name())));
+        }
 
         let mut list = div().w_full().flex().flex_col().gap(ui_rem(8.0));
 
@@ -62,11 +61,12 @@ impl OobeWindowView {
                 theme.text_muted
             };
             let probe_key = match slug {
-                "auto" => "s1-lang-auto",
-                "en" => "s1-lang-en",
-                _ => "s1-lang-zh",
+                "auto" => Some("s1-lang-auto"),
+                "en" => Some("s1-lang-en"),
+                "zh" => Some("s1-lang-zh"),
+                _ => None,
             };
-            let probe = self.probe_layer(probe_key);
+            let probe = probe_key.and_then(|key| self.probe_layer(key));
             let title_color = theme.text;
             let accent_color = theme.accent;
             let weak = cx.weak_entity();
@@ -103,18 +103,16 @@ impl OobeWindowView {
                                 .child(match choice {
                                     None => render_icon(IconName::Globe, 17.0, glyph_fg)
                                         .into_any_element(),
-                                    Some(Locale::En) => div()
-                                        .text_size(ui_rem(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(glyph_fg)
-                                        .child("EN")
-                                        .into_any_element(),
-                                    Some(Locale::ZhCn) => div()
-                                        .text_size(ui_rem(14.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(glyph_fg)
-                                        .child("中")
-                                        .into_any_element(),
+                                    Some(loc) => {
+                                        let badge = loc.badge();
+                                        let font_px = if badge.is_ascii() { 12.0 } else { 14.0 };
+                                        div()
+                                            .text_size(ui_rem(font_px))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(glyph_fg)
+                                            .child(badge)
+                                            .into_any_element()
+                                    }
                                 }),
                         )
                         .child(

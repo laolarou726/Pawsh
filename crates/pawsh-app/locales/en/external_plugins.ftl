@@ -1,0 +1,99 @@
+# Fluent translation catalog `ExternalPluginKey` (`ext_plugins.*`) — English (`en`)
+
+# Mode & sub-tab labels
+ext_plugins-mode-builtin = Built-in
+ext_plugins-mode-external = External & Browser
+ext_plugins-subtab-installed = Installed
+ext_plugins-subtab-browse = Browse Index
+ext_plugins-subtab-install = Local / URL
+ext_plugins-section-title = EXTERNAL PLUGINS (WASM / LUA)
+ext_plugins-unavailable-title = External Plugin Runtime Disabled
+ext_plugins-unavailable-desc = This build was compiled without the external-plugins feature. Rebuild with default features to install and run WASM or Lua plugins.
+ext_plugins-empty-title = No External Plugins Installed
+ext_plugins-empty-desc = Browse a GitHub-hosted plugin index or install a local .zip / .tar.gz archive or plugin folder.
+ext_plugins-index_url-label = Plugin Index JSON URL
+ext_plugins-index_url-placeholder = https://raw.githubusercontent.com/…/index.json
+ext_plugins-refresh_index = Refresh Index
+ext_plugins-refreshing = Fetching…
+ext_plugins-install_source-label = Local Archive, Folder, or Direct HTTPS URL
+ext_plugins-install_source-placeholder = /path/to/plugin.zip or https://example.com/plugin.zip
+ext_plugins-stage_review = Review & Install…
+ext_plugins-staging = Inspecting…
+ext_plugins-browse_empty-title = Plugin Catalog Not Loaded
+ext_plugins-browse_empty-desc = Enter a GitHub-hosted plugin index JSON URL above and click Refresh Index.
+ext_plugins-install_btn = Install…
+ext_plugins-update_btn = Update…
+ext_plugins-uninstall_btn = Uninstall
+ext_plugins-open_panel_btn = Open Panel
+ext_plugins-permissions_header = LIVE PERMISSIONS
+ext_plugins-allowed_domains = Allowed domains:
+ext_plugins-allowed_paths = Allowed paths:
+ext_plugins-sig-verified = Verified Signature
+ext_plugins-sig-signed_unverified = Signed (Unverified)
+ext_plugins-sig-unsigned = Unsigned
+ext_plugins-sig-invalid = Invalid Signature
+ext_plugins-runtime-wasm = WASM
+ext_plugins-runtime-lua = Lua
+ext_plugins-compat-ok = API v{ $api } · Pawsh >= { $min_ver }
+ext_plugins-compat-api_only = API v{ $api }
+ext_plugins-compat-bad = Incompatible
+ext_plugins-compat-err_api = API v{ $found } is unsupported (requires API v{ $expected }).
+ext_plugins-compat-err_min_ver = Requires Pawsh >= { $min_ver } (current { $cur_ver }).
+ext_plugins-compat-err_invalid_semver = Invalid min_pawsh_version: { $err }
+ext_plugins-status-installed = Installed external plugin '{ $id }'.
+ext_plugins-status-uninstalled = Uninstalled external plugin '{ $id }'.
+ext_plugins-err-manifest_id_mismatch = Manifest plugin ID '{ $found }' does not match catalog entry '{ $expected }'.
+ext_plugins-err-command_failed = External plugin command '{ $cmd }' failed: { $err }
+ext_plugins-err-panel_refresh_failed = Failed to refresh external panel '{ $panel }': { $err }
+ext_plugins-installed_badge = Installed
+ext_plugins-update_available_badge = Update Available
+
+# Install & Permission Approval Modal
+ext_plugins-perm_modal-title_install = Install External Plugin
+ext_plugins-perm_modal-title_update = Update External Plugin
+ext_plugins-perm_modal-subtitle = Review compatibility, signature verification, and every requested capability before enabling this plugin.
+ext_plugins-perm_modal-sha256 = SHA-256
+ext_plugins-perm_modal-source = Source
+ext_plugins-perm_modal-requested_caps = REQUESTED CAPABILITIES
+ext_plugins-perm_modal-no_caps = This plugin requests no special host capabilities.
+ext_plugins-perm_modal-unsigned_warn = This package is unsigned (no Ed25519 signature). Only install plugins from authors you trust.
+ext_plugins-perm_modal-invalid_sig_warn = Ed25519 signature verification failed — installation is blocked for your safety.
+ext_plugins-perm_modal-incompat_warn = This plugin is incompatible with this version of Pawsh — installation is blocked.
+ext_plugins-perm_modal-cancel = Cancel
+ext_plugins-perm_modal-approve_install = Approve & Install
+ext_plugins-perm_modal-approve_update = Approve & Update
+
+# Capability risk & descriptions
+ext_plugins-cap-risk-low = Low
+ext_plugins-cap-risk-medium = Medium
+ext_plugins-cap-risk-high = High Risk
+ext_plugins-cap-terminal_read = Terminal Read
+ext_plugins-cap-terminal_read-desc = Read bounded redacted scrollback lines from active terminal sessions
+ext_plugins-cap-terminal_write = Terminal Write
+ext_plugins-cap-terminal_write-desc = Send text to non-protected terminal sessions (blocked on PROD/STAGING)
+ext_plugins-cap-session_events = Session Events
+ext_plugins-cap-session_events-desc = Subscribe to session open, close, focus, title, CWD, and command events
+ext_plugins-cap-declarative_ui = Declarative UI Panels
+ext_plugins-cap-declarative_ui-desc = Render native GPUI drawers and panels with forms, lists, and buttons
+ext_plugins-cap-status_bar = Status Bar
+ext_plugins-cap-status_bar-desc = Contribute status pills with labels, icons, tooltips, and click actions
+ext_plugins-cap-command_palette = Command Palette
+ext_plugins-cap-command_palette-desc = Register commands executable from Pawsh's Command Palette
+ext_plugins-cap-keybindings = Keybindings
+ext_plugins-cap-keybindings-desc = Register keyboard shortcuts for plugin commands
+ext_plugins-cap-network_io = Network Access
+ext_plugins-cap-network_io-desc = Perform HTTPS requests strictly to approved allow-listed domains
+ext_plugins-cap-filesystem_read = Filesystem Read
+ext_plugins-cap-filesystem_read-desc = Read regular files strictly inside approved allow-listed directories
+ext_plugins-cap-highlight_rules = Highlight Rules
+ext_plugins-cap-highlight_rules-desc = Register regex highlight rules for terminal output rows
+ext_plugins-cap-quick_connect = Quick Connect
+ext_plugins-cap-quick_connect-desc = Add custom entries to Quick Connect providers
+ext_plugins-cap-settings = Plugin Settings
+ext_plugins-cap-settings-desc = Define and read plugin-scoped persisted settings
+ext_plugins-cap-toast = Notifications / Toasts
+ext_plugins-cap-toast-desc = Show non-blocking toast notifications in the workspace
+ext_plugins-drawer-title_fallback = External Plugin Panel
+ext_plugins-drawer-submit = Submit
+ext_plugins-drawer-close = Close Panel
+ext_plugins-drawer-empty_list = No items.

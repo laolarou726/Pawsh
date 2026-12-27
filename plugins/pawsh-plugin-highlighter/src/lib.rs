@@ -902,21 +902,19 @@ mod tests {
 
     #[test]
     fn en_and_zh_cn_translation_bundles_have_exact_key_parity() {
-        let en_keys: HashSet<&str> = BUNDLE_EN.entries.iter().map(|&(k, _)| k).collect();
-        let zh_keys: HashSet<&str> = BUNDLE_ZH_CN.entries.iter().map(|&(k, _)| k).collect();
+        let en_entries = BUNDLE_EN.collect_entries();
+        let zh_entries = BUNDLE_ZH_CN.collect_entries();
+        let en_keys: HashSet<&str> = en_entries.iter().map(|(k, _)| k.as_str()).collect();
+        let zh_keys: HashSet<&str> = zh_entries.iter().map(|(k, _)| k.as_str()).collect();
 
-        assert_eq!(en_keys.len(), BUNDLE_EN.entries.len(), "duplicate EN key");
-        assert_eq!(
-            zh_keys.len(),
-            BUNDLE_ZH_CN.entries.len(),
-            "duplicate ZH-CN key"
-        );
+        assert_eq!(en_keys.len(), en_entries.len(), "duplicate EN key");
+        assert_eq!(zh_keys.len(), zh_entries.len(), "duplicate ZH-CN key");
         assert_eq!(en_keys, zh_keys, "EN and ZH-CN key sets must match 1:1");
 
-        for &(k, v) in BUNDLE_EN.entries {
+        for (k, v) in &en_entries {
             assert!(!v.trim().is_empty(), "empty EN value for {k}");
         }
-        for &(k, v) in BUNDLE_ZH_CN.entries {
+        for (k, v) in &zh_entries {
             assert!(!v.trim().is_empty(), "empty ZH-CN value for {k}");
         }
     }

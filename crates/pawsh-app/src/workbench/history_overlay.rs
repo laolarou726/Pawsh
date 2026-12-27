@@ -229,7 +229,7 @@ pub fn format_utc_datetime_compact(timestamp_ms: i64) -> String {
 pub fn format_relative_age(timestamp_ms: i64, now_ms: i64, locale: Locale) -> String {
     match locale {
         Locale::ZhCn => format_relative_time_zh_cn(timestamp_ms, now_ms),
-        Locale::En => format_relative_time_en(timestamp_ms, now_ms),
+        _ => format_relative_time_en(timestamp_ms, now_ms),
     }
 }
 

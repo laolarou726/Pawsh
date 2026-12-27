@@ -161,7 +161,7 @@ impl ReleaseInfo {
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| self.notes.as_deref().filter(|s| !s.trim().is_empty())),
-            Locale::En => self
+            _ => self
                 .notes
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())

@@ -108,8 +108,8 @@ impl PluginMetaEntry {
     #[must_use]
     pub const fn name(&self, locale: Locale) -> &'static str {
         match locale {
-            Locale::En => self.name_en,
             Locale::ZhCn => self.name_zh_cn,
+            _ => self.name_en,
         }
     }
 
@@ -118,8 +118,8 @@ impl PluginMetaEntry {
     #[must_use]
     pub const fn desc(&self, locale: Locale) -> &'static str {
         match locale {
-            Locale::En => self.desc_en,
             Locale::ZhCn => self.desc_zh_cn,
+            _ => self.desc_en,
         }
     }
 }
@@ -511,14 +511,19 @@ pub const PLUGINS_META_OOBE_BUNDLES: &[TranslationBundle] =
 #[inline]
 #[must_use]
 pub fn localized_plugin_name(plugin_id: &str, fallback: &str, i18n: &I18nSnapshot) -> SharedString {
+    if !i18n.has_overrides()
+        && i18n.locale().is_builtin()
+        && let Some(entry) = plugin_meta(plugin_id)
+    {
+        return SharedString::new_static(entry.name(i18n.locale()));
+    }
+    if let Some(found) = i18n.get_parts(&["core.plugins.meta.", plugin_id, ".name"]) {
+        return found.into_shared();
+    }
     if let Some(entry) = plugin_meta(plugin_id) {
         return SharedString::new_static(entry.name(i18n.locale()));
     }
-    i18n.get_parts(&["core.plugins.meta.", plugin_id, ".name"])
-        .map_or_else(
-            || SharedString::new(fallback),
-            LocalizedTextExt::into_shared,
-        )
+    SharedString::new(fallback)
 }
 
 /// Resolves the localized short description for `plugin_id` with zero heap allocation for all
@@ -526,14 +531,19 @@ pub fn localized_plugin_name(plugin_id: &str, fallback: &str, i18n: &I18nSnapsho
 #[inline]
 #[must_use]
 pub fn localized_plugin_desc(plugin_id: &str, fallback: &str, i18n: &I18nSnapshot) -> SharedString {
+    if !i18n.has_overrides()
+        && i18n.locale().is_builtin()
+        && let Some(entry) = plugin_meta(plugin_id)
+    {
+        return SharedString::new_static(entry.desc(i18n.locale()));
+    }
+    if let Some(found) = i18n.get_parts(&["core.plugins.meta.", plugin_id, ".desc"]) {
+        return found.into_shared();
+    }
     if let Some(entry) = plugin_meta(plugin_id) {
         return SharedString::new_static(entry.desc(i18n.locale()));
     }
-    i18n.get_parts(&["core.plugins.meta.", plugin_id, ".desc"])
-        .map_or_else(
-            || SharedString::new(fallback),
-            LocalizedTextExt::into_shared,
-        )
+    SharedString::new(fallback)
 }
 
 #[cfg(test)]

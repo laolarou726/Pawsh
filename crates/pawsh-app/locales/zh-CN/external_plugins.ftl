@@ -1,0 +1,99 @@
+# Fluent translation catalog `ExternalPluginKey` (`ext_plugins.*`) — Simplified Chinese (`zh-CN`)
+
+# Mode & sub-tab labels
+ext_plugins-mode-builtin = 内置插件
+ext_plugins-mode-external = 外部插件与浏览器
+ext_plugins-subtab-installed = 已安装
+ext_plugins-subtab-browse = 插件目录
+ext_plugins-subtab-install = 本地 / 链接
+ext_plugins-section-title = 外部插件（WASM / LUA）
+ext_plugins-unavailable-title = 外部插件运行时未启用
+ext_plugins-unavailable-desc = 当前构建未启用 external-plugins 特性。请使用默认特性重新构建以安装和运行 WASM / Lua 插件。
+ext_plugins-empty-title = 尚未安装外部插件
+ext_plugins-empty-desc = 可从托管于 GitHub 的插件目录浏览安装，或安装本地 .zip / .tar.gz 归档与插件目录。
+ext_plugins-index_url-label = 插件索引 JSON 地址
+ext_plugins-index_url-placeholder = https://raw.githubusercontent.com/…/index.json
+ext_plugins-refresh_index = 刷新目录
+ext_plugins-refreshing = 正在获取…
+ext_plugins-install_source-label = 本地归档、插件目录或 HTTPS 链接
+ext_plugins-install_source-placeholder = /path/to/plugin.zip 或 https://example.com/plugin.zip
+ext_plugins-stage_review = 审查权限并安装…
+ext_plugins-staging = 正在检查…
+ext_plugins-browse_empty-title = 尚未加载插件目录
+ext_plugins-browse_empty-desc = 请在上方输入托管于 GitHub 的插件索引 JSON 地址并点击「刷新目录」。
+ext_plugins-install_btn = 安装…
+ext_plugins-update_btn = 更新…
+ext_plugins-uninstall_btn = 卸载
+ext_plugins-open_panel_btn = 打开面板
+ext_plugins-permissions_header = 实时权限开关
+ext_plugins-allowed_domains = 允许域名：
+ext_plugins-allowed_paths = 允许目录：
+ext_plugins-sig-verified = 已验证签名
+ext_plugins-sig-signed_unverified = 已签名（待校验）
+ext_plugins-sig-unsigned = 未签名
+ext_plugins-sig-invalid = 签名无效
+ext_plugins-runtime-wasm = WASM
+ext_plugins-runtime-lua = Lua
+ext_plugins-compat-ok = API v{ $api } · 需 Pawsh >= { $min_ver }
+ext_plugins-compat-api_only = API v{ $api }
+ext_plugins-compat-bad = 版本不兼容
+ext_plugins-compat-err_api = 不支持 API v{ $found }（需要 API v{ $expected }）。
+ext_plugins-compat-err_min_ver = 需要 Pawsh >= { $min_ver }（当前 { $cur_ver }）。
+ext_plugins-compat-err_invalid_semver = 无效的 min_pawsh_version：{ $err }
+ext_plugins-status-installed = 已安装外部插件「{ $id }」。
+ext_plugins-status-uninstalled = 已卸载外部插件「{ $id }」。
+ext_plugins-err-manifest_id_mismatch = 清单插件 ID「{ $found }」与目录条目「{ $expected }」不匹配。
+ext_plugins-err-command_failed = 外部插件命令「{ $cmd }」执行失败：{ $err }
+ext_plugins-err-panel_refresh_failed = 刷新外部插件面板「{ $panel }」失败：{ $err }
+ext_plugins-installed_badge = 已安装
+ext_plugins-update_available_badge = 有可用更新
+
+# Install & Permission Approval Modal
+ext_plugins-perm_modal-title_install = 安装外部插件
+ext_plugins-perm_modal-title_update = 更新外部插件
+ext_plugins-perm_modal-subtitle = 在启用此插件前，请仔细审查版本兼容性、签名状态及请求的各项权限。
+ext_plugins-perm_modal-sha256 = SHA-256 校验和
+ext_plugins-perm_modal-source = 安装来源
+ext_plugins-perm_modal-requested_caps = 请求的权限列表
+ext_plugins-perm_modal-no_caps = 此插件不请求任何特殊宿主权限。
+ext_plugins-perm_modal-unsigned_warn = 此插件包未包含 Ed25519 数字签名。请仅安装来自可信作者的插件。
+ext_plugins-perm_modal-invalid_sig_warn = Ed25519 数字签名验证失败 — 为确保安全已阻止安装。
+ext_plugins-perm_modal-incompat_warn = 此插件与当前 Pawsh 版本不兼容 — 已阻止安装。
+ext_plugins-perm_modal-cancel = 取消
+ext_plugins-perm_modal-approve_install = 批准并安装
+ext_plugins-perm_modal-approve_update = 批准并更新
+
+# Capability risk & descriptions
+ext_plugins-cap-risk-low = 低风险
+ext_plugins-cap-risk-medium = 中风险
+ext_plugins-cap-risk-high = 高风险
+ext_plugins-cap-terminal_read = 读取终端内容
+ext_plugins-cap-terminal_read-desc = 读取活动终端会话中经脱敏且限量的滚动历史内容
+ext_plugins-cap-terminal_write = 向终端写入文本
+ext_plugins-cap-terminal_write-desc = 向非受保护终端会话发送文本（PROD/STAGING 环境自动拦截）
+ext_plugins-cap-session_events = 会话生命周期事件
+ext_plugins-cap-session_events-desc = 监听会话打开、关闭、切换焦点、标题、工作目录及命令完成事件
+ext_plugins-cap-declarative_ui = 声明式 UI 面板
+ext_plugins-cap-declarative_ui-desc = 通过表单、列表与按钮渲染原生 GPUI 侧边抽屉与面板
+ext_plugins-cap-status_bar = 状态栏扩展
+ext_plugins-cap-status_bar-desc = 向状态栏添加带标签、图标、提示与点击命令的状态项
+ext_plugins-cap-command_palette = 命令面板
+ext_plugins-cap-command_palette-desc = 向 Pawsh 命令面板注册自定义可执行命令
+ext_plugins-cap-keybindings = 快捷键
+ext_plugins-cap-keybindings-desc = 为插件命令注册自定义快捷键
+ext_plugins-cap-network_io = 网络访问
+ext_plugins-cap-network_io-desc = 仅向已批准的域名白名单发起 HTTPS 网络请求
+ext_plugins-cap-filesystem_read = 只读文件系统
+ext_plugins-cap-filesystem_read-desc = 仅读取已批准目录白名单内的常规文件
+ext_plugins-cap-highlight_rules = 输出高亮规则
+ext_plugins-cap-highlight_rules-desc = 为终端输出行注册正则表达式高亮规则
+ext_plugins-cap-quick_connect = 快速连接
+ext_plugins-cap-quick_connect-desc = 向快速连接提供器贡献自定义连接项
+ext_plugins-cap-settings = 插件设置
+ext_plugins-cap-settings-desc = 声明并读取插件专属的持久化设置项
+ext_plugins-cap-toast = 气泡通知
+ext_plugins-cap-toast-desc = 在工作区显示非阻塞式状态气泡通知
+ext_plugins-drawer-title_fallback = 外部插件面板
+ext_plugins-drawer-submit = 提交
+ext_plugins-drawer-close = 关闭面板
+ext_plugins-drawer-empty_list = 暂无内容。

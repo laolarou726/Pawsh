@@ -48,22 +48,16 @@ pub const APP_CMD_EN: TranslationBundle = AppCmdKey::BUNDLE_EN;
 /// Backward-compatible alias for [`AppCmdKey::BUNDLE_ZH_CN`].
 pub const APP_CMD_ZH_CN: TranslationBundle = AppCmdKey::BUNDLE_ZH_CN;
 
-/// All `pawsh-app` static translation bundles (Settings, Workbench/Pane, Commands, and Built-in
-/// Plugin Metadata in both `en` and `zh-CN`).
-pub const APP_BUNDLES: &[TranslationBundle] = &[
-    AppSettingsKey::BUNDLE_EN,
-    AppSettingsKey::BUNDLE_ZH_CN,
-    WorkbenchKey::BUNDLE_EN,
-    WorkbenchKey::BUNDLE_ZH_CN,
-    AppCmdKey::BUNDLE_EN,
-    AppCmdKey::BUNDLE_ZH_CN,
-    DesktopKey::BUNDLE_EN,
-    DesktopKey::BUNDLE_ZH_CN,
-    ExternalPluginKey::BUNDLE_EN,
-    ExternalPluginKey::BUNDLE_ZH_CN,
-    PLUGINS_META_CORE_EN,
-    PLUGINS_META_CORE_ZH_CN,
-];
+/// All `pawsh-app` static translation bundles (Settings, Workbench/Pane, Commands, Desktop,
+/// External Plugins, and Built-in Plugin Metadata across all compile-time discovered locales).
+pub const APP_BUNDLES: &[TranslationBundle] = pawsh_core::concat_bundles!(
+    AppSettingsKey::BUNDLES,
+    WorkbenchKey::BUNDLES,
+    AppCmdKey::BUNDLES,
+    DesktopKey::BUNDLES,
+    ExternalPluginKey::BUNDLES,
+    PLUGINS_META_CORE_BUNDLES,
+);
 
 static REGISTER_ONCE: Once = Once::new();
 
@@ -136,16 +130,15 @@ mod tests {
         for locale in Locale::ALL {
             let mut seen = BTreeSet::new();
             for bundle in CORE_BUNDLES.iter().chain(APP_BUNDLES.iter()) {
-                if bundle.locale != locale {
+                if bundle.resolved_locale() != locale {
                     continue;
                 }
-                for &(subkey, value) in bundle.entries {
-                    let full = format!("{}.{subkey}", bundle.namespace);
+                for (full, value) in bundle.collect_entries() {
                     assert!(
                         seen.insert(full.clone()),
                         "duplicate i18n key `{full}` in {locale:?}"
                     );
-                    assert!(!subkey.trim().is_empty(), "empty key in `{full}`");
+                    assert!(!full.trim().is_empty(), "empty key in `{full}`");
                     assert!(!value.trim().is_empty(), "empty value for `{full}`");
                 }
             }
@@ -154,12 +147,8 @@ mod tests {
         let collect_keys = |locale: Locale| -> BTreeSet<String> {
             APP_BUNDLES
                 .iter()
-                .filter(|b| b.locale == locale)
-                .flat_map(|b| {
-                    b.entries
-                        .iter()
-                        .map(move |(k, _)| format!("{}.{k}", b.namespace))
-                })
+                .filter(|b| b.resolved_locale() == locale)
+                .flat_map(|b| b.collect_entries().into_iter().map(|(k, _)| k))
                 .collect()
         };
         assert_eq!(

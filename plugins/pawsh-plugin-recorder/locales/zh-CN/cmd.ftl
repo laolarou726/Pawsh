@@ -1,0 +1,19 @@
+# Fluent translation catalog `RecorderCmdKey` (`cmd.*`) — Simplified Chinese (`zh-CN`)
+cmd-pawsh-recorder-toggle_recording-title = 录制器：开始 / 停止录制
+cmd-pawsh-recorder-toggle_recording-desc = 开始或停止录制当前会话
+cmd-pawsh-recorder-start-title = 录制器：开始录制
+cmd-pawsh-recorder-start-desc = 开始录制当前会话
+cmd-pawsh-recorder-stop-title = 录制器：停止录制
+cmd-pawsh-recorder-stop-desc = 停止并保存当前录制
+cmd-pawsh-recorder-pause_resume_recording-title = 录制器：暂停 / 恢复录制
+cmd-pawsh-recorder-pause_resume_recording-desc = 暂停或恢复当前录制
+cmd-pawsh-recorder-export_text-title = 录制器：导出纯文本 (.txt)
+cmd-pawsh-recorder-export_text-desc = 将当前会话导出为纯文本
+cmd-pawsh-recorder-export_ansi-title = 录制器：导出原始 ANSI (.ans)
+cmd-pawsh-recorder-export_ansi-desc = 导出保留 ANSI 色彩与链接的会话记录
+cmd-pawsh-recorder-export_html-title = 录制器：导出 HTML (.html)
+cmd-pawsh-recorder-export_html-desc = 将当前会话导出为 HTML 文件
+cmd-pawsh-recorder-open_replay-title = 录制器：打开回放查看器
+cmd-pawsh-recorder-open_replay-desc = 回放已保存的会话录制文件
+cmd-pawsh-recorder-open_settings-title = 录制器：打开设置
+cmd-pawsh-recorder-open_settings-desc = 配置日志、录制与脱敏规则

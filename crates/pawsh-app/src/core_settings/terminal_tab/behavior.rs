@@ -790,16 +790,27 @@ pub(super) fn render_language_section(
         SharedString::new_static(active_locale.native_name())
     };
 
-    let choices: [Option<Locale>; 3] = [None, Some(Locale::En), Some(Locale::ZhCn)];
+    let available = Locale::available();
+    let mut choices: Vec<Option<Locale>> = Vec::with_capacity(available.len() + 1);
+    choices.push(None);
+    let mut items: Vec<SegmentedItem> = Vec::with_capacity(available.len() + 1);
+    items.push(SegmentedItem::new(
+        i18n.msg_shared(CoreKey::LanguageFollowSystem),
+    ));
+    for loc in available {
+        choices.push(Some(loc));
+        items.push(SegmentedItem::new(loc.native_name()));
+    }
+    if let Some(configured) = ui_settings.locale
+        && !choices.contains(&Some(configured))
+    {
+        choices.push(Some(configured));
+        items.push(SegmentedItem::new(configured.native_name()));
+    }
     let active_idx = choices
         .iter()
         .position(|&c| c == ui_settings.locale)
         .unwrap_or(0);
-    let items = vec![
-        SegmentedItem::new(i18n.msg_shared(CoreKey::LanguageFollowSystem)),
-        SegmentedItem::new(Locale::En.native_name()),
-        SegmentedItem::new(Locale::ZhCn.native_name()),
-    ];
     let cb = on_action.clone();
     let segmented = SegmentedControl::new("term-language-segmented", items, active_idx, comp)
         .size(ControlSize::Sm)

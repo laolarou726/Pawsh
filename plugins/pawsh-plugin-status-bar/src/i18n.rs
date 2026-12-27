@@ -4,73 +4,28 @@ use pawsh_core::TranslationBundle;
 
 pawsh_core::define_catalog! {
     /// Typed UI translation keys for `pawsh.status_bar` (`status_bar.*`).
-    pub catalog StatusBarKey (namespace = "status_bar") {
-        NoSession => "no_session" {
-            en: "No Session",
-            zh_cn: "无会话",
-        },
-        SettingsTooltip => "settings_tooltip" {
-            en: "Preferences",
-            zh_cn: "偏好设置",
-        },
-        ResetZoomTooltip => "reset_zoom_tooltip" {
-            en: "Reset font zoom",
-            zh_cn: "重置字体缩放",
-        },
-        ProgressBusyLabel => "progress.busy_label" {
-            en: "Busy",
-            zh_cn: "运行中",
-        },
-        ProgressErrorLabel => "progress.error_label" {
-            en: "Error",
-            zh_cn: "出错",
-        },
-        ProgressPausedLabel => "progress.paused_label" {
-            en: "Paused",
-            zh_cn: "已暂停",
-        },
-        ProgressTooltipNormal => "progress.tooltip.normal" (fn progress_tooltip_normal(pct)) {
-            en: "Task progress: {pct}%",
-            zh_cn: "任务进度：{pct}%",
-        },
-        ProgressTooltipNormalUnknown => "progress.tooltip.normal_unknown" {
-            en: "Task in progress",
-            zh_cn: "任务进行中",
-        },
-        ProgressTooltipError => "progress.tooltip.error" (fn progress_tooltip_error(pct)) {
-            en: "Task error ({pct}%)",
-            zh_cn: "任务出错（{pct}%）",
-        },
-        ProgressTooltipErrorUnknown => "progress.tooltip.error_unknown" {
-            en: "Task error",
-            zh_cn: "任务出错",
-        },
-        ProgressTooltipIndeterminate => "progress.tooltip.indeterminate" {
-            en: "Task running…",
-            zh_cn: "任务运行中…",
-        },
-        ProgressTooltipPaused => "progress.tooltip.paused" (fn progress_tooltip_paused(pct)) {
-            en: "Task paused ({pct}%)",
-            zh_cn: "任务已暂停（{pct}%）",
-        },
-        ProgressTooltipPausedUnknown => "progress.tooltip.paused_unknown" {
-            en: "Task paused",
-            zh_cn: "任务已暂停",
-        },
+    pub catalog StatusBarKey (namespace = "status_bar", catalog = "status_bar") {
+        NoSession => "no_session",
+        SettingsTooltip => "settings_tooltip",
+        ResetZoomTooltip => "reset_zoom_tooltip",
+        ProgressBusyLabel => "progress.busy_label",
+        ProgressErrorLabel => "progress.error_label",
+        ProgressPausedLabel => "progress.paused_label",
+        ProgressTooltipNormal => "progress.tooltip.normal" (fn progress_tooltip_normal(pct)),
+        ProgressTooltipNormalUnknown => "progress.tooltip.normal_unknown",
+        ProgressTooltipError => "progress.tooltip.error" (fn progress_tooltip_error(pct)),
+        ProgressTooltipErrorUnknown => "progress.tooltip.error_unknown",
+        ProgressTooltipIndeterminate => "progress.tooltip.indeterminate",
+        ProgressTooltipPaused => "progress.tooltip.paused" (fn progress_tooltip_paused(pct)),
+        ProgressTooltipPausedUnknown => "progress.tooltip.paused_unknown",
     }
 }
 
 pawsh_core::define_catalog! {
     /// Typed command metadata translation keys for `pawsh.status_bar` (`cmd.*`).
-    pub catalog StatusBarCmdKey (namespace = "cmd") {
-        ToggleTitle => "status_bar.toggle.title" {
-            en: "Toggle Status Bar",
-            zh_cn: "切换状态栏",
-        },
-        ToggleDesc => "status_bar.toggle.desc" {
-            en: "Show or hide the status bar",
-            zh_cn: "显示或隐藏状态栏",
-        },
+    pub catalog StatusBarCmdKey (namespace = "cmd", catalog = "cmd") {
+        ToggleTitle => "status_bar.toggle.title",
+        ToggleDesc => "status_bar.toggle.desc",
     }
 }
 
@@ -80,7 +35,7 @@ pub const CMD_BUNDLE_EN: TranslationBundle = StatusBarCmdKey::BUNDLE_EN;
 pub const CMD_BUNDLE_ZH_CN: TranslationBundle = StatusBarCmdKey::BUNDLE_ZH_CN;
 
 pub const BUNDLES: &[TranslationBundle] =
-    &[BUNDLE_EN, BUNDLE_ZH_CN, CMD_BUNDLE_EN, CMD_BUNDLE_ZH_CN];
+    pawsh_core::concat_bundles!(StatusBarKey::BUNDLES, StatusBarCmdKey::BUNDLES);
 
 #[cfg(test)]
 mod tests {

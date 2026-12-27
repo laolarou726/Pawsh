@@ -403,9 +403,7 @@ impl WorkerShared {
             );
             let notice_msg = match pawsh_core::current_locale() {
                 pawsh_core::Locale::ZhCn => "终端输入缓冲区已满 — 粘贴内容超过 32 MiB 待发送上限",
-                pawsh_core::Locale::En => {
-                    "Terminal input buffer full — paste exceeds 32 MiB pending limit"
-                }
+                _ => "Terminal input buffer full — paste exceeds 32 MiB pending limit",
             };
             let _ = self.control_tx.send((
                 self.session_id,

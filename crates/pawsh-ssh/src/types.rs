@@ -1092,47 +1092,17 @@ impl SshTransportControl {
 
 pawsh_core::define_catalog! {
     /// Bilingual (`en` + `zh-CN`) translation catalog for SSH session notices & warnings.
-    pub catalog SshNoticeKey (namespace = "ssh_notice") {
-        AgentForwardingDenied => "agent_forwarding_denied" (fn agent_forwarding_denied(host)) {
-            en: "SSH server denied agent forwarding for {host}",
-            zh_cn: "SSH 服务器拒绝了 {host} 的代理转发请求",
-        },
-        X11ForwardingDenied => "x11_forwarding_denied" (fn x11_forwarding_denied(host)) {
-            en: "SSH server denied X11 forwarding for {host}",
-            zh_cn: "SSH 服务器拒绝了 {host} 的 X11 转发请求",
-        },
-        EnvVarsRejected => "env_vars_rejected" (fn env_vars_rejected(host, vars)) {
-            en: "SSH server rejected environment variables on {host}: {vars}",
-            zh_cn: "SSH 服务器拒绝了 {host} 上的环境变量：{vars}",
-        },
-        PtyAllocationDenied => "pty_allocation_denied" (fn pty_allocation_denied(host)) {
-            en: "SSH server denied PTY allocation for {host}",
-            zh_cn: "SSH 服务器拒绝了 {host} 的 PTY 分配请求",
-        },
-        CredentialSaveFailed => "credential_save_failed" (fn credential_save_failed(backend, detail)) {
-            en: "Could not save SSH credential to {backend}: {detail}",
-            zh_cn: "无法将 SSH 凭据保存到 {backend}：{detail}",
-        },
-        PromptTimedOut => "prompt_timed_out" (fn prompt_timed_out(secs)) {
-            en: "SSH interactive prompt timed out after {secs}s",
-            zh_cn: "SSH 交互式提示在 {secs} 秒后超时",
-        },
-        RemoteShellIntegrationFailed => "remote_shell_integration_failed" (fn remote_shell_integration_failed(host, detail)) {
-            en: "Remote shell integration install failed on {host}: {detail}",
-            zh_cn: "在 {host} 上安装远程 Shell 集成失败：{detail}",
-        },
-        TotpAutoFilled => "totp_auto_filled" (fn totp_auto_filled(host)) {
-            en: "Auto-filled TOTP code for {host}",
-            zh_cn: "已为 {host} 自动填充 TOTP 动态验证码",
-        },
-        TotpAutoFillRejected => "totp_auto_fill_rejected" (fn totp_auto_fill_rejected(host)) {
-            en: "Auto-filled TOTP code was rejected by {host}. Enter code manually.",
-            zh_cn: "{host} 拒绝了自动填充的 TOTP 验证码，请手动输入。",
-        },
-        Fido2PinInvalid => "fido2_pin_invalid" {
-            en: "Incorrect FIDO2 PIN. Please try again.",
-            zh_cn: "FIDO2 PIN 错误，请重试。",
-        },
+    pub catalog SshNoticeKey (namespace = "ssh_notice", catalog = "ssh_notice") {
+        AgentForwardingDenied => "agent_forwarding_denied" (fn agent_forwarding_denied(host)),
+        X11ForwardingDenied => "x11_forwarding_denied" (fn x11_forwarding_denied(host)),
+        EnvVarsRejected => "env_vars_rejected" (fn env_vars_rejected(host, vars)),
+        PtyAllocationDenied => "pty_allocation_denied" (fn pty_allocation_denied(host)),
+        CredentialSaveFailed => "credential_save_failed" (fn credential_save_failed(backend, detail)),
+        PromptTimedOut => "prompt_timed_out" (fn prompt_timed_out(secs)),
+        RemoteShellIntegrationFailed => "remote_shell_integration_failed" (fn remote_shell_integration_failed(host, detail)),
+        TotpAutoFilled => "totp_auto_filled" (fn totp_auto_filled(host)),
+        TotpAutoFillRejected => "totp_auto_fill_rejected" (fn totp_auto_fill_rejected(host)),
+        Fido2PinInvalid => "fido2_pin_invalid",
     }
 }
 

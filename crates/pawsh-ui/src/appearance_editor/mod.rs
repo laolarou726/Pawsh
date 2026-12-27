@@ -435,7 +435,7 @@ impl AppearanceEditorLabels {
                 fit_center: SharedString::new_static("居中"),
                 env_tint_preview_badge: SharedString::new_static("环境着色"),
             },
-            Locale::En => Self {
+            _ => Self {
                 section_title: SharedString::new_static("Appearance Overrides"),
                 inherit_global: SharedString::new_static("Inherit Global"),
                 override_count_suffix: SharedString::new_static("overrides"),

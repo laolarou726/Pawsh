@@ -1,0 +1,23 @@
+# Fluent translation catalog `PaletteKey` (`palette.*`) — English (`en`)
+palette-placeholder-with_providers = Connect, search hosts, or > command…
+palette-placeholder-commands_only = Search commands…
+palette-empty-title = No matching results
+palette-empty-with_providers = Type user@host[:port] to connect.
+palette-section-direct_connect = Direct Connect
+palette-section-quick_connect = Quick Connect
+palette-section-snippets = Snippets
+palette-section-commands = Commands
+palette-badge-snippet = Snippet
+palette-footer-with_providers = ↑↓ Navigate   ↵ Open   ⇧↵ Split   Esc Close
+palette-footer-with_providers_no_split = ↑↓ Navigate   ↵ Open   Esc Close
+palette-footer-commands_only = ↑↓ Navigate   ↵ Run   Esc Close
+palette-footer-commands_prefix = > Commands
+palette-local_tab-title = New Local Tab
+palette-local_tab-desc = Open a new local terminal tab
+palette-tooltip-open_in_split = Open in Split Pane
+palette-tooltip-clear = Clear
+palette-tooltip-pin_to_top_bar = Pin to Top Bar
+palette-tooltip-unpin_from_top_bar = Unpin from Top Bar
+palette-tooltip-pinned_limit_reached = Top bar pin limit reached (16)
+palette-tooltip-pinned_command_hint = { $title } · Right-click to unpin
+palette-titlebar-search_label = Command Palette

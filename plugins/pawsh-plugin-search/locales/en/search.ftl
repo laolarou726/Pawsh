@@ -1,0 +1,27 @@
+# Fluent translation catalog `SearchKey` (`search.*`) — English (`en`)
+search-tab-label = Console Search
+search-bar-placeholder = Find in terminal…
+search-bar-no_results = No results
+search-bar-searching = Searching…
+search-bar-regex_error = Invalid regex
+search-bar-clear = Clear query
+search-bar-case_tooltip = Match Case
+search-bar-word_tooltip = Match Whole Word
+search-bar-regex_tooltip = Regular Expression
+search-bar-prev_tooltip = Previous Match
+search-bar-next_tooltip = Next Match
+search-bar-close_tooltip = Close Search
+search-settings-title = Console Search
+search-settings-defaults_section = Default Search Options
+search-settings-case_default = Match Case by Default
+search-settings-word_default = Match Whole Word by Default
+search-settings-regex_default = Regular Expression by Default
+search-settings-behavior_section = Navigation & Behavior
+search-settings-wrap_around = Wrap Around Search
+search-settings-auto_jump = Jump to Match While Typing
+search-settings-shortcuts_section = Keyboard Shortcuts
+search-settings-shortcut_open = Open / focus search bar
+search-settings-shortcut_next = Next match
+search-settings-shortcut_prev = Previous match
+search-settings-shortcut_close = Close search bar
+search-settings-reset = Reset Defaults

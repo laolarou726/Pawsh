@@ -4,158 +4,52 @@ use pawsh_core::TranslationBundle;
 
 pawsh_core::define_catalog! {
     /// Typed UI translation keys for `pawsh.search` (`search.*`).
-    pub catalog SearchKey (namespace = "search") {
-        TabLabel => "tab.label" {
-            en: "Console Search",
-            zh_cn: "控制台搜索",
-        },
-        BarPlaceholder => "bar.placeholder" {
-            en: "Find in terminal…",
-            zh_cn: "在终端中查找…",
-        },
-        BarNoResults => "bar.no_results" {
-            en: "No results",
-            zh_cn: "无匹配项",
-        },
-        BarSearching => "bar.searching" {
-            en: "Searching…",
-            zh_cn: "搜索中…",
-        },
-        BarRegexError => "bar.regex_error" {
-            en: "Invalid regex",
-            zh_cn: "正则表达式无效",
-        },
-        BarClear => "bar.clear" {
-            en: "Clear query",
-            zh_cn: "清空搜索词",
-        },
-        BarCaseTooltip => "bar.case_tooltip" {
-            en: "Match Case",
-            zh_cn: "区分大小写",
-        },
-        BarWordTooltip => "bar.word_tooltip" {
-            en: "Match Whole Word",
-            zh_cn: "全字匹配",
-        },
-        BarRegexTooltip => "bar.regex_tooltip" {
-            en: "Regular Expression",
-            zh_cn: "正则表达式",
-        },
-        BarPrevTooltip => "bar.prev_tooltip" {
-            en: "Previous Match",
-            zh_cn: "上一个匹配项",
-        },
-        BarNextTooltip => "bar.next_tooltip" {
-            en: "Next Match",
-            zh_cn: "下一个匹配项",
-        },
-        BarCloseTooltip => "bar.close_tooltip" {
-            en: "Close Search",
-            zh_cn: "关闭搜索栏",
-        },
-        SettingsTitle => "settings.title" {
-            en: "Console Search",
-            zh_cn: "控制台搜索",
-        },
-        SettingsDefaultsSection => "settings.defaults_section" {
-            en: "Default Search Options",
-            zh_cn: "默认搜索选项",
-        },
-        SettingsCaseDefault => "settings.case_default" {
-            en: "Match Case by Default",
-            zh_cn: "默认区分大小写",
-        },
-        SettingsWordDefault => "settings.word_default" {
-            en: "Match Whole Word by Default",
-            zh_cn: "默认全字匹配",
-        },
-        SettingsRegexDefault => "settings.regex_default" {
-            en: "Regular Expression by Default",
-            zh_cn: "默认使用正则表达式",
-        },
-        SettingsBehaviorSection => "settings.behavior_section" {
-            en: "Navigation & Behavior",
-            zh_cn: "导航与交互",
-        },
-        SettingsWrapAround => "settings.wrap_around" {
-            en: "Wrap Around Search",
-            zh_cn: "循环跳转匹配项",
-        },
-        SettingsAutoJump => "settings.auto_jump" {
-            en: "Jump to Match While Typing",
-            zh_cn: "输入时自动定位匹配项",
-        },
-        SettingsShortcutsSection => "settings.shortcuts_section" {
-            en: "Keyboard Shortcuts",
-            zh_cn: "快捷键",
-        },
-        SettingsShortcutOpen => "settings.shortcut_open" {
-            en: "Open / focus search bar",
-            zh_cn: "打开 / 聚焦搜索栏",
-        },
-        SettingsShortcutNext => "settings.shortcut_next" {
-            en: "Next match",
-            zh_cn: "下一个匹配项",
-        },
-        SettingsShortcutPrev => "settings.shortcut_prev" {
-            en: "Previous match",
-            zh_cn: "上一个匹配项",
-        },
-        SettingsShortcutClose => "settings.shortcut_close" {
-            en: "Close search bar",
-            zh_cn: "关闭搜索栏",
-        },
-        SettingsReset => "settings.reset" {
-            en: "Reset Defaults",
-            zh_cn: "恢复默认",
-        },
+    pub catalog SearchKey (namespace = "search", catalog = "search") {
+        TabLabel => "tab.label",
+        BarPlaceholder => "bar.placeholder",
+        BarNoResults => "bar.no_results",
+        BarSearching => "bar.searching",
+        BarRegexError => "bar.regex_error",
+        BarClear => "bar.clear",
+        BarCaseTooltip => "bar.case_tooltip",
+        BarWordTooltip => "bar.word_tooltip",
+        BarRegexTooltip => "bar.regex_tooltip",
+        BarPrevTooltip => "bar.prev_tooltip",
+        BarNextTooltip => "bar.next_tooltip",
+        BarCloseTooltip => "bar.close_tooltip",
+        SettingsTitle => "settings.title",
+        SettingsDefaultsSection => "settings.defaults_section",
+        SettingsCaseDefault => "settings.case_default",
+        SettingsWordDefault => "settings.word_default",
+        SettingsRegexDefault => "settings.regex_default",
+        SettingsBehaviorSection => "settings.behavior_section",
+        SettingsWrapAround => "settings.wrap_around",
+        SettingsAutoJump => "settings.auto_jump",
+        SettingsShortcutsSection => "settings.shortcuts_section",
+        SettingsShortcutOpen => "settings.shortcut_open",
+        SettingsShortcutNext => "settings.shortcut_next",
+        SettingsShortcutPrev => "settings.shortcut_prev",
+        SettingsShortcutClose => "settings.shortcut_close",
+        SettingsReset => "settings.reset",
     }
 }
 
 pawsh_core::define_catalog! {
     /// Typed command metadata translation keys for `pawsh.search` (`cmd.*`).
-    pub catalog SearchCmdKey (namespace = "cmd") {
-        OpenTitle => "search.open.title" {
-            en: "Find in Terminal",
-            zh_cn: "在终端中查找",
-        },
-        OpenDesc => "search.open.desc" {
-            en: "Open or focus the search bar",
-            zh_cn: "打开或聚焦搜索栏",
-        },
-        NextTitle => "search.next.title" {
-            en: "Find Next Match",
-            zh_cn: "查找下一个匹配项",
-        },
-        NextDesc => "search.next.desc" {
-            en: "Jump to the next console search match",
-            zh_cn: "跳转到控制台搜索的下一个匹配项",
-        },
-        PrevTitle => "search.prev.title" {
-            en: "Find Previous Match",
-            zh_cn: "查找上一个匹配项",
-        },
-        PrevDesc => "search.prev.desc" {
-            en: "Jump to the previous console search match",
-            zh_cn: "跳转到控制台搜索的上一个匹配项",
-        },
-        CloseTitle => "search.close.title" {
-            en: "Close Console Search",
-            zh_cn: "关闭控制台搜索",
-        },
-        CloseDesc => "search.close.desc" {
-            en: "Close the search bar",
-            zh_cn: "关闭搜索栏",
-        },
+    pub catalog SearchCmdKey (namespace = "cmd", catalog = "cmd") {
+        OpenTitle => "search.open.title",
+        OpenDesc => "search.open.desc",
+        NextTitle => "search.next.title",
+        NextDesc => "search.next.desc",
+        PrevTitle => "search.prev.title",
+        PrevDesc => "search.prev.desc",
+        CloseTitle => "search.close.title",
+        CloseDesc => "search.close.desc",
     }
 }
 
-pub const BUNDLES: &[TranslationBundle] = &[
-    SearchKey::BUNDLE_EN,
-    SearchKey::BUNDLE_ZH_CN,
-    SearchCmdKey::BUNDLE_EN,
-    SearchCmdKey::BUNDLE_ZH_CN,
-];
+pub const BUNDLES: &[TranslationBundle] =
+    pawsh_core::concat_bundles!(SearchKey::BUNDLES, SearchCmdKey::BUNDLES);
 
 #[cfg(test)]
 mod tests {

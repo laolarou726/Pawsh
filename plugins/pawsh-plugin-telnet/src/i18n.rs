@@ -4,341 +4,95 @@ use pawsh_core::TranslationBundle;
 
 pawsh_core::define_catalog! {
     /// Compile-time checked translation keys for the `"telnet"` namespace.
-    pub catalog TelnetKey (namespace = "telnet") {
-        DialogTitle => "dialog.title" {
-            en: "Telnet & Raw TCP Connection",
-            zh_cn: "Telnet 与 Raw TCP 连接",
-        },
-        DialogTitleEdit => "dialog.title_edit" {
-            en: "Edit Telnet / Raw TCP Connection",
-            zh_cn: "编辑 Telnet / 原始 TCP 连接",
-        },
-        DialogModeTelnet => "dialog.mode_telnet" {
-            en: "Telnet",
-            zh_cn: "Telnet",
-        },
-        DialogModeRawTcp => "dialog.mode_raw_tcp" {
-            en: "Raw TCP",
-            zh_cn: "Raw TCP",
-        },
-        DialogSecTarget => "dialog.sec_target" {
-            en: "ENDPOINT & PROTOCOL",
-            zh_cn: "目标地址与协议",
-        },
-        DialogFieldName => "dialog.field_name" {
-            en: "Profile Name",
-            zh_cn: "配置名称",
-        },
-        DialogPlaceholderName => "dialog.placeholder_name" {
-            en: "Core Switch",
-            zh_cn: "例如：核心交换机",
-        },
-        DialogFieldHost => "dialog.field_host" {
-            en: "Hostname / IP *",
-            zh_cn: "主机名 / IP *",
-        },
-        DialogPlaceholderHost => "dialog.placeholder_host" {
-            en: "192.168.1.1 or router.lan",
-            zh_cn: "192.168.1.1 或 router.lan",
-        },
-        DialogFieldPort => "dialog.field_port" {
-            en: "Port *",
-            zh_cn: "端口 *",
-        },
-        DialogFieldTermType => "dialog.field_term_type" {
-            en: "Terminal Type",
-            zh_cn: "终端类型",
-        },
-        DialogFieldTimeout => "dialog.field_timeout" {
-            en: "Timeout (s)",
-            zh_cn: "超时（秒）",
-        },
-        DialogFieldKeepalive => "dialog.field_keepalive" {
-            en: "Keepalive (s)",
-            zh_cn: "保活间隔（秒）",
-        },
-        DialogFieldLocalEcho => "dialog.field_local_echo" {
-            en: "Local Echo",
-            zh_cn: "本地回显",
-        },
-        DialogEchoAuto => "dialog.echo_auto" {
-            en: "Auto",
-            zh_cn: "自动",
-        },
-        DialogEchoOn => "dialog.echo_on" {
-            en: "On",
-            zh_cn: "开启",
-        },
-        DialogEchoOff => "dialog.echo_off" {
-            en: "Off",
-            zh_cn: "关闭",
-        },
-        DialogFieldEol => "dialog.field_eol" {
-            en: "Line Ending",
-            zh_cn: "换行符",
-        },
-        DialogHexView => "dialog.hex_view" {
-            en: "Hex View",
-            zh_cn: "十六进制显示",
-        },
-        DialogSecSaved => "dialog.sec_saved" {
-            en: "SAVED TELNET / TCP HOSTS",
-            zh_cn: "已保存的 Telnet / TCP 主机",
-        },
-        DialogNoSaved => "dialog.no_saved" {
-            en: "No saved Telnet or Raw TCP hosts yet.",
-            zh_cn: "暂无已保存的 Telnet 或 Raw TCP 主机。",
-        },
-        DialogBtnSave => "dialog.btn_save" {
-            en: "Save Host",
-            zh_cn: "保存主机",
-        },
-        DialogBtnUpdate => "dialog.btn_update" {
-            en: "Save Changes",
-            zh_cn: "保存修改",
-        },
-        DialogBtnNew => "dialog.btn_new" {
-            en: "New",
-            zh_cn: "新建",
-        },
-        DialogBtnConnect => "dialog.btn_connect" {
-            en: "Connect",
-            zh_cn: "连接",
-        },
-        DialogBtnCancel => "dialog.btn_cancel" {
-            en: "Cancel",
-            zh_cn: "取消",
-        },
-        DialogBtnEdit => "dialog.btn_edit" {
-            en: "Edit",
-            zh_cn: "编辑",
-        },
-        DialogBtnDelete => "dialog.btn_delete" {
-            en: "Delete",
-            zh_cn: "删除",
-        },
-        DialogErrHostRequired => "dialog.err_host_required" {
-            en: "Hostname or IP address is required.",
-            zh_cn: "请输入主机名或 IP 地址。",
-        },
-        DialogErrHostInvalid => "dialog.err_host_invalid" {
-            en: "Hostname must not contain whitespace.",
-            zh_cn: "主机名不能包含空白字符。",
-        },
-        DialogErrPortInvalid => "dialog.err_port_invalid" {
-            en: "Port must be between 1 and 65535.",
-            zh_cn: "端口必须在 1 至 65535 之间。",
-        },
-        DialogFooterHint => "dialog.footer_hint" {
-            en: "Tab next field · ↵ Connect",
-            zh_cn: "Tab 切换字段 · ↵ 连接",
-        },
-        BarModeTelnet => "bar.mode_telnet" {
-            en: "TELNET",
-            zh_cn: "TELNET",
-        },
-        BarModeRawTcp => "bar.mode_raw_tcp" {
-            en: "RAW TCP",
-            zh_cn: "RAW TCP",
-        },
-        BarEchoAuto => "bar.echo_auto" {
-            en: "Echo: Auto",
-            zh_cn: "回显：自动",
-        },
-        BarEchoOn => "bar.echo_on" {
-            en: "Echo: On",
-            zh_cn: "回显：开启",
-        },
-        BarEchoOff => "bar.echo_off" {
-            en: "Echo: Off",
-            zh_cn: "回显：关闭",
-        },
-        BarHexView => "bar.hex_view" {
-            en: "HEX View",
-            zh_cn: "HEX 视图",
-        },
-        BarSendBreak => "bar.send_break" {
-            en: "BRK",
-            zh_cn: "中断",
-        },
-        BarSendAyt => "bar.send_ayt" {
-            en: "AYT",
-            zh_cn: "探测",
-        },
-        BarHexPlaceholder => "bar.hex_placeholder" {
-            en: "Hex bytes (50 49 4E 47…)",
-            zh_cn: "十六进制字节（50 49 4E 47…）",
-        },
-        BarSendHex => "bar.send_hex" {
-            en: "Send Hex",
-            zh_cn: "发送 Hex",
-        },
-        BarHexSent => "bar.hex_sent" (fn bar_hex_sent(count)) {
-            en: "Sent {count, plural, one {# byte} other {# bytes}}",
-            zh_cn: "已发送 {count} 字节",
-        },
-        HexErrEmpty => "hex_err_empty" {
-            en: "Enter at least one hex byte.",
-            zh_cn: "请至少输入一个十六进制字节。",
-        },
-        HexErrOdd => "hex_err_odd" {
-            en: "Hex token must have an even number of digits.",
-            zh_cn: "十六进制字段必须包含偶数个字符。",
-        },
-        HexErrChar => "hex_err_char" {
-            en: "Input contains non-hexadecimal characters.",
-            zh_cn: "输入包含非法的十六进制字符。",
-        },
-        HexErrToken => "hex_err_token" {
-            en: "Invalid hexadecimal byte token.",
-            zh_cn: "无效的十六进制字节格式。",
-        },
-        StatusNaws => "status.naws" {
-            en: "NAWS",
-            zh_cn: "NAWS",
-        },
-        StatusSga => "status.sga" {
-            en: "SGA",
-            zh_cn: "SGA",
-        },
-        StatusRemoteEcho => "status.remote_echo" {
-            en: "R-ECHO",
-            zh_cn: "远端回显",
-        },
-        StatusHex => "status.hex" {
-            en: "HEX",
-            zh_cn: "HEX",
-        },
-        QcBadgeTelnet => "qc.badge_telnet" {
-            en: "Telnet",
-            zh_cn: "Telnet",
-        },
-        QcBadgeRawTcp => "qc.badge_raw_tcp" {
-            en: "Raw TCP",
-            zh_cn: "Raw TCP",
-        },
-        QcConnectTelnet => "qc.connect_telnet" (fn qc_connect_telnet(endpoint)) {
-            en: "Telnet {endpoint}",
-            zh_cn: "Telnet {endpoint}",
-        },
-        QcConnectTcp => "qc.connect_tcp" (fn qc_connect_tcp(endpoint)) {
-            en: "Raw TCP {endpoint}",
-            zh_cn: "Raw TCP {endpoint}",
-        },
-        SettingsTabLabel => "settings.tab_label" {
-            en: "Telnet / TCP",
-            zh_cn: "Telnet / TCP",
-        },
-        SettingsSecDefaults => "settings.sec_defaults" {
-            en: "DEFAULTS",
-            zh_cn: "默认设置",
-        },
-        SettingsSecActions => "settings.sec_actions" {
-            en: "QUICK ACTIONS",
-            zh_cn: "快捷操作",
-        },
-        SettingsTermType => "settings.term_type" {
-            en: "Terminal Type",
-            zh_cn: "终端类型",
-        },
-        SettingsLocalEcho => "settings.local_echo" {
-            en: "Local Echo",
-            zh_cn: "本地回显",
-        },
-        SettingsLineEnding => "settings.line_ending" {
-            en: "Line Ending",
-            zh_cn: "换行符",
-        },
-        SettingsTimeout => "settings.timeout" {
-            en: "Connection Timeout",
-            zh_cn: "连接超时",
-        },
-        SettingsKeepalive => "settings.keepalive" {
-            en: "Keepalive Interval",
-            zh_cn: "保活间隔",
-        },
-        SettingsKeepaliveOff => "settings.keepalive_off" {
-            en: "Off",
-            zh_cn: "关闭",
-        },
-        SettingsOpenTelnet => "settings.open_telnet" {
-            en: "New Telnet Connection",
-            zh_cn: "新建 Telnet 连接",
-        },
-        SettingsOpenRawTcp => "settings.open_raw_tcp" {
-            en: "New Raw TCP Connection",
-            zh_cn: "新建 Raw TCP 连接",
-        },
-        TooltipClose => "tooltip.close" {
-            en: "Close",
-            zh_cn: "关闭",
-        },
-        SidebarSectionTitle => "sidebar.section_title" {
-            en: "Telnet / Raw TCP",
-            zh_cn: "Telnet / Raw TCP",
-        },
-        SidebarShortName => "sidebar.short_name" {
-            en: "Telnet/TCP",
-            zh_cn: "Telnet/TCP",
-        },
-        MenuNewTelnet => "menu.new_telnet" {
-            en: "Telnet Connection",
-            zh_cn: "Telnet 连接",
-        },
-        MenuNewTelnetDesc => "menu.new_telnet_desc" {
-            en: "Interactive Telnet session",
-            zh_cn: "交互式 Telnet 会话",
-        },
-        MenuNewRawTcp => "menu.new_raw_tcp" {
-            en: "Raw TCP Socket",
-            zh_cn: "Raw TCP 套接字",
-        },
-        MenuNewRawTcpDesc => "menu.new_raw_tcp_desc" {
-            en: "Raw TCP socket",
-            zh_cn: "原始 TCP 连接",
-        },
+    pub catalog TelnetKey (namespace = "telnet", catalog = "telnet") {
+        DialogTitle => "dialog.title",
+        DialogTitleEdit => "dialog.title_edit",
+        DialogModeTelnet => "dialog.mode_telnet",
+        DialogModeRawTcp => "dialog.mode_raw_tcp",
+        DialogSecTarget => "dialog.sec_target",
+        DialogFieldName => "dialog.field_name",
+        DialogPlaceholderName => "dialog.placeholder_name",
+        DialogFieldHost => "dialog.field_host",
+        DialogPlaceholderHost => "dialog.placeholder_host",
+        DialogFieldPort => "dialog.field_port",
+        DialogFieldTermType => "dialog.field_term_type",
+        DialogFieldTimeout => "dialog.field_timeout",
+        DialogFieldKeepalive => "dialog.field_keepalive",
+        DialogFieldLocalEcho => "dialog.field_local_echo",
+        DialogEchoAuto => "dialog.echo_auto",
+        DialogEchoOn => "dialog.echo_on",
+        DialogEchoOff => "dialog.echo_off",
+        DialogFieldEol => "dialog.field_eol",
+        DialogHexView => "dialog.hex_view",
+        DialogSecSaved => "dialog.sec_saved",
+        DialogNoSaved => "dialog.no_saved",
+        DialogBtnSave => "dialog.btn_save",
+        DialogBtnUpdate => "dialog.btn_update",
+        DialogBtnNew => "dialog.btn_new",
+        DialogBtnConnect => "dialog.btn_connect",
+        DialogBtnCancel => "dialog.btn_cancel",
+        DialogBtnEdit => "dialog.btn_edit",
+        DialogBtnDelete => "dialog.btn_delete",
+        DialogErrHostRequired => "dialog.err_host_required",
+        DialogErrHostInvalid => "dialog.err_host_invalid",
+        DialogErrPortInvalid => "dialog.err_port_invalid",
+        DialogFooterHint => "dialog.footer_hint",
+        BarModeTelnet => "bar.mode_telnet",
+        BarModeRawTcp => "bar.mode_raw_tcp",
+        BarEchoAuto => "bar.echo_auto",
+        BarEchoOn => "bar.echo_on",
+        BarEchoOff => "bar.echo_off",
+        BarHexView => "bar.hex_view",
+        BarSendBreak => "bar.send_break",
+        BarSendAyt => "bar.send_ayt",
+        BarHexPlaceholder => "bar.hex_placeholder",
+        BarSendHex => "bar.send_hex",
+        BarHexSent => "bar.hex_sent" (fn bar_hex_sent(count)),
+        HexErrEmpty => "hex_err_empty",
+        HexErrOdd => "hex_err_odd",
+        HexErrChar => "hex_err_char",
+        HexErrToken => "hex_err_token",
+        StatusNaws => "status.naws",
+        StatusSga => "status.sga",
+        StatusRemoteEcho => "status.remote_echo",
+        StatusHex => "status.hex",
+        QcBadgeTelnet => "qc.badge_telnet",
+        QcBadgeRawTcp => "qc.badge_raw_tcp",
+        QcConnectTelnet => "qc.connect_telnet" (fn qc_connect_telnet(endpoint)),
+        QcConnectTcp => "qc.connect_tcp" (fn qc_connect_tcp(endpoint)),
+        SettingsTabLabel => "settings.tab_label",
+        SettingsSecDefaults => "settings.sec_defaults",
+        SettingsSecActions => "settings.sec_actions",
+        SettingsTermType => "settings.term_type",
+        SettingsLocalEcho => "settings.local_echo",
+        SettingsLineEnding => "settings.line_ending",
+        SettingsTimeout => "settings.timeout",
+        SettingsKeepalive => "settings.keepalive",
+        SettingsKeepaliveOff => "settings.keepalive_off",
+        SettingsOpenTelnet => "settings.open_telnet",
+        SettingsOpenRawTcp => "settings.open_raw_tcp",
+        TooltipClose => "tooltip.close",
+        SidebarSectionTitle => "sidebar.section_title",
+        SidebarShortName => "sidebar.short_name",
+        MenuNewTelnet => "menu.new_telnet",
+        MenuNewTelnetDesc => "menu.new_telnet_desc",
+        MenuNewRawTcp => "menu.new_raw_tcp",
+        MenuNewRawTcpDesc => "menu.new_raw_tcp_desc",
     }
 }
 
 pawsh_core::define_catalog! {
     /// Compile-time checked command palette translation keys contributed by `pawsh.telnet`.
-    pub catalog TelnetCmdKey (namespace = "cmd") {
-        CategoryTelnet => "category.telnet" {
-            en: "Telnet / TCP",
-            zh_cn: "Telnet / TCP",
-        },
-        ConnectTitle => "pawsh.telnet.connect.title" {
-            en: "Telnet: New Connection",
-            zh_cn: "Telnet：新建连接",
-        },
-        ConnectDesc => "pawsh.telnet.connect.desc" {
-            en: "Connect to a Telnet host or saved profile",
-            zh_cn: "连接 Telnet 主机或管理已保存配置",
-        },
-        ConnectRawTcpTitle => "pawsh.telnet.connect_raw_tcp.title" {
-            en: "Raw TCP: New Connection",
-            zh_cn: "Raw TCP：新建连接",
-        },
-        ConnectRawTcpDesc => "pawsh.telnet.connect_raw_tcp.desc" {
-            en: "Open a raw TCP socket session",
-            zh_cn: "打开原始 TCP 连接会话",
-        },
-        ToggleLocalEchoTitle => "pawsh.telnet.toggle_local_echo.title" {
-            en: "Telnet / TCP: Cycle Local Echo",
-            zh_cn: "Telnet / TCP：切换本地回显",
-        },
-        ToggleLocalEchoDesc => "pawsh.telnet.toggle_local_echo.desc" {
-            en: "Cycle local echo mode on the active session",
-            zh_cn: "循环切换当前会话的本地回显模式",
-        },
-        ToggleHexModeTitle => "pawsh.telnet.toggle_hex_mode.title" {
-            en: "Telnet / TCP: Toggle Hex Display Mode",
-            zh_cn: "Telnet / TCP：切换十六进制显示",
-        },
-        ToggleHexModeDesc => "pawsh.telnet.toggle_hex_mode.desc" {
-            en: "Toggle Hex+ASCII display on the active session",
-            zh_cn: "切换当前会话的 Hex+ASCII 视图",
-        },
+    pub catalog TelnetCmdKey (namespace = "cmd", catalog = "cmd") {
+        CategoryTelnet => "category.telnet",
+        ConnectTitle => "pawsh.telnet.connect.title",
+        ConnectDesc => "pawsh.telnet.connect.desc",
+        ConnectRawTcpTitle => "pawsh.telnet.connect_raw_tcp.title",
+        ConnectRawTcpDesc => "pawsh.telnet.connect_raw_tcp.desc",
+        ToggleLocalEchoTitle => "pawsh.telnet.toggle_local_echo.title",
+        ToggleLocalEchoDesc => "pawsh.telnet.toggle_local_echo.desc",
+        ToggleHexModeTitle => "pawsh.telnet.toggle_hex_mode.title",
+        ToggleHexModeDesc => "pawsh.telnet.toggle_hex_mode.desc",
     }
 }
 
@@ -347,12 +101,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = TelnetKey::BUNDLE_ZH_CN;
 pub const CMD_BUNDLE_EN: TranslationBundle = TelnetCmdKey::BUNDLE_EN;
 pub const CMD_BUNDLE_ZH_CN: TranslationBundle = TelnetCmdKey::BUNDLE_ZH_CN;
 
-pub const BUNDLES: &[TranslationBundle] = &[
-    TelnetKey::BUNDLE_EN,
-    TelnetKey::BUNDLE_ZH_CN,
-    TelnetCmdKey::BUNDLE_EN,
-    TelnetCmdKey::BUNDLE_ZH_CN,
-];
+pub const BUNDLES: &[TranslationBundle] =
+    pawsh_core::concat_bundles!(TelnetKey::BUNDLES, TelnetCmdKey::BUNDLES);
 
 #[cfg(test)]
 mod tests {

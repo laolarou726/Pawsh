@@ -4,236 +4,68 @@
 
 pawsh_core::define_catalog! {
     /// Typed Graphical Remote Desktop pane translation keys under namespace `"desktop"`.
-    pub catalog DesktopKey (namespace = "desktop") {
+    pub catalog DesktopKey (namespace = "desktop", catalog = "desktop") {
         // Toolbar & status
-        StatusConnecting => "status.connecting" {
-            en: "Connecting…",
-            zh_cn: "正在连接…",
-        },
-        StatusAuthenticating => "status.authenticating" {
-            en: "Authenticating…",
-            zh_cn: "正在验证身份…",
-        },
-        StatusConnected => "status.connected" {
-            en: "Connected",
-            zh_cn: "已连接",
-        },
-        StatusReconnecting => "status.reconnecting" (fn status_reconnecting(attempt)) {
-            en: "Reconnecting (#{attempt})…",
-            zh_cn: "正在重连 (#{attempt})…",
-        },
-        StatusDisconnected => "status.disconnected" {
-            en: "Disconnected",
-            zh_cn: "已断开连接",
-        },
-        StatusFailed => "status.failed" {
-            en: "Connection Failed",
-            zh_cn: "连接失败",
-        },
-        WaitingFirstFrame => "status.waiting_frame" {
-            en: "Waiting for remote display…",
-            zh_cn: "等待远程画面…",
-        },
+        StatusConnecting => "status.connecting",
+        StatusAuthenticating => "status.authenticating",
+        StatusConnected => "status.connected",
+        StatusReconnecting => "status.reconnecting" (fn status_reconnecting(attempt)),
+        StatusDisconnected => "status.disconnected",
+        StatusFailed => "status.failed",
+        WaitingFirstFrame => "status.waiting_frame",
 
         // Toolbar buttons & tooltips
-        ToolbarScaleFit => "toolbar.scale.fit" {
-            en: "Fit",
-            zh_cn: "适应",
-        },
-        ToolbarScaleActual => "toolbar.scale.actual" {
-            en: "1:1",
-            zh_cn: "1:1",
-        },
-        ToolbarScaleStretch => "toolbar.scale.stretch" {
-            en: "Stretch",
-            zh_cn: "拉伸",
-        },
-        ToolbarViewOnly => "toolbar.view_only" {
-            en: "View Only",
-            zh_cn: "只读模式",
-        },
-        ToolbarCaptureKeys => "toolbar.capture_keys" {
-            en: "Capture Keys",
-            zh_cn: "捕获快捷键",
-        },
-        ToolbarCaptureActiveHint => "toolbar.capture_hint" {
-            en: "Keyboard captured",
-            zh_cn: "已捕获键盘",
-        },
-        ToolbarSpecialKeys => "toolbar.special_keys" {
-            en: "Keys",
-            zh_cn: "组合键",
-        },
-        ToolbarClipboardSend => "toolbar.clipboard_send" {
-            en: "Send Clipboard",
-            zh_cn: "发送剪贴板",
-        },
-        ToolbarClipboardType => "toolbar.clipboard_type" {
-            en: "Type Clipboard",
-            zh_cn: "模拟键入剪贴板",
-        },
-        ToolbarRefresh => "toolbar.refresh" {
-            en: "Refresh Screen",
-            zh_cn: "刷新画面",
-        },
-        ToolbarReconnect => "toolbar.reconnect" {
-            en: "Reconnect",
-            zh_cn: "重新连接",
-        },
-        ToolbarLiveSettings => "toolbar.live_settings" {
-            en: "Live Settings",
-            zh_cn: "实时设置",
-        },
-        ToolbarCollapse => "toolbar.collapse" {
-            en: "Hide Toolbar",
-            zh_cn: "隐藏工具栏",
-        },
-        ToolbarExpand => "toolbar.expand" {
-            en: "Show Toolbar",
-            zh_cn: "显示工具栏",
-        },
+        ToolbarScaleFit => "toolbar.scale.fit",
+        ToolbarScaleActual => "toolbar.scale.actual",
+        ToolbarScaleStretch => "toolbar.scale.stretch",
+        ToolbarViewOnly => "toolbar.view_only",
+        ToolbarCaptureKeys => "toolbar.capture_keys",
+        ToolbarCaptureActiveHint => "toolbar.capture_hint",
+        ToolbarSpecialKeys => "toolbar.special_keys",
+        ToolbarClipboardSend => "toolbar.clipboard_send",
+        ToolbarClipboardType => "toolbar.clipboard_type",
+        ToolbarRefresh => "toolbar.refresh",
+        ToolbarReconnect => "toolbar.reconnect",
+        ToolbarLiveSettings => "toolbar.live_settings",
+        ToolbarCollapse => "toolbar.collapse",
+        ToolbarExpand => "toolbar.expand",
 
         // Live settings drawer
-        DrawerTitle => "drawer.title" {
-            en: "Live Settings",
-            zh_cn: "实时设置",
-        },
-        DrawerSubtitle => "drawer.subtitle" {
-            en: "Changes apply immediately without reconnecting",
-            zh_cn: "更改立即生效，无需重新连接",
-        },
-        SectionDisplay => "drawer.section.display" {
-            en: "Display & Scaling",
-            zh_cn: "显示与缩放",
-        },
-        SectionPerformance => "drawer.section.performance" {
-            en: "Performance & Quality",
-            zh_cn: "性能与画质",
-        },
-        SectionInput => "drawer.section.input" {
-            en: "Input & Clipboard",
-            zh_cn: "输入与剪贴板",
-        },
-        SectionSpecialKeys => "drawer.section.special_keys" {
-            en: "Special Key Combos",
-            zh_cn: "特殊组合键",
-        },
-        SectionProtocol => "drawer.section.protocol" {
-            en: "Protocol Options",
-            zh_cn: "协议选项",
-        },
-        LabelScalingMode => "drawer.scaling_mode" {
-            en: "Scaling Mode",
-            zh_cn: "缩放模式",
-        },
-        LabelDynamicResize => "drawer.dynamic_resize" {
-            en: "Dynamic Resolution",
-            zh_cn: "动态调整分辨率",
-        },
-        LabelDynamicResizeDesc => "drawer.dynamic_resize_desc" {
-            en: "Resize remote desktop when pane size changes",
-            zh_cn: "窗格大小变化时自动调整远程分辨率",
-        },
-        LabelCursorMode => "drawer.cursor_mode" {
-            en: "Cursor Mode",
-            zh_cn: "光标模式",
-        },
-        CursorLocal => "drawer.cursor.local" {
-            en: "Local",
-            zh_cn: "本地",
-        },
-        CursorRemote => "drawer.cursor.remote" {
-            en: "Remote",
-            zh_cn: "远程",
-        },
-        CursorDot => "drawer.cursor.dot" {
-            en: "Dot",
-            zh_cn: "圆点",
-        },
-        LabelTargetFps => "drawer.target_fps" {
-            en: "FPS Limit",
-            zh_cn: "帧率上限",
-        },
-        FpsUnlimited => "drawer.fps.unlimited" {
-            en: "Max",
-            zh_cn: "不限",
-        },
-        LabelQualityPreset => "drawer.quality_preset" {
-            en: "Quality Preset",
-            zh_cn: "画质预设",
-        },
-        QualityAuto => "drawer.quality.auto" {
-            en: "Auto",
-            zh_cn: "自动",
-        },
-        QualityLossless => "drawer.quality.lossless" {
-            en: "Lossless",
-            zh_cn: "无损",
-        },
-        QualityHigh => "drawer.quality.high" {
-            en: "High",
-            zh_cn: "高",
-        },
-        QualityBalanced => "drawer.quality.balanced" {
-            en: "Balanced",
-            zh_cn: "均衡",
-        },
-        QualityLow => "drawer.quality.low" {
-            en: "Low",
-            zh_cn: "省流量",
-        },
-        LabelCompression => "drawer.compression" {
-            en: "Compression Level",
-            zh_cn: "压缩级别",
-        },
-        LabelJpegQuality => "drawer.jpeg_quality" {
-            en: "JPEG Quality",
-            zh_cn: "JPEG 画质",
-        },
-        LabelTelemetryHud => "drawer.telemetry_hud" {
-            en: "Performance Overlay",
-            zh_cn: "性能监控条",
-        },
-        LabelViewOnly => "drawer.view_only" {
-            en: "View-Only",
-            zh_cn: "只读模式",
-        },
-        LabelCaptureKeys => "drawer.capture_keys" {
-            en: "Capture All Shortcuts",
-            zh_cn: "捕获全部快捷键",
-        },
-        LabelClipboard => "drawer.clipboard" {
-            en: "Clipboard Sync",
-            zh_cn: "剪贴板同步",
-        },
-        ClipBidirectional => "drawer.clip.both" {
-            en: "Both",
-            zh_cn: "双向",
-        },
-        ClipSendOnly => "drawer.clip.send" {
-            en: "Send",
-            zh_cn: "仅发送",
-        },
-        ClipRecvOnly => "drawer.clip.recv" {
-            en: "Receive",
-            zh_cn: "仅接收",
-        },
-        ClipOff => "drawer.clip.off" {
-            en: "Off",
-            zh_cn: "关闭",
-        },
-        LabelScrollSpeed => "drawer.scroll_speed" {
-            en: "Scroll Speed",
-            zh_cn: "滚轮速度",
-        },
-        EncryptedBadge => "drawer.encrypted" {
-            en: "Encrypted",
-            zh_cn: "已加密",
-        },
-        UnencryptedBadge => "drawer.unencrypted" {
-            en: "Unencrypted",
-            zh_cn: "未加密",
-        },
+        DrawerTitle => "drawer.title",
+        DrawerSubtitle => "drawer.subtitle",
+        SectionDisplay => "drawer.section.display",
+        SectionPerformance => "drawer.section.performance",
+        SectionInput => "drawer.section.input",
+        SectionSpecialKeys => "drawer.section.special_keys",
+        SectionProtocol => "drawer.section.protocol",
+        LabelScalingMode => "drawer.scaling_mode",
+        LabelDynamicResize => "drawer.dynamic_resize",
+        LabelDynamicResizeDesc => "drawer.dynamic_resize_desc",
+        LabelCursorMode => "drawer.cursor_mode",
+        CursorLocal => "drawer.cursor.local",
+        CursorRemote => "drawer.cursor.remote",
+        CursorDot => "drawer.cursor.dot",
+        LabelTargetFps => "drawer.target_fps",
+        FpsUnlimited => "drawer.fps.unlimited",
+        LabelQualityPreset => "drawer.quality_preset",
+        QualityAuto => "drawer.quality.auto",
+        QualityLossless => "drawer.quality.lossless",
+        QualityHigh => "drawer.quality.high",
+        QualityBalanced => "drawer.quality.balanced",
+        QualityLow => "drawer.quality.low",
+        LabelCompression => "drawer.compression",
+        LabelJpegQuality => "drawer.jpeg_quality",
+        LabelTelemetryHud => "drawer.telemetry_hud",
+        LabelViewOnly => "drawer.view_only",
+        LabelCaptureKeys => "drawer.capture_keys",
+        LabelClipboard => "drawer.clipboard",
+        ClipBidirectional => "drawer.clip.both",
+        ClipSendOnly => "drawer.clip.send",
+        ClipRecvOnly => "drawer.clip.recv",
+        ClipOff => "drawer.clip.off",
+        LabelScrollSpeed => "drawer.scroll_speed",
+        EncryptedBadge => "drawer.encrypted",
+        UnencryptedBadge => "drawer.unencrypted",
     }
 }
 

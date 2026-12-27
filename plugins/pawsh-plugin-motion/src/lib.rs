@@ -985,21 +985,27 @@ smooth_cursor_breathing = false
 
     #[test]
     fn i18n_bundles_register_and_have_en_zh_parity() {
-        let en_keys: std::collections::BTreeSet<&str> =
-            i18n::BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let zh_keys: std::collections::BTreeSet<&str> =
-            i18n::BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
+        let en_keys: std::collections::BTreeSet<String> = i18n::BUNDLE_EN
+            .collect_entries()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        let zh_keys: std::collections::BTreeSet<String> = i18n::BUNDLE_ZH_CN
+            .collect_entries()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
         assert_eq!(en_keys, zh_keys);
 
-        let cmd_en: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_EN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
+        let cmd_en: std::collections::BTreeSet<String> = i18n::CMD_BUNDLE_EN
+            .collect_entries()
+            .into_iter()
+            .map(|(k, _)| k)
             .collect();
-        let cmd_zh: std::collections::BTreeSet<&str> = i18n::CMD_BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
+        let cmd_zh: std::collections::BTreeSet<String> = i18n::CMD_BUNDLE_ZH_CN
+            .collect_entries()
+            .into_iter()
+            .map(|(k, _)| k)
             .collect();
         assert_eq!(cmd_en, cmd_zh);
 

@@ -83,7 +83,7 @@ pub fn render_ssh_host_appearance_section(
         if matches!(action, AppearanceEditorAction::BrowseBackgroundImage) {
             let prompt = SharedString::new_static(match locale {
                 pawsh_core::Locale::ZhCn => "选择终端背景图片",
-                pawsh_core::Locale::En => "Choose Terminal Background Image",
+                _ => "Choose Terminal Background Image",
             });
             let rx = cx.prompt_for_paths(PathPromptOptions {
                 files: true,

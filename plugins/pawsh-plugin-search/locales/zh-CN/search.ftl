@@ -1,0 +1,27 @@
+# Fluent translation catalog `SearchKey` (`search.*`) — Simplified Chinese (`zh-CN`)
+search-tab-label = 控制台搜索
+search-bar-placeholder = 在终端中查找…
+search-bar-no_results = 无匹配项
+search-bar-searching = 搜索中…
+search-bar-regex_error = 正则表达式无效
+search-bar-clear = 清空搜索词
+search-bar-case_tooltip = 区分大小写
+search-bar-word_tooltip = 全字匹配
+search-bar-regex_tooltip = 正则表达式
+search-bar-prev_tooltip = 上一个匹配项
+search-bar-next_tooltip = 下一个匹配项
+search-bar-close_tooltip = 关闭搜索栏
+search-settings-title = 控制台搜索
+search-settings-defaults_section = 默认搜索选项
+search-settings-case_default = 默认区分大小写
+search-settings-word_default = 默认全字匹配
+search-settings-regex_default = 默认使用正则表达式
+search-settings-behavior_section = 导航与交互
+search-settings-wrap_around = 循环跳转匹配项
+search-settings-auto_jump = 输入时自动定位匹配项
+search-settings-shortcuts_section = 快捷键
+search-settings-shortcut_open = 打开 / 聚焦搜索栏
+search-settings-shortcut_next = 下一个匹配项
+search-settings-shortcut_prev = 上一个匹配项
+search-settings-shortcut_close = 关闭搜索栏
+search-settings-reset = 恢复默认

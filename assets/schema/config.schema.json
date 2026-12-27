@@ -308,8 +308,7 @@
       "type": "object"
     },
     "Locale": {
-      "description": "JSON Schema proxy matching [`pawsh_core::Locale`] serde representation (`\"en\"`, `\"zh-CN\"`).",
-      "oneOf": [
+      "anyOf": [
         {
           "const": "en",
           "description": "English UI locale.",
@@ -319,8 +318,14 @@
           "const": "zh-CN",
           "description": "Simplified Chinese UI locale.",
           "type": "string"
+        },
+        {
+          "description": "Any valid BCP-47 language tag (e.g. \"ja\", \"fr\", \"zh-TW\").",
+          "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "UI locale BCP-47 language tag (built-in: \"en\", \"zh-CN\", or any installed BCP-47 locale folder such as \"ja\", \"de\", \"fr\", \"zh-TW\")."
     },
     "LogConfig": {
       "additionalProperties": false,

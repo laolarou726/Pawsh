@@ -10,15 +10,13 @@ use std::hint::black_box;
 use tempfile::TempDir;
 
 pawsh_core::define_catalog! {
-    catalog BenchKey (namespace = "bench_typed") {
-        StatusOk => "status.ok" {
-            en: "Connected",
-            zh_cn: "已连接",
-        },
-        Greeting => "greeting" (fn greeting(user, count)) {
-            en: "Hello, {user}! You have {count, plural, one {# active session} other {# active sessions}}.",
-            zh_cn: "你好，{user}！当前有 {count} 个活动会话。",
-        },
+    catalog BenchKey (
+        namespace = "bench_typed",
+        en_ftl = "bench_typed-status-ok = Connected\nbench_typed-greeting = Hello, { $user }! You have { $count ->\n    [one] { $count } active session\n   *[other] { $count } active sessions\n}.\n",
+        zh_cn_ftl = "bench_typed-status-ok = 已连接\nbench_typed-greeting = 你好，{ $user }！当前有 { $count } 个活动会话。\n",
+    ) {
+        StatusOk => "status.ok",
+        Greeting => "greeting" (fn greeting(user, count)),
     }
 }
 

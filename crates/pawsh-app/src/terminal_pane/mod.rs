@@ -2245,7 +2245,7 @@ impl Render for TerminalPaneView {
                 .as_ref()
                 .map(|h| h.display_target.as_str())
                 .hash(&mut hasher);
-            (locale as u8).hash(&mut hasher);
+            locale.hash(&mut hasher);
             pane_a11y_label.hash(&mut hasher);
             let cache_key = hasher.finish();
 

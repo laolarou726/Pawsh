@@ -607,21 +607,21 @@ mod tests {
         pawsh_core::assert_catalog_valid!(ScpKey);
         pawsh_core::assert_catalog_valid!(ScpCmdKey);
 
-        let en_keys: HashSet<&str> = SCP_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let zh_keys: HashSet<&str> = SCP_BUNDLE_ZH_CN.entries.iter().map(|(k, _)| *k).collect();
-        assert_eq!(en_keys.len(), SCP_BUNDLE_EN.entries.len());
-        assert_eq!(zh_keys.len(), SCP_BUNDLE_ZH_CN.entries.len());
+        let en_entries = SCP_BUNDLE_EN.collect_entries();
+        let zh_entries = SCP_BUNDLE_ZH_CN.collect_entries();
+        let en_keys: HashSet<&str> = en_entries.iter().map(|(k, _)| k.as_str()).collect();
+        let zh_keys: HashSet<&str> = zh_entries.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(en_keys.len(), en_entries.len());
+        assert_eq!(zh_keys.len(), zh_entries.len());
         assert_eq!(en_keys, zh_keys);
-        for (_, v) in SCP_BUNDLE_EN.entries.iter().chain(SCP_BUNDLE_ZH_CN.entries) {
+        for (_, v) in en_entries.iter().chain(zh_entries.iter()) {
             assert_ne!(v.trim(), "");
         }
 
-        let cmd_en: HashSet<&str> = SCP_CMD_BUNDLE_EN.entries.iter().map(|(k, _)| *k).collect();
-        let cmd_zh: HashSet<&str> = SCP_CMD_BUNDLE_ZH_CN
-            .entries
-            .iter()
-            .map(|(k, _)| *k)
-            .collect();
+        let cmd_en_entries = SCP_CMD_BUNDLE_EN.collect_entries();
+        let cmd_zh_entries = SCP_CMD_BUNDLE_ZH_CN.collect_entries();
+        let cmd_en: HashSet<&str> = cmd_en_entries.iter().map(|(k, _)| k.as_str()).collect();
+        let cmd_zh: HashSet<&str> = cmd_zh_entries.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(cmd_en, cmd_zh);
         assert!(!cmd_en.contains("cmd.category.SFTP"));
         assert!(!cmd_en.contains("cmd.category.sftp"));

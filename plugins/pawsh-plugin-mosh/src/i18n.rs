@@ -4,336 +4,102 @@ use pawsh_core::TranslationBundle;
 
 pawsh_core::define_catalog! {
     /// Compile-time checked translation keys for the `"mosh"` namespace.
-    pub catalog MoshKey (namespace = "mosh") {
+    pub catalog MoshKey (namespace = "mosh", catalog = "mosh") {
         // Predict modes
-        PredictAdaptive => "predict.adaptive" {
-            en: "Adaptive",
-            zh_cn: "自适应",
-        },
-        PredictAlways => "predict.always" {
-            en: "Always",
-            zh_cn: "始终预测",
-        },
-        PredictNever => "predict.never" {
-            en: "Never",
-            zh_cn: "关闭预测",
-        },
-        PredictExperimental => "predict.experimental" {
-            en: "Experimental",
-            zh_cn: "实验模式",
-        },
+        PredictAdaptive => "predict.adaptive",
+        PredictAlways => "predict.always",
+        PredictNever => "predict.never",
+        PredictExperimental => "predict.experimental",
 
         // Roaming states
-        RoamingConnected => "roaming.connected" {
-            en: "Connected",
-            zh_cn: "已连接",
-        },
-        RoamingRoaming => "roaming.roaming" {
-            en: "Roaming",
-            zh_cn: "漫游中",
-        },
-        RoamingReconnecting => "roaming.reconnecting" {
-            en: "Reconnecting",
-            zh_cn: "正在恢复",
-        },
-        RoamingDisconnected => "roaming.disconnected" {
-            en: "Disconnected",
-            zh_cn: "已断开",
-        },
-        RoamingUnavailable => "roaming.unavailable" {
-            en: "Unavailable",
-            zh_cn: "不可用",
-        },
+        RoamingConnected => "roaming.connected",
+        RoamingRoaming => "roaming.roaming",
+        RoamingReconnecting => "roaming.reconnecting",
+        RoamingDisconnected => "roaming.disconnected",
+        RoamingUnavailable => "roaming.unavailable",
 
         // Errors & installation guidance
-        ErrorNotInstalled => "error.not_installed" {
-            en: "Mosh CLI not found. Install mosh locally or enable WSL fallback on Windows.",
-            zh_cn: "未检测到 Mosh 客户端，请在本地安装或在 Windows 上启用 WSL 回退。",
-        },
-        ErrorHostRequired => "error.host_required" {
-            en: "Hostname or IP address is required.",
-            zh_cn: "请填写主机名或 IP 地址。",
-        },
-        ErrorHostInvalid => "error.host_invalid" {
-            en: "Hostname must not contain whitespace or start with '-'.",
-            zh_cn: "主机名不能包含空白字符或以 '-' 开头。",
-        },
-        ErrorSshPortRange => "error.ssh_port_range" {
-            en: "SSH port must be between 1 and 65535.",
-            zh_cn: "SSH 端口必须在 1 到 65535 之间。",
-        },
-        ErrorUdpRangeInvalid => "error.udp_range_invalid" {
-            en: "UDP port range must be N or START:END (e.g. 60000:61000).",
-            zh_cn: "UDP 端口范围格式须为单端口或 起始:结束（如 60000:61000）。",
-        },
+        ErrorNotInstalled => "error.not_installed",
+        ErrorHostRequired => "error.host_required",
+        ErrorHostInvalid => "error.host_invalid",
+        ErrorSshPortRange => "error.ssh_port_range",
+        ErrorUdpRangeInvalid => "error.udp_range_invalid",
 
         // Modal
-        ModalTitle => "modal.title" {
-            en: "Mosh Connection",
-            zh_cn: "Mosh 连接",
-        },
-        ModalEnvNative => "modal.env_native" (fn modal_env_native(path)) {
-            en: "Found: {path}",
-            zh_cn: "已检测到：{path}",
-        },
-        ModalEnvWsl => "modal.env_wsl" (fn modal_env_wsl(path)) {
-            en: "WSL ready: {path}",
-            zh_cn: "WSL 已就绪：{path}",
-        },
-        ModalEnvMissing => "modal.env_missing" {
-            en: "mosh not found on this system.",
-            zh_cn: "未在当前系统检测到 mosh。",
-        },
-        ModalSectionSaved => "modal.section_saved" {
-            en: "Saved Mosh Profiles",
-            zh_cn: "已保存的 Mosh 主机",
-        },
-        ModalNoSaved => "modal.no_saved" {
-            en: "No saved Mosh profiles yet.",
-            zh_cn: "暂无已保存的 Mosh 主机配置。",
-        },
-        ModalSectionEditorNew => "modal.section_editor_new" {
-            en: "Quick Connect / New Profile",
-            zh_cn: "快速连接 / 新建配置",
-        },
-        ModalSectionEditorEdit => "modal.section_editor_edit" {
-            en: "Edit Mosh Profile",
-            zh_cn: "编辑 Mosh 配置",
-        },
-        ModalFieldName => "modal.field_name" {
-            en: "Profile Name",
-            zh_cn: "配置名称",
-        },
-        ModalPlaceholderName => "modal.placeholder_name" {
-            en: "prod-roam-01",
-            zh_cn: "prod-roam-01",
-        },
-        ModalFieldHost => "modal.field_host" {
-            en: "Hostname / IP *",
-            zh_cn: "主机名 / IP *",
-        },
-        ModalPlaceholderHost => "modal.placeholder_host" {
-            en: "10.0.1.42 or host.example.com",
-            zh_cn: "10.0.1.42 或 host.example.com",
-        },
-        ModalFieldUsername => "modal.field_username" {
-            en: "Username",
-            zh_cn: "用户名",
-        },
-        ModalPlaceholderUsername => "modal.placeholder_username" {
-            en: "ubuntu",
-            zh_cn: "ubuntu",
-        },
-        ModalFieldSshPort => "modal.field_ssh_port" {
-            en: "SSH Port",
-            zh_cn: "SSH 端口",
-        },
-        ModalFieldUdpRange => "modal.field_udp_range" {
-            en: "UDP Port Range",
-            zh_cn: "UDP 端口范围",
-        },
-        ModalFieldServerPath => "modal.field_server_path" {
-            en: "Remote mosh-server Path",
-            zh_cn: "远端 mosh-server 路径",
-        },
-        ModalPlaceholderServerPath => "modal.placeholder_server_path" {
-            en: "/usr/local/bin/mosh-server",
-            zh_cn: "/usr/local/bin/mosh-server",
-        },
-        ModalFieldPredict => "modal.field_predict" {
-            en: "Predictive Echo Mode",
-            zh_cn: "本地预测回显模式",
-        },
-        ModalFieldIdentity => "modal.field_identity" {
-            en: "SSH Identity File",
-            zh_cn: "SSH 私钥文件",
-        },
-        ModalPlaceholderIdentity => "modal.placeholder_identity" {
-            en: "~/.ssh/id_ed25519",
-            zh_cn: "~/.ssh/id_ed25519",
-        },
-        ModalFieldProxyJump => "modal.field_proxy_jump" {
-            en: "ProxyJump",
-            zh_cn: "跳板机",
-        },
-        ModalPlaceholderProxyJump => "modal.placeholder_proxy_jump" {
-            en: "bastion.corp",
-            zh_cn: "bastion.corp",
-        },
-        ModalFieldUseWsl => "modal.field_use_wsl" {
-            en: "Launch via Windows WSL",
-            zh_cn: "通过 Windows WSL 启动",
-        },
-        ModalFieldWslDistro => "modal.field_wsl_distro" {
-            en: "WSL Distribution",
-            zh_cn: "WSL 发行版",
-        },
-        ModalPlaceholderWslDistro => "modal.placeholder_wsl_distro" {
-            en: "Ubuntu",
-            zh_cn: "Ubuntu",
-        },
-        ModalBtnConnect => "modal.btn_connect" {
-            en: "Connect",
-            zh_cn: "立即连接",
-        },
-        ModalBtnSaveConnect => "modal.btn_save_connect" {
-            en: "Save & Connect",
-            zh_cn: "保存并连接",
-        },
-        ModalBtnSave => "modal.btn_save" {
-            en: "Save Profile",
-            zh_cn: "保存配置",
-        },
-        ModalBtnNew => "modal.btn_new" {
-            en: "New",
-            zh_cn: "新建",
-        },
-        ModalBtnCancel => "modal.btn_cancel" {
-            en: "Cancel",
-            zh_cn: "取消",
-        },
-        ModalTooltipEdit => "modal.tooltip_edit" {
-            en: "Edit Profile",
-            zh_cn: "编辑配置",
-        },
-        ModalTooltipDelete => "modal.tooltip_delete" {
-            en: "Delete Profile",
-            zh_cn: "删除配置",
-        },
-        ModalTooltipFavorite => "modal.tooltip_favorite" {
-            en: "Toggle Favorite",
-            zh_cn: "切换收藏",
-        },
-        ModalTooltipClose => "modal.tooltip_close" {
-            en: "Close",
-            zh_cn: "关闭",
-        },
-        ModalFooterHint => "modal.footer_hint" {
-            en: "Tab next field · ↵ Connect",
-            zh_cn: "Tab 切换输入框 · ↵ 连接",
-        },
+        ModalTitle => "modal.title",
+        ModalEnvNative => "modal.env_native" (fn modal_env_native(path)),
+        ModalEnvWsl => "modal.env_wsl" (fn modal_env_wsl(path)),
+        ModalEnvMissing => "modal.env_missing",
+        ModalSectionSaved => "modal.section_saved",
+        ModalNoSaved => "modal.no_saved",
+        ModalSectionEditorNew => "modal.section_editor_new",
+        ModalSectionEditorEdit => "modal.section_editor_edit",
+        ModalFieldName => "modal.field_name",
+        ModalPlaceholderName => "modal.placeholder_name",
+        ModalFieldHost => "modal.field_host",
+        ModalPlaceholderHost => "modal.placeholder_host",
+        ModalFieldUsername => "modal.field_username",
+        ModalPlaceholderUsername => "modal.placeholder_username",
+        ModalFieldSshPort => "modal.field_ssh_port",
+        ModalFieldUdpRange => "modal.field_udp_range",
+        ModalFieldServerPath => "modal.field_server_path",
+        ModalPlaceholderServerPath => "modal.placeholder_server_path",
+        ModalFieldPredict => "modal.field_predict",
+        ModalFieldIdentity => "modal.field_identity",
+        ModalPlaceholderIdentity => "modal.placeholder_identity",
+        ModalFieldProxyJump => "modal.field_proxy_jump",
+        ModalPlaceholderProxyJump => "modal.placeholder_proxy_jump",
+        ModalFieldUseWsl => "modal.field_use_wsl",
+        ModalFieldWslDistro => "modal.field_wsl_distro",
+        ModalPlaceholderWslDistro => "modal.placeholder_wsl_distro",
+        ModalBtnConnect => "modal.btn_connect",
+        ModalBtnSaveConnect => "modal.btn_save_connect",
+        ModalBtnSave => "modal.btn_save",
+        ModalBtnNew => "modal.btn_new",
+        ModalBtnCancel => "modal.btn_cancel",
+        ModalTooltipEdit => "modal.tooltip_edit",
+        ModalTooltipDelete => "modal.tooltip_delete",
+        ModalTooltipFavorite => "modal.tooltip_favorite",
+        ModalTooltipClose => "modal.tooltip_close",
+        ModalFooterHint => "modal.footer_hint",
 
         // Status bar
-        StatusBadgeRtt => "status.badge_rtt" (fn status_badge_rtt(state, rtt)) {
-            en: "Mosh · {state} · {rtt}ms",
-            zh_cn: "Mosh · {state} · {rtt}ms",
-        },
-        StatusBadgeNoRtt => "status.badge_no_rtt" (fn status_badge_no_rtt(state)) {
-            en: "Mosh · {state}",
-            zh_cn: "Mosh · {state}",
-        },
-        StatusPending => "status.pending" (fn status_pending(count)) {
-            en: "{count} pred",
-            zh_cn: "{count} 待确认",
-        },
+        StatusBadgeRtt => "status.badge_rtt" (fn status_badge_rtt(state, rtt)),
+        StatusBadgeNoRtt => "status.badge_no_rtt" (fn status_badge_no_rtt(state)),
+        StatusPending => "status.pending" (fn status_pending(count)),
 
         // Settings tab
-        SettingsTabLabel => "settings.tab_label" {
-            en: "Mosh",
-            zh_cn: "Mosh",
-        },
-        SettingsSecEnvironment => "settings.sec_environment" {
-            en: "ENVIRONMENT",
-            zh_cn: "运行环境",
-        },
-        SettingsSecDefaults => "settings.sec_defaults" {
-            en: "DEFAULTS",
-            zh_cn: "默认设置",
-        },
-        SettingsBadgeNative => "settings.badge_native" {
-            en: "Native Ready",
-            zh_cn: "原生就绪",
-        },
-        SettingsBadgeWsl => "settings.badge_wsl" {
-            en: "WSL Fallback",
-            zh_cn: "WSL 回退",
-        },
-        SettingsBadgeMissing => "settings.badge_missing" {
-            en: "Not Installed",
-            zh_cn: "未安装",
-        },
-        SettingsRefreshEnv => "settings.refresh_env" {
-            en: "Re-detect",
-            zh_cn: "重新检测",
-        },
-        SettingsOpenConnect => "settings.open_connect" {
-            en: "New Mosh Connection",
-            zh_cn: "新建 Mosh 连接",
-        },
-        SettingsDefaultPredictTitle => "settings.default_predict_title" {
-            en: "Predictive Echo",
-            zh_cn: "预测回显",
-        },
-        SettingsWslFallbackTitle => "settings.wsl_fallback_title" {
-            en: "Enable Windows WSL Fallback",
-            zh_cn: "启用 Windows WSL 回退",
-        },
-        SettingsWslFallbackDesc => "settings.wsl_fallback_desc" {
-            en: "Use WSL when native mosh is unavailable on Windows.",
-            zh_cn: "Windows 未安装原生 mosh 时改用 WSL 运行。",
-        },
-        SettingsAdaptiveMsTitle => "settings.adaptive_ms_title" {
-            en: "Adaptive Prediction Threshold",
-            zh_cn: "自适应预测激活阈值",
-        },
-        SettingsAdaptiveMsDesc => "settings.adaptive_ms_desc" {
-            en: "Minimum RTT to enable adaptive echo",
-            zh_cn: "启用自适应本地回显的最小延迟",
-        },
-        SettingsUnderlineMsTitle => "settings.underline_ms_title" {
-            en: "Underline Latency Threshold",
-            zh_cn: "下划线提示延迟阈值",
-        },
-        SettingsUnderlineMsDesc => "settings.underline_ms_desc" {
-            en: "RTT threshold to underline unconfirmed input",
-            zh_cn: "超过此延迟时为未确认字符加下划线",
-        },
-        SettingsSavedCount => "settings.saved_count" (fn settings_saved_count(count)) {
-            en: "{count, plural, one {# saved Mosh profile} other {# saved Mosh profiles}}",
-            zh_cn: "已保存 {count} 个 Mosh 主机配置",
-        },
-        SidebarSectionTitle => "sidebar.section_title" {
-            en: "Mosh Hosts",
-            zh_cn: "Mosh 主机",
-        },
-        SidebarShortName => "sidebar.short_name" {
-            en: "Mosh",
-            zh_cn: "Mosh",
-        },
-        MenuNewMosh => "menu.new_mosh" {
-            en: "Mosh Connection",
-            zh_cn: "Mosh 连接",
-        },
-        MenuNewMoshDesc => "menu.new_mosh_desc" {
-            en: "UDP roaming shell with predictive echo",
-            zh_cn: "支持网络漫游与预测回显的 UDP 终端",
-        },
+        SettingsTabLabel => "settings.tab_label",
+        SettingsSecEnvironment => "settings.sec_environment",
+        SettingsSecDefaults => "settings.sec_defaults",
+        SettingsBadgeNative => "settings.badge_native",
+        SettingsBadgeWsl => "settings.badge_wsl",
+        SettingsBadgeMissing => "settings.badge_missing",
+        SettingsRefreshEnv => "settings.refresh_env",
+        SettingsOpenConnect => "settings.open_connect",
+        SettingsDefaultPredictTitle => "settings.default_predict_title",
+        SettingsWslFallbackTitle => "settings.wsl_fallback_title",
+        SettingsWslFallbackDesc => "settings.wsl_fallback_desc",
+        SettingsAdaptiveMsTitle => "settings.adaptive_ms_title",
+        SettingsAdaptiveMsDesc => "settings.adaptive_ms_desc",
+        SettingsUnderlineMsTitle => "settings.underline_ms_title",
+        SettingsUnderlineMsDesc => "settings.underline_ms_desc",
+        SettingsSavedCount => "settings.saved_count" (fn settings_saved_count(count)),
+        SidebarSectionTitle => "sidebar.section_title",
+        SidebarShortName => "sidebar.short_name",
+        MenuNewMosh => "menu.new_mosh",
+        MenuNewMoshDesc => "menu.new_mosh_desc",
     }
 }
 
 pawsh_core::define_catalog! {
     /// Compile-time checked command palette translation keys contributed by `pawsh.mosh`.
-    pub catalog MoshCmdKey (namespace = "cmd") {
-        CategoryMosh => "category.mosh" {
-            en: "Mosh",
-            zh_cn: "Mosh",
-        },
-        ConnectTitle => "pawsh.mosh.connect.title" {
-            en: "Mosh Connect / Profiles",
-            zh_cn: "Mosh 快速连接 / 主机管理",
-        },
-        ConnectDesc => "pawsh.mosh.connect.desc" {
-            en: "Open Mosh connection and saved profiles",
-            zh_cn: "打开 Mosh 连接与已保存主机",
-        },
-        SettingsTitle => "pawsh.mosh.settings.title" {
-            en: "Mosh Transport Settings",
-            zh_cn: "Mosh 传输设置",
-        },
-        SettingsDesc => "pawsh.mosh.settings.desc" {
-            en: "Configure Mosh environment and predictive echo",
-            zh_cn: "配置 Mosh 环境检测与预测回显",
-        },
+    pub catalog MoshCmdKey (namespace = "cmd", catalog = "cmd") {
+        CategoryMosh => "category.mosh",
+        ConnectTitle => "pawsh.mosh.connect.title",
+        ConnectDesc => "pawsh.mosh.connect.desc",
+        SettingsTitle => "pawsh.mosh.settings.title",
+        SettingsDesc => "pawsh.mosh.settings.desc",
     }
 }
 
@@ -342,12 +108,8 @@ pub const BUNDLE_ZH_CN: TranslationBundle = MoshKey::BUNDLE_ZH_CN;
 pub const CMD_BUNDLE_EN: TranslationBundle = MoshCmdKey::BUNDLE_EN;
 pub const CMD_BUNDLE_ZH_CN: TranslationBundle = MoshCmdKey::BUNDLE_ZH_CN;
 
-pub const BUNDLES: &[TranslationBundle] = &[
-    MoshKey::BUNDLE_EN,
-    MoshKey::BUNDLE_ZH_CN,
-    MoshCmdKey::BUNDLE_EN,
-    MoshCmdKey::BUNDLE_ZH_CN,
-];
+pub const BUNDLES: &[TranslationBundle] =
+    pawsh_core::concat_bundles!(MoshKey::BUNDLES, MoshCmdKey::BUNDLES);
 
 #[cfg(test)]
 mod tests {

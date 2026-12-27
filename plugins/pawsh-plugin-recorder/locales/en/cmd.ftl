@@ -1,0 +1,19 @@
+# Fluent translation catalog `RecorderCmdKey` (`cmd.*`) — English (`en`)
+cmd-pawsh-recorder-toggle_recording-title = Recorder: Toggle Recording
+cmd-pawsh-recorder-toggle_recording-desc = Start or stop recording the active session
+cmd-pawsh-recorder-start-title = Recorder: Start Recording
+cmd-pawsh-recorder-start-desc = Start recording the active session
+cmd-pawsh-recorder-stop-title = Recorder: Stop Recording
+cmd-pawsh-recorder-stop-desc = Stop and save the active recording
+cmd-pawsh-recorder-pause_resume_recording-title = Recorder: Pause / Resume Recording
+cmd-pawsh-recorder-pause_resume_recording-desc = Pause or resume the active recording
+cmd-pawsh-recorder-export_text-title = Recorder: Export Plain Text (.txt)
+cmd-pawsh-recorder-export_text-desc = Export session output as plain text
+cmd-pawsh-recorder-export_ansi-title = Recorder: Export Raw ANSI (.ans)
+cmd-pawsh-recorder-export_ansi-desc = Export session output with ANSI colors and links
+cmd-pawsh-recorder-export_html-title = Recorder: Export HTML (.html)
+cmd-pawsh-recorder-export_html-desc = Export session output as HTML
+cmd-pawsh-recorder-open_replay-title = Recorder: Open Replay Viewer
+cmd-pawsh-recorder-open_replay-desc = Play back saved session recordings
+cmd-pawsh-recorder-open_settings-title = Recorder: Open Settings
+cmd-pawsh-recorder-open_settings-desc = Configure logging, recording, and redaction

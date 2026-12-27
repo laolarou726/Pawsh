@@ -1047,8 +1047,8 @@ fn build_cursor_summary(
     }
 
     let separator = match locale {
-        Locale::En => ", ",
         Locale::ZhCn => "，",
+        _ => ", ",
     };
 
     TerminalCursorA11ySummary {
