@@ -339,8 +339,9 @@ impl PawshWorkbench {
                 persist = true;
                 update_panes = true;
             }
-            CoreTerminalAction::SetMiddleClickPaste(enabled) => {
-                self.state.config.terminal.middle_click_paste = enabled;
+            CoreTerminalAction::SetMiddleClickAction(action) => {
+                self.state.config.terminal.middle_click_action = action;
+                self.state.config.terminal.middle_click_paste = action.is_paste();
                 persist = true;
                 update_panes = true;
             }

@@ -10,7 +10,7 @@ use gpui_kit::{
     ClipboardItem, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Window,
     point,
 };
-use pawsh_config::{ClickToMoveCursorMode, RightClickAction};
+use pawsh_config::{ClickToMoveCursorMode, MiddleClickAction, RightClickAction};
 use pawsh_core::{
     MouseButton as TermMouseButton, MouseEventKind, TerminalInputEvent, TerminalModeFlags,
     global_i18n,
@@ -245,6 +245,19 @@ impl TerminalPaneView {
         cx.notify();
     }
 
+    fn open_context_menu_at_window_pos(
+        &mut self,
+        position: gpui_kit::Point<gpui_kit::Pixels>,
+        col: u16,
+        row: u16,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = self.bounds_cell.get();
+        let local = point(position.x - bounds.origin.x, position.y - bounds.origin.y);
+        let link = link_at_cell(&self.snapshot, col as usize, row as usize);
+        self.open_context_menu(local, link, cx);
+    }
+
     pub(super) fn on_right_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -291,13 +304,7 @@ impl TerminalPaneView {
 
         match self.terminal_settings.right_click_action {
             RightClickAction::ContextMenu => {
-                let bounds = self.bounds_cell.get();
-                let local = point(
-                    event.position.x - bounds.origin.x,
-                    event.position.y - bounds.origin.y,
-                );
-                let link = link_at_cell(&self.snapshot, col as usize, row as usize);
-                self.open_context_menu(local, link, cx);
+                self.open_context_menu_at_window_pos(event.position, col, row, cx);
             }
             RightClickAction::QuickCopyPaste => {
                 let _ = self.close_context_menu(cx);
@@ -329,7 +336,6 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) {
         self.pending_click_cursor_move = None;
-        let _ = self.close_context_menu(cx);
         (self.action_sink)(
             pawsh_plugin_api::HostAction::FocusPane(self.pane_id),
             window,
@@ -350,6 +356,7 @@ impl TerminalPaneView {
         ) && !event.modifiers.shift;
 
         if mouse_reporting {
+            let _ = self.close_context_menu(cx);
             let pixel = self.local_pixel_for_window_pos(event.position);
             self.reported_mouse_button = Some(TermMouseButton::Middle);
             self.last_reported_mouse_cell = Some((col, row));
@@ -366,12 +373,22 @@ impl TerminalPaneView {
             return;
         }
 
-        if self.terminal_settings.middle_click_paste
-            && let Some(item) = cx.read_from_clipboard()
-            && let Some(text) = item.text()
-            && !text.is_empty()
-        {
-            self.paste_text(text, cx);
+        match self.terminal_settings.middle_click_action {
+            MiddleClickAction::Off => {
+                let _ = self.close_context_menu(cx);
+            }
+            MiddleClickAction::Paste => {
+                let _ = self.close_context_menu(cx);
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                    && !text.is_empty()
+                {
+                    self.paste_text(text, cx);
+                }
+            }
+            MiddleClickAction::ContextMenu => {
+                self.open_context_menu_at_window_pos(event.position, col, row, cx);
+            }
         }
     }
 

@@ -47,7 +47,7 @@ pub use store::{
     ConfigWatcherHandle, sha256_bytes,
 };
 pub use terminal::{
-    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CursorStyle,
+    AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CursorStyle, MiddleClickAction,
     NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings, RightClickAction,
     ShellIntegrationMode, TerminalSettings, default_font_fallbacks, default_font_family,
     default_minimum_contrast, default_term, default_word_separators,

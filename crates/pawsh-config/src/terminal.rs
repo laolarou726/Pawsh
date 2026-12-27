@@ -176,6 +176,47 @@ pub enum RightClickAction {
     Paste,
 }
 
+/// Action taken when middle-clicking inside a terminal pane (when terminal mouse reporting
+/// is inactive or bypassed by holding `Shift`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MiddleClickAction {
+    /// Do nothing on middle-click.
+    Off,
+    /// Paste clipboard on middle-click (default, matching legacy `middle_click_paste = true`).
+    #[default]
+    Paste,
+    /// Show the terminal context menu (Copy, Paste, Select All, Find, Clear).
+    ContextMenu,
+}
+
+impl MiddleClickAction {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Paste, Self::ContextMenu];
+
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::Paste => 1,
+            Self::ContextMenu => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            0 => Self::Off,
+            2 => Self::ContextMenu,
+            _ => Self::Paste,
+        }
+    }
+
+    #[inline]
+    pub const fn is_paste(self) -> bool {
+        matches!(self, Self::Paste)
+    }
+}
+
 /// Controls how mouse clicks move the terminal cursor along the active command line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -434,8 +475,10 @@ pub struct TerminalSettings {
     pub ctrl_v_paste: bool,
     /// Behavior when right-clicking inside a terminal pane.
     pub right_click_action: RightClickAction,
-    /// Paste clipboard on middle-click when terminal mouse reporting is inactive.
+    /// Legacy boolean toggle kept automatically synchronized with [`Self::middle_click_action`].
     pub middle_click_paste: bool,
+    /// Behavior when middle-clicking inside a terminal pane.
+    pub middle_click_action: MiddleClickAction,
     /// Move the terminal cursor to the clicked character along the active command line.
     pub click_to_move_cursor: ClickToMoveCursorMode,
     /// On macOS, controls whether the left, right, or both `Option` keys send Meta/Alt escape
@@ -506,7 +549,8 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             smart_ctrl_c: bool,
             ctrl_v_paste: bool,
             right_click_action: RightClickAction,
-            middle_click_paste: bool,
+            middle_click_paste: Option<bool>,
+            middle_click_action: Option<MiddleClickAction>,
             click_to_move_cursor: ClickToMoveCursorMode,
             option_as_alt: OptionAsAlt,
             osc52_clipboard: bool,
@@ -547,7 +591,8 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     smart_ctrl_c: d.smart_ctrl_c,
                     ctrl_v_paste: d.ctrl_v_paste,
                     right_click_action: d.right_click_action,
-                    middle_click_paste: d.middle_click_paste,
+                    middle_click_paste: None,
+                    middle_click_action: None,
                     click_to_move_cursor: d.click_to_move_cursor,
                     option_as_alt: d.option_as_alt,
                     osc52_clipboard: d.osc52_clipboard,
@@ -574,6 +619,12 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             (Some(false), None) => (false, CursorBlinkStyle::Solid),
             (Some(true) | None, None) => (true, CursorBlinkStyle::StepBlink),
         };
+        let (middle_click_paste, middle_click_action) =
+            match (raw.middle_click_paste, raw.middle_click_action) {
+                (_, Some(action)) => (action.is_paste(), action),
+                (Some(false), None) => (false, MiddleClickAction::Off),
+                (Some(true) | None, None) => (true, MiddleClickAction::Paste),
+            };
 
         Ok(Self {
             font_family: raw.font_family,
@@ -600,7 +651,8 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             smart_ctrl_c: raw.smart_ctrl_c,
             ctrl_v_paste: raw.ctrl_v_paste,
             right_click_action: raw.right_click_action,
-            middle_click_paste: raw.middle_click_paste,
+            middle_click_paste,
+            middle_click_action,
             click_to_move_cursor: raw.click_to_move_cursor,
             option_as_alt: raw.option_as_alt,
             osc52_clipboard: raw.osc52_clipboard,
@@ -648,6 +700,7 @@ impl Default for TerminalSettings {
             ctrl_v_paste: true,
             right_click_action: RightClickAction::ContextMenu,
             middle_click_paste: true,
+            middle_click_action: MiddleClickAction::Paste,
             click_to_move_cursor: ClickToMoveCursorMode::default(),
             option_as_alt: OptionAsAlt::default(),
             osc52_clipboard: true,
@@ -943,6 +996,10 @@ impl TerminalSettings {
             } else {
                 (true, self.cursor_blink_style)
             };
+        let (middle_click_paste, middle_click_action) = match self.middle_click_action {
+            MiddleClickAction::Paste if !self.middle_click_paste => (false, MiddleClickAction::Off),
+            action => (action.is_paste(), action),
+        };
 
         Self {
             font_family,
@@ -978,7 +1035,8 @@ impl TerminalSettings {
             smart_ctrl_c: self.smart_ctrl_c,
             ctrl_v_paste: self.ctrl_v_paste,
             right_click_action: self.right_click_action,
-            middle_click_paste: self.middle_click_paste,
+            middle_click_paste,
+            middle_click_action,
             click_to_move_cursor: self.click_to_move_cursor,
             option_as_alt: self.option_as_alt,
             osc52_clipboard: self.osc52_clipboard,
@@ -1186,26 +1244,55 @@ cursor_blink_rate_ms = 9999
         assert!(legacy.ctrl_v_paste);
         assert_eq!(legacy.right_click_action, RightClickAction::ContextMenu);
         assert!(legacy.middle_click_paste);
+        assert_eq!(legacy.middle_click_action, MiddleClickAction::Paste);
         assert_eq!(legacy.click_to_move_cursor, ClickToMoveCursorMode::Click);
         assert!(legacy.osc52_clipboard);
         assert!(legacy.show_running_command_in_title);
 
-        for action in [
-            RightClickAction::ContextMenu,
-            RightClickAction::QuickCopyPaste,
-            RightClickAction::Paste,
+        let legacy_middle_off: TerminalSettings =
+            toml::from_str("middle_click_paste = false\n").unwrap();
+        assert!(!legacy_middle_off.middle_click_paste);
+        assert_eq!(
+            legacy_middle_off.middle_click_action,
+            MiddleClickAction::Off
+        );
+
+        let legacy_middle_on: TerminalSettings =
+            toml::from_str("middle_click_paste = true\n").unwrap();
+        assert!(legacy_middle_on.middle_click_paste);
+        assert_eq!(
+            legacy_middle_on.middle_click_action,
+            MiddleClickAction::Paste
+        );
+
+        let ctx_menu_override: TerminalSettings =
+            toml::from_str("middle_click_paste = true\nmiddle_click_action = \"context_menu\"\n")
+                .unwrap();
+        assert!(!ctx_menu_override.middle_click_paste);
+        assert_eq!(
+            ctx_menu_override.middle_click_action,
+            MiddleClickAction::ContextMenu
+        );
+
+        for (action, middle_action) in [
+            (RightClickAction::ContextMenu, MiddleClickAction::Off),
+            (RightClickAction::QuickCopyPaste, MiddleClickAction::Paste),
+            (RightClickAction::Paste, MiddleClickAction::ContextMenu),
         ] {
             let custom = TerminalSettings {
                 copy_on_select: true,
                 smart_ctrl_c: false,
                 ctrl_v_paste: false,
                 right_click_action: action,
-                middle_click_paste: false,
+                middle_click_paste: middle_action.is_paste(),
+                middle_click_action: middle_action,
                 osc52_clipboard: false,
                 show_running_command_in_title: false,
                 ..Default::default()
             };
             let clamped = custom.clamped();
+            assert_eq!(clamped.middle_click_action, middle_action);
+            assert_eq!(clamped.middle_click_paste, middle_action.is_paste());
             let serialized = toml::to_string(&clamped).unwrap();
             let reloaded: TerminalSettings = toml::from_str(&serialized).unwrap();
             assert_eq!(reloaded, clamped);

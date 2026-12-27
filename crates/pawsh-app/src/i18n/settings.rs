@@ -439,10 +439,6 @@ pawsh_core::define_catalog! {
             en: "Paste with Ctrl+V",
             zh_cn: "Ctrl+V 粘贴",
         },
-        ToggleMiddleClickPaste => "toggle.middle_click_paste" {
-            en: "Middle-Click Paste",
-            zh_cn: "鼠标中键粘贴",
-        },
         ToggleOsc52Clipboard => "toggle.osc52_clipboard" {
             en: "Allow OSC 52 Clipboard Write",
             zh_cn: "允许 OSC 52 写入剪贴板",
@@ -514,6 +510,22 @@ pawsh_core::define_catalog! {
         ClipboardRightClickPaste => "clipboard.right_click.paste" {
             en: "Paste",
             zh_cn: "直接粘贴",
+        },
+        ClipboardMiddleClickLabel => "clipboard.middle_click_label" {
+            en: "Middle-Click Behavior",
+            zh_cn: "中键点击行为",
+        },
+        ClipboardMiddleClickOff => "clipboard.middle_click.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        ClipboardMiddleClickPaste => "clipboard.middle_click.paste" {
+            en: "Paste",
+            zh_cn: "直接粘贴",
+        },
+        ClipboardMiddleClickContextMenu => "clipboard.middle_click.context_menu" {
+            en: "Context Menu",
+            zh_cn: "右键菜单",
         },
         ClipboardClickMoveCursorLabel => "clipboard.click_move_cursor_label" {
             en: "Click to Move Cursor",

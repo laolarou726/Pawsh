@@ -1687,3 +1687,256 @@ fn context_menu_dimensions_scale_and_clamp_via_viewport_metrics() {
     assert!((w_narrow - 248.0).abs() < 0.01);
     assert!((h_no_search - 204.0 * 1.5).abs() < 0.01);
 }
+
+#[gpui_kit::test]
+fn middle_click_action_supports_context_menu_paste_off_and_shift_bypass(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::size;
+    use parking_lot::Mutex;
+    use pawsh_config::{MiddleClickAction, RightClickAction};
+    use pawsh_core::{
+        LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TerminalModeFlags,
+        TransportError, TransportStreams,
+    };
+    use pawsh_term::{SessionWorkerHandle, WorkerConfig};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::AtomicU64;
+    use tokio::sync::mpsc;
+
+    struct CaptureTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+        writes: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl SessionTransport for CaptureTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+        fn start<'life0, 'async_trait>(
+            &'life0 mut self,
+            _initial_size: TerminalSize,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            let out_rx = self.out_rx.lock().take();
+            let ctrl_rx = self.ctrl_rx.lock().take();
+            Box::pin(async move {
+                Ok(TransportStreams {
+                    output_rx: out_rx.ok_or(TransportError::Closed)?,
+                    control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                })
+            })
+        }
+        fn write<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            data: &'life1 [u8],
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            self.writes.lock().push(data.to_vec());
+            Box::pin(async { Ok(()) })
+        }
+        fn resize<'life0, 'async_trait>(
+            &'life0 self,
+            _size: TerminalSize,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn close<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let sid = SessionId::new();
+    let pid = PaneId::new();
+    let (_out_tx, out_rx) = mpsc::channel(16);
+    let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+    let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    let transport = Box::new(CaptureTransport {
+        session_id: sid,
+        target: SessionTarget::local(&LocalShellConfig::default()),
+        out_rx: Mutex::new(Some(out_rx)),
+        ctrl_rx: Mutex::new(Some(ctrl_rx)),
+        writes: Arc::clone(&writes),
+    });
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let dirty_notify = Arc::new(Notify::new());
+    let dn_clone = Arc::clone(&dirty_notify);
+    let worker = SessionWorkerHandle::spawn(
+        rt.handle(),
+        sid,
+        transport,
+        WorkerConfig {
+            initial_size: TerminalSize::new(80, 12),
+            ..WorkerConfig::default()
+        },
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(move || dn_clone.notify_one()),
+        event_tx,
+    );
+
+    let initial_settings = TerminalSettings {
+        right_click_action: RightClickAction::Paste,
+        middle_click_action: MiddleClickAction::ContextMenu,
+        middle_click_paste: false,
+        ..Default::default()
+    };
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+    let theme = Arc::new(ResolvedTheme::core_default());
+    let worker_for_pane = worker.clone();
+    let notify_for_pane = Arc::clone(&dirty_notify);
+    let pane_window = cx.open_window(size(px(800.0), px(400.0)), move |_win, cx| {
+        let mut pane = TerminalPaneView::new(
+            pid,
+            sid,
+            TerminalSize::new(80, 12),
+            Arc::clone(&theme),
+            initial_settings,
+            true,
+            MotionPolicy::instant(),
+            true,
+            true,
+            sink,
+            None,
+            cx,
+        );
+        pane.bind_worker(worker_for_pane, notify_for_pane, cx);
+        pane
+    });
+    cx.run_until_parked();
+
+    let middle_event = |modifiers: gpui_kit::Modifiers| MouseDownEvent {
+        button: MouseButton::Middle,
+        position: point(px(120.0), px(90.0)),
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+
+    // 1. MiddleClickAction::ContextMenu opens the context menu even when right-click is Paste.
+    pane_window
+        .update(cx, |pane, window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("hello-paste".to_string()));
+            pane.on_middle_mouse_down(&middle_event(gpui_kit::Modifiers::none()), window, cx);
+            assert!(pane.has_context_menu());
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    assert!(writes.lock().is_empty());
+
+    // 2. MiddleClickAction::Off closes an open context menu and does not paste.
+    pane_window
+        .update(cx, |pane, window, cx| {
+            pane.terminal_settings.middle_click_action = MiddleClickAction::Off;
+            pane.terminal_settings.middle_click_paste = false;
+            pane.on_middle_mouse_down(&middle_event(gpui_kit::Modifiers::none()), window, cx);
+            assert!(!pane.has_context_menu());
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    assert!(writes.lock().is_empty());
+
+    // 3. MiddleClickAction::Paste closes an open context menu and pastes clipboard text.
+    pane_window
+        .update(cx, |pane, window, cx| {
+            pane.open_context_menu(point(px(100.0), px(80.0)), None, cx);
+            assert!(pane.has_context_menu());
+            pane.terminal_settings.middle_click_action = MiddleClickAction::Paste;
+            pane.terminal_settings.middle_click_paste = true;
+            pane.on_middle_mouse_down(&middle_event(gpui_kit::Modifiers::none()), window, cx);
+            assert!(!pane.has_context_menu());
+        })
+        .unwrap();
+    let paste_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let joined = String::from_utf8_lossy(&writes.lock().concat()).into_owned();
+        if joined.contains("hello-paste") {
+            break;
+        }
+        assert!(
+            Instant::now() < paste_deadline,
+            "expected middle-click paste payload, got {joined:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    writes.lock().clear();
+
+    // 4. With mouse reporting active, plain middle-click forwards mouse reporting and closes
+    //    the context menu; Shift+MiddleClick bypasses reporting and opens the context menu.
+    worker.with_engine(|eng| {
+        eng.process_bytes(b"\x1b[?1000h");
+    });
+    assert!(
+        worker
+            .mode_flags()
+            .contains(TerminalModeFlags::MOUSE_REPORT_CLICK)
+    );
+
+    pane_window
+        .update(cx, |pane, window, cx| {
+            pane.terminal_settings.middle_click_action = MiddleClickAction::ContextMenu;
+            pane.terminal_settings.middle_click_paste = false;
+            pane.open_context_menu(point(px(100.0), px(80.0)), None, cx);
+            assert!(pane.has_context_menu());
+
+            pane.on_middle_mouse_down(&middle_event(gpui_kit::Modifiers::none()), window, cx);
+            assert!(!pane.has_context_menu());
+            assert_eq!(
+                pane.reported_mouse_button,
+                Some(pawsh_core::MouseButton::Middle)
+            );
+            pane.reported_mouse_button = None;
+
+            pane.on_middle_mouse_down(&middle_event(gpui_kit::Modifiers::shift()), window, cx);
+            assert!(pane.has_context_menu());
+            assert!(pane.reported_mouse_button.is_none());
+        })
+        .unwrap();
+    let mouse_deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if !writes.lock().is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < mouse_deadline,
+            "expected forwarded middle-click mouse report"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    worker.close();
+    drop(rt);
+}

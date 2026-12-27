@@ -19,8 +19,8 @@ use pawsh_components::{
 };
 use pawsh_config::{
     AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CtrlRMode, HistorySettings,
-    LogConfig, NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings, RightClickAction,
-    ShellIntegrationMode, TerminalSettings, UiSettings, WindowCloseBehavior,
+    LogConfig, MiddleClickAction, NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings,
+    RightClickAction, ShellIntegrationMode, TerminalSettings, UiSettings, WindowCloseBehavior,
 };
 use pawsh_core::{
     AmbiguousWidth, CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel,
@@ -75,7 +75,7 @@ pub enum CoreTerminalAction {
     SetSmartCtrlC(bool),
     SetCtrlVPaste(bool),
     SetRightClickAction(RightClickAction),
-    SetMiddleClickPaste(bool),
+    SetMiddleClickAction(MiddleClickAction),
     SetClickToMoveCursor(ClickToMoveCursorMode),
     SetOptionAsAlt(OptionAsAlt),
     SetOsc52Clipboard(bool),
@@ -828,8 +828,6 @@ fn render_clipboard_section(
     let next_smart_c = !terminal.smart_ctrl_c;
     let cb_ctrl_v = on_action.clone();
     let next_ctrl_v = !terminal.ctrl_v_paste;
-    let cb_middle = on_action.clone();
-    let next_middle = !terminal.middle_click_paste;
     let cb_osc52 = on_action.clone();
     let next_osc52 = !terminal.osc52_clipboard;
 
@@ -857,6 +855,28 @@ fn render_clipboard_section(
                     cb_rc(CoreTerminalAction::SetRightClickAction(choice), window, cx);
                 }
             });
+
+    let mc_items = vec![
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardMiddleClickOff)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardMiddleClickPaste)),
+        SegmentedItem::new(i18n.msg_shared(AppSettingsKey::ClipboardMiddleClickContextMenu)),
+    ];
+    let cb_mc = on_action.clone();
+    let middle_click_segmented = SegmentedControl::new(
+        "term-middle-click-segmented",
+        mc_items,
+        terminal.middle_click_action.to_index(),
+        comp,
+    )
+    .size(ControlSize::Xs)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        cb_mc(
+            CoreTerminalAction::SetMiddleClickAction(MiddleClickAction::from_index(idx)),
+            window,
+            cx,
+        );
+    });
 
     let click_cursor_alt_key = if cfg!(target_os = "macos") {
         AppSettingsKey::ClipboardClickMoveCursorOption
@@ -895,6 +915,16 @@ fn render_clipboard_section(
             )
             .stacked(true)
             .control(right_click_segmented)
+            .motion(*motion),
+        )
+        .child(
+            SettingRow::new(
+                "term-middle-click-row",
+                i18n.msg_shared(AppSettingsKey::ClipboardMiddleClickLabel),
+                comp,
+            )
+            .stacked(true)
+            .control(middle_click_segmented)
             .motion(*motion),
         )
         .child(
@@ -954,39 +984,22 @@ fn render_clipboard_section(
     #[cfg(target_os = "macos")]
     let _ = (cb_smart_c, next_smart_c, cb_ctrl_v, next_ctrl_v);
 
-    group = group
-        .child(
-            ToggleRow::new(
-                "toggle-middle-click-paste",
-                i18n.msg_shared(AppSettingsKey::ToggleMiddleClickPaste),
-                terminal.middle_click_paste,
-                comp,
-            )
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                cb_middle(
-                    CoreTerminalAction::SetMiddleClickPaste(next_middle),
-                    window,
-                    cx,
-                );
-            }),
+    group = group.child(
+        ToggleRow::new(
+            "toggle-osc52-clipboard",
+            i18n.msg_shared(AppSettingsKey::ToggleOsc52Clipboard),
+            terminal.osc52_clipboard,
+            comp,
         )
-        .child(
-            ToggleRow::new(
-                "toggle-osc52-clipboard",
-                i18n.msg_shared(AppSettingsKey::ToggleOsc52Clipboard),
-                terminal.osc52_clipboard,
-                comp,
-            )
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                cb_osc52(
-                    CoreTerminalAction::SetOsc52Clipboard(next_osc52),
-                    window,
-                    cx,
-                );
-            }),
-        );
+        .motion(*motion)
+        .on_toggle(move |window, cx| {
+            cb_osc52(
+                CoreTerminalAction::SetOsc52Clipboard(next_osc52),
+                window,
+                cx,
+            );
+        }),
+    );
 
     let policy_choices = [
         ClipboardReadPolicy::Disabled,
