@@ -270,6 +270,14 @@ impl SshPluginConfig {
     }
 }
 
+/// Decoded TOTP secret payload loaded asynchronously from the OS keychain for the active viewer,
+/// tagged with its viewer generation so stale/superseded completions are discarded cleanly.
+pub type TotpLoadedSecret = (
+    u64,
+    ProfileId,
+    Result<Option<zeroize::Zeroizing<Vec<u8>>>, crate::totp_ui::TotpLoadError>,
+);
+
 /// Thread-safe state shared between [`SshPlugin`] (domain / `QuickConnectProvider`)
 /// and [`crate::SshUiPlugin`] (GPUI foreground thread).
 pub struct SshSharedState {
@@ -320,6 +328,17 @@ pub struct SshSharedState {
     pub watcher_running: Arc<AtomicBool>,
     /// Thread-safe background runtime state for the Built-in SSH Key Manager modal.
     pub key_manager_runtime: Arc<RwLock<KeyManagerRuntime>>,
+    /// Transient decoded TOTP secret bytes loaded off the UI thread for the active live TOTP viewer.
+    /// Zeroized and cleared immediately when the viewer closes or the plugin deactivates.
+    pub totp_loaded_secret: Arc<RwLock<Option<TotpLoadedSecret>>>,
+    /// Monotonic generation bumped on every TOTP viewer open/close/deactivate to reject stale async loads.
+    pub totp_viewer_generation: Arc<AtomicU64>,
+    /// True only while `OVERLAY_TOTP_CODE` is actively open and accepting its matching async keychain load.
+    pub totp_viewer_open: Arc<AtomicBool>,
+    /// True only while either `OVERLAY_TOTP_CODE` or Host Editor TOTP live preview requires 1s countdown refreshes.
+    pub totp_tick_needed: Arc<AtomicBool>,
+    /// True while a live 1s countdown refresh task is actively looping (cleared on task exit/drop).
+    pub totp_tick_running: Arc<AtomicBool>,
     /// Fallback `TERM` value propagated to SSH PTY requests when no settings bridge is present.
     pub default_term: String,
     /// Optional Core read-only config snapshot bridge for live `terminal.term` propagation.
@@ -378,6 +397,11 @@ impl Default for SshSharedState {
             watcher_wake: Arc::new(tokio::sync::Notify::new()),
             watcher_running: Arc::new(AtomicBool::new(false)),
             key_manager_runtime: Arc::new(RwLock::new(KeyManagerRuntime::default())),
+            totp_loaded_secret: Arc::new(RwLock::new(None)),
+            totp_viewer_generation: Arc::new(AtomicU64::new(0)),
+            totp_viewer_open: Arc::new(AtomicBool::new(false)),
+            totp_tick_needed: Arc::new(AtomicBool::new(false)),
+            totp_tick_running: Arc::new(AtomicBool::new(false)),
             default_term: pawsh_ssh::types::DEFAULT_SSH_TERM.to_string(),
             settings_snapshot: None,
             runtime_handle: None,

@@ -16,13 +16,14 @@ use crate::credentials::{
 };
 use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
+use crate::totp::{generate_totp_now_from_base32, totp_credential_key};
 use crate::transport::algorithms::{
     is_pubkey_algorithm_accepted, resolve_allowed_rsa_hashes, resolve_pubkey_accepted_algorithms,
 };
-use crate::transport::gssapi::{GssapiProvider, UnsupportedGssapiProvider};
+use crate::transport::gssapi::{GssapiProvider, RusshGssapiAuthenticator, SystemGssapiProvider};
 use crate::transport::handler::PawshClientHandler;
 use crate::types::{
-    AuthPromptKind, SshAuthMethod, SshPluginEvent, SshProfile, SshSessionWarning,
+    AuthPromptKind, SshAuthMethod, SshNoticeKey, SshPluginEvent, SshProfile, SshSessionWarning,
     SshSessionWarningKind,
 };
 use pawsh_core::{SessionControlEvent, SessionId, SessionNotice, TransportError};
@@ -277,6 +278,7 @@ pub(crate) async fn authenticate_handle(
                 profile,
                 &expanded,
                 key,
+                prompts,
                 fido2_provider,
                 &mut rsa_cache,
                 control_tx,
@@ -378,6 +380,7 @@ pub(crate) async fn authenticate_handle(
                     profile,
                     &p,
                     key,
+                    prompts,
                     fido2_provider,
                     &mut rsa_cache,
                     control_tx,
@@ -446,19 +449,45 @@ pub(crate) async fn authenticate_handle(
             .await
         }
         SshAuthMethod::Auto => {
+            let mut remaining: Option<MethodSet> = None;
+
+            // 0. Try GSSAPI / Kerberos (`gssapi-with-mic`, RFC 4462) when explicitly enabled on profile.
             if profile.gssapi_authentication {
-                let gssapi = UnsupportedGssapiProvider;
-                if let Err(err) =
-                    gssapi.init_context(&profile.host, profile.gssapi_delegate_credentials)
-                {
-                    tracing::debug!(
-                        host = %profile.host,
-                        %err,
-                        "GSSAPIAuthentication enabled on profile but unavailable in pure-Rust build; continuing with agent/key/password auth"
-                    );
+                match try_gssapi_auth(handle, profile).await {
+                    Ok(AuthAttemptOutcome::Authenticated) => {
+                        tracing::info!(%session_id, host = %profile.host, method = "gssapi-with-mic", "SSH authentication succeeded");
+                        return Ok(());
+                    }
+                    Ok(AuthAttemptOutcome::PartialSuccess(rem)) => {
+                        return complete_partial_auth(
+                            handle,
+                            session_id,
+                            profile,
+                            credential_store,
+                            credential_policy,
+                            prompts,
+                            auth_cache,
+                            silent_mode,
+                            control_tx,
+                            &rem,
+                            0,
+                        )
+                        .await;
+                    }
+                    Ok(AuthAttemptOutcome::Failed(rem)) => {
+                        if let Some(r) = rem {
+                            remaining = Some(r);
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            host = %profile.host,
+                            %err,
+                            "GSSAPIAuthentication attempt skipped or failed; continuing with agent/key/password auth"
+                        );
+                    }
                 }
             }
-            let mut remaining: Option<MethodSet> = None;
 
             // 1. Try all discovered SSH Agents (System / 1Password / Pageant / IdentityAgent).
             match try_agents_auth(handle, session_id, profile, &mut rsa_cache, control_tx).await {
@@ -529,6 +558,7 @@ pub(crate) async fn authenticate_handle(
                         profile,
                         &key_path,
                         key,
+                        prompts,
                         fido2_provider,
                         &mut rsa_cache,
                         control_tx,
@@ -718,9 +748,58 @@ pub(crate) fn load_matching_user_certificate(
     None
 }
 
+async fn try_gssapi_auth(
+    handle: &mut Handle<PawshClientHandler>,
+    profile: &SshProfile,
+) -> Result<AuthAttemptOutcome, TransportError> {
+    let timeout = crate::transport::DEFAULT_CONNECT_TIMEOUT;
+    let host = profile.host.clone();
+    let delegate = profile.gssapi_delegate_credentials;
+
+    // Run dynamic GSSAPI library probe and context creation off the Tokio async worker thread
+    // under a strict timeout so an unreachable KDC never stalls login fallback.
+    let (oids, ctx) = tokio::time::timeout(
+        timeout,
+        tokio::task::spawn_blocking(move || {
+            let provider = SystemGssapiProvider::new();
+            if !provider.is_available() {
+                return Err(TransportError::Unsupported(
+                    "system GSSAPI/Kerberos library not found at runtime".to_string(),
+                ));
+            }
+            let oids = provider.mechanism_oids();
+            let ctx = provider.create_context(&host, delegate)?;
+            Ok((oids, ctx))
+        }),
+    )
+    .await
+    .map_err(|_| {
+        TransportError::AuthFailed(format!(
+            "GSSAPI context initialization timed out after {}s",
+            timeout.as_secs()
+        ))
+    })?
+    .map_err(|err| TransportError::AuthFailed(format!("GSSAPI worker task failed: {err}")))??;
+
+    let mut authenticator = RusshGssapiAuthenticator::new(oids.clone(), ctx).with_timeout(timeout);
+    let res = tokio::time::timeout(
+        timeout,
+        handle.authenticate_gssapi_with_mic(&profile.username, oids, &mut authenticator),
+    )
+    .await
+    .map_err(|_| {
+        TransportError::AuthFailed(format!(
+            "GSSAPI/Kerberos authentication timed out after {}s",
+            timeout.as_secs()
+        ))
+    })?
+    .map_err(|err| TransportError::AuthFailed(format!("GSSAPI auth error: {err}")))?;
+    Ok(map_auth_result(res))
+}
+
 #[allow(
     clippy::too_many_arguments,
-    reason = "key authentication coordinates loaded key, optional certificate, FIDO2 provider, RSA cache, and events"
+    reason = "key authentication coordinates loaded key, optional certificate, prompt broker, FIDO2 provider, RSA cache, and events"
 )]
 async fn authenticate_with_loaded_key(
     handle: &mut Handle<PawshClientHandler>,
@@ -728,6 +807,7 @@ async fn authenticate_with_loaded_key(
     profile: &SshProfile,
     key_path: &Path,
     key: PrivateKey,
+    prompts: &Arc<SshPromptBroker>,
     fido2_provider: &Arc<dyn Fido2Provider>,
     rsa_cache: &mut PubkeyAuthPolicy,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
@@ -753,7 +833,8 @@ async fn authenticate_with_loaded_key(
             None,
             None,
             control_tx.clone(),
-        );
+        )
+        .with_prompt_broker(Arc::clone(prompts), profile.port, profile.username.clone());
         if let Some(cert) = matching_cert {
             let cert_res = handle
                 .authenticate_certificate_with(&profile.username, cert, None, &mut signer)
@@ -1726,6 +1807,10 @@ async fn authenticate_keyboard_interactive(
 ) -> Result<(), TransportError> {
     let cred_key = CredentialKey::password(&profile.host, profile.port, &profile.username);
     let mut status_hint: Option<String> = None;
+    // Loop guard: at most ONE automatic TOTP submission per keyboard-interactive auth sequence
+    // so a rejected or desynced code never loops or locks out the user's account.
+    let mut totp_auto_filled_once = false;
+    let mut totp_rejected_hint: Option<String> = None;
 
     for attempt in 0..MAX_INTERACTIVE_AUTH_ATTEMPTS {
         let mut response = handle
@@ -1737,6 +1822,7 @@ async fn authenticate_keyboard_interactive(
 
         let mut pending_save: Option<SecretString> = None;
         let mut pending_cache: Option<SecretString> = None;
+        let mut attempt_used_totp_autofill = false;
 
         loop {
             match response {
@@ -1798,7 +1884,12 @@ async fn authenticate_keyboard_interactive(
                     let can_retry = remaining_methods.is_empty()
                         || remaining_methods.contains(&MethodKind::KeyboardInteractive);
                     if attempt + 1 < MAX_INTERACTIVE_AUTH_ATTEMPTS && can_retry {
-                        if pending_save.is_none()
+                        if attempt_used_totp_autofill {
+                            totp_rejected_hint = Some(
+                                SshNoticeKey::totp_auto_fill_rejected(&profile.host)
+                                    .format_static(pawsh_core::current_locale()),
+                            );
+                        } else if pending_save.is_none()
                             && status_hint.is_none()
                             && attempt == 0
                             && tried_stored_password
@@ -1892,8 +1983,63 @@ async fn authenticate_keyboard_interactive(
 
                     let mut answers = Vec::with_capacity(kbi_prompts.len());
                     for kbi_prompt in kbi_prompts {
+                        let matches_totp = profile.totp.as_ref().is_some_and(|cfg| {
+                            cfg.matches_kbi_prompt(&combined_instruction, &kbi_prompt.prompt)
+                        });
+                        if matches_totp
+                            && !totp_auto_filled_once
+                            && credential_policy.enabled
+                            && let Some(ref totp_cfg) = profile.totp
+                        {
+                            let totp_key = totp_credential_key(&profile.id);
+                            let read_opts = CredentialReadOptions::for_key(
+                                &totp_key,
+                                credential_policy.require_os_verification && !silent_mode,
+                            );
+                            match credential_store.get(&totp_key, &read_opts).await {
+                                Ok(Some(totp_secret)) => {
+                                    match generate_totp_now_from_base32(&totp_secret, totp_cfg) {
+                                        Ok(generated) => {
+                                            totp_auto_filled_once = true;
+                                            attempt_used_totp_autofill = true;
+                                            let msg = SshNoticeKey::totp_auto_filled(&profile.host)
+                                                .format_static(pawsh_core::current_locale());
+                                            let _ = control_tx.send(SessionControlEvent::Notice(
+                                                SessionNotice::info(msg, 4_000),
+                                            ));
+                                            answers.push(generated.expose_code().to_string());
+                                            continue;
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(
+                                                %session_id,
+                                                host = %profile.host,
+                                                %err,
+                                                "failed to generate TOTP code for KBI auto-fill; falling back to prompt"
+                                            );
+                                        }
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(err) => {
+                                    tracing::debug!(
+                                        %session_id,
+                                        host = %profile.host,
+                                        %err,
+                                        "could not read TOTP secret from keychain; falling back to prompt"
+                                    );
+                                }
+                            }
+                        }
+
                         let can_save = is_single_pw_prompt && credential_policy.enabled;
-                        let hint = if can_save { status_hint.take() } else { None };
+                        let hint = if matches_totp && totp_rejected_hint.is_some() {
+                            totp_rejected_hint.take()
+                        } else if can_save {
+                            status_hint.take()
+                        } else {
+                            None
+                        };
                         let user_reply = prompts
                             .request_auth_with_options(
                                 control_tx,

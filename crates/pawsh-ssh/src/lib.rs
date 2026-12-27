@@ -19,14 +19,17 @@ pub mod sftp;
 pub mod ssh_config;
 pub mod ssh_config_sync;
 pub mod telemetry;
+pub mod totp;
 pub mod transport;
 pub mod tunnels;
 pub mod types;
 
 pub use agent::{
-    AgentDiscovery, AgentEndpoint, DiscoveredAgent, DiscoveredAgentKind, Fido2Provider,
-    HardwareAssertion, HardwareKeySigner, HardwareSignError, MockFido2Provider,
+    AgentDiscovery, AgentEndpoint, AuthenticatorInfo, Ctap2Client, Ctap2Error, Ctap2Hooks,
+    CtapHidTransport, DiscoveredAgent, DiscoveredAgentKind, Fido2InteractionContext, Fido2Provider,
+    HardwareAssertion, HardwareKeySigner, HardwareSignError, MockFido2Provider, PinProtocolVersion,
     SecurityKeyAlgorithm, SecurityKeyHandle, SshAgentPreference, SystemFido2Provider,
+    hid_report_descriptor_is_fido,
 };
 pub use credentials::{
     CredentialBackendKind, CredentialError, CredentialKey, CredentialKind, CredentialPolicy,
@@ -97,13 +100,24 @@ pub use telemetry::{
     RemoteTelemetryStatus, TELEM_PREFIX, TelemetryDeltaState, TelemetryWireLine,
     build_probe_command, collect_once, parse_telemetry_line,
 };
+pub use totp::{
+    DEFAULT_TOTP_DIGITS, DEFAULT_TOTP_PERIOD_SECS, DEFAULT_TOTP_PROMPT_REGEX, MAX_PROMPT_REGEX_LEN,
+    MAX_TOTP_PERIOD_SECS, MIN_TOTP_PERIOD_SECS, ParsedTotpInput, TOTP_VAULT_NAMESPACE_HOST,
+    TOTP_VAULT_NAMESPACE_PORT, TotpAlgorithm, TotpCode, TotpConfig, TotpError,
+    compile_prompt_regex, decode_base32_secret, format_totp_digits, generate_totp_at,
+    generate_totp_now, generate_totp_now_from_base32, normalize_base32_secret, parse_otpauth_uri,
+    parse_totp_input, totp_credential_key,
+};
 pub use transport::{
     DEFAULT_CONNECT_TIMEOUT, SshExecTransport, SshTransport,
     algorithms::{
         apply_algorithm_spec, build_preferred_algorithms, is_pubkey_algorithm_accepted,
         resolve_allowed_rsa_hashes, resolve_pubkey_accepted_algorithms,
     },
-    gssapi::{GssapiProvider, KRB5_MECH_OID_DER, UnsupportedGssapiProvider},
+    gssapi::{
+        GssapiAuthError, GssapiContext, GssapiProvider, GssapiStepOutput, KRB5_MECH_OID_DER,
+        RusshGssapiAuthenticator, SystemGssapiProvider, UnsupportedGssapiProvider,
+    },
     jump::{
         JumpHop, JumpHostResolver, MAX_JUMP_HOPS, NoopJumpHostResolver, ProfileJumpHostResolver,
         parse_jump_chain, resolve_jump_chain,
@@ -136,8 +150,8 @@ pub use types::{
     AddKeysToAgent, AuthPrompt, AuthPromptKind, AuthResponse, EnvironmentPreset, HostKeyDecision,
     HostKeyPrompt, HostKeyPromptKind, HostKeyStatus, ProfileId, ProxyConfig, ProxyKind,
     RemoteShellIntegrationMode, RequestTty, SSH_CONTROL_AUTH_RESPONSE,
-    SSH_CONTROL_CANCEL_RECONNECT, SSH_CONTROL_HOST_KEY_RESPONSE, SSH_CONTROL_RECONNECT_NOW,
-    SSH_EVENT_AUTH_CHALLENGE, SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED,
+    SSH_CONTROL_CANCEL_HARDWARE_TOUCH, SSH_CONTROL_CANCEL_RECONNECT, SSH_CONTROL_HOST_KEY_RESPONSE,
+    SSH_CONTROL_RECONNECT_NOW, SSH_EVENT_AUTH_CHALLENGE, SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED,
     SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED, SSH_EVENT_HOST_KEY_CHALLENGE, SSH_EVENT_PROMPT_EXPIRED,
     SSH_EVENT_RECONNECT_NOTICE, SSH_EVENT_SESSION_WARNING, SSH_TRANSPORT_ID, SshAuthMethod,
     SshEnvironmentTag, SshKnownHostAction, SshNoticeKey, SshPluginEvent, SshProfile,

@@ -3760,6 +3760,25 @@ fn render_profile_row(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
     if !is_imported {
+        if profile.totp.as_ref().is_some_and(|t| t.enabled) {
+            let totp_sink = Rc::clone(sink);
+            let p_totp = Arc::clone(profile);
+            action_pill = action_pill.child(
+                IconButton::new(("ssh-sav-pill-totp", key), IconName::ShieldCheck, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(20.0)
+                    .icon_size(12.0)
+                    .tooltip(view.msg(SshKey::TooltipOpenTotp))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        totp_sink(
+                            ACTIONS.message(SshUiMessage::OpenTotpViewer(Arc::clone(&p_totp))),
+                            window,
+                            cx,
+                        );
+                    }),
+            );
+        }
         let fav_tip = if profile.favorite {
             view.msg(SshKey::TooltipFavoriteRemove)
         } else {

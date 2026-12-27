@@ -498,6 +498,18 @@ pub fn render_auth_modal(
                 view.msg(SshKey::AuthPlaceholderKbi),
             )
         }
+        AuthPromptKind::Fido2Pin {
+            key_type,
+            application,
+            fingerprint,
+        } => (
+            IconName::Fingerprint,
+            view.msg(SshKey::AuthTitleFido2Pin),
+            view.fmt(SshKey::auth_subtitle_fido2_pin(target_pill.as_str())),
+            Some(format!("{key_type} ({application})\n{fingerprint}")),
+            false,
+            view.msg(SshKey::AuthPlaceholderFido2Pin),
+        ),
     };
 
     let input_focused = ui_state.focused_input == Some(SshInputFocus::AuthSecret);

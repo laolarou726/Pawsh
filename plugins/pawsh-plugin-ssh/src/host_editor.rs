@@ -39,6 +39,7 @@ pub fn render_host_editor_modal(
     vault_label: &str,
     has_saved_credential: bool,
     has_saved_proxy_password: bool,
+    has_saved_totp_secret: bool,
     sync_enabled: bool,
     default_ssh_config_path: Option<&Path>,
     view: &WorkspaceRenderView<'_>,
@@ -712,6 +713,15 @@ pub fn render_host_editor_modal(
         .child(routing_section)
         .child(Divider::horizontal(ct))
         .child(openssh_section)
+        .child(Divider::horizontal(ct))
+        .child(crate::totp_ui::render_host_totp_section(
+            ui_state,
+            vault_label,
+            has_saved_totp_secret,
+            invalid_field,
+            view,
+            sink,
+        ))
         .child(Divider::horizontal(ct))
         .child(env_section)
         .child(Divider::horizontal(ct))

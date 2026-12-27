@@ -468,6 +468,10 @@ impl SessionTransport for SshTransport {
             Some(SshTransportControl::CancelReconnect) => {
                 self.send_command(TransportCommand::CancelReconnect)
             }
+            Some(SshTransportControl::CancelHardwareTouch) => {
+                self.prompts.cancel_hardware_touch();
+                Ok(())
+            }
             None => Err(TransportError::Unsupported(format!(
                 "unsupported SSH transport control kind '{}'",
                 control.kind
@@ -2130,5 +2134,167 @@ mod tests {
         assert_eq!(restored.term.as_deref(), Some("xterm-direct"));
         let t_override = SshTransport::new(SessionId::new(), restored).with_default_term("pawsh");
         assert_eq!(t_override.effective_term(), "xterm-direct");
+    }
+
+    #[tokio::test]
+    async fn totp_keyboard_interactive_autofill_succeeds_and_loop_guard_stops_repeat_on_rejection()
+    {
+        use crate::credentials::SecretString;
+        use crate::totp::{TotpConfig, generate_totp_now_from_base32, totp_credential_key};
+
+        let secret_b32 = SecretString::new("JBSWY3DPEHPK3PXP");
+        let totp_cfg = TotpConfig {
+            enabled: true,
+            digits: 6,
+            period_secs: 30,
+            ..TotpConfig::default()
+        };
+        let expected_code = generate_totp_now_from_base32(&secret_b32, &totp_cfg)
+            .unwrap()
+            .expose_code()
+            .to_string();
+
+        // 1. Auto-fill happy path: server expects live RFC 6238 code and accepts with ZERO prompts!
+        let server_key =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+        let server_pub = server_key.public_key().clone();
+        let mock = MockSshServer {
+            expected_password: None,
+            allowed_pubkey: None,
+            kbi_answer: Some(expected_code),
+            observed_resizes: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (port, srv_handle) = spawn_mock_server(server_key, mock).await;
+
+        let dir = unique_temp_dir("totp-autofill");
+        let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
+        kh.trust_and_append("127.0.0.1", port, &server_pub).unwrap();
+
+        let mut profile = SshProfile::new("totp-srv", "127.0.0.1", "tester");
+        profile.port = port;
+        profile.auth = SshAuthMethod::KeyboardInteractive;
+        profile.totp = Some(totp_cfg.clone());
+
+        let store = Arc::new(InMemoryCredentialStore::new());
+        store.insert_sync(&totp_credential_key(&profile.id), secret_b32.clone());
+
+        let mut transport =
+            SshTransport::with_known_hosts(SessionId::new(), profile.clone(), kh.clone())
+                .with_credential_store(Arc::clone(&store) as Arc<dyn CredentialStore>)
+                .with_connect_timeout(Duration::from_secs(5));
+        let mut streams = transport.start(TerminalSize::new(80, 24)).await.unwrap();
+
+        let mut saw_connected = false;
+        let mut saw_autofill_notice = false;
+        let mut saw_auth_prompt = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), streams.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => {
+                    saw_connected = true;
+                    break;
+                }
+                SessionControlEvent::Notice(notice) => {
+                    if notice.message.contains("TOTP") {
+                        saw_autofill_notice = true;
+                    }
+                }
+                SessionControlEvent::PluginEvent(pe) => {
+                    if matches!(
+                        SshPluginEvent::from_plugin_event(&pe),
+                        Some(SshPluginEvent::AuthChallenge(_))
+                    ) {
+                        saw_auth_prompt = true;
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("expected TOTP auto-fill success, got failure: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_connected, "TOTP auto-fill should authenticate cleanly");
+        assert!(
+            saw_autofill_notice,
+            "TOTP auto-fill should emit bilingual notice"
+        );
+        assert!(
+            !saw_auth_prompt,
+            "TOTP auto-fill must not prompt user when server accepts live code"
+        );
+        transport.close().await.unwrap();
+        srv_handle.abort();
+
+        // 2. Loop-guard path: server rejects auto-filled code -> MUST fall back to interactive
+        //    AuthChallenge with status_hint instead of infinitely auto-submitting!
+        let server_key2 =
+            PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+        let server_pub2 = server_key2.public_key().clone();
+        let mock2 = MockSshServer {
+            expected_password: None,
+            allowed_pubkey: None,
+            kbi_answer: Some("999999-manual-override".to_string()),
+            observed_resizes: Arc::new(Mutex::new(Vec::new())),
+        };
+        let (port2, srv_handle2) = spawn_mock_server(server_key2, mock2).await;
+        kh.trust_and_append("127.0.0.1", port2, &server_pub2)
+            .unwrap();
+
+        let mut profile2 = profile;
+        profile2.port = port2;
+        let store2 = Arc::new(InMemoryCredentialStore::new());
+        store2.insert_sync(&totp_credential_key(&profile2.id), secret_b32);
+
+        let mut transport2 = SshTransport::with_known_hosts(SessionId::new(), profile2, kh)
+            .with_credential_store(Arc::clone(&store2) as Arc<dyn CredentialStore>)
+            .with_connect_timeout(Duration::from_secs(5));
+        let mut streams2 = transport2.start(TerminalSize::new(80, 24)).await.unwrap();
+
+        let mut saw_manual_fallback_hint = false;
+        let mut connected_after_manual = false;
+        while let Ok(Some(ev)) =
+            tokio::time::timeout(Duration::from_secs(5), streams2.control_rx.recv()).await
+        {
+            match ev {
+                SessionControlEvent::PluginEvent(pe) => {
+                    if let Some(SshPluginEvent::AuthChallenge(prompt)) =
+                        SshPluginEvent::from_plugin_event(&pe)
+                    {
+                        if prompt
+                            .status_hint
+                            .as_deref()
+                            .is_some_and(|h| h.contains("TOTP"))
+                        {
+                            saw_manual_fallback_hint = true;
+                        }
+                        transport2
+                            .respond_auth(
+                                prompt.request_id,
+                                AuthResponse::Submit("999999-manual-override".into()),
+                            )
+                            .unwrap();
+                    }
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Connected) => {
+                    connected_after_manual = true;
+                    break;
+                }
+                SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                    panic!("expected manual fallback success, got failure: {error}");
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_manual_fallback_hint,
+            "loop guard must fall back to manual prompt with TOTP rejection hint"
+        );
+        assert!(connected_after_manual);
+        // Keychain read for TOTP secret happened strictly ONCE (loop guard stopped repeat fetches!)
+        assert_eq!(store2.get_calls(), 1);
+        transport2.close().await.unwrap();
+        srv_handle2.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

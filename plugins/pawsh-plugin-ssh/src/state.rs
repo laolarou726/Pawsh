@@ -7,15 +7,17 @@ use crate::host_importer::{
 use crate::i18n::{SshKey, localize};
 use crate::key_manager::{CopyIdTarget, KeyManagerField, KeyManagerTab, KeyManagerUiState};
 use crate::quick_connect::{parse_quick_connect_target, profile_matches_query};
+use crate::totp_ui::TotpViewerState;
 use gpui_kit::{App, Keystroke, SharedString};
 use pawsh_core::{SessionId, SessionTarget};
 use pawsh_plugin_api::CommandId;
 use pawsh_ssh::{
     AddKeysToAgent, AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt,
-    KeyAlgorithmSpec, ProfileId, ProxyConfig, ProxyKind, ReconnectNotice, ReconnectPolicy,
-    RemoteShellIntegrationMode, RequestTty, SecretString, SshAgentPreference, SshAuthMethod,
-    SshEnvironmentTag, SshProfile, SshProfileSource, SshSessionWarning, StrictHostKeyChecking,
-    TunnelConfig,
+    KeyAlgorithmSpec, MAX_TOTP_PERIOD_SECS, MIN_TOTP_PERIOD_SECS, ProfileId, ProxyConfig,
+    ProxyKind, ReconnectNotice, ReconnectPolicy, RemoteShellIntegrationMode, RequestTty,
+    SecretString, SshAgentPreference, SshAuthMethod, SshEnvironmentTag, SshProfile,
+    SshProfileSource, SshSessionWarning, StrictHostKeyChecking, TotpAlgorithm, TotpConfig,
+    TunnelConfig, compile_prompt_regex, parse_totp_input, totp_credential_key,
 };
 use pawsh_ui::{
     AppearanceEditorAction, AppearanceEditorDraft, TerminalSettings, TextEditOutcome, TextEditState,
@@ -63,6 +65,9 @@ pub enum HostDraftField {
     SendEnv = 20,
     AppearanceFontFamily = 21,
     AppearanceBackgroundImage = 22,
+    TotpSecret = 23,
+    TotpPeriod = 24,
+    TotpPromptRegex = 25,
 }
 
 /// Pending encrypted credential mutation produced alongside saving a host draft.
@@ -243,6 +248,17 @@ pub enum SshUiMessage {
     ToggleHostDraftLegacyCompatibility,
     // P2.2 Opt-in per-host remote shell-integration bootstrap
     SetHostDraftRemoteShellIntegration(RemoteShellIntegrationMode),
+    // P4.5 Per-host TOTP (RFC 6238) config & live code viewer
+    ToggleHostDraftTotpEnabled,
+    ToggleHostDraftTotpSecretVisibility,
+    ToggleHostDraftClearSavedTotpSecret,
+    SetHostDraftTotpDigits(u32),
+    SetHostDraftTotpAlgorithm(TotpAlgorithm),
+    OpenTotpViewer(Arc<SshProfile>),
+    CloseTotpViewer,
+    MarkTotpCodeCopied(u64),
+    /// Internal no-op trigger emitted after paste/text-input so `handle_message` syncs the 1s TOTP tick timer.
+    SyncTotpTick,
     // P1.4 Built-in SSH Key Manager
     OpenKeyManager,
     CloseKeyManager,
@@ -317,6 +333,17 @@ pub struct HostEditorDraft {
     pub gssapi_authentication: bool,
     pub gssapi_delegate_credentials: bool,
     pub legacy_compatibility: bool,
+    pub totp_enabled: bool,
+    pub totp_secret_input: String,
+    pub totp_secret_visible: bool,
+    pub has_saved_totp_secret: bool,
+    pub clear_saved_totp_secret: bool,
+    pub totp_digits: u32,
+    pub totp_period_secs: String,
+    pub totp_algorithm: TotpAlgorithm,
+    pub totp_prompt_regex: String,
+    pub totp_issuer: Option<String>,
+    pub totp_account: Option<String>,
     pub remote_shell_integration: RemoteShellIntegrationMode,
     pub startup_command: String,
     pub secret_input: String,
@@ -403,6 +430,17 @@ impl HostEditorDraft {
             gssapi_authentication: false,
             gssapi_delegate_credentials: false,
             legacy_compatibility: false,
+            totp_enabled: false,
+            totp_secret_input: String::new(),
+            totp_secret_visible: false,
+            has_saved_totp_secret: false,
+            clear_saved_totp_secret: false,
+            totp_digits: 6,
+            totp_period_secs: "30".to_string(),
+            totp_algorithm: TotpAlgorithm::Sha1,
+            totp_prompt_regex: String::new(),
+            totp_issuer: None,
+            totp_account: None,
             remote_shell_integration: RemoteShellIntegrationMode::Off,
             startup_command: String::new(),
             secret_input: String::new(),
@@ -586,6 +624,31 @@ impl HostEditorDraft {
             gssapi_authentication: profile.gssapi_authentication,
             gssapi_delegate_credentials: profile.gssapi_delegate_credentials,
             legacy_compatibility: profile.legacy_compatibility,
+            totp_enabled: profile.totp.as_ref().is_some_and(|t| t.enabled),
+            totp_secret_input: String::new(),
+            totp_secret_visible: false,
+            has_saved_totp_secret: false,
+            clear_saved_totp_secret: false,
+            totp_digits: profile
+                .totp
+                .as_ref()
+                .map_or(6, TotpConfig::normalized_digits),
+            totp_period_secs: profile
+                .totp
+                .as_ref()
+                .map_or(30, TotpConfig::normalized_period_secs)
+                .to_string(),
+            totp_algorithm: profile
+                .totp
+                .as_ref()
+                .map_or(TotpAlgorithm::Sha1, |t| t.algorithm),
+            totp_prompt_regex: profile
+                .totp
+                .as_ref()
+                .and_then(|t| t.prompt_regex.clone())
+                .unwrap_or_default(),
+            totp_issuer: profile.totp.as_ref().and_then(|t| t.issuer.clone()),
+            totp_account: profile.totp.as_ref().and_then(|t| t.account.clone()),
             remote_shell_integration: profile.remote_shell_integration,
             startup_command: profile.startup_command.clone().unwrap_or_default(),
             secret_input: String::new(),
@@ -623,7 +686,7 @@ impl HostEditorDraft {
         }
     }
 
-    /// Wipes any typed secrets (host password / key passphrase / proxy password) from memory.
+    /// Wipes any typed secrets (host password / key passphrase / proxy password / TOTP secret) from memory.
     pub fn zeroize_secret(&mut self) {
         self.secret_input.zeroize();
         self.secret_input.shrink_to_fit();
@@ -631,6 +694,81 @@ impl HostEditorDraft {
         self.proxy_password.zeroize();
         self.proxy_password.shrink_to_fit();
         self.proxy_password_visible = false;
+        self.totp_secret_input.zeroize();
+        self.totp_secret_input.shrink_to_fit();
+        self.totp_secret_visible = false;
+    }
+
+    /// Returns a normalized [`TotpConfig`] reflecting the draft's current TOTP fields for live preview.
+    pub fn totp_preview_config(&self) -> TotpConfig {
+        let period = self
+            .totp_period_secs
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|p| (MIN_TOTP_PERIOD_SECS..=MAX_TOTP_PERIOD_SECS).contains(p))
+            .unwrap_or(30);
+        TotpConfig {
+            enabled: self.totp_enabled,
+            digits: if self.totp_digits == 8 { 8 } else { 6 },
+            period_secs: period,
+            algorithm: self.totp_algorithm,
+            prompt_regex: {
+                let re = self.totp_prompt_regex.trim();
+                (!re.is_empty()).then(|| re.to_string())
+            },
+            issuer: self.totp_issuer.clone(),
+            account: self.totp_account.clone(),
+        }
+    }
+
+    /// Returns the OS keychain key for this draft's TOTP secret when editing an existing saved host.
+    pub fn active_totp_credential_key(&self) -> Option<CredentialKey> {
+        self.editing_profile_id.as_ref().map(totp_credential_key)
+    }
+
+    /// Computes any pending OS keychain mutation for this host's TOTP secret.
+    ///
+    /// Secrets are stored EXCLUSIVELY in the OS keychain and NEVER serialized to `config.toml`.
+    pub fn pending_totp_credential_action(
+        &self,
+        profile: &SshProfile,
+    ) -> Option<HostCredentialEdit> {
+        let key = totp_credential_key(&profile.id);
+        let raw = self.totp_secret_input.trim();
+        if !raw.is_empty() {
+            let parsed = parse_totp_input(raw).ok()?;
+            Some(HostCredentialEdit::Store {
+                key,
+                secret: parsed.secret_base32,
+            })
+        } else if self.clear_saved_totp_secret {
+            Some(HostCredentialEdit::Delete { key })
+        } else {
+            None
+        }
+    }
+
+    /// Applies an edit or paste into the TOTP secret field, automatically extracting digits,
+    /// period, algorithm, issuer, and account when an `otpauth://totp/...` URI is supplied.
+    pub fn apply_totp_secret_input(&mut self, value: String) {
+        if let Ok(parsed) = parse_totp_input(&value)
+            && parsed.from_otpauth_uri
+        {
+            self.totp_enabled = true;
+            self.totp_digits = parsed.config.digits;
+            self.totp_period_secs = parsed.config.period_secs.to_string();
+            self.totp_algorithm = parsed.config.algorithm;
+            self.totp_issuer = parsed.config.issuer;
+            self.totp_account = parsed.config.account;
+            self.totp_secret_input = parsed.secret_base32.expose().to_string();
+            self.clear_saved_totp_secret = false;
+            return;
+        }
+        self.totp_secret_input = value;
+        if !self.totp_secret_input.trim().is_empty() {
+            self.clear_saved_totp_secret = false;
+        }
     }
 
     /// Returns the OS credential key matching the draft's current auth mode, if applicable.
@@ -760,6 +898,9 @@ impl HostEditorDraft {
             HostDraftField::SendEnv => &self.send_env,
             HostDraftField::AppearanceFontFamily => self.appearance.font_family.text(),
             HostDraftField::AppearanceBackgroundImage => self.appearance.background_image.text(),
+            HostDraftField::TotpSecret => &self.totp_secret_input,
+            HostDraftField::TotpPeriod => &self.totp_period_secs,
+            HostDraftField::TotpPromptRegex => &self.totp_prompt_regex,
         }
     }
 
@@ -790,6 +931,9 @@ impl HostEditorDraft {
             HostDraftField::AppearanceBackgroundImage => {
                 self.appearance.background_image.set_text(value);
             }
+            HostDraftField::TotpSecret => self.apply_totp_secret_input(value),
+            HostDraftField::TotpPeriod => self.totp_period_secs = value,
+            HostDraftField::TotpPromptRegex => self.totp_prompt_regex = value,
         }
     }
 
@@ -827,6 +971,11 @@ impl HostEditorDraft {
         fields.push(HostDraftField::CertificateFiles);
         fields.push(HostDraftField::SetEnv);
         fields.push(HostDraftField::SendEnv);
+        if self.totp_enabled {
+            fields.push(HostDraftField::TotpSecret);
+            fields.push(HostDraftField::TotpPeriod);
+            fields.push(HostDraftField::TotpPromptRegex);
+        }
         if self.env_choice != HostEnvironmentChoice::None {
             if self.env_choice == HostEnvironmentChoice::Custom {
                 fields.push(HostDraftField::EnvCustomLabel);
@@ -883,6 +1032,25 @@ impl HostEditorDraft {
             && self.env_custom_label.trim().is_empty()
         {
             return Some(HostDraftField::EnvCustomLabel);
+        }
+        if self.totp_enabled {
+            if !self.totp_secret_input.trim().is_empty()
+                && parse_totp_input(&self.totp_secret_input).is_err()
+            {
+                return Some(HostDraftField::TotpSecret);
+            }
+            let p = self.totp_period_secs.trim();
+            if !p.is_empty()
+                && p.parse::<u64>()
+                    .ok()
+                    .is_none_or(|v| !(MIN_TOTP_PERIOD_SECS..=MAX_TOTP_PERIOD_SECS).contains(&v))
+            {
+                return Some(HostDraftField::TotpPeriod);
+            }
+            let re = self.totp_prompt_regex.trim();
+            if !re.is_empty() && compile_prompt_regex(re).is_err() {
+                return Some(HostDraftField::TotpPromptRegex);
+            }
         }
         None
     }
@@ -1049,6 +1217,56 @@ impl HostEditorDraft {
         let set_env = parse_set_env(&self.set_env)?;
         let send_env = parse_send_env(&self.send_env);
 
+        let totp = if self.totp_enabled {
+            let mut digits = if self.totp_digits == 8 { 8 } else { 6 };
+            let mut algorithm = self.totp_algorithm;
+            let mut issuer = self.totp_issuer.clone();
+            let mut account = self.totp_account.clone();
+            let mut period_secs = {
+                let p = self.totp_period_secs.trim();
+                if p.is_empty() {
+                    30
+                } else {
+                    p.parse::<u64>()
+                        .ok()
+                        .filter(|v| (MIN_TOTP_PERIOD_SECS..=MAX_TOTP_PERIOD_SECS).contains(v))
+                        .ok_or_else(|| localize(SshKey::EditorErrTotpPeriodRange))?
+                }
+            };
+            if !self.totp_secret_input.trim().is_empty() {
+                let parsed = parse_totp_input(&self.totp_secret_input)
+                    .map_err(|_| localize(SshKey::EditorErrTotpSecretInvalid))?;
+                if parsed.from_otpauth_uri {
+                    digits = parsed.config.digits;
+                    period_secs = parsed.config.period_secs;
+                    algorithm = parsed.config.algorithm;
+                    issuer = parsed.config.issuer;
+                    account = parsed.config.account;
+                }
+            }
+            let prompt_regex = {
+                let re = self.totp_prompt_regex.trim();
+                if re.is_empty() {
+                    None
+                } else {
+                    compile_prompt_regex(re)
+                        .map_err(|_| localize(SshKey::EditorErrTotpRegexInvalid))?;
+                    Some(re.to_string())
+                }
+            };
+            Some(TotpConfig {
+                enabled: true,
+                digits,
+                period_secs,
+                algorithm,
+                prompt_regex,
+                issuer,
+                account,
+            })
+        } else {
+            None
+        };
+
         let display_name = {
             let n = self.name.trim();
             if n.is_empty() {
@@ -1085,6 +1303,7 @@ impl HostEditorDraft {
         profile.gssapi_delegate_credentials =
             self.gssapi_authentication && self.gssapi_delegate_credentials;
         profile.legacy_compatibility = self.legacy_compatibility;
+        profile.totp = totp;
         profile.forward_x11_timeout = self.preserved_forward_x11_timeout;
         profile.strict_host_key_checking = self.preserved_strict_host_key_checking;
         profile
@@ -1284,6 +1503,9 @@ pub fn profile_openssh_badges(profile: &SshProfile) -> Vec<String> {
     }
     if profile.gssapi_authentication {
         badges.push("GSSAPI".to_string());
+    }
+    if profile.totp.as_ref().is_some_and(|t| t.enabled) {
+        badges.push("TOTP".to_string());
     }
     badges
 }
@@ -1609,6 +1831,18 @@ pub struct SshUiState {
     pub legacy_sessions: HashSet<SessionId>,
     pub key_manager: KeyManagerUiState,
     pub host_importer: HostImporterUiState,
+    pub totp_viewer: TotpViewerState,
+}
+
+/// Validated Host Editor draft payload plus optional OS keychain edits.
+#[derive(Clone, Debug)]
+pub struct HostDraftSavePayload {
+    pub profile: SshProfile,
+    pub credential_edit: Option<HostCredentialEdit>,
+    pub proxy_credential_edit: Option<HostCredentialEdit>,
+    pub totp_credential_edit: Option<HostCredentialEdit>,
+    pub original_ssh_alias: Option<String>,
+    pub original_ssh_file: Option<PathBuf>,
 }
 
 /// High-level result produced by keyboard/paste input routing in [`SshUiState`].
@@ -1617,15 +1851,11 @@ pub enum InputOutcome {
     /// UI state changed locally; host should trigger a repaint.
     Repaint,
     /// Host Editor validated and produced a profile plus optional OS credential edits.
-    SaveHostDraft {
-        profile: Box<SshProfile>,
-        credential_edit: Option<HostCredentialEdit>,
-        proxy_credential_edit: Option<HostCredentialEdit>,
-        original_ssh_alias: Option<String>,
-        original_ssh_file: Option<PathBuf>,
-    },
+    SaveHostDraft(Box<HostDraftSavePayload>),
     /// Host Editor cancelled.
     CancelHostEditor,
+    /// Live TOTP viewer modal closed (Esc).
+    CloseTotpViewer,
     /// User pressed Enter on a quick-connect string in the sidebar filter.
     ConnectQuickTarget(String),
     /// User submitted credentials for the active auth prompt.
@@ -1817,6 +2047,7 @@ impl SshUiState {
         self.host_draft.zeroize_secret();
         self.host_draft.clear_saved_secret = false;
         self.host_draft.clear_saved_proxy_password = false;
+        self.host_draft.clear_saved_totp_secret = false;
         self.host_draft.validation_error = None;
     }
 
@@ -1912,6 +2143,7 @@ impl SshUiState {
         self.key_manager.zeroize_secrets();
         self.key_manager = KeyManagerUiState::new();
         self.host_importer.reset_all();
+        self.totp_viewer.clear();
     }
 
     /// Clears stored caret/selection metadata for a single input field.
@@ -1993,6 +2225,9 @@ impl SshUiState {
             SshInputFocus::HostDraft(HostDraftField::Secret) => !self.host_draft.secret_visible,
             SshInputFocus::HostDraft(HostDraftField::ProxyPassword) => {
                 !self.host_draft.proxy_password_visible
+            }
+            SshInputFocus::HostDraft(HostDraftField::TotpSecret) => {
+                !self.host_draft.totp_secret_visible
             }
             SshInputFocus::KeyManager(
                 KeyManagerField::Passphrase | KeyManagerField::ConfirmPassphrase,
@@ -2171,6 +2406,14 @@ impl SshUiState {
         let mods = &keystroke.modifiers;
 
         // 1. Blocking Host Key verification sheet captures all keys while open.
+        if active_overlay == Some(crate::OVERLAY_TOTP_CODE) {
+            if key == "escape" {
+                self.totp_viewer.clear();
+                return Some(InputOutcome::CloseTotpViewer);
+            }
+            return Some(InputOutcome::Repaint);
+        }
+
         if active_overlay == Some(crate::OVERLAY_HOST_KEY) {
             if key == "escape"
                 && let Some(prompt) = &self.active_host_key
@@ -2245,16 +2488,21 @@ impl SshUiState {
                         let credential_edit = self.host_draft.pending_credential_action(&profile);
                         let proxy_credential_edit =
                             self.host_draft.pending_proxy_credential_action(&profile);
+                        let totp_credential_edit =
+                            self.host_draft.pending_totp_credential_action(&profile);
                         let original_ssh_alias = self.host_draft.original_ssh_alias.clone();
                         let original_ssh_file = self.host_draft.ssh_config_file.clone();
                         self.close_host_editor();
-                        Some(InputOutcome::SaveHostDraft {
-                            profile: Box::new(profile),
-                            credential_edit,
-                            proxy_credential_edit,
-                            original_ssh_alias,
-                            original_ssh_file,
-                        })
+                        Some(InputOutcome::SaveHostDraft(Box::new(
+                            HostDraftSavePayload {
+                                profile,
+                                credential_edit,
+                                proxy_credential_edit,
+                                totp_credential_edit,
+                                original_ssh_alias,
+                                original_ssh_file,
+                            },
+                        )))
                     }
                     Err(err) => {
                         self.host_draft.validation_error = Some(err);

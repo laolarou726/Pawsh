@@ -51,6 +51,9 @@ pub const SSH_CONTROL_RECONNECT_NOW: &str = "ssh.reconnect_now";
 /// [`TransportControl::kind`] cancelling an in-progress seamless reconnect loop.
 pub const SSH_CONTROL_CANCEL_RECONNECT: &str = "ssh.cancel_reconnect";
 
+/// [`TransportControl::kind`] cancelling an in-progress FIDO2 hardware key touch wait (`CTAPHID_CANCEL`).
+pub const SSH_CONTROL_CANCEL_HARDWARE_TOUCH: &str = "ssh.cancel_hardware_touch";
+
 /// Stable identifier for a saved or imported SSH profile (slug or UUID string).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -583,6 +586,10 @@ pub struct SshProfile {
     /// routers/switches/embedded devices. Strictly `false` by default.
     #[serde(default, skip_serializing_if = "is_false")]
     pub legacy_compatibility: bool,
+    /// Optional non-secret per-host TOTP (RFC 6238) MFA metadata.
+    /// The shared secret is NEVER stored here — it lives exclusively in the OS keychain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<crate::totp::TotpConfig>,
     #[serde(default = "default_keepalive_secs")]
     pub keepalive_interval_secs: Option<u64>,
     /// Maximum unanswered keepalives before declaring connection dead (`ServerAliveCountMax`, default `3`).
@@ -700,6 +707,7 @@ impl SshProfile {
             pubkey_accepted_algorithms: None,
             ssh_tag: None,
             legacy_compatibility: false,
+            totp: None,
             keepalive_interval_secs: default_keepalive_secs(),
             keepalive_max: None,
             reconnect: None,
@@ -987,6 +995,12 @@ pub enum AuthPromptKind {
         prompt: String,
         echo: bool,
     },
+    /// FIDO2 / CTAP2 hardware security key PIN entry (`authenticatorClientPin`).
+    Fido2Pin {
+        key_type: String,
+        application: String,
+        fingerprint: String,
+    },
 }
 
 /// Interactive prompt requesting credentials from the UI during SSH authentication.
@@ -1053,6 +1067,8 @@ pub enum SshTransportControl {
     ReconnectNow,
     /// Cancels an active seamless reconnect retry loop.
     CancelReconnect,
+    /// Cancels an in-progress FIDO2 hardware security key touch wait (`CTAPHID_CANCEL`).
+    CancelHardwareTouch,
 }
 
 impl SshTransportControl {
@@ -1063,6 +1079,7 @@ impl SshTransportControl {
             Self::AuthResponse { .. } => SSH_CONTROL_AUTH_RESPONSE,
             Self::ReconnectNow => SSH_CONTROL_RECONNECT_NOW,
             Self::CancelReconnect => SSH_CONTROL_CANCEL_RECONNECT,
+            Self::CancelHardwareTouch => SSH_CONTROL_CANCEL_HARDWARE_TOUCH,
         };
         TransportControl::new(kind, self)
     }
@@ -1103,6 +1120,18 @@ pawsh_core::define_catalog! {
         RemoteShellIntegrationFailed => "remote_shell_integration_failed" (fn remote_shell_integration_failed(host, detail)) {
             en: "Remote shell integration install failed on {host}: {detail}",
             zh_cn: "在 {host} 上安装远程 Shell 集成失败：{detail}",
+        },
+        TotpAutoFilled => "totp_auto_filled" (fn totp_auto_filled(host)) {
+            en: "Auto-filled TOTP code for {host}",
+            zh_cn: "已为 {host} 自动填充 TOTP 动态验证码",
+        },
+        TotpAutoFillRejected => "totp_auto_fill_rejected" (fn totp_auto_fill_rejected(host)) {
+            en: "Auto-filled TOTP code was rejected by {host}. Enter code manually.",
+            zh_cn: "{host} 拒绝了自动填充的 TOTP 验证码，请手动输入。",
+        },
+        Fido2PinInvalid => "fido2_pin_invalid" {
+            en: "Incorrect FIDO2 PIN. Please try again.",
+            zh_cn: "FIDO2 PIN 错误，请重试。",
         },
     }
 }

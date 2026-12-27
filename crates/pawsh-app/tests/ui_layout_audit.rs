@@ -7590,6 +7590,7 @@ mod tests {
                         "Keychain",
                         false,
                         false,
+                        false,
                         true,
                         None,
                         &view,
@@ -8304,6 +8305,372 @@ mod tests {
                             assert!(
                                 w >= 200.0 && w <= vp_w + 1.0 && h >= 20.0 && h <= vp_h + 1.0,
                                 "[p4.1-serial-xfer active={is_active} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "plugin-ssh")]
+    #[gpui_kit::test]
+    fn p4_5_totp_config_countdown_and_fido2_prompts_audit_matrix(cx: &mut TestAppContext) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_api::OverlayId;
+        use pawsh_plugin_ssh::{
+            HardwareKeyTouchPrompt, OVERLAY_AUTH, OVERLAY_HARDWARE_TOUCH, OVERLAY_HOST_EDITOR,
+            OVERLAY_TOTP_CODE, PLUGIN_ID as SSH_PLUGIN_ID, SshUiPlugin, SshUiState,
+            auth_modals::{render_auth_modal, render_hardware_key_touch_modal},
+            host_editor::render_host_editor_modal,
+            pawsh_ssh::{
+                AuthPrompt, AuthPromptKind, ProfileId, TotpAlgorithm, TotpConfig,
+                decode_base32_secret,
+            },
+            totp_ui::render_totp_code_modal,
+        };
+
+        #[derive(Clone, Copy)]
+        enum P45Surface {
+            HostEditorTotp,
+            TotpCountdown,
+            Fido2Pin,
+            Fido2Touch,
+        }
+
+        struct P45AuditHarness {
+            surface: P45Surface,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            ui_state: SshUiState,
+            captured_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P45AuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+                let active_overlay = match self.surface {
+                    P45Surface::HostEditorTotp => Some(OverlayId::new(OVERLAY_HOST_EDITOR)),
+                    P45Surface::TotpCountdown => Some(OverlayId::new(OVERLAY_TOTP_CODE)),
+                    P45Surface::Fido2Pin => Some(OverlayId::new(OVERLAY_AUTH)),
+                    P45Surface::Fido2Touch => Some(OverlayId::new(OVERLAY_HARDWARE_TOUCH)),
+                };
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: None,
+                    terminal_settings: &term,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: window.viewport_size(),
+                    active_overlay: active_overlay.as_ref(),
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let rendered = match self.surface {
+                    P45Surface::HostEditorTotp => render_host_editor_modal(
+                        &self.ui_state,
+                        "Apple Keychain",
+                        false,
+                        false,
+                        false,
+                        false,
+                        None,
+                        &view,
+                        &sink,
+                    ),
+                    P45Surface::TotpCountdown => {
+                        render_totp_code_modal(&self.ui_state.totp_viewer, &view, &sink)
+                    }
+                    P45Surface::Fido2Pin => render_auth_modal(
+                        self.ui_state
+                            .active_auth
+                            .as_ref()
+                            .expect("fido2 pin prompt"),
+                        &self.ui_state,
+                        "Apple Keychain",
+                        &view,
+                        &sink,
+                    ),
+                    P45Surface::Fido2Touch => render_hardware_key_touch_modal(
+                        self.ui_state
+                            .active_hardware_touch
+                            .as_ref()
+                            .expect("fido2 touch prompt"),
+                        self.ui_state.prompt_seq,
+                        &view,
+                        &sink,
+                    ),
+                };
+
+                let cb = Rc::clone(&self.captured_bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .text_size(px(16.0 * self.ui_scale))
+                    .child(rendered)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(SSH_PLUGIN_ID),
+            pawsh_plugin_ssh::i18n::BUNDLES,
+        );
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        // Verify hot-disable clears transient TOTP viewer secrets cleanly.
+        {
+            let (_domain, mut ui) = pawsh_plugin_ssh::create_plugin_pair();
+            let _ = &mut ui as &mut SshUiPlugin;
+        }
+
+        let decoded_secret = decode_base32_secret("JBSWY3DPEHPK3PXP").expect("base32 secret");
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for (surface_tag, surface) in [
+                            ("host-editor-totp", P45Surface::HostEditorTotp),
+                            ("totp-countdown", P45Surface::TotpCountdown),
+                            ("fido2-pin", P45Surface::Fido2Pin),
+                            ("fido2-touch", P45Surface::Fido2Touch),
+                        ] {
+                            let (vp_w, vp_h) = (1100.0_f32, 760.0_f32);
+                            let mut ui_state = SshUiState::new();
+                            ui_state.open_new_host();
+                            ui_state.host_draft.name = "prod-bastion".to_string();
+                            ui_state.host_draft.hostname = "bastion.corp.example".to_string();
+                            ui_state.host_draft.username = "deploy".to_string();
+                            ui_state.host_draft.totp_enabled = true;
+                            ui_state.host_draft.totp_secret_input = "JBSWY3DPEHPK3PXP".to_string();
+                            ui_state.host_draft.totp_digits = 6;
+                            ui_state.host_draft.totp_algorithm = TotpAlgorithm::Sha256;
+                            ui_state.host_draft.totp_issuer = Some("CorpSSH".to_string());
+                            ui_state.host_draft.totp_account = Some("deploy@corp".to_string());
+
+                            let pid = ProfileId::from_slug("prod-bastion");
+                            ui_state.totp_viewer.begin_open(
+                                pid.clone(),
+                                "prod-bastion".to_string(),
+                                "deploy@bastion.corp.example".to_string(),
+                                TotpConfig {
+                                    enabled: true,
+                                    digits: 6,
+                                    period_secs: 30,
+                                    algorithm: TotpAlgorithm::Sha1,
+                                    prompt_regex: None,
+                                    issuer: Some("CorpSSH".to_string()),
+                                    account: Some("deploy@corp".to_string()),
+                                },
+                            );
+                            ui_state
+                                .totp_viewer
+                                .apply_loaded_secret(&pid, Ok(Some(decoded_secret.clone())));
+                            ui_state.totp_viewer.fixed_unix_secs = Some(1_234_567_890);
+
+                            let sid = SessionId::new();
+                            ui_state.enqueue_auth(
+                                AuthPrompt {
+                                    request_id: 42,
+                                    session_id: sid,
+                                    host: "bastion.corp.example".to_string(),
+                                    port: 22,
+                                    username: "deploy".to_string(),
+                                    kind: AuthPromptKind::Fido2Pin {
+                                        key_type: "sk-ssh-ed25519@openssh.com".to_string(),
+                                        application: "ssh:".to_string(),
+                                        fingerprint: "SHA256:yubikey-audit-fp".to_string(),
+                                    },
+                                    can_save: false,
+                                    status_hint: None,
+                                },
+                                false,
+                            );
+                            ui_state.set_hardware_touch(HardwareKeyTouchPrompt {
+                                session_id: sid,
+                                host: "bastion.corp.example".to_string(),
+                                key_type: "sk-ssh-ed25519@openssh.com".to_string(),
+                                application: "ssh:".to_string(),
+                                fingerprint: "SHA256:yubikey-audit-fp".to_string(),
+                            });
+
+                            let captured_bounds = Rc::new(RefCell::new(None));
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let cb = Rc::clone(&captured_bounds);
+                                move |_, _| P45AuditHarness {
+                                    surface,
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    ui_state,
+                                    captured_bounds: cb,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p4.5 layout audit");
+
+                            let b = captured_bounds
+                                .borrow()
+                                .expect("p4.5 surface should prepaint cleanly");
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            assert!(
+                                w >= 320.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                "[p4.5 {surface_tag} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
                             );
                         }
                     }

@@ -1462,4 +1462,97 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[cfg(feature = "plugin-ssh")]
+    #[test]
+    fn a11y_wiring_supports_totp_config_countdown_and_fido2_touch_pin_bilingual_labels() {
+        use pawsh_plugin_ssh::i18n::SshKey;
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_ssh::PLUGIN_ID),
+            pawsh_plugin_ssh::i18n::BUNDLES,
+        );
+
+        // English TOTP + FIDO2 touch/PIN labels
+        assert_eq!(
+            reg.msg(SshKey::EditorSectionTotp),
+            "TOTP (2FA Authenticator)"
+        );
+        assert_eq!(
+            reg.msg(SshKey::EditorTotpEnableToggle),
+            "Enable TOTP Auto-Fill & Live Code"
+        );
+        assert_eq!(reg.msg(SshKey::TotpModalTitle), "TOTP Authenticator Code");
+        assert_eq!(reg.msg(SshKey::TotpCopyCode), "Copy Code");
+        assert_eq!(reg.msg(SshKey::TotpCopied), "Copied");
+        assert_eq!(
+            reg.msg(SshKey::TotpVaultCanceled),
+            "OS credential verification was canceled."
+        );
+        assert_eq!(reg.msg(SshKey::AuthTitleFido2Pin), "Security Key PIN");
+        assert_eq!(reg.msg(SshKey::Fido2Title), "Touch Security Key");
+
+        // Simplified Chinese TOTP + FIDO2 touch/PIN labels
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(SshKey::EditorSectionTotp), "TOTP 双因素动态验证");
+        assert_eq!(
+            reg.msg(SshKey::EditorTotpEnableToggle),
+            "启用 TOTP 自动填充与实时验证码"
+        );
+        assert_eq!(reg.msg(SshKey::TotpModalTitle), "TOTP 动态验证码");
+        assert_eq!(reg.msg(SshKey::TotpCopyCode), "复制验证码");
+        assert_eq!(reg.msg(SshKey::TotpCopied), "已复制");
+        assert_eq!(reg.msg(SshKey::TotpVaultCanceled), "已取消系统凭据验证。");
+        assert_eq!(reg.msg(SshKey::AuthTitleFido2Pin), "安全密钥 PIN");
+        assert_eq!(reg.msg(SshKey::Fido2Title), "请轻触安全密钥");
+
+        // Verify modal focus-trap lifecycle for TOTP countdown, FIDO2 PIN, and FIDO2 Touch modals in both locales.
+        for locale in [Locale::En, Locale::ZhCn] {
+            reg.set_locale(locale);
+            let probe = Arc::new(TestA11yBridge::new());
+            let mut ctrl = A11yController::with_bridge(
+                "Pawsh",
+                locale,
+                Box::new(SharedTestBridge(Arc::clone(&probe))),
+            );
+            let pane_id = PaneId::new();
+            let term_node_id = pane_a11y_node_id(pane_id);
+            sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("prod — bash"), locale);
+
+            for title in [
+                reg.msg(SshKey::TotpModalTitle).into_owned(),
+                reg.msg(SshKey::AuthTitleFido2Pin).into_owned(),
+                reg.msg(SshKey::Fido2Title).into_owned(),
+            ] {
+                assert_eq!(
+                    push_plugin_overlay_modal_scope(&mut ctrl, &title, locale),
+                    Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+                );
+                assert!(ctrl.focus_manager().is_trapped());
+                assert_eq!(
+                    ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                    FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_LIST)
+                );
+                assert_eq!(
+                    ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                    FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_CLOSE)
+                );
+                ctrl.tree()
+                    .validate()
+                    .expect("A11yTree valid with SSH auth/TOTP overlay mounted");
+
+                assert_eq!(
+                    pop_modal_scope_with_nodes(
+                        &mut ctrl,
+                        FOCUS_SCOPE_PLUGIN_OVERLAY,
+                        A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+                    ),
+                    Some(term_node_id)
+                );
+                assert!(!ctrl.focus_manager().is_trapped());
+                assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+            }
+        }
+    }
 }

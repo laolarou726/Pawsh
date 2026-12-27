@@ -5,6 +5,7 @@ use crate::types::{
 use parking_lot::Mutex;
 use pawsh_core::{SessionControlEvent, SessionId, SessionNotice, TransportError};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -21,6 +22,7 @@ pub struct SshPromptBroker {
     timeout: Duration,
     pending_host_keys: Mutex<HashMap<u64, oneshot::Sender<HostKeyDecision>>>,
     pending_auth: Mutex<HashMap<u64, oneshot::Sender<AuthResponse>>>,
+    hardware_touch_cancel: Arc<AtomicBool>,
 }
 
 impl Default for SshPromptBroker {
@@ -47,7 +49,30 @@ impl SshPromptBroker {
             timeout: clamped,
             pending_host_keys: Mutex::new(HashMap::new()),
             pending_auth: Mutex::new(HashMap::new()),
+            hardware_touch_cancel: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Returns the shared cancellation flag observed by in-flight FIDO2 CTAPHID operations.
+    pub fn hardware_touch_cancel_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.hardware_touch_cancel)
+    }
+
+    /// Clears the FIDO2 hardware-touch cancellation flag before starting a new assertion,
+    /// unless the broker is already permanently closed (in which case cancellation stays sticky).
+    pub fn reset_hardware_touch_cancel(&self) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        self.hardware_touch_cancel.store(false, Ordering::SeqCst);
+        if self.closed.load(Ordering::SeqCst) {
+            self.hardware_touch_cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Signals any in-flight FIDO2 CTAPHID operation to send `CTAPHID_CANCEL` and abort.
+    pub fn cancel_hardware_touch(&self) {
+        self.hardware_touch_cancel.store(true, Ordering::SeqCst);
     }
 
     /// Returns the configured interactive prompt timeout.
@@ -415,7 +440,8 @@ impl SshPromptBroker {
 
     /// Marks the broker as permanently closed and cancels all pending prompts (e.g. on disconnect).
     pub fn close(&self) {
-        self.closed.store(true, Ordering::Release);
+        self.closed.store(true, Ordering::SeqCst);
+        self.hardware_touch_cancel.store(true, Ordering::SeqCst);
         self.cancel_all();
     }
 }
@@ -679,5 +705,28 @@ mod tests {
                     Some(SshPluginEvent::PromptExpired { session_id, .. }) if session_id == sid
                 )
         ));
+    }
+
+    #[test]
+    fn prompt_broker_close_keeps_hardware_touch_cancel_sticky_across_reset() {
+        let broker = SshPromptBroker::new();
+        let token = broker.hardware_touch_cancel_token();
+        assert!(!token.load(Ordering::Acquire));
+
+        // While open, cancel_hardware_touch can be cleared for a subsequent assertion.
+        broker.cancel_hardware_touch();
+        assert!(token.load(Ordering::Acquire));
+        broker.reset_hardware_touch_cancel();
+        assert!(!token.load(Ordering::Acquire));
+
+        // Once permanently closed, cancellation MUST remain sticky even if reset is called.
+        broker.close();
+        assert!(broker.is_closed());
+        assert!(token.load(Ordering::Acquire));
+        broker.reset_hardware_touch_cancel();
+        assert!(
+            token.load(Ordering::Acquire),
+            "reset_hardware_touch_cancel must not clear cancellation on a closed broker"
+        );
     }
 }

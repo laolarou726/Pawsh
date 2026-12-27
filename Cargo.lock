@@ -7318,8 +7318,10 @@ dependencies = [
 name = "pawsh-ssh"
 version = "1.10.0"
 dependencies = [
+ "aes",
  "async-trait",
  "bytes",
+ "cipher",
  "dirs 7.0.0",
  "libc",
  "objc2-core-foundation",
@@ -7327,6 +7329,8 @@ dependencies = [
  "oo7",
  "parking_lot 0.13.0",
  "pawsh-core",
+ "regex",
+ "ring",
  "russh",
  "serde",
  "serde_json",

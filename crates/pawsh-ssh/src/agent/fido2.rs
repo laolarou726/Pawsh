@@ -7,12 +7,15 @@
 //!   [`HardwareKeySigner`] delegates assertion signing to a [`Fido2Provider`]:
 //!   - **Windows**: Native `webauthn.dll` loaded dynamically via `LoadLibraryW` / `GetProcAddress`
 //!     (no Admin elevation required, zero C/C++ build dependencies).
-//!   - **macOS / Linux**: OpenSSH `ssh-sk-helper` discovery when available (with clear guidance
-//!     to use `ssh-agent` / 1Password when no direct provider is present).
+//!   - **macOS / Linux**: Pure-Rust CTAP2 over USB HID (`crate::agent::ctap2_hid`) using native
+//!     `IOKit.framework` (`IOHIDManager`) on macOS and `/dev/hidraw*` on Linux (zero C/CMake/libhidapi
+//!     build dependencies), with live `KEEPALIVE(UPNEEDED)` touch prompts, `ClientPin` PIN entry via
+//!     [`crate::prompts::SshPromptBroker`], and `CTAPHID_CANCEL` support.
 //!   - **Tests**: [`MockFido2Provider`] for deterministic loopback & signature framing tests.
 
 use crate::credentials::SecretString;
 use crate::known_hosts::KnownHostsStore;
+use crate::prompts::SshPromptBroker;
 use crate::types::SshPluginEvent;
 use async_trait::async_trait;
 use pawsh_core::{SessionControlEvent, SessionId, TransportError};
@@ -149,6 +152,19 @@ pub struct HardwareAssertion {
     pub counter: u32,
 }
 
+/// Session & prompt-broker context allowing a [`Fido2Provider`] to emit live touch
+/// (`KEEPALIVE(UPNEEDED)`) events and request interactive FIDO2 PINs via [`SshPromptBroker`].
+#[derive(Clone)]
+pub struct Fido2InteractionContext {
+    pub session_id: SessionId,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub fingerprint: String,
+    pub prompts: Option<Arc<SshPromptBroker>>,
+    pub control_tx: mpsc::UnboundedSender<SessionControlEvent>,
+}
+
 /// Pluggable platform / mock FIDO2 hardware security key signing backend.
 #[async_trait]
 pub trait Fido2Provider: Send + Sync {
@@ -164,6 +180,45 @@ pub trait Fido2Provider: Send + Sync {
         pin: Option<&SecretString>,
         parent_hwnd: Option<isize>,
     ) -> Result<HardwareAssertion, TransportError>;
+
+    /// Interactive assertion entry point wired to live touch notifications and PIN prompts.
+    ///
+    /// Default implementation emits [`SshPluginEvent::HardwareKeyTouchRequired`], delegates to
+    /// [`Self::get_assertion`], and always clears the touch prompt afterward.
+    async fn get_assertion_interactive(
+        &self,
+        handle: &SecurityKeyHandle,
+        to_sign: &[u8],
+        pin: Option<&SecretString>,
+        parent_hwnd: Option<isize>,
+        interaction: &Fido2InteractionContext,
+    ) -> Result<HardwareAssertion, TransportError> {
+        let _ = interaction
+            .control_tx
+            .send(SessionControlEvent::PluginEvent(
+                SshPluginEvent::HardwareKeyTouchRequired {
+                    session_id: interaction.session_id,
+                    host: interaction.host.clone(),
+                    key_type: handle.algorithm.ssh_name().to_string(),
+                    application: handle.application.clone(),
+                    fingerprint: interaction.fingerprint.clone(),
+                }
+                .into_plugin_event(interaction.session_id),
+            ));
+
+        let assertion_res = self.get_assertion(handle, to_sign, pin, parent_hwnd).await;
+
+        let _ = interaction
+            .control_tx
+            .send(SessionControlEvent::PluginEvent(
+                SshPluginEvent::HardwareKeyTouchCleared {
+                    session_id: interaction.session_id,
+                }
+                .into_plugin_event(interaction.session_id),
+            ));
+
+        assertion_res
+    }
 }
 
 /// Error returned by [`HardwareKeySigner`] conforming to `russh::client::auth::Signer::Error`.
@@ -185,8 +240,11 @@ pub struct HardwareKeySigner {
     handle: SecurityKeyHandle,
     session_id: SessionId,
     host: String,
+    port: u16,
+    username: String,
     pin: Option<SecretString>,
     parent_hwnd: Option<isize>,
+    prompts: Option<Arc<SshPromptBroker>>,
     control_tx: mpsc::UnboundedSender<SessionControlEvent>,
 }
 
@@ -209,10 +267,27 @@ impl HardwareKeySigner {
             handle,
             session_id,
             host,
+            port: 22,
+            username: String::new(),
             pin,
             parent_hwnd,
+            prompts: None,
             control_tx,
         }
+    }
+
+    /// Attaches Pawsh's [`SshPromptBroker`] and target metadata so pure-Rust CTAP2 HID
+    /// authenticators can prompt interactively for FIDO2 PINs and observe cancellation.
+    pub fn with_prompt_broker(
+        mut self,
+        prompts: Arc<SshPromptBroker>,
+        port: u16,
+        username: String,
+    ) -> Self {
+        self.prompts = Some(prompts);
+        self.port = port;
+        self.username = username;
+        self
     }
 }
 
@@ -246,33 +321,34 @@ impl russh::Signer for HardwareKeySigner {
         let sk_handle = self.handle.clone();
         let session_id = self.session_id;
         let host = self.host.clone();
+        let port = self.port;
+        let username = self.username.clone();
         let pin = self.pin.clone();
         let parent_hwnd = self.parent_hwnd;
+        let prompts = self.prompts.clone();
         let control_tx = self.control_tx.clone();
 
         async move {
             let fingerprint = KnownHostsStore::fingerprint_sha256(&sk_handle.public_key);
-            let _ = control_tx.send(SessionControlEvent::PluginEvent(
-                SshPluginEvent::HardwareKeyTouchRequired {
-                    session_id,
-                    host,
-                    key_type: sk_handle.algorithm.ssh_name().to_string(),
-                    application: sk_handle.application.clone(),
-                    fingerprint,
-                }
-                .into_plugin_event(session_id),
-            ));
+            let interaction = Fido2InteractionContext {
+                session_id,
+                host,
+                port,
+                username,
+                fingerprint,
+                prompts,
+                control_tx,
+            };
 
-            let assertion_res = provider
-                .get_assertion(&sk_handle, &to_sign, pin.as_ref(), parent_hwnd)
-                .await;
-
-            let _ = control_tx.send(SessionControlEvent::PluginEvent(
-                SshPluginEvent::HardwareKeyTouchCleared { session_id }
-                    .into_plugin_event(session_id),
-            ));
-
-            let assertion = assertion_res?;
+            let assertion = provider
+                .get_assertion_interactive(
+                    &sk_handle,
+                    &to_sign,
+                    pin.as_ref(),
+                    parent_hwnd,
+                    &interaction,
+                )
+                .await?;
             append_sk_signature_to_buffer(sk_handle.algorithm, &assertion, &mut to_sign)?;
             Ok(to_sign)
         }
@@ -367,7 +443,7 @@ fn encode_ssh_mpint(raw: &[u8], out: &mut Vec<u8>) {
 
 /// Platform-default [`Fido2Provider`]:
 /// - Windows: native `webauthn.dll` (`WebAuthNAuthenticatorGetAssertion` dynamic FFI).
-/// - macOS / Linux: OpenSSH `ssh-sk-helper` presence detection + clean fallback guidance.
+/// - macOS / Linux: pure-Rust CTAP2 over USB HID (`IOKit.framework` / `/dev/hidraw*`).
 #[derive(Default)]
 pub struct SystemFido2Provider;
 
@@ -384,7 +460,15 @@ impl Fido2Provider for SystemFido2Provider {
         {
             "Windows WebAuthn (FIDO2)"
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            "macOS Pure-Rust CTAP2 HID (IOKit)"
+        }
+        #[cfg(target_os = "linux")]
+        {
+            "Linux Pure-Rust CTAP2 HID (hidraw)"
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
             "OpenSSH Security Key Helper"
         }
@@ -395,10 +479,12 @@ impl Fido2Provider for SystemFido2Provider {
         {
             windows_webauthn::is_webauthn_available()
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            // Direct key-handle signing via `ssh-sk-helper` is not invoked natively on Unix;
-            // macOS/Linux FIDO2 keys authenticate through `ssh-agent` or 1Password SSH Agent.
+            true
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+        {
             false
         }
     }
@@ -424,13 +510,220 @@ impl Fido2Provider for SystemFido2Provider {
             })?
         }
 
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let _ = parent_hwnd;
+            let sk = handle.clone();
+            let payload = to_sign.to_vec();
+            let pin_owned = pin.cloned();
+            let res = tokio::task::spawn_blocking(move || {
+                let hooks = crate::agent::ctap2_hid::Ctap2Hooks::default();
+                crate::agent::ctap2_hid::get_assertion_native_blocking(
+                    &sk,
+                    &payload,
+                    pin_owned.as_ref(),
+                    &hooks,
+                )
+            })
+            .await
+            .map_err(|err| {
+                TransportError::AuthFailed(format!("FIDO2 CTAP2 HID task failed: {err}"))
+            })?;
+            res.map_err(TransportError::from)
+        }
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
             let _ = (handle, to_sign, pin, parent_hwnd);
             Err(TransportError::AuthFailed(
-                "direct FIDO2 security key signing is native on Windows; on macOS/Linux, load your sk-* key into ssh-agent (`ssh-add`) or 1Password SSH Agent"
+                "direct FIDO2 security key signing is not available on this platform; load your sk-* key into ssh-agent (`ssh-add`) or 1Password SSH Agent"
                     .to_string(),
             ))
+        }
+    }
+
+    async fn get_assertion_interactive(
+        &self,
+        handle: &SecurityKeyHandle,
+        to_sign: &[u8],
+        pin: Option<&SecretString>,
+        parent_hwnd: Option<isize>,
+        interaction: &Fido2InteractionContext,
+    ) -> Result<HardwareAssertion, TransportError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            const MAX_FIDO2_PIN_ATTEMPTS: usize = 3;
+            let _ = parent_hwnd;
+
+            let cancel_token = interaction.prompts.as_ref().map_or_else(
+                || Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                |broker| {
+                    broker.reset_hardware_touch_cancel();
+                    broker.hardware_touch_cancel_token()
+                },
+            );
+
+            if cancel_token.load(std::sync::atomic::Ordering::Acquire)
+                || interaction
+                    .prompts
+                    .as_ref()
+                    .is_some_and(|broker| broker.is_closed())
+            {
+                return Err(TransportError::AuthFailed(
+                    "FIDO2 security key authentication canceled".to_string(),
+                ));
+            }
+
+            let mut current_pin = pin.cloned();
+            let mut pin_hint: Option<String> = None;
+
+            for attempt in 0..=MAX_FIDO2_PIN_ATTEMPTS {
+                if cancel_token.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(TransportError::AuthFailed(
+                        "FIDO2 security key authentication canceled".to_string(),
+                    ));
+                }
+                let sk = handle.clone();
+                let payload = to_sign.to_vec();
+                let pin_try = current_pin.clone();
+                let cancel_flag = Arc::clone(&cancel_token);
+                let touch_tx = interaction.control_tx.clone();
+                let touch_sid = interaction.session_id;
+                let touch_host = interaction.host.clone();
+                let touch_key_type = handle.algorithm.ssh_name().to_string();
+                let touch_app = handle.application.clone();
+                let touch_fp = interaction.fingerprint.clone();
+
+                let on_touch: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                    let _ = touch_tx.send(SessionControlEvent::PluginEvent(
+                        SshPluginEvent::HardwareKeyTouchRequired {
+                            session_id: touch_sid,
+                            host: touch_host.clone(),
+                            key_type: touch_key_type.clone(),
+                            application: touch_app.clone(),
+                            fingerprint: touch_fp.clone(),
+                        }
+                        .into_plugin_event(touch_sid),
+                    ));
+                });
+
+                let attempt_res = tokio::task::spawn_blocking(move || {
+                    let hooks = crate::agent::ctap2_hid::Ctap2Hooks {
+                        cancel: cancel_flag,
+                        on_touch_required: Some(on_touch),
+                        ..crate::agent::ctap2_hid::Ctap2Hooks::default()
+                    };
+                    crate::agent::ctap2_hid::get_assertion_native_blocking(
+                        &sk,
+                        &payload,
+                        pin_try.as_ref(),
+                        &hooks,
+                    )
+                })
+                .await
+                .map_err(|err| {
+                    TransportError::AuthFailed(format!("FIDO2 CTAP2 HID task failed: {err}"))
+                })?;
+
+                // Always clear any touch banner before returning or showing a PIN dialog.
+                let _ = interaction
+                    .control_tx
+                    .send(SessionControlEvent::PluginEvent(
+                        SshPluginEvent::HardwareKeyTouchCleared {
+                            session_id: interaction.session_id,
+                        }
+                        .into_plugin_event(interaction.session_id),
+                    ));
+
+                match attempt_res {
+                    Ok(assertion) => return Ok(assertion),
+                    Err(crate::agent::ctap2_hid::Ctap2Error::PinRequired) => {
+                        if attempt >= MAX_FIDO2_PIN_ATTEMPTS {
+                            return Err(TransportError::AuthFailed(
+                                "FIDO2 security key requires a PIN".to_string(),
+                            ));
+                        }
+                    }
+                    Err(crate::agent::ctap2_hid::Ctap2Error::PinInvalid) => {
+                        if attempt >= MAX_FIDO2_PIN_ATTEMPTS {
+                            return Err(TransportError::AuthFailed(
+                                "FIDO2 PIN verification failed after maximum attempts".to_string(),
+                            ));
+                        }
+                        pin_hint = Some(
+                            pawsh_core::global_i18n()
+                                .snapshot()
+                                .msg(crate::types::SshNoticeKey::Fido2PinInvalid)
+                                .into_owned(),
+                        );
+                    }
+                    Err(err) => return Err(TransportError::from(err)),
+                }
+
+                let Some(ref broker) = interaction.prompts else {
+                    return Err(TransportError::AuthFailed(
+                        "FIDO2 security key requires a PIN but interactive prompting is unavailable"
+                            .to_string(),
+                    ));
+                };
+
+                let response = broker
+                    .request_auth_with_options(
+                        &interaction.control_tx,
+                        interaction.session_id,
+                        interaction.host.clone(),
+                        interaction.port,
+                        interaction.username.clone(),
+                        crate::types::AuthPromptKind::Fido2Pin {
+                            key_type: handle.algorithm.ssh_name().to_string(),
+                            application: handle.application.clone(),
+                            fingerprint: interaction.fingerprint.clone(),
+                        },
+                        false,
+                        pin_hint.take(),
+                    )
+                    .await?;
+
+                let Some((entered_pin, _)) = response.into_secret_and_save() else {
+                    return Err(TransportError::AuthFailed(
+                        "FIDO2 PIN entry cancelled by user".to_string(),
+                    ));
+                };
+                current_pin = Some(entered_pin);
+            }
+
+            Err(TransportError::AuthFailed(
+                "FIDO2 PIN verification failed".to_string(),
+            ))
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = interaction
+                .control_tx
+                .send(SessionControlEvent::PluginEvent(
+                    SshPluginEvent::HardwareKeyTouchRequired {
+                        session_id: interaction.session_id,
+                        host: interaction.host.clone(),
+                        key_type: handle.algorithm.ssh_name().to_string(),
+                        application: handle.application.clone(),
+                        fingerprint: interaction.fingerprint.clone(),
+                    }
+                    .into_plugin_event(interaction.session_id),
+                ));
+
+            let assertion_res = self.get_assertion(handle, to_sign, pin, parent_hwnd).await;
+
+            let _ = interaction
+                .control_tx
+                .send(SessionControlEvent::PluginEvent(
+                    SshPluginEvent::HardwareKeyTouchCleared {
+                        session_id: interaction.session_id,
+                    }
+                    .into_plugin_event(interaction.session_id),
+                ));
+
+            assertion_res
         }
     }
 }

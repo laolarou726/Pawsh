@@ -34,11 +34,12 @@ use crate::state::{
     HardwareKeyTouchPrompt, HostCredentialEdit, HostDraftField, HostProxyChoice, InputOutcome,
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState,
 };
+use crate::totp_ui::{load_totp_secret_from_keychain, render_totp_code_modal};
 use crate::{
     CLI_NO_SIDEBAR, CLI_OPEN_SIDEBAR, CMD_IMPORT_HOSTS, CMD_KEY_MANAGER, CMD_NEW_HOST,
     CMD_OPEN_SIDEBAR, CMD_RECONNECT, CMD_SYNC_SSH_CONFIG, CMD_TOGGLE_SIDEBAR, OVERLAY_AUTH,
     OVERLAY_HARDWARE_TOUCH, OVERLAY_HOST_EDITOR, OVERLAY_HOST_KEY, OVERLAY_IMPORT_HOSTS,
-    OVERLAY_KEY_MANAGER, OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TYPE_FILTER_MENU,
+    OVERLAY_KEY_MANAGER, OVERLAY_NEW_CONNECTION_MENU, OVERLAY_TOTP_CODE, OVERLAY_TYPE_FILTER_MENU,
     PEER_SFTP_PLUGIN_ID, PEER_TUNNELS_PLUGIN_ID, PLUGIN_ID, TAB_SSH,
 };
 use gpui_kit::{
@@ -53,9 +54,10 @@ use pawsh_plugin_api::{
     TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ssh::{
-    AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ProfileJumpHostResolver,
-    ReconnectNoticeState, SSH_TRANSPORT_ID, SecretString, SshAuthMethod, SshConnectOptions,
-    SshPluginEvent, SshProfile, SshTransportControl, SystemFido2Provider,
+    AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ProfileId,
+    ProfileJumpHostResolver, ReconnectNoticeState, SSH_TRANSPORT_ID, SecretString, SshAuthMethod,
+    SshConnectOptions, SshPluginEvent, SshProfile, SshTransportControl, SystemFido2Provider,
+    totp_credential_key,
 };
 use pawsh_ui::components::{
     Button, ButtonVariant, Chip, ControlSize, DrawerContainer, DrawerDock, IconButton, StatusDot,
@@ -86,6 +88,11 @@ pub(crate) enum VaultTask {
         secret: SecretString,
     },
     Delete(CredentialKey),
+    LoadTotpForViewer {
+        profile_id: ProfileId,
+        generation: u64,
+        require_os_verification: bool,
+    },
 }
 
 /// Deferred off-UI-thread background task for SSH Key Manager (key scan, keygen, `ssh-copy-id`).
@@ -151,7 +158,48 @@ async fn execute_vault_task(
                 }
             }
         }
+        VaultTask::LoadTotpForViewer {
+            profile_id,
+            generation,
+            require_os_verification,
+        } => {
+            let res = load_totp_secret_from_keychain(
+                store.as_ref(),
+                &profile_id,
+                require_os_verification,
+            )
+            .await;
+            let st = shared.read();
+            let mut slot = st.totp_loaded_secret.write();
+            let still_valid = st.active
+                && st.totp_viewer_open.load(Ordering::Acquire)
+                && st.totp_viewer_generation.load(Ordering::Acquire) == generation;
+            if still_valid {
+                *slot = Some((generation, profile_id, res));
+                drop(slot);
+                st.bump_ui_revision();
+            }
+        }
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn execute_totp_load_for_test(
+    shared: &Arc<RwLock<SshSharedState>>,
+    store: &Arc<dyn CredentialStore>,
+    profile_id: ProfileId,
+    generation: u64,
+) {
+    execute_vault_task(
+        shared,
+        store,
+        VaultTask::LoadTotpForViewer {
+            profile_id,
+            generation,
+            require_os_verification: false,
+        },
+    )
+    .await;
 }
 
 fn profile_credential_key(profile: &SshProfile) -> Option<CredentialKey> {
@@ -199,6 +247,9 @@ pub struct SshUiPlugin {
     pending_vault_tasks: Vec<VaultTask>,
     pending_bg_tasks: Vec<SshBgTask>,
     ui_refresh_task: Option<gpui_kit::Task<()>>,
+    /// 1-second live TOTP countdown timer active ONLY while `OVERLAY_TOTP_CODE` or a Host Editor
+    /// live TOTP preview is open (dropped immediately when closed/deactivated -> zero idle wakeups).
+    totp_tick_task: Option<gpui_kit::Task<()>>,
 }
 
 impl SshUiPlugin {
@@ -213,7 +264,73 @@ impl SshUiPlugin {
             pending_vault_tasks: Vec::new(),
             pending_bg_tasks: Vec::new(),
             ui_refresh_task: None,
+            totp_tick_task: None,
         }
+    }
+
+    fn needs_totp_tick(&self) -> bool {
+        self.ui_state.totp_viewer.is_open()
+            || (self.ui_state.host_draft.totp_enabled
+                && !self.ui_state.host_draft.totp_secret_input.trim().is_empty())
+    }
+
+    fn invalidate_totp_viewer_session(&mut self) {
+        {
+            let st = self.shared.read();
+            st.totp_viewer_open.store(false, Ordering::Release);
+            st.totp_viewer_generation.fetch_add(1, Ordering::AcqRel);
+            *st.totp_loaded_secret.write() = None;
+            st.totp_tick_needed.store(false, Ordering::Release);
+        }
+        self.ui_state.totp_viewer.clear();
+        self.totp_tick_task = None;
+    }
+
+    fn sync_totp_tick_task(&mut self, window: &Window, cx: &mut App) {
+        let needs_tick = !cx.is_test() && self.needs_totp_tick();
+        let (tick_needed_flag, tick_running_flag) = {
+            let st = self.shared.read();
+            st.totp_tick_needed.store(needs_tick, Ordering::Release);
+            (
+                Arc::clone(&st.totp_tick_needed),
+                Arc::clone(&st.totp_tick_running),
+            )
+        };
+        if !needs_tick {
+            self.totp_tick_task = None;
+            return;
+        }
+        if self.totp_tick_task.is_some() && tick_running_flag.load(Ordering::Acquire) {
+            return;
+        }
+        let window_handle = window.window_handle();
+        let shared = Arc::clone(&self.shared);
+        tick_running_flag.store(true, Ordering::Release);
+        self.totp_tick_task = Some(cx.spawn(async move |cx| {
+            struct RunningReset(Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for RunningReset {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _running_guard = RunningReset(tick_running_flag);
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                if !shared.read().active || !tick_needed_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                if window_handle
+                    .update(cx, |_, window, _| {
+                        window.refresh();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
     }
 
     fn ensure_ui_refresh_task(&mut self, window: &mut Window, cx: &mut App) {
@@ -249,6 +366,29 @@ impl SshUiPlugin {
     #[cfg(test)]
     pub(crate) fn ui_state_mut_for_test(&mut self) -> &mut SshUiState {
         &mut self.ui_state
+    }
+
+    #[cfg(test)]
+    pub(crate) fn handle_ssh_message_for_test(&mut self, msg: SshUiMessage) -> Vec<HostAction> {
+        self.handle_ssh_message(msg)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn process_host_event_for_test(&mut self, ev: &HostEvent) -> Vec<HostAction> {
+        self.process_host_event(ev)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pending_totp_store_for_test(&self, profile_id: &ProfileId) -> bool {
+        let expected = totp_credential_key(profile_id);
+        self.pending_vault_tasks
+            .iter()
+            .any(|t| matches!(t, VaultTask::Store { key, .. } if key == &expected))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invalidate_totp_viewer_for_test(&mut self) {
+        self.invalidate_totp_viewer_session();
     }
 
     pub fn filter_cache(&self) -> &SidebarFilterCache {
@@ -545,6 +685,22 @@ impl SshUiPlugin {
         false
     }
 
+    fn resolve_draft_has_saved_totp_secret(&self) -> bool {
+        if self.ui_state.host_draft.has_saved_totp_secret {
+            return true;
+        }
+        if let Some(key) = self.ui_state.host_draft.active_totp_credential_key()
+            && let Some(&exists) = self
+                .shared
+                .read()
+                .saved_credential_hints
+                .get(&key.account_key())
+        {
+            return exists;
+        }
+        false
+    }
+
     fn persist_config_action(&self) -> HostAction {
         let cfg = self.shared.read().to_config();
         ACTIONS.save_config(cfg.to_toml_value())
@@ -634,6 +790,7 @@ impl SshUiPlugin {
         profile: SshProfile,
         credential_edit: Option<HostCredentialEdit>,
         proxy_credential_edit: Option<HostCredentialEdit>,
+        totp_credential_edit: Option<HostCredentialEdit>,
         original_ssh_alias: Option<&str>,
         original_ssh_file: Option<&Path>,
     ) -> Vec<HostAction> {
@@ -648,6 +805,9 @@ impl SshUiPlugin {
         if let Some(edit) = proxy_credential_edit {
             self.queue_credential_edit(edit);
         }
+        if let Some(edit) = totp_credential_edit {
+            self.queue_credential_edit(edit);
+        }
         vec![
             HostAction::CloseOverlay,
             self.persist_config_action(),
@@ -659,19 +819,28 @@ impl SshUiPlugin {
     fn apply_input_outcome(&mut self, outcome: InputOutcome) -> Vec<HostAction> {
         match outcome {
             InputOutcome::Repaint => vec![HostAction::NotifyPluginUi],
-            InputOutcome::SaveHostDraft {
-                profile,
-                credential_edit,
-                proxy_credential_edit,
-                original_ssh_alias,
-                original_ssh_file,
-            } => self.save_host_profile(
-                *profile,
-                credential_edit,
-                proxy_credential_edit,
-                original_ssh_alias.as_deref(),
-                original_ssh_file.as_deref(),
-            ),
+            InputOutcome::SaveHostDraft(payload) => {
+                let crate::state::HostDraftSavePayload {
+                    profile,
+                    credential_edit,
+                    proxy_credential_edit,
+                    totp_credential_edit,
+                    original_ssh_alias,
+                    original_ssh_file,
+                } = *payload;
+                self.save_host_profile(
+                    profile,
+                    credential_edit,
+                    proxy_credential_edit,
+                    totp_credential_edit,
+                    original_ssh_alias.as_deref(),
+                    original_ssh_file.as_deref(),
+                )
+            }
+            InputOutcome::CloseTotpViewer => {
+                self.invalidate_totp_viewer_session();
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
             InputOutcome::CancelHostEditor
             | InputOutcome::CloseKeyManager
             | InputOutcome::CloseHostImporter => {
@@ -807,38 +976,66 @@ impl SshUiPlugin {
                         self.queue_vault_task(VaultTask::ProbeExists(proxy_key));
                     }
                 }
+                if let Some(totp_key) = self.ui_state.host_draft.active_totp_credential_key() {
+                    let cached = self
+                        .shared
+                        .read()
+                        .saved_credential_hints
+                        .get(&totp_key.account_key())
+                        .copied()
+                        .unwrap_or(false);
+                    self.ui_state.host_draft.has_saved_totp_secret = cached;
+                    if self.shared.read().credentials_settings.use_system_store {
+                        self.queue_vault_task(VaultTask::ProbeExists(totp_key));
+                    }
+                }
                 vec![
                     HostAction::OpenOverlay(OverlayId::new(OVERLAY_HOST_EDITOR)),
                     HostAction::NotifyPluginUi,
                 ]
             }
             SshUiMessage::DeleteProfile(profile_id) => {
-                let (deleted, maybe_orphan_key) = {
+                let (deleted, maybe_orphan_key, maybe_totp_key) = {
                     let mut st = self.shared.write();
                     let deleted_target = st
                         .saved_profiles
                         .iter()
                         .find(|p| p.id == profile_id)
-                        .map(|p| (p.host.clone(), p.port, p.username.clone()));
+                        .map(|p| (p.host.clone(), p.port, p.username.clone(), p.totp.is_some()));
                     let deleted = st.delete_profile_with_sync(&profile_id);
                     let orphan_key = if deleted
                         && st.credentials_settings.use_system_store
-                        && let Some((host, port, username)) = deleted_target
+                        && let Some((host, port, username, _)) = deleted_target.as_ref()
                         && !st.has_other_profile_sharing_password(
                             &profile_id,
-                            &host,
-                            port,
-                            &username,
+                            host,
+                            *port,
+                            username,
                         ) {
-                        let key = CredentialKey::password(&host, port, &username);
+                        let key = CredentialKey::password(host, *port, username);
                         st.saved_credential_hints.insert(key.account_key(), false);
                         Some(key)
                     } else {
                         None
                     };
-                    (deleted, orphan_key)
+                    let totp_key = if deleted
+                        && st.credentials_settings.use_system_store
+                        && deleted_target
+                            .as_ref()
+                            .is_some_and(|(_, _, _, has_totp)| *has_totp)
+                    {
+                        let key = totp_credential_key(&profile_id);
+                        st.saved_credential_hints.insert(key.account_key(), false);
+                        Some(key)
+                    } else {
+                        None
+                    };
+                    (deleted, orphan_key, totp_key)
                 };
                 if let Some(key) = maybe_orphan_key {
+                    self.queue_vault_task(VaultTask::Delete(key));
+                }
+                if let Some(key) = maybe_totp_key {
                     self.queue_vault_task(VaultTask::Delete(key));
                 }
                 let editing_deleted = self
@@ -866,6 +1063,7 @@ impl SshUiPlugin {
                     *profile,
                     None,
                     None,
+                    None,
                     prev_alias.as_deref(),
                     prev_file.as_deref(),
                 )
@@ -878,6 +1076,10 @@ impl SshUiPlugin {
                         .ui_state
                         .host_draft
                         .pending_proxy_credential_action(&profile);
+                    let totp_credential_edit = self
+                        .ui_state
+                        .host_draft
+                        .pending_totp_credential_action(&profile);
                     let original_ssh_alias = self.ui_state.host_draft.original_ssh_alias.clone();
                     let original_ssh_file = self.ui_state.host_draft.ssh_config_file.clone();
                     self.ui_state.close_host_editor();
@@ -885,6 +1087,7 @@ impl SshUiPlugin {
                         profile,
                         credential_edit,
                         proxy_credential_edit,
+                        totp_credential_edit,
                         original_ssh_alias.as_deref(),
                         original_ssh_file.as_deref(),
                     )
@@ -1152,8 +1355,18 @@ impl SshUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             SshUiMessage::DismissHardwareTouch => {
-                self.ui_state.active_hardware_touch = None;
+                let cancelled_sid = self
+                    .ui_state
+                    .active_hardware_touch
+                    .take()
+                    .map(|p| p.session_id);
                 let mut actions = Vec::new();
+                if let Some(session_id) = cancelled_sid {
+                    actions.push(HostAction::SendTransportControl {
+                        session_id,
+                        control: SshTransportControl::CancelHardwareTouch.into_transport_control(),
+                    });
+                }
                 if self.ui_state.active_host_key.is_none() && self.ui_state.active_auth.is_none() {
                     actions.push(HostAction::CloseOverlay);
                 }
@@ -1318,6 +1531,66 @@ impl SshUiPlugin {
                     !self.ui_state.host_draft.legacy_compatibility;
                 vec![HostAction::NotifyPluginUi]
             }
+            // P4.5 Per-host TOTP config & live code viewer
+            SshUiMessage::ToggleHostDraftTotpEnabled => {
+                self.ui_state.host_draft.totp_enabled = !self.ui_state.host_draft.totp_enabled;
+                self.ui_state.host_draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleHostDraftTotpSecretVisibility => {
+                self.ui_state.host_draft.totp_secret_visible =
+                    !self.ui_state.host_draft.totp_secret_visible;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::ToggleHostDraftClearSavedTotpSecret => {
+                self.ui_state.host_draft.clear_saved_totp_secret =
+                    !self.ui_state.host_draft.clear_saved_totp_secret;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetHostDraftTotpDigits(digits) => {
+                self.ui_state.host_draft.totp_digits = if digits == 8 { 8 } else { 6 };
+                self.ui_state.host_draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SetHostDraftTotpAlgorithm(alg) => {
+                self.ui_state.host_draft.totp_algorithm = alg;
+                self.ui_state.host_draft.validation_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::OpenTotpViewer(profile) => {
+                let cfg = profile.totp.clone().unwrap_or_default();
+                let (require_verify, generation) = {
+                    let st = self.shared.read();
+                    let next_gen = st.totp_viewer_generation.fetch_add(1, Ordering::AcqRel) + 1;
+                    st.totp_viewer_open.store(true, Ordering::Release);
+                    *st.totp_loaded_secret.write() = None;
+                    (st.credentials_settings.require_os_verification, next_gen)
+                };
+                self.ui_state.totp_viewer.begin_open(
+                    profile.id.clone(),
+                    profile.display_name(),
+                    profile.display_address(),
+                    cfg,
+                );
+                self.queue_vault_task(VaultTask::LoadTotpForViewer {
+                    profile_id: profile.id.clone(),
+                    generation,
+                    require_os_verification: require_verify,
+                });
+                vec![
+                    HostAction::OpenOverlay(OverlayId::new(OVERLAY_TOTP_CODE)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            SshUiMessage::CloseTotpViewer => {
+                self.invalidate_totp_viewer_session();
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::MarkTotpCodeCopied(counter) => {
+                self.ui_state.totp_viewer.copied_counter = Some(counter);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SshUiMessage::SyncTotpTick => Vec::new(),
             // P1.4 Built-in SSH Key Manager
             SshUiMessage::OpenKeyManager => {
                 let save_default = self.save_by_default();
@@ -1793,6 +2066,7 @@ impl UiPlugin for SshUiPlugin {
         let had_modal = self.ui_state.active_host_key.is_some()
             || self.ui_state.active_auth.is_some()
             || self.ui_state.active_hardware_touch.is_some()
+            || self.ui_state.totp_viewer.is_open()
             || matches!(
                 self.ui_state.focused_input,
                 Some(
@@ -1850,6 +2124,7 @@ impl UiPlugin for SshUiPlugin {
         }
 
         self.ui_refresh_task = None;
+        self.invalidate_totp_viewer_session();
         self.shared.read().notify_watcher();
         self.ui_state.reset_all();
         self.pending_vault_tasks.clear();
@@ -1878,6 +2153,7 @@ impl UiPlugin for SshUiPlugin {
                     | OVERLAY_HOST_EDITOR
                     | OVERLAY_KEY_MANAGER
                     | OVERLAY_IMPORT_HOSTS
+                    | OVERLAY_TOTP_CODE
             )
         ) {
             return true;
@@ -1901,6 +2177,7 @@ impl UiPlugin for SshUiPlugin {
         sync_windows_parent_hwnd(&self.shared, window);
         let actions = self.handle_ssh_message(*ssh_msg);
         self.ensure_ui_refresh_task(window, cx);
+        self.sync_totp_tick_task(window, cx);
         self.flush_vault_tasks(window, cx);
         self.flush_bg_tasks(window, cx);
         actions
@@ -2017,6 +2294,7 @@ impl UiPlugin for SshUiPlugin {
         )?;
         sync_windows_parent_hwnd(&self.shared, window);
         let actions = self.apply_input_outcome(outcome);
+        self.sync_totp_tick_task(window, cx);
         self.flush_vault_tasks(window, cx);
         self.flush_bg_tasks(window, cx);
         Some(actions)
@@ -2035,7 +2313,14 @@ impl UiPlugin for SshUiPlugin {
             .ui_state
             .handle_paste(text, active_overlay, sidebar_visible)
         {
-            Some(vec![HostAction::NotifyPluginUi])
+            let mut actions = Vec::with_capacity(2);
+            let wants_tick = self.needs_totp_tick();
+            let is_running = self.shared.read().totp_tick_running.load(Ordering::Acquire);
+            if wants_tick != is_running {
+                actions.push(ACTIONS.message(SshUiMessage::SyncTotpTick));
+            }
+            actions.push(HostAction::NotifyPluginUi);
+            Some(actions)
         } else {
             None
         }
@@ -2054,7 +2339,14 @@ impl UiPlugin for SshUiPlugin {
             .ui_state
             .handle_text_input(text, active_overlay, sidebar_visible)
         {
-            Some(vec![HostAction::NotifyPluginUi])
+            let mut actions = Vec::with_capacity(2);
+            let wants_tick = self.needs_totp_tick();
+            let is_running = self.shared.read().totp_tick_running.load(Ordering::Acquire);
+            if wants_tick != is_running {
+                actions.push(ACTIONS.message(SshUiMessage::SyncTotpTick));
+            }
+            actions.push(HostAction::NotifyPluginUi);
+            Some(actions)
         } else {
             None
         }
@@ -2087,6 +2379,26 @@ impl UiPlugin for SshUiPlugin {
     ) -> Vec<AnyElement> {
         if slot != TitlebarSlot::Left {
             return Vec::new();
+        }
+        // If another overlay replaced `OVERLAY_TOTP_CODE` or `OVERLAY_HOST_EDITOR` externally
+        // without dispatching `CloseTotpViewer`, immediately stop the 1s tick task and wipe any
+        // transient TOTP secret bytes from RAM.
+        let active_ov = view.active_overlay.map(OverlayId::as_str);
+        if active_ov != Some(OVERLAY_TOTP_CODE) && active_ov != Some(OVERLAY_HOST_EDITOR) {
+            let st = self.shared.read();
+            if st.totp_tick_needed.load(Ordering::Acquire) {
+                st.totp_tick_needed.store(false, Ordering::Release);
+            }
+            if st.totp_viewer_open.swap(false, Ordering::AcqRel) {
+                st.totp_viewer_generation.fetch_add(1, Ordering::AcqRel);
+                *st.totp_loaded_secret.write() = None;
+            }
+        } else if active_ov != Some(OVERLAY_TOTP_CODE) {
+            let st = self.shared.read();
+            if st.totp_viewer_open.swap(false, Ordering::AcqRel) {
+                st.totp_viewer_generation.fetch_add(1, Ordering::AcqRel);
+                *st.totp_loaded_secret.write() = None;
+            }
         }
         let ct = &view.theme.components;
         let motion = view.effective_motion();
@@ -2420,6 +2732,29 @@ impl UiPlugin for SshUiPlugin {
             );
         }
 
+        if let Ok(active_profile) = SshProfile::from_session_target(&session.target)
+            && active_profile.totp.as_ref().is_some_and(|t| t.enabled)
+        {
+            let totp_sink = Rc::clone(sink);
+            let p_arc = Arc::new(active_profile);
+            segments.push(
+                Button::new("ssh-statusbar-totp", "TOTP", ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::ShieldCheck)
+                    .tooltip(view.msg(SshKey::TooltipOpenTotp))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        totp_sink(
+                            ACTIONS.message(SshUiMessage::OpenTotpViewer(Arc::clone(&p_arc))),
+                            window,
+                            cx,
+                        );
+                    })
+                    .into_any_element(),
+            );
+        }
+
         segments
     }
 
@@ -2593,6 +2928,7 @@ impl UiPlugin for SshUiPlugin {
             OVERLAY_HOST_EDITOR => {
                 let has_saved = self.resolve_draft_has_saved_credential();
                 let has_saved_proxy = self.resolve_draft_has_saved_proxy_password();
+                let has_saved_totp = self.resolve_draft_has_saved_totp_secret();
                 let (sync_enabled, default_cfg_path) = {
                     let st = self.shared.read();
                     (st.ssh_config_sync.enabled, st.effective_ssh_config_path())
@@ -2602,6 +2938,7 @@ impl UiPlugin for SshUiPlugin {
                     &vault_label,
                     has_saved,
                     has_saved_proxy,
+                    has_saved_totp,
                     sync_enabled,
                     default_cfg_path.as_deref(),
                     view,
@@ -2621,6 +2958,23 @@ impl UiPlugin for SshUiPlugin {
             OVERLAY_HARDWARE_TOUCH => self.ui_state.active_hardware_touch.as_ref().map(|prompt| {
                 render_hardware_key_touch_modal(prompt, self.ui_state.prompt_seq, view, sink)
             }),
+            OVERLAY_TOTP_CODE => {
+                if !self.ui_state.totp_viewer.is_open() {
+                    return None;
+                }
+                let mut viewer = self.ui_state.totp_viewer.clone();
+                if viewer.loading {
+                    let st = self.shared.read();
+                    let current_gen = st.totp_viewer_generation.load(Ordering::Acquire);
+                    let loaded = st.totp_loaded_secret.read().clone();
+                    if let Some((loaded_gen, pid, res)) = loaded
+                        && loaded_gen == current_gen
+                    {
+                        viewer.apply_loaded_secret(&pid, res);
+                    }
+                }
+                Some(render_totp_code_modal(&viewer, view, sink))
+            }
             OVERLAY_KEY_MANAGER => {
                 let (runtime, saved, imported, live_sessions, use_system_vault) = {
                     let st = self.shared.read();

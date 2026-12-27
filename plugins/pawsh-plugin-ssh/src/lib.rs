@@ -16,6 +16,7 @@ pub mod session_banner;
 pub mod settings_tab;
 pub mod sidebar;
 pub mod state;
+pub mod totp_ui;
 pub mod ui_plugin;
 
 pub use ephemeral_tunnel::SshEphemeralTunnelProvider;
@@ -27,6 +28,7 @@ pub use key_manager::{
     CopyIdTarget, GenerateKeyRequest, KeyManagerBanner, KeyManagerBannerTone, KeyManagerField,
     KeyManagerRuntime, KeyManagerTab, KeyManagerUiState, default_ssh_dir,
 };
+pub use pawsh_ssh;
 pub use plugin::{
     SshConfigSyncSettings, SshConfigSyncStatus, SshCredentialSettings, SshPlugin, SshPluginConfig,
     SshRemoteCommandRunner, SshSharedState, SshTransportProvider, ssh_capabilities,
@@ -42,6 +44,7 @@ pub use state::{
     format_set_env, parse_certificate_files, parse_send_env, parse_set_env, profile_openssh_badges,
     profile_sidebar_subtitle,
 };
+pub use totp_ui::{TotpLoadError, TotpViewerState};
 pub use ui_plugin::SshUiPlugin;
 
 use parking_lot::RwLock;
@@ -67,6 +70,9 @@ pub const OVERLAY_AUTH: &str = "pawsh.ssh.auth";
 
 /// Overlay ID for the non-blocking FIDO2 / YubiKey touch prompt banner/modal.
 pub const OVERLAY_HARDWARE_TOUCH: &str = "pawsh.ssh.hardware_touch";
+
+/// Overlay ID for the live per-host TOTP (RFC 6238) 6/8-digit code & countdown modal.
+pub const OVERLAY_TOTP_CODE: &str = "pawsh.ssh.totp_code";
 
 /// Overlay ID for the built-in SSH Key Manager Z5 modal.
 pub const OVERLAY_KEY_MANAGER: &str = "pawsh.ssh.key_manager";

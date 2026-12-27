@@ -599,6 +599,118 @@ define_catalog! {
             en: "Legacy weak SSH crypto compatibility is enabled for {host} (SHA-1 / DH-group1 / AES-CBC). Use only for trusted legacy devices.",
             zh_cn: "已为 {host} 启用弱加密旧设备兼容模式（SHA-1 / DH-group1 / AES-CBC），请仅用于受信任的老旧设备。",
         },
+        EditorSectionTotp => "editor.section_totp" {
+            en: "TOTP (2FA Authenticator)",
+            zh_cn: "TOTP 双因素动态验证",
+        },
+        EditorTotpEnableToggle => "editor.totp_enable_toggle" {
+            en: "Enable TOTP Auto-Fill & Live Code",
+            zh_cn: "启用 TOTP 自动填充与实时验证码",
+        },
+        EditorFieldTotpSecret => "editor.field_totp_secret" {
+            en: "TOTP Secret or otpauth:// URI",
+            zh_cn: "TOTP 密钥或 otpauth:// 链接",
+        },
+        EditorPlaceholderTotpSecret => "editor.placeholder_totp_secret" {
+            en: "Paste Base32 secret or otpauth://totp/…",
+            zh_cn: "粘贴 Base32 密钥或 otpauth://totp/…",
+        },
+        EditorPlaceholderReplaceTotpSecret => "editor.placeholder_replace_totp_secret" {
+            en: "Enter new secret or otpauth:// URI to replace…",
+            zh_cn: "输入新密钥或 otpauth:// 链接以替换…",
+        },
+        EditorClearTotpSecretBanner => "editor.clear_totp_secret_banner" {
+            en: "TOTP secret will be removed from keychain on save",
+            zh_cn: "保存时将从系统钥匙串移除 TOTP 密钥",
+        },
+        EditorTotpDigits => "editor.totp_digits" {
+            en: "Digits",
+            zh_cn: "位数",
+        },
+        EditorTotpAlgorithm => "editor.totp_algorithm" {
+            en: "Algorithm",
+            zh_cn: "算法",
+        },
+        EditorTotpPeriod => "editor.totp_period" {
+            en: "Period (s)",
+            zh_cn: "周期 (秒)",
+        },
+        EditorTotpPromptRegex => "editor.totp_prompt_regex" {
+            en: "Auto-Fill Prompt Regex",
+            zh_cn: "自动填充提示匹配正则",
+        },
+        EditorPlaceholderTotpRegex => "editor.placeholder_totp_regex" {
+            en: "Leave empty for default MFA prompt matching",
+            zh_cn: "留空以使用默认 MFA 提示匹配规则",
+        },
+        EditorTotpLivePreview => "editor.totp_live_preview" {
+            en: "Live TOTP Preview",
+            zh_cn: "实时 TOTP 预览",
+        },
+        EditorTotpKeychainNote => "editor.totp_keychain_note" (fn totp_keychain_note(vault)) {
+            en: "Secret is stored exclusively in {vault}, never in config files.",
+            zh_cn: "密钥仅安全存储于 {vault}，绝不写入配置文件。",
+        },
+        EditorErrTotpSecretInvalid => "editor.err_totp_secret_invalid" {
+            en: "Invalid TOTP Base32 secret or otpauth:// URI.",
+            zh_cn: "无效的 TOTP Base32 密钥或 otpauth:// 链接。",
+        },
+        EditorErrTotpPeriodRange => "editor.err_totp_period_range" {
+            en: "TOTP period must be between 5 and 300 seconds.",
+            zh_cn: "TOTP 周期必须在 5 到 300 秒之间。",
+        },
+        EditorErrTotpRegexInvalid => "editor.err_totp_regex_invalid" {
+            en: "Invalid TOTP prompt regular expression.",
+            zh_cn: "TOTP 提示匹配正则表达式无效。",
+        },
+        TotpModalTitle => "totp.modal_title" {
+            en: "TOTP Authenticator Code",
+            zh_cn: "TOTP 动态验证码",
+        },
+        TotpModalSubtitle => "totp.modal_subtitle" (fn totp_modal_subtitle(host)) {
+            en: "One-time code for {host}",
+            zh_cn: "{host} 的一次性动态验证码",
+        },
+        TotpRemainingSecs => "totp.remaining_secs" (fn totp_remaining_secs(secs)) {
+            en: "{secs}s",
+            zh_cn: "{secs} 秒",
+        },
+        TotpCopyCode => "totp.copy_code" {
+            en: "Copy Code",
+            zh_cn: "复制验证码",
+        },
+        TotpCopied => "totp.copied" {
+            en: "Copied",
+            zh_cn: "已复制",
+        },
+        TotpLoading => "totp.loading" {
+            en: "Unlocking TOTP secret from keychain…",
+            zh_cn: "正在从系统钥匙串读取 TOTP 密钥…",
+        },
+        TotpMissingSecret => "totp.missing_secret" {
+            en: "No TOTP secret stored in keychain for this host. Edit the host to add one.",
+            zh_cn: "系统钥匙串中未保存该主机的 TOTP 密钥，请编辑主机进行配置。",
+        },
+        TotpVaultCanceled => "totp.vault_canceled" {
+            en: "OS credential verification was canceled.",
+            zh_cn: "已取消系统凭据验证。",
+        },
+        TooltipOpenTotp => "tooltip.open_totp" {
+            en: "Show TOTP Code",
+            zh_cn: "查看 TOTP 动态验证码",
+        },
+        AuthTitleFido2Pin => "auth.title_fido2_pin" {
+            en: "Security Key PIN",
+            zh_cn: "安全密钥 PIN",
+        },
+        AuthSubtitleFido2Pin => "auth.subtitle_fido2_pin" (fn auth_subtitle_fido2_pin(target)) {
+            en: "Enter FIDO2 PIN for {target}",
+            zh_cn: "请输入用于 {target} 的 FIDO2 PIN",
+        },
+        AuthPlaceholderFido2Pin => "auth.placeholder_fido2_pin" {
+            en: "Enter security key PIN…",
+            zh_cn: "输入安全密钥 PIN…",
+        },
         EditorFieldSetEnv => "editor.field_set_env" {
             en: "SetEnv",
             zh_cn: "SetEnv",

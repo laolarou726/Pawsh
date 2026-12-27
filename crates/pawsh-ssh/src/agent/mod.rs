@@ -1,13 +1,21 @@
 //! Unified SSH agent discovery (System OpenSSH, Pageant, 1Password, custom `IdentityAgent`),
 //! cross-platform agent forwarding, and YubiKey / FIDO2 hardware security key signing.
 
+pub mod ctap2_cbor;
+pub mod ctap2_hid;
+pub mod ctap2_os;
 pub mod discovery;
 pub mod fido2;
 
+pub use ctap2_hid::{
+    AuthenticatorInfo, Ctap2Client, Ctap2Error, Ctap2Hooks, CtapHidTransport, PinProtocolVersion,
+    hid_report_descriptor_is_fido,
+};
 pub use discovery::{AgentDiscovery, AgentEndpoint, DiscoveredAgent, DiscoveredAgentKind};
 pub use fido2::{
-    Fido2Provider, HardwareAssertion, HardwareKeySigner, HardwareSignError, MockFido2Provider,
-    SecurityKeyAlgorithm, SecurityKeyHandle, SystemFido2Provider, der_ecdsa_p256_to_ssh_mpint,
+    Fido2InteractionContext, Fido2Provider, HardwareAssertion, HardwareKeySigner,
+    HardwareSignError, MockFido2Provider, SecurityKeyAlgorithm, SecurityKeyHandle,
+    SystemFido2Provider, der_ecdsa_p256_to_ssh_mpint,
 };
 
 use pawsh_core::TransportError;
