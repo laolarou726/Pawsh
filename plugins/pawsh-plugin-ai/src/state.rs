@@ -1,9 +1,16 @@
 //! Synchronized domain/UI state, per-session failed OSC 133 command tracking, bounded output
 //! tail capture, and zero-polling async Tokio wakeup coordinator for `pawsh.ai`.
 
-use crate::config::{AiConfig, AiProviderKind, EnvironmentTier, ShellKind, TargetOs};
+use crate::config::{
+    AiConfig, AiProviderKind, EnvironmentTier, MAX_MAX_TOKENS, MIN_MAX_TOKENS, ShellKind, TargetOs,
+};
 use crate::i18n::AiKey;
-use crate::providers::{FailedCommandDiagnosis, OutputSummary, is_loopback_host};
+use crate::models::ModelInfo;
+use crate::pricing::{
+    ModelPricing, SessionUsageTracker, format_price_input_error, lookup_table_pricing,
+    parse_price_input,
+};
+use crate::providers::{AiError, FailedCommandDiagnosis, OutputSummary, is_loopback_host};
 use crate::safety::{
     AiCommandProposal, PreparedCommandAction, UserCommandIntent, evaluate_command_action,
 };
@@ -54,9 +61,13 @@ pub enum AiInputFocus {
     OutputText,
     SettingsModel,
     SettingsBaseUrl,
+    SettingsMaxTokens,
     SettingsApiKey,
     SettingsRedactionDenylist,
     SettingsRedactionAllowlist,
+    SettingsPriceModel,
+    SettingsPriceInput,
+    SettingsPriceOutput,
 }
 
 impl AiInputFocus {
@@ -70,6 +81,14 @@ impl AiInputFocus {
         matches!(
             self,
             Self::SettingsRedactionDenylist | Self::SettingsRedactionAllowlist
+        )
+    }
+
+    #[inline]
+    pub const fn is_price_editor(self) -> bool {
+        matches!(
+            self,
+            Self::SettingsPriceModel | Self::SettingsPriceInput | Self::SettingsPriceOutput
         )
     }
 }
@@ -128,6 +147,18 @@ pub enum AiMessage {
     },
     ToggleRevealApiKey,
     SetProvider(AiProviderKind),
+    FetchModels,
+    SelectModel(String),
+    DismissModelFetchError,
+    SetMaxTokensPreset(u32),
+    SetTemperature(f32),
+    StepTemperature(f32),
+    StepMaxRetries(i32),
+    SaveModelPrice,
+    EditModelPrice(String),
+    DeleteModelPrice(String),
+    ResetModelPrices,
+    ResetSessionUsage,
     ToggleAllowHttp,
     ToggleRequireOsVerification,
     ToggleIncludeCwd,
@@ -170,11 +201,16 @@ pub struct AiInputs {
     pub output_text: TextEditState,
     pub settings_model: TextEditState,
     pub settings_base_url: TextEditState,
+    pub settings_max_tokens: TextEditState,
     pub settings_api_key: TextEditState,
     pub settings_denylist_pattern: TextEditState,
     pub settings_allowlist_pattern: TextEditState,
+    pub settings_price_model: TextEditState,
+    pub settings_price_input: TextEditState,
+    pub settings_price_output: TextEditState,
     pub denylist_error: Option<String>,
     pub allowlist_error: Option<String>,
+    pub price_error: Option<String>,
     pub reveal_api_key: bool,
 }
 
@@ -183,6 +219,7 @@ impl AiInputs {
         let profile = cfg.active_profile();
         self.settings_model = TextEditState::new(profile.model);
         self.settings_base_url = TextEditState::new(profile.base_url);
+        self.settings_max_tokens = TextEditState::new(profile.max_tokens.to_string());
     }
 
     pub fn clear_secret_input(&mut self) {
@@ -197,10 +234,20 @@ impl AiInputs {
         self.allowlist_error = None;
     }
 
+    pub fn clear_price_inputs(&mut self) {
+        self.settings_price_model = TextEditState::default();
+        self.settings_price_input = TextEditState::default();
+        self.settings_price_output = TextEditState::default();
+        self.price_error = None;
+    }
+
     pub fn clear_error_for(&mut self, focus: AiInputFocus) {
         match focus {
             AiInputFocus::SettingsRedactionDenylist => self.denylist_error = None,
             AiInputFocus::SettingsRedactionAllowlist => self.allowlist_error = None,
+            AiInputFocus::SettingsPriceModel
+            | AiInputFocus::SettingsPriceInput
+            | AiInputFocus::SettingsPriceOutput => self.price_error = None,
             _ => {}
         }
     }
@@ -211,9 +258,13 @@ impl AiInputs {
             AiInputFocus::OutputText => &self.output_text,
             AiInputFocus::SettingsModel => &self.settings_model,
             AiInputFocus::SettingsBaseUrl => &self.settings_base_url,
+            AiInputFocus::SettingsMaxTokens => &self.settings_max_tokens,
             AiInputFocus::SettingsApiKey => &self.settings_api_key,
             AiInputFocus::SettingsRedactionDenylist => &self.settings_denylist_pattern,
             AiInputFocus::SettingsRedactionAllowlist => &self.settings_allowlist_pattern,
+            AiInputFocus::SettingsPriceModel => &self.settings_price_model,
+            AiInputFocus::SettingsPriceInput => &self.settings_price_input,
+            AiInputFocus::SettingsPriceOutput => &self.settings_price_output,
         }
     }
 
@@ -223,13 +274,17 @@ impl AiInputs {
             AiInputFocus::OutputText => &mut self.output_text,
             AiInputFocus::SettingsModel => &mut self.settings_model,
             AiInputFocus::SettingsBaseUrl => &mut self.settings_base_url,
+            AiInputFocus::SettingsMaxTokens => &mut self.settings_max_tokens,
             AiInputFocus::SettingsApiKey => &mut self.settings_api_key,
             AiInputFocus::SettingsRedactionDenylist => &mut self.settings_denylist_pattern,
             AiInputFocus::SettingsRedactionAllowlist => &mut self.settings_allowlist_pattern,
+            AiInputFocus::SettingsPriceModel => &mut self.settings_price_model,
+            AiInputFocus::SettingsPriceInput => &mut self.settings_price_input,
+            AiInputFocus::SettingsPriceOutput => &mut self.settings_price_output,
         }
     }
 
-    /// Commits non-secret model & URL text fields back into `cfg`. NEVER touches API keys.
+    /// Commits non-secret model, URL & limit fields back into `cfg`. NEVER touches API keys.
     pub fn flush_non_secret_config(&self, cfg: &mut AiConfig) -> bool {
         let profile = cfg.profile_mut(cfg.provider);
         let mut changed = false;
@@ -243,6 +298,13 @@ impl AiInputs {
             profile.base_url = base_url;
             changed = true;
         }
+        if let Ok(parsed) = self.settings_max_tokens.text().trim().parse::<u32>() {
+            let clamped = parsed.clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS);
+            if profile.max_tokens != clamped {
+                profile.max_tokens = clamped;
+                changed = true;
+            }
+        }
         changed
     }
 }
@@ -254,8 +316,13 @@ pub struct AiUiState {
     pub mode: AiOverlayMode,
     pub busy: bool,
     pub testing_connection: bool,
+    pub fetching_models: bool,
+    pub active_model_fetch_id: u64,
+    pub fetched_models: HashMap<AiProviderKind, Vec<ModelInfo>>,
+    pub model_fetch_error: Option<String>,
     pub active_request_id: u64,
     pub stream: AiStreamViewState,
+    pub session_usage: SessionUsageTracker,
     pub inputs: AiInputs,
     pub keychain_has_key: HashMap<AiProviderKind, bool>,
     pub vault_backend_name: String,
@@ -281,8 +348,13 @@ impl Default for AiUiState {
             mode: AiOverlayMode::GenerateCommand,
             busy: false,
             testing_connection: false,
+            fetching_models: false,
+            active_model_fetch_id: 0,
+            fetched_models: HashMap::new(),
+            model_fetch_error: None,
             active_request_id: 0,
             stream: AiStreamViewState::default(),
+            session_usage: SessionUsageTracker::default(),
             inputs: AiInputs::default(),
             keychain_has_key: HashMap::new(),
             vault_backend_name: String::new(),
@@ -458,6 +530,7 @@ pub struct AiCoordinator {
     pub result_notify: Arc<Notify>,
     pub pending_actions: Mutex<Vec<PendingAiAction>>,
     active_stream: Mutex<Option<StreamingHandle>>,
+    active_model_fetch: Mutex<Option<StreamingHandle>>,
     next_request_id: AtomicU64,
     pending_stream_flush: AtomicBool,
 }
@@ -483,6 +556,7 @@ impl AiCoordinator {
             result_notify: Arc::new(Notify::new()),
             pending_actions: Mutex::new(Vec::new()),
             active_stream: Mutex::new(None),
+            active_model_fetch: Mutex::new(None),
             next_request_id: AtomicU64::new(1),
             pending_stream_flush: AtomicBool::new(false),
         }
@@ -577,11 +651,24 @@ impl AiCoordinator {
             if ui.stream.phase == AiStreamPhase::Streaming {
                 ui.stream.phase = AiStreamPhase::Stopped;
                 ui.stream.is_thinking_active = false;
+                ui.stream.retry_status = None;
             }
         } else {
             ui.stream = AiStreamViewState::default();
         }
         was_active || was_streaming
+    }
+
+    /// Cancels any in-flight asynchronous model-list fetch (e.g. on provider switch or deactivate).
+    pub fn cancel_model_fetch(&self) {
+        let handle = self.active_model_fetch.lock().take();
+        if let Some(h) = handle {
+            h.cancel();
+        }
+        let next_id = self.allocate_request_id();
+        let mut ui = self.ui.write();
+        ui.active_model_fetch_id = next_id;
+        ui.fetching_models = false;
     }
 
     fn allocate_request_id(&self) -> u64 {
@@ -603,19 +690,28 @@ impl AiCoordinator {
         ev: StreamEvent,
         last_notify: &mut Option<Instant>,
     ) {
-        let force_notify = matches!(ev, StreamEvent::Done { .. } | StreamEvent::Error(_));
+        let force_notify = matches!(
+            ev,
+            StreamEvent::Retrying(_) | StreamEvent::Done { .. } | StreamEvent::Error(_)
+        );
         let applied = {
             let mut ui = self.ui.write();
             if ui.active_request_id != request_id {
                 return;
             }
             match ev {
+                StreamEvent::Retrying(rs) => {
+                    ui.stream.retry_status = Some(rs);
+                    true
+                }
                 StreamEvent::Delta(StreamDelta::Reasoning(r)) => {
+                    ui.stream.retry_status = None;
                     ui.stream.reasoning_text.push_str(&r);
                     ui.stream.is_thinking_active = true;
                     true
                 }
                 StreamEvent::Delta(StreamDelta::Text(t)) => {
+                    ui.stream.retry_status = None;
                     ui.stream.visible_text.push_str(&t);
                     ui.stream.is_thinking_active = false;
                     true
@@ -628,6 +724,7 @@ impl AiCoordinator {
                     false
                 }
                 StreamEvent::Done { finish_reason } => {
+                    ui.stream.retry_status = None;
                     ui.stream.is_thinking_active = false;
                     if finish_reason.is_some() {
                         ui.stream.finish_reason = finish_reason;
@@ -635,6 +732,7 @@ impl AiCoordinator {
                     true
                 }
                 StreamEvent::Error(_) => {
+                    ui.stream.retry_status = None;
                     ui.stream.is_thinking_active = false;
                     true
                 }
@@ -752,59 +850,65 @@ impl AiCoordinator {
         vec![HostAction::NotifyPluginUi]
     }
 
+    fn save_api_key_or_flush_for_async_op(
+        &self,
+    ) -> (
+        AiProviderKind,
+        Option<Zeroizing<String>>,
+        Option<HostAction>,
+    ) {
+        let mut cfg = self.config.write();
+        let mut ui = self.ui.write();
+        let cfg_changed = ui.inputs.flush_non_secret_config(&mut cfg);
+        if cfg_changed {
+            cfg.sanitize();
+        }
+        let save_action = cfg_changed.then(|| HostAction::SavePluginConfig {
+            plugin_id: pawsh_core::PluginId::from(crate::PLUGIN_ID),
+            config: cfg.to_toml(),
+        });
+        let pending_key = if cfg.provider.supports_api_key() {
+            let raw = ui.inputs.settings_api_key.text().trim().to_string();
+            if raw.is_empty() {
+                None
+            } else {
+                ui.inputs.clear_secret_input();
+                Some(Zeroizing::new(raw))
+            }
+        } else {
+            None
+        };
+        (cfg.provider, pending_key, save_action)
+    }
+
+    async fn persist_pending_key(
+        &self,
+        provider: AiProviderKind,
+        unsaved_key: Option<Zeroizing<String>>,
+    ) -> Result<(), AiError> {
+        if let Some(key) = unsaved_key {
+            self.service.store_api_key(provider, key).await?;
+            self.ui.write().keychain_has_key.insert(provider, true);
+        }
+        Ok(())
+    }
+
     pub fn test_connection_async(self: &Arc<Self>) -> Vec<HostAction> {
         let Some(rt) = self.runtime.read().clone() else {
-            self.ui.write().feedback = Some(AiFeedback::Error(
-                pawsh_core::global_i18n()
-                    .msg(AiKey::ErrorRuntimeUnavailable)
-                    .into_owned(),
-            ));
-            return vec![HostAction::NotifyPluginUi];
+            return self.runtime_unavailable();
         };
-        let (provider, unsaved_key, save_action) = {
-            let mut cfg = self.config.write();
+        let (provider, unsaved_key, save_action) = self.save_api_key_or_flush_for_async_op();
+        {
             let mut ui = self.ui.write();
-            let cfg_changed = ui.inputs.flush_non_secret_config(&mut cfg);
-            if cfg_changed {
-                cfg.sanitize();
-            }
-            let save_action = cfg_changed.then(|| HostAction::SavePluginConfig {
-                plugin_id: pawsh_core::PluginId::from(crate::PLUGIN_ID),
-                config: cfg.to_toml(),
-            });
-            let pending_key = if cfg.provider.supports_api_key() {
-                let raw = ui.inputs.settings_api_key.text().trim().to_string();
-                if raw.is_empty() {
-                    None
-                } else {
-                    ui.inputs.clear_secret_input();
-                    Some(Zeroizing::new(raw))
-                }
-            } else {
-                None
-            };
             ui.testing_connection = true;
             ui.feedback = None;
-            (cfg.provider, pending_key, save_action)
-        };
+        }
         let this = Arc::clone(self);
         rt.spawn(async move {
-            if let Some(key) = unsaved_key {
-                match this.service.store_api_key(provider, key).await {
-                    Ok(()) => {
-                        this.ui.write().keychain_has_key.insert(provider, true);
-                    }
-                    Err(err) => {
-                        let mut ui = this.ui.write();
-                        ui.testing_connection = false;
-                        ui.feedback = Some(AiFeedback::Error(err.to_string()));
-                        drop(ui);
-                        this.notify_ui();
-                        return;
-                    }
-                }
-            }
-            let outcome = this.service.test_connection().await;
+            let outcome = match this.persist_pending_key(provider, unsaved_key).await {
+                Ok(()) => this.service.test_connection().await,
+                Err(err) => Err(err),
+            };
             {
                 let mut ui = this.ui.write();
                 ui.testing_connection = false;
@@ -815,25 +919,267 @@ impl AiCoordinator {
             }
             this.notify_ui();
         });
-        let mut actions = Vec::with_capacity(2);
-        if let Some(save) = save_action {
-            actions.push(save);
-        }
-        actions.push(HostAction::NotifyPluginUi);
-        actions
+        save_action
+            .into_iter()
+            .chain(std::iter::once(HostAction::NotifyPluginUi))
+            .collect()
     }
 
-    pub fn add_denylist_pattern(&self) -> Vec<HostAction> {
-        let pattern = self
-            .ui
-            .read()
-            .inputs
-            .settings_denylist_pattern
-            .text()
-            .trim()
-            .to_string();
+    /// Asynchronously fetches available models for the active provider without blocking the UI.
+    pub fn fetch_models_async(self: &Arc<Self>) -> Vec<HostAction> {
+        self.cancel_model_fetch();
+        let Some(rt) = self.runtime.read().clone() else {
+            self.ui.write().model_fetch_error = Some(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::ErrorRuntimeUnavailable)
+                    .into_owned(),
+            );
+            return vec![HostAction::NotifyPluginUi];
+        };
+        let fetch_id = self.allocate_request_id();
+        let (provider, unsaved_key, save_action) = self.save_api_key_or_flush_for_async_op();
+        {
+            let mut ui = self.ui.write();
+            ui.active_model_fetch_id = fetch_id;
+            ui.fetching_models = true;
+            ui.model_fetch_error = None;
+        }
+        let cancel = StreamCancelToken::new();
+        let cancel_task = cancel.clone();
+        let this = Arc::clone(self);
+        let mut slot = self.active_model_fetch.lock();
+        let join = rt.spawn(async move {
+            let outcome = match this.persist_pending_key(provider, unsaved_key).await {
+                Ok(()) => this.service.fetch_available_models(&cancel_task).await,
+                Err(err) => Err(err),
+            };
+            let active = {
+                let mut guard = this.active_model_fetch.lock();
+                guard
+                    .as_ref()
+                    .is_some_and(|h| h.request_id() == fetch_id)
+                    .then(|| guard.take())
+                    .is_some()
+            };
+            if !active || matches!(outcome, Err(AiError::Cancelled)) {
+                return;
+            }
+            {
+                let mut ui = this.ui.write();
+                if ui.active_model_fetch_id != fetch_id {
+                    return;
+                }
+                ui.fetching_models = false;
+                match outcome {
+                    Ok(models) => {
+                        let count = models.len();
+                        ui.fetched_models.insert(provider, models);
+                        ui.model_fetch_error = None;
+                        let i18n = pawsh_core::global_i18n();
+                        ui.feedback = Some(if count == 0 {
+                            AiFeedback::Info(i18n.msg(AiKey::ModelsEmpty).into_owned())
+                        } else {
+                            AiFeedback::Success(i18n.fmt(AiKey::models_fetch_success(count)))
+                        });
+                    }
+                    Err(err) => ui.model_fetch_error = Some(err.to_string()),
+                }
+            }
+            this.notify_ui();
+        });
+        *slot = Some(StreamingHandle::new(
+            fetch_id,
+            cancel,
+            Some(join.abort_handle()),
+        ));
+        drop(slot);
+        save_action
+            .into_iter()
+            .chain(std::iter::once(HostAction::NotifyPluginUi))
+            .collect()
+    }
+
+    pub fn save_model_price(&self) -> Vec<HostAction> {
+        let (raw_model, raw_in, raw_out) = {
+            let ui = self.ui.read();
+            (
+                ui.inputs.settings_price_model.text().trim().to_string(),
+                ui.inputs.settings_price_input.text().trim().to_string(),
+                ui.inputs.settings_price_output.text().trim().to_string(),
+            )
+        };
+        if raw_model.is_empty() {
+            self.ui.write().inputs.price_error = Some(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::PricingEmptyModelError)
+                    .into_owned(),
+            );
+            return vec![HostAction::NotifyPluginUi];
+        }
+        let (input_rate, output_rate) =
+            match (parse_price_input(&raw_in), parse_price_input(&raw_out)) {
+                (Ok(i), Ok(o)) => (i, o),
+                (Err(e), _) | (_, Err(e)) => {
+                    self.ui.write().inputs.price_error = Some(format_price_input_error(&e));
+                    return vec![HostAction::NotifyPluginUi];
+                }
+            };
+        let key = raw_model.to_ascii_lowercase();
+        let toml_cfg = {
+            let mut cfg = self.config.write();
+            cfg.model_prices
+                .insert(key.clone(), ModelPricing::new(input_rate, output_rate));
+            cfg.sanitize();
+            cfg.to_toml()
+        };
+        {
+            let mut ui = self.ui.write();
+            ui.inputs.clear_price_inputs();
+            ui.feedback = Some(AiFeedback::Success(
+                pawsh_core::global_i18n().fmt(AiKey::pricing_saved_feedback(&key)),
+            ));
+        }
+        HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, toml_cfg)
+    }
+
+    pub fn edit_model_price(&self, model: &str) -> Vec<HostAction> {
+        let cfg = self.config.read();
+        let pricing =
+            lookup_table_pricing(model, &cfg.model_prices).unwrap_or_else(ModelPricing::free);
+        drop(cfg);
+        let mut ui = self.ui.write();
+        ui.inputs.settings_price_model = TextEditState::new(model.to_string());
+        ui.inputs.settings_price_input = TextEditState::new(pricing.input_per_million.to_string());
+        ui.inputs.settings_price_output =
+            TextEditState::new(pricing.output_per_million.to_string());
+        ui.inputs.price_error = None;
+        ui.inputs.focused = Some(AiInputFocus::SettingsPriceInput);
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    pub fn delete_model_price(&self, model: &str) -> Vec<HostAction> {
+        let mut cfg = self.config.write();
+        if cfg
+            .model_prices
+            .remove(&model.to_ascii_lowercase())
+            .is_some()
+        {
+            return HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, cfg.to_toml());
+        }
+        Vec::new()
+    }
+
+    pub fn reset_model_prices(&self) -> Vec<HostAction> {
+        let toml_cfg = {
+            let mut cfg = self.config.write();
+            cfg.model_prices.clear();
+            cfg.to_toml()
+        };
+        {
+            let mut ui = self.ui.write();
+            ui.inputs.clear_price_inputs();
+            ui.feedback = Some(AiFeedback::Info(
+                pawsh_core::global_i18n()
+                    .msg(AiKey::PricingResetFeedback)
+                    .into_owned(),
+            ));
+        }
+        HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, toml_cfg)
+    }
+
+    fn runtime_unavailable(&self) -> Vec<HostAction> {
+        let mut ui = self.ui.write();
+        ui.busy = false;
+        ui.stream.phase = AiStreamPhase::Idle;
+        ui.feedback = Some(AiFeedback::Error(
+            pawsh_core::global_i18n()
+                .msg(AiKey::ErrorRuntimeUnavailable)
+                .into_owned(),
+        ));
+        vec![HostAction::NotifyPluginUi]
+    }
+
+    fn finalize_stream_result<T>(
+        &self,
+        request_id: u64,
+        dispatched: (AiProviderKind, &str),
+        res: Result<
+            (
+                Option<T>,
+                crate::streaming::StreamCompletion,
+                RedactedAiPayload,
+            ),
+            AiError,
+        >,
+        apply_output: impl FnOnce(&mut AiUiState, Option<T>),
+    ) {
+        self.clear_stream_handle_if_matching(request_id);
+        let model_prices = self.config.read().model_prices.clone();
+        {
+            let mut ui = self.ui.write();
+            if ui.active_request_id != request_id {
+                return;
+            }
+            ui.busy = false;
+            ui.stream.is_thinking_active = false;
+            ui.stream.retry_status = None;
+            match res {
+                Ok((val_opt, completion, payload)) => {
+                    if let Some(u) = completion.usage.as_ref()
+                        && !u.is_empty()
+                    {
+                        let _ =
+                            ui.session_usage
+                                .record(dispatched.0, dispatched.1, u, &model_prices);
+                    }
+                    ui.last_sent_payload = Some(payload);
+                    ui.stream.visible_text = completion.text;
+                    ui.stream.reasoning_text = completion.reasoning;
+                    ui.stream.usage = completion.usage;
+                    ui.stream.finish_reason = completion.finish_reason;
+                    if completion.cancelled {
+                        ui.stream.phase = AiStreamPhase::Stopped;
+                    } else {
+                        ui.stream.phase = AiStreamPhase::Completed;
+                        apply_output(&mut ui, val_opt);
+                    }
+                }
+                Err(err) => {
+                    ui.stream.phase = if !ui.stream.visible_text.is_empty()
+                        || !ui.stream.reasoning_text.is_empty()
+                    {
+                        AiStreamPhase::Stopped
+                    } else {
+                        AiStreamPhase::Idle
+                    };
+                    ui.feedback = Some(AiFeedback::Error(err.to_string()));
+                }
+            }
+        }
+        self.pending_stream_flush.store(false, Ordering::Release);
+        self.notify_ui();
+    }
+
+    fn add_redaction_pattern(&self, is_denylist: bool) -> Vec<HostAction> {
+        let pattern = {
+            let ui = self.ui.read();
+            let field = if is_denylist {
+                &ui.inputs.settings_denylist_pattern
+            } else {
+                &ui.inputs.settings_allowlist_pattern
+            };
+            field.text().trim().to_string()
+        };
+        let set_err = |msg: String| {
+            let mut ui = self.ui.write();
+            if is_denylist {
+                ui.inputs.denylist_error = Some(msg);
+            } else {
+                ui.inputs.allowlist_error = Some(msg);
+            }
+        };
         if pattern.is_empty() {
-            self.ui.write().inputs.denylist_error = Some(
+            set_err(
                 pawsh_core::global_i18n()
                     .msg(AiKey::RedactionEmptyRegex)
                     .into_owned(),
@@ -841,23 +1187,36 @@ impl AiCoordinator {
             return vec![HostAction::NotifyPluginUi];
         }
         if let Err(err) = validate_redaction_pattern(&pattern) {
-            self.ui.write().inputs.denylist_error = Some(
+            set_err(
                 pawsh_core::global_i18n().fmt(AiKey::redaction_invalid_regex(&err.to_string())),
             );
             return vec![HostAction::NotifyPluginUi];
         }
         let toml_cfg = {
             let mut cfg = self.config.write();
-            cfg.redaction_denylist.push(pattern);
+            if is_denylist {
+                cfg.redaction_denylist.push(pattern);
+            } else {
+                cfg.redaction_allowlist.push(pattern);
+            }
             cfg.sanitize();
             cfg.to_toml()
         };
         {
             let mut ui = self.ui.write();
-            ui.inputs.settings_denylist_pattern = TextEditState::default();
-            ui.inputs.denylist_error = None;
+            if is_denylist {
+                ui.inputs.settings_denylist_pattern = TextEditState::default();
+                ui.inputs.denylist_error = None;
+            } else {
+                ui.inputs.settings_allowlist_pattern = TextEditState::default();
+                ui.inputs.allowlist_error = None;
+            }
         }
         HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, toml_cfg)
+    }
+
+    pub fn add_denylist_pattern(&self) -> Vec<HostAction> {
+        self.add_redaction_pattern(true)
     }
 
     pub fn remove_denylist_pattern(&self, idx: usize) -> Vec<HostAction> {
@@ -870,40 +1229,7 @@ impl AiCoordinator {
     }
 
     pub fn add_allowlist_pattern(&self) -> Vec<HostAction> {
-        let pattern = self
-            .ui
-            .read()
-            .inputs
-            .settings_allowlist_pattern
-            .text()
-            .trim()
-            .to_string();
-        if pattern.is_empty() {
-            self.ui.write().inputs.allowlist_error = Some(
-                pawsh_core::global_i18n()
-                    .msg(AiKey::RedactionEmptyRegex)
-                    .into_owned(),
-            );
-            return vec![HostAction::NotifyPluginUi];
-        }
-        if let Err(err) = validate_redaction_pattern(&pattern) {
-            self.ui.write().inputs.allowlist_error = Some(
-                pawsh_core::global_i18n().fmt(AiKey::redaction_invalid_regex(&err.to_string())),
-            );
-            return vec![HostAction::NotifyPluginUi];
-        }
-        let toml_cfg = {
-            let mut cfg = self.config.write();
-            cfg.redaction_allowlist.push(pattern);
-            cfg.sanitize();
-            cfg.to_toml()
-        };
-        {
-            let mut ui = self.ui.write();
-            ui.inputs.settings_allowlist_pattern = TextEditState::default();
-            ui.inputs.allowlist_error = None;
-        }
-        HostAction::save_plugin_config_and_notify(crate::PLUGIN_ID, toml_cfg)
+        self.add_redaction_pattern(false)
     }
 
     pub fn remove_allowlist_pattern(&self, idx: usize) -> Vec<HostAction> {
@@ -915,10 +1241,31 @@ impl AiCoordinator {
         Vec::new()
     }
 
+    fn spawn_stream_task<F, Fut>(self: &Arc<Self>, request_id: u64, task: F) -> Vec<HostAction>
+    where
+        F: FnOnce(Arc<Self>, StreamCancelToken) -> Fut,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let Some(rt) = self.runtime.read().clone() else {
+            return self.runtime_unavailable();
+        };
+        let cancel = StreamCancelToken::new();
+        let fut = task(Arc::clone(self), cancel.clone());
+        let mut handle_slot = self.active_stream.lock();
+        let join = rt.spawn(fut);
+        *handle_slot = Some(StreamingHandle::new(
+            request_id,
+            cancel,
+            Some(join.abort_handle()),
+        ));
+        drop(handle_slot);
+        vec![HostAction::NotifyPluginUi]
+    }
+
     pub fn submit_generate_async(self: &Arc<Self>) -> Vec<HostAction> {
         let _ = self.cancel_active_stream(false);
         let request_id = self.allocate_request_id();
-        let req = {
+        let (req, provider, model) = {
             let cfg = self.config.read();
             let mut ui = self.ui.write();
             let prompt = ui.inputs.prompt.text().trim().to_string();
@@ -946,83 +1293,27 @@ impl AiCoordinator {
             ui.stream.reset_for_stream(AiOverlayMode::GenerateCommand);
             ui.feedback = None;
             ui.clear_proposal_confirmations();
-            req
+            (req, cfg.provider, cfg.active_profile().model)
         };
-        let Some(rt) = self.runtime.read().clone() else {
-            let mut ui = self.ui.write();
-            ui.busy = false;
-            ui.stream.phase = AiStreamPhase::Idle;
-            ui.feedback = Some(AiFeedback::Error(
-                pawsh_core::global_i18n()
-                    .msg(AiKey::ErrorRuntimeUnavailable)
-                    .into_owned(),
-            ));
-            return vec![HostAction::NotifyPluginUi];
-        };
-
-        let cancel = StreamCancelToken::new();
-        let cancel_task = cancel.clone();
-        let this = Arc::clone(self);
-        let mut handle_slot = self.active_stream.lock();
-        let join = rt.spawn(async move {
+        self.spawn_stream_task(request_id, move |this, cancel| async move {
             let mut last_notify: Option<Instant> = None;
             let res = this
                 .service
-                .synthesize_command_streaming(req, &cancel_task, |ev| {
+                .synthesize_command_streaming(req, &cancel, |ev| {
                     this.apply_stream_event(request_id, ev, &mut last_notify);
                 })
                 .await;
-            this.clear_stream_handle_if_matching(request_id);
-            {
-                let mut ui = this.ui.write();
-                if ui.active_request_id != request_id {
-                    return;
-                }
-                ui.busy = false;
-                ui.stream.is_thinking_active = false;
-                match res {
-                    Ok((prop_opt, completion, payload)) => {
-                        ui.last_sent_payload = Some(payload);
-                        ui.stream.visible_text = completion.text;
-                        ui.stream.reasoning_text = completion.reasoning;
-                        ui.stream.usage = completion.usage;
-                        ui.stream.finish_reason = completion.finish_reason;
-                        if completion.cancelled {
-                            ui.stream.phase = AiStreamPhase::Stopped;
-                        } else {
-                            ui.stream.phase = AiStreamPhase::Completed;
-                            ui.proposal = prop_opt;
-                            ui.clear_proposal_confirmations();
-                        }
-                    }
-                    Err(err) => {
-                        ui.stream.phase = if !ui.stream.visible_text.is_empty()
-                            || !ui.stream.reasoning_text.is_empty()
-                        {
-                            AiStreamPhase::Stopped
-                        } else {
-                            AiStreamPhase::Idle
-                        };
-                        ui.feedback = Some(AiFeedback::Error(err.to_string()));
-                    }
-                }
-            }
-            this.pending_stream_flush.store(false, Ordering::Release);
-            this.notify_ui();
-        });
-        *handle_slot = Some(StreamingHandle::new(
-            request_id,
-            cancel,
-            Some(join.abort_handle()),
-        ));
-        drop(handle_slot);
-        vec![HostAction::NotifyPluginUi]
+            this.finalize_stream_result(request_id, (provider, &model), res, |ui, prop_opt| {
+                ui.proposal = prop_opt;
+                ui.clear_proposal_confirmations();
+            });
+        })
     }
 
     pub fn submit_explain_failed_async(self: &Arc<Self>) -> Vec<HostAction> {
         let _ = self.cancel_active_stream(false);
         let request_id = self.allocate_request_id();
-        let req = {
+        let (req, provider, model) = {
             let cfg = self.config.read();
             let mut ui = self.ui.write();
             let ctx = ui.active_context.clone();
@@ -1055,84 +1346,27 @@ impl AiCoordinator {
             ui.stream.reset_for_stream(AiOverlayMode::ExplainFailed);
             ui.feedback = None;
             ui.clear_proposal_confirmations();
-            req
+            (req, cfg.provider, cfg.active_profile().model)
         };
-
-        let Some(rt) = self.runtime.read().clone() else {
-            let mut ui = self.ui.write();
-            ui.busy = false;
-            ui.stream.phase = AiStreamPhase::Idle;
-            ui.feedback = Some(AiFeedback::Error(
-                pawsh_core::global_i18n()
-                    .msg(AiKey::ErrorRuntimeUnavailable)
-                    .into_owned(),
-            ));
-            return vec![HostAction::NotifyPluginUi];
-        };
-
-        let cancel = StreamCancelToken::new();
-        let cancel_task = cancel.clone();
-        let this = Arc::clone(self);
-        let mut handle_slot = self.active_stream.lock();
-        let join = rt.spawn(async move {
+        self.spawn_stream_task(request_id, move |this, cancel| async move {
             let mut last_notify: Option<Instant> = None;
             let res = this
                 .service
-                .explain_failed_command_streaming(req, &cancel_task, |ev| {
+                .explain_failed_command_streaming(req, &cancel, |ev| {
                     this.apply_stream_event(request_id, ev, &mut last_notify);
                 })
                 .await;
-            this.clear_stream_handle_if_matching(request_id);
-            {
-                let mut ui = this.ui.write();
-                if ui.active_request_id != request_id {
-                    return;
-                }
-                ui.busy = false;
-                ui.stream.is_thinking_active = false;
-                match res {
-                    Ok((diag_opt, completion, payload)) => {
-                        ui.last_sent_payload = Some(payload);
-                        ui.stream.visible_text = completion.text;
-                        ui.stream.reasoning_text = completion.reasoning;
-                        ui.stream.usage = completion.usage;
-                        ui.stream.finish_reason = completion.finish_reason;
-                        if completion.cancelled {
-                            ui.stream.phase = AiStreamPhase::Stopped;
-                        } else {
-                            ui.stream.phase = AiStreamPhase::Completed;
-                            ui.diagnosis = diag_opt;
-                            ui.clear_proposal_confirmations();
-                        }
-                    }
-                    Err(err) => {
-                        ui.stream.phase = if !ui.stream.visible_text.is_empty()
-                            || !ui.stream.reasoning_text.is_empty()
-                        {
-                            AiStreamPhase::Stopped
-                        } else {
-                            AiStreamPhase::Idle
-                        };
-                        ui.feedback = Some(AiFeedback::Error(err.to_string()));
-                    }
-                }
-            }
-            this.pending_stream_flush.store(false, Ordering::Release);
-            this.notify_ui();
-        });
-        *handle_slot = Some(StreamingHandle::new(
-            request_id,
-            cancel,
-            Some(join.abort_handle()),
-        ));
-        drop(handle_slot);
-        vec![HostAction::NotifyPluginUi]
+            this.finalize_stream_result(request_id, (provider, &model), res, |ui, diag_opt| {
+                ui.diagnosis = diag_opt;
+                ui.clear_proposal_confirmations();
+            });
+        })
     }
 
     pub fn submit_summarize_async(self: &Arc<Self>) -> Vec<HostAction> {
         let _ = self.cancel_active_stream(false);
         let request_id = self.allocate_request_id();
-        let (text, env_tier) = {
+        let (text, env_tier, provider, model) = {
             let cfg = self.config.read();
             let mut ui = self.ui.write();
             let manual = ui.inputs.output_text.text().trim().to_string();
@@ -1158,78 +1392,26 @@ impl AiCoordinator {
             ui.summary = None;
             ui.stream.reset_for_stream(AiOverlayMode::SummarizeOutput);
             ui.feedback = None;
-            (source, ui.active_context.env_tier)
+            (
+                source,
+                ui.active_context.env_tier,
+                cfg.provider,
+                cfg.active_profile().model,
+            )
         };
-
-        let Some(rt) = self.runtime.read().clone() else {
-            let mut ui = self.ui.write();
-            ui.busy = false;
-            ui.stream.phase = AiStreamPhase::Idle;
-            ui.feedback = Some(AiFeedback::Error(
-                pawsh_core::global_i18n()
-                    .msg(AiKey::ErrorRuntimeUnavailable)
-                    .into_owned(),
-            ));
-            return vec![HostAction::NotifyPluginUi];
-        };
-
-        let cancel = StreamCancelToken::new();
-        let cancel_task = cancel.clone();
-        let this = Arc::clone(self);
-        let mut handle_slot = self.active_stream.lock();
-        let join = rt.spawn(async move {
+        self.spawn_stream_task(request_id, move |this, cancel| async move {
             let hint = format!("Environment: {}", env_tier.label());
             let mut last_notify: Option<Instant> = None;
             let res = this
                 .service
-                .summarize_output_streaming(&text, Some(&hint), &cancel_task, |ev| {
+                .summarize_output_streaming(&text, Some(&hint), &cancel, |ev| {
                     this.apply_stream_event(request_id, ev, &mut last_notify);
                 })
                 .await;
-            this.clear_stream_handle_if_matching(request_id);
-            {
-                let mut ui = this.ui.write();
-                if ui.active_request_id != request_id {
-                    return;
-                }
-                ui.busy = false;
-                ui.stream.is_thinking_active = false;
-                match res {
-                    Ok((sum_opt, completion, payload)) => {
-                        ui.last_sent_payload = Some(payload);
-                        ui.stream.visible_text = completion.text;
-                        ui.stream.reasoning_text = completion.reasoning;
-                        ui.stream.usage = completion.usage;
-                        ui.stream.finish_reason = completion.finish_reason;
-                        if completion.cancelled {
-                            ui.stream.phase = AiStreamPhase::Stopped;
-                        } else {
-                            ui.stream.phase = AiStreamPhase::Completed;
-                            ui.summary = sum_opt;
-                        }
-                    }
-                    Err(err) => {
-                        ui.stream.phase = if !ui.stream.visible_text.is_empty()
-                            || !ui.stream.reasoning_text.is_empty()
-                        {
-                            AiStreamPhase::Stopped
-                        } else {
-                            AiStreamPhase::Idle
-                        };
-                        ui.feedback = Some(AiFeedback::Error(err.to_string()));
-                    }
-                }
-            }
-            this.pending_stream_flush.store(false, Ordering::Release);
-            this.notify_ui();
-        });
-        *handle_slot = Some(StreamingHandle::new(
-            request_id,
-            cancel,
-            Some(join.abort_handle()),
-        ));
-        drop(handle_slot);
-        vec![HostAction::NotifyPluginUi]
+            this.finalize_stream_result(request_id, (provider, &model), res, |ui, sum_opt| {
+                ui.summary = sum_opt;
+            });
+        })
     }
 
     /// Applies an explicit user command intent through [`evaluate_command_action`].

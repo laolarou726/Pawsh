@@ -6,16 +6,24 @@
 //! **Clear Key** actions, and context/safety preferences.
 
 use crate::PLUGIN_ID;
-use crate::config::{AiConfig, AiProviderKind};
+use crate::config::{AiConfig, AiProviderKind, MAX_RETRIES_CAP, MIN_TEMPERATURE};
 use crate::i18n::AiKey;
+use crate::models::ModelInfo;
 use crate::overlay::platform_ai_shortcut;
+use crate::pricing::{effective_pricing_entries, format_rate_pair};
+use crate::providers::model_omits_temperature;
 use crate::state::{AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode, AiUiState};
-use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, px,
+};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider,
-    IconButton, SecretInput, SectionHeader, SettingsGroup, TextInput, ToggleRow, Tone,
+    IconButton, NumericStepper, SecretInput, SectionHeader, SettingsGroup, Slider,
+    SliderPickHandler, TextInput, ToggleRow, Tone,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
     DensityMetrics, FormField, HostActionSink, ICON_SM, IconName, MotionPolicy,
     WorkspaceRenderView, labeled_field, labeled_input, render_icon, ui_rem,
@@ -31,6 +39,9 @@ pub struct AiSettingsSnapshot {
     pub has_stored_key: bool,
     pub vault_backend: String,
     pub testing_connection: bool,
+    pub fetching_models: bool,
+    pub fetched_models: Vec<ModelInfo>,
+    pub model_fetch_error: Option<String>,
     pub feedback: Option<AiFeedback>,
 }
 
@@ -41,12 +52,20 @@ impl AiSettingsSnapshot {
             .get(&config.provider)
             .copied()
             .unwrap_or(false);
+        let fetched_models = ui
+            .fetched_models
+            .get(&config.provider)
+            .cloned()
+            .unwrap_or_default();
         Self {
             config: config.clone(),
             inputs: ui.inputs.clone(),
             has_stored_key,
             vault_backend: ui.vault_backend_name.clone(),
             testing_connection: ui.testing_connection,
+            fetching_models: ui.fetching_models,
+            fetched_models,
+            model_fetch_error: ui.model_fetch_error.clone(),
             feedback: ui.feedback.clone(),
         }
     }
@@ -210,28 +229,78 @@ pub fn render_settings_tab(
             })
     };
 
+    let m = view.density();
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+    let fetch_label = if snap.fetching_models {
+        view.msg(AiKey::StatusFetchingModels)
+    } else {
+        view.msg(AiKey::ActionFetchModels)
+    };
+    let model_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(m.input_gap))
+        .child(div().flex_1().min_w(ui_rem(160.0)).child(model_input))
+        .child(
+            Button::new("ai-btn-fetch-models", fetch_label, ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .icon(IconName::RefreshCw)
+                .disabled(snap.fetching_models)
+                .motion(motion)
+                .on_click(dispatch(sink, AiMessage::FetchModels)),
+        );
+
     let mut provider_card = Card::new(ct)
-        .gap(10.0)
+        .gap(m.card_pad.min(12.0))
         .motion(motion)
         .child(provider_chips)
-        .child(labeled_input(view.msg(AiKey::FieldModel), model_input, ct))
-        .child(labeled_input(
-            view.msg(AiKey::FieldBaseUrl),
-            base_url_input,
-            ct,
+        .child(FormField::new(view.msg(AiKey::FieldModel), ct).child(model_row));
+
+    if let Some(err) = &snap.model_fetch_error {
+        provider_card = provider_card.child(
+            Banner::new("ai-model-fetch-error", err.clone(), ct)
+                .tone(Tone::Danger)
+                .motion(motion)
+                .dismiss(
+                    IconName::Close,
+                    dispatch(sink, AiMessage::DismissModelFetchError),
+                ),
+        );
+    }
+
+    if !snap.fetched_models.is_empty() {
+        provider_card = provider_card.child(render_fetched_models_picker(
+            snap, view, m, ct, motion, sink,
         ));
+    }
+
+    provider_card = provider_card.child(labeled_input(
+        view.msg(AiKey::FieldBaseUrl),
+        base_url_input,
+        ct,
+    ));
     if provider == AiProviderKind::OpenAiCompatible {
         provider_card = provider_card.child(
             div()
                 .text_size(ui_rem(11.0))
-                .text_color(ct.text_muted)
+                .text_color(muted_color)
                 .child(view.msg(AiKey::HintOpenAiCompatUrl)),
         );
     }
 
     root = root
         .child(SectionHeader::new(view.msg(AiKey::SectionProvider), ct))
-        .child(provider_card);
+        .child(provider_card)
+        .child(SectionHeader::new(view.msg(AiKey::SectionLimits), ct))
+        .child(render_limits_settings_card(snap, view, m, ct, motion, sink));
 
     // Section 2: OS Keychain Credentials (Set / Test / Clear)
     let (key_badge_label, key_badge_tone) = if !provider.supports_api_key() {
@@ -397,6 +466,10 @@ pub fn render_settings_tab(
                     .on_toggle(dispatch(sink, AiMessage::ToggleAllowHttp)),
                 ),
         )
+        .child(SectionHeader::new(view.msg(AiKey::SectionPricing), ct))
+        .child(render_pricing_settings_card(
+            snap, view, m, ct, motion, sink,
+        ))
         .child(SectionHeader::new(view.msg(AiKey::SectionRedaction), ct))
         .child(render_redaction_settings_card(snap, view, ct, motion, sink))
         .child(
@@ -649,5 +722,493 @@ fn build_regex_list_field(
         .gap(ui_rem(m.form_field_gap + 2.0))
         .child(form)
         .child(list_col)
+        .into_any_element()
+}
+
+fn render_fetched_models_picker(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    m: &DensityMetrics,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let active_model = snap.config.active_profile().model;
+    let border_col = if ct.high_contrast {
+        ct.border_overlay
+    } else {
+        ct.border_subtle
+    };
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+
+    let mut chips = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(5.0));
+
+    for (idx, model) in snap.fetched_models.iter().enumerate() {
+        let selected = model.id == active_model;
+        let label = match &model.display_name {
+            Some(display) if display != &model.id => format!("{} ({})", model.id, display),
+            _ => model.id.clone(),
+        };
+        chips = chips.child(
+            Chip::new(
+                SharedString::from(format!("ai-model-pick-{idx}")),
+                label,
+                ct,
+            )
+            .active(selected)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .max_width(240.0)
+            .motion(motion)
+            .on_click(dispatch(sink, AiMessage::SelectModel(model.id.clone()))),
+        );
+    }
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(m.form_field_gap))
+        .child(
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(muted_color)
+                .child(view.fmt(AiKey::models_available_count(snap.fetched_models.len()))),
+        )
+        .child(
+            div()
+                .id("ai-fetched-models-scroll")
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .max_h(ui_rem(148.0))
+                .p(ui_rem(m.list_row_px))
+                .rounded(ui_rem(m.radius_sm))
+                .bg(ct.control_bg)
+                .border_1()
+                .border_color(border_col)
+                .overflow_y_scroll()
+                .child(chips)
+                .smooth_scroll(),
+        )
+        .into_any_element()
+}
+
+fn render_limits_settings_card(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    m: &DensityMetrics,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let cfg = &snap.config;
+    let provider = cfg.provider;
+    let profile = cfg.active_profile();
+    let max_temp = provider.max_temperature();
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+
+    // 1. Max output tokens input + quick presets
+    let max_tok_field = &snap.inputs.settings_max_tokens;
+    let sink_tok_sel = Rc::clone(sink);
+    let max_tok_input = TextInput::new(
+        "ai-settings-max-tokens-input",
+        max_tok_field.text().to_string(),
+        ct,
+    )
+    .placeholder("2048")
+    .focused(snap.inputs.focused == Some(AiInputFocus::SettingsMaxTokens))
+    .selection(max_tok_field.selection_anchor(), max_tok_field.cursor())
+    .size(ControlSize::Sm)
+    .motion(motion)
+    .on_focus(dispatch(
+        sink,
+        AiMessage::FocusInput(Some(AiInputFocus::SettingsMaxTokens)),
+    ))
+    .on_selection_change(move |anchor, cursor, window, cx| {
+        sink_tok_sel(
+            ACTIONS.message(AiMessage::SetSelection {
+                focus: AiInputFocus::SettingsMaxTokens,
+                anchor,
+                cursor,
+            }),
+            window,
+            cx,
+        );
+    });
+
+    let mut max_tok_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(m.input_gap))
+        .child(div().w(ui_rem(112.0)).flex_shrink_0().child(max_tok_input));
+
+    for preset in [1024_u32, 2048, 4096, 8192] {
+        max_tok_row = max_tok_row.child(
+            Chip::new(
+                SharedString::from(format!("ai-max-tok-preset-{preset}")),
+                preset.to_string(),
+                ct,
+            )
+            .active(profile.max_tokens == preset)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .motion(motion)
+            .on_click(dispatch(sink, AiMessage::SetMaxTokensPreset(preset))),
+        );
+    }
+
+    let max_tokens_form = FormField::new(view.msg(AiKey::FieldMaxTokens), ct)
+        .description(view.msg(AiKey::DescMaxTokens))
+        .child(max_tok_row);
+
+    // 2. Temperature continuous slider + 0.1 numeric stepper
+    let norm_temp = if max_temp > MIN_TEMPERATURE {
+        ((profile.temperature - MIN_TEMPERATURE) / (max_temp - MIN_TEMPERATURE)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let sink_slider = Rc::clone(sink);
+    let on_temp_pick: SliderPickHandler = Rc::new(move |t, window, cx| {
+        let raw = MIN_TEMPERATURE + t.clamp(0.0, 1.0) * (max_temp - MIN_TEMPERATURE);
+        let rounded = (raw * 20.0).round() / 20.0;
+        sink_slider(
+            ACTIONS.message(AiMessage::SetTemperature(rounded)),
+            window,
+            cx,
+        );
+    });
+
+    let temp_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(m.input_gap))
+        .child(
+            div()
+                .flex_1()
+                .min_w(ui_rem(140.0))
+                .child(Slider::new("ai-temp-slider", norm_temp, ct, on_temp_pick).motion(motion)),
+        )
+        .child(
+            NumericStepper::new(
+                "ai-temp-stepper",
+                format!("{:.2}", profile.temperature),
+                IconName::Minus,
+                IconName::Plus,
+                ct,
+            )
+            .size(ControlSize::Sm)
+            .min_value_width(42.0)
+            .can_decrement(profile.temperature > MIN_TEMPERATURE + 0.001)
+            .can_increment(profile.temperature < max_temp - 0.001)
+            .motion(motion)
+            .on_decrement(dispatch(sink, AiMessage::StepTemperature(-0.1)))
+            .on_increment(dispatch(sink, AiMessage::StepTemperature(0.1))),
+        );
+
+    let max_temp_str = format!("{max_temp:.1}");
+    let mut temp_col = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(m.form_field_gap))
+        .child(
+            FormField::new(view.msg(AiKey::FieldTemperature), ct)
+                .description(view.fmt(AiKey::desc_temperature_range(&max_temp_str)))
+                .child(temp_row),
+        );
+
+    if model_omits_temperature(provider, &profile.model) {
+        temp_col = temp_col.child(
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(muted_color)
+                .child(view.msg(AiKey::HintReasoningTempOmitted)),
+        );
+    }
+
+    // 3. Automatic 429 / 5xx retries stepper
+    let retries_form = FormField::new(view.msg(AiKey::FieldMaxRetries), ct)
+        .description(view.msg(AiKey::DescMaxRetries))
+        .child(
+            div().w_full().flex().items_center().child(
+                NumericStepper::new(
+                    "ai-retries-stepper",
+                    cfg.max_retries.to_string(),
+                    IconName::Minus,
+                    IconName::Plus,
+                    ct,
+                )
+                .size(ControlSize::Sm)
+                .min_value_width(32.0)
+                .can_decrement(cfg.max_retries > 0)
+                .can_increment(cfg.max_retries < MAX_RETRIES_CAP)
+                .motion(motion)
+                .on_decrement(dispatch(sink, AiMessage::StepMaxRetries(-1)))
+                .on_increment(dispatch(sink, AiMessage::StepMaxRetries(1))),
+            ),
+        );
+
+    Card::new(ct)
+        .gap(m.card_pad.min(12.0))
+        .motion(motion)
+        .child(max_tokens_form)
+        .child(Divider::horizontal(ct))
+        .child(temp_col)
+        .child(Divider::horizontal(ct))
+        .child(retries_form)
+        .into_any_element()
+}
+
+fn render_pricing_settings_card(
+    snap: &AiSettingsSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    m: &DensityMetrics,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let cfg = &snap.config;
+    let border_col = if ct.high_contrast {
+        ct.border_overlay
+    } else {
+        ct.border_subtle
+    };
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
+
+    let build_price_input = |id: &'static str, focus: AiInputFocus, placeholder: SharedString| {
+        let field = snap.inputs.field(focus);
+        let sink_sel = Rc::clone(sink);
+        TextInput::new(id, field.text().to_string(), ct)
+            .placeholder(placeholder)
+            .focused(snap.inputs.focused == Some(focus))
+            .selection(field.selection_anchor(), field.cursor())
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_focus(dispatch(sink, AiMessage::FocusInput(Some(focus))))
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                sink_sel(
+                    ACTIONS.message(AiMessage::SetSelection {
+                        focus,
+                        anchor,
+                        cursor,
+                    }),
+                    window,
+                    cx,
+                );
+            })
+    };
+
+    let editor_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(m.input_gap))
+        .child(div().flex_1().min_w(ui_rem(140.0)).child(build_price_input(
+            "ai-price-model-input",
+            AiInputFocus::SettingsPriceModel,
+            view.msg(AiKey::PlaceholderPriceModel),
+        )))
+        .child(
+            div()
+                .w(ui_rem(86.0))
+                .flex_shrink_0()
+                .child(build_price_input(
+                    "ai-price-in-input",
+                    AiInputFocus::SettingsPriceInput,
+                    view.msg(AiKey::PlaceholderPriceInput),
+                )),
+        )
+        .child(
+            div()
+                .w(ui_rem(86.0))
+                .flex_shrink_0()
+                .child(build_price_input(
+                    "ai-price-out-input",
+                    AiInputFocus::SettingsPriceOutput,
+                    view.msg(AiKey::PlaceholderPriceOutput),
+                )),
+        )
+        .child(
+            Button::new("ai-btn-save-price", view.msg(AiKey::ActionSavePrice), ct)
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Plus)
+                .motion(motion)
+                .on_click(dispatch(sink, AiMessage::SaveModelPrice)),
+        );
+
+    let mut editor_form = FormField::new(view.msg(AiKey::FieldPriceEditor), ct).child(editor_row);
+    if let Some(err) = &snap.inputs.price_error {
+        editor_form = editor_form.error(err.clone());
+    }
+
+    let entries = effective_pricing_entries(&cfg.model_prices);
+    let mut rows_col = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(4.0));
+
+    for (idx, entry) in entries.iter().enumerate() {
+        let mut row = div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .px(ui_rem(m.list_row_px))
+            .py(ui_rem(m.list_row_py))
+            .rounded(ui_rem(m.radius_sm))
+            .bg(ct.control_bg)
+            .border_1()
+            .border_color(border_col)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(m.input_gap))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(ui_rem(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(ui_rem(5.0))
+                    .child(
+                        div()
+                            .min_w(ui_rem(0.0))
+                            .text_size(ui_rem(11.0))
+                            .font_family("monospace")
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ct.text)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(entry.model.clone()),
+                    )
+                    .child(if entry.is_custom {
+                        Badge::new(view.msg(AiKey::BadgeCustomPrice), ct)
+                            .tone(Tone::Accent)
+                            .size(ControlSize::Xs)
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
+            );
+
+        let mut trailing = div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(ui_rem(4.0))
+            .child(
+                div()
+                    .text_size(ui_rem(10.5))
+                    .font_family("monospace")
+                    .text_color(muted_color)
+                    .whitespace_nowrap()
+                    .child(format_rate_pair(&entry.pricing)),
+            )
+            .child(
+                IconButton::new(
+                    SharedString::from(format!("ai-price-edit-{idx}")),
+                    IconName::Edit,
+                    ct,
+                )
+                .variant(ButtonVariant::Ghost)
+                .icon_size(ICON_SM)
+                .box_size(20.0)
+                .tooltip(view.msg(AiKey::ActionEditPrice))
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    AiMessage::EditModelPrice(entry.model.clone()),
+                )),
+            );
+
+        if entry.is_custom {
+            trailing = trailing.child(
+                IconButton::new(
+                    SharedString::from(format!("ai-price-del-{idx}")),
+                    IconName::Trash,
+                    ct,
+                )
+                .variant(ButtonVariant::Ghost)
+                .icon_size(ICON_SM)
+                .box_size(20.0)
+                .tooltip(view.msg(AiKey::ActionRemovePrice))
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    AiMessage::DeleteModelPrice(entry.model.clone()),
+                )),
+            );
+        }
+
+        row = row.child(trailing);
+        rows_col = rows_col.child(row);
+    }
+
+    Card::new(ct)
+        .gap(m.card_pad.min(12.0))
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.5))
+                .text_color(muted_color)
+                .child(view.msg(AiKey::PricingOverview)),
+        )
+        .child(editor_form)
+        .child(
+            div()
+                .id("ai-pricing-table-scroll")
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .max_h(ui_rem(196.0))
+                .overflow_y_scroll()
+                .child(rows_col)
+                .smooth_scroll(),
+        )
+        .child(
+            div().w_full().flex().justify_end().child(
+                Button::new(
+                    "ai-btn-reset-prices",
+                    view.msg(AiKey::ActionResetPrices),
+                    ct,
+                )
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .icon(IconName::RotateCcw)
+                .disabled(cfg.model_prices.is_empty())
+                .motion(motion)
+                .on_click(dispatch(sink, AiMessage::ResetModelPrices)),
+            ),
+        )
         .into_any_element()
 }

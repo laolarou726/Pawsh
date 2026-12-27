@@ -4,6 +4,7 @@
 //! **STRICT SECURITY INVARIANT**: [`AiConfig`] NEVER contains API keys or secret tokens.
 //! All API keys live exclusively inside the OS Credential Store (`pawsh_ssh::credentials::CredentialStore`).
 
+use crate::pricing::{ModelPricing, sanitize_price_table};
 use pawsh_core::{EnvironmentVisualStyle, SessionTarget};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,6 +17,36 @@ pub const DEFAULT_MAX_OUTPUT_CONTEXT_CHARS: usize = 8_000;
 pub const MAX_REDACTION_PATTERNS: usize = 64;
 /// Maximum byte length of a single user-configured redaction regex pattern.
 pub const MAX_REDACTION_PATTERN_LEN: usize = 512;
+/// Minimum configurable output token budget per provider profile.
+pub const MIN_MAX_TOKENS: u32 = 64;
+/// Maximum configurable output token budget per provider profile.
+pub const MAX_MAX_TOKENS: u32 = 128_000;
+/// Default per-provider output token limit (`max_tokens` / `maxOutputTokens` / `num_predict`).
+pub const DEFAULT_MAX_TOKENS: u32 = 2_048;
+/// Minimum sampling temperature.
+pub const MIN_TEMPERATURE: f32 = 0.0;
+/// Maximum sampling temperature for OpenAI, Gemini, OpenAI-Compatible, and Ollama.
+pub const MAX_TEMPERATURE: f32 = 2.0;
+/// Maximum sampling temperature supported by Anthropic Messages API (`0.0..=1.0`).
+pub const ANTHROPIC_MAX_TEMPERATURE: f32 = 1.0;
+/// Default sampling temperature tuned for reliable shell command synthesis.
+pub const DEFAULT_TEMPERATURE: f32 = 0.2;
+/// Default automatic retry attempts on transient HTTP 429 / 5xx / pre-stream network errors.
+pub const DEFAULT_MAX_RETRIES: u32 = 3;
+/// Upper bound for user-configured automatic retry attempts.
+pub const MAX_RETRIES_CAP: u32 = 6;
+
+const fn default_max_tokens() -> u32 {
+    DEFAULT_MAX_TOKENS
+}
+
+const fn default_temperature() -> f32 {
+    DEFAULT_TEMPERATURE
+}
+
+const fn default_max_retries() -> u32 {
+    DEFAULT_MAX_RETRIES
+}
 
 /// Supported BYOK AI provider profiles.
 #[derive(
@@ -105,6 +136,15 @@ impl AiProviderKind {
         !matches!(self, Self::Ollama)
     }
 
+    /// Maximum sampling temperature permitted by this provider's API.
+    #[inline]
+    pub const fn max_temperature(self) -> f32 {
+        match self {
+            Self::Anthropic => ANTHROPIC_MAX_TEMPERATURE,
+            Self::OpenAi | Self::Gemini | Self::OpenAiCompatible | Self::Ollama => MAX_TEMPERATURE,
+        }
+    }
+
     #[inline]
     pub const fn index(self) -> usize {
         match self {
@@ -128,12 +168,18 @@ impl AiProviderKind {
     }
 }
 
-/// Per-provider non-secret endpoint & model overrides persisted in `config.toml`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Per-provider non-secret endpoint, model, and generation limit overrides persisted in `config.toml`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderProfileConfig {
     pub base_url: String,
     pub model: String,
+    /// Maximum output tokens per response (`64..=128_000`, default `2048`).
+    #[serde(default = "default_max_tokens")]
+    pub max_tokens: u32,
+    /// Sampling temperature (`0.0..=2.0`, clamped to `0.0..=1.0` for Anthropic, default `0.2`).
+    #[serde(default = "default_temperature")]
+    pub temperature: f32,
 }
 
 impl Default for ProviderProfileConfig {
@@ -147,22 +193,44 @@ impl ProviderProfileConfig {
         Self {
             base_url: kind.default_base_url().to_string(),
             model: kind.default_model().to_string(),
+            max_tokens: DEFAULT_MAX_TOKENS,
+            temperature: DEFAULT_TEMPERATURE,
         }
+    }
+
+    pub fn sanitize_for(&mut self, kind: AiProviderKind) {
+        if self.base_url.trim().is_empty() {
+            self.base_url = kind.default_base_url().to_string();
+        }
+        if self.model.trim().is_empty() {
+            self.model = kind.default_model().to_string();
+        }
+        self.max_tokens = self.max_tokens.clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS);
+        let temp = if self.temperature.is_finite() {
+            self.temperature
+                .clamp(MIN_TEMPERATURE, kind.max_temperature())
+        } else {
+            DEFAULT_TEMPERATURE
+        };
+        self.temperature = (temp * 100.0).round() / 100.0;
     }
 }
 
 /// Non-secret plugin configuration stored under `[plugins.settings."pawsh.ai"]`.
 ///
 /// Notice that **no API key field exists** anywhere in this struct or its children.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiConfig {
     /// Active selected BYOK provider profile.
     pub provider: AiProviderKind,
-    /// Per-provider non-secret URL & model settings keyed by [`AiProviderKind::slug`].
+    /// Per-provider non-secret URL, model & limit settings keyed by [`AiProviderKind::slug`].
     pub profiles: BTreeMap<String, ProviderProfileConfig>,
     /// HTTP request timeout in seconds (`5..=180`).
     pub timeout_secs: u64,
+    /// Maximum automatic retries on transient HTTP 429 / 5xx / pre-stream network errors (`0..=6`).
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
     /// Allow non-HTTPS endpoints on non-loopback LAN hosts (loopback is always permitted).
     pub allow_insecure_http: bool,
     /// Require OS biometric/Windows Hello verification when unlocking API keys from Keychain.
@@ -177,6 +245,9 @@ pub struct AiConfig {
     pub redaction_denylist: Vec<String>,
     /// User-defined regex patterns whose matched spans are exempted from redaction.
     pub redaction_allowlist: Vec<String>,
+    /// User-overridable model pricing table (USD per 1M input/output tokens) keyed by model ID.
+    #[serde(default)]
+    pub model_prices: BTreeMap<String, ModelPricing>,
 }
 
 impl Default for AiConfig {
@@ -192,6 +263,7 @@ impl Default for AiConfig {
             provider: AiProviderKind::OpenAi,
             profiles,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            max_retries: DEFAULT_MAX_RETRIES,
             allow_insecure_http: false,
             require_os_verification: false,
             include_cwd_context: true,
@@ -199,6 +271,7 @@ impl Default for AiConfig {
             max_output_context_chars: DEFAULT_MAX_OUTPUT_CONTEXT_CHARS,
             redaction_denylist: Vec::new(),
             redaction_allowlist: Vec::new(),
+            model_prices: BTreeMap::new(),
         }
     }
 }
@@ -218,21 +291,18 @@ impl AiConfig {
 
     pub fn sanitize(&mut self) {
         self.timeout_secs = self.timeout_secs.clamp(5, 180);
+        self.max_retries = self.max_retries.clamp(0, MAX_RETRIES_CAP);
         self.max_output_context_chars = self.max_output_context_chars.clamp(512, 32_000);
         for kind in AiProviderKind::ALL {
             let entry = self
                 .profiles
                 .entry(kind.slug().to_string())
                 .or_insert_with(|| ProviderProfileConfig::for_provider(kind));
-            if entry.base_url.trim().is_empty() {
-                entry.base_url = kind.default_base_url().to_string();
-            }
-            if entry.model.trim().is_empty() {
-                entry.model = kind.default_model().to_string();
-            }
+            entry.sanitize_for(kind);
         }
         sanitize_pattern_list(&mut self.redaction_denylist);
         sanitize_pattern_list(&mut self.redaction_allowlist);
+        sanitize_price_table(&mut self.model_prices);
     }
 
     /// Builds the active [`pawsh_core::SecretRedactor`] combining built-in secret rules with
@@ -510,12 +580,76 @@ mod tests {
             assert!(!lower.contains("api_key"));
             assert!(!lower.contains("secret"));
             assert!(!lower.contains("password"));
-            assert!(!lower.contains("token"));
+            assert!(!lower.replace("max_tokens", "").contains("token"));
             assert!(!lower.contains("bearer"));
         }
 
         let roundtrip = AiConfig::from_toml(Some(&cfg.to_toml()));
         assert_eq!(roundtrip, cfg);
+    }
+
+    #[test]
+    fn limits_temperature_retries_and_model_prices_are_backward_compatible_and_clamped() {
+        // Legacy TOML from v1.9.0 without max_tokens, temperature, max_retries, or model_prices
+        let legacy: toml::Value = toml::from_str(
+            r#"
+            provider = "anthropic"
+            [profiles.anthropic]
+            base_url = "https://api.anthropic.com"
+            model = "claude-sonnet-4-20250514"
+            "#,
+        )
+        .expect("parse legacy v1.9 toml");
+        let parsed = AiConfig::from_toml(Some(&legacy));
+        assert_eq!(parsed.provider, AiProviderKind::Anthropic);
+        assert_eq!(parsed.max_retries, DEFAULT_MAX_RETRIES);
+        assert!(parsed.model_prices.is_empty());
+        let ant = parsed.profile_for(AiProviderKind::Anthropic);
+        assert_eq!(ant.max_tokens, DEFAULT_MAX_TOKENS);
+        assert!((ant.temperature - DEFAULT_TEMPERATURE).abs() < 1e-6);
+
+        // Out-of-bounds values clamp cleanly per provider
+        let mut dirty = AiConfig {
+            max_retries: 99,
+            ..AiConfig::default()
+        };
+        dirty.profile_mut(AiProviderKind::Anthropic).max_tokens = 12;
+        dirty.profile_mut(AiProviderKind::Anthropic).temperature = 1.9;
+        dirty.profile_mut(AiProviderKind::OpenAi).max_tokens = 999_999;
+        dirty.profile_mut(AiProviderKind::OpenAi).temperature = f32::NAN;
+        dirty.model_prices.insert(
+            "  My-Model  ".to_string(),
+            ModelPricing::new(-5.0, 25_000.0),
+        );
+        dirty.sanitize();
+
+        assert_eq!(dirty.max_retries, MAX_RETRIES_CAP);
+        assert_eq!(
+            dirty.profile_for(AiProviderKind::Anthropic).max_tokens,
+            MIN_MAX_TOKENS
+        );
+        assert!(
+            (dirty.profile_for(AiProviderKind::Anthropic).temperature - ANTHROPIC_MAX_TEMPERATURE)
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(
+            dirty.profile_for(AiProviderKind::OpenAi).max_tokens,
+            MAX_MAX_TOKENS
+        );
+        assert!(
+            (dirty.profile_for(AiProviderKind::OpenAi).temperature - DEFAULT_TEMPERATURE).abs()
+                < 1e-6
+        );
+        let cleaned_price = dirty.model_prices.get("my-model").expect("normalized key");
+        assert!((cleaned_price.input_per_million - 0.0).abs() < 1e-9);
+        assert!(
+            (cleaned_price.output_per_million - crate::pricing::MAX_PRICE_PER_MILLION_USD).abs()
+                < 1e-9
+        );
+
+        let rt = AiConfig::from_toml(Some(&dirty.to_toml()));
+        assert_eq!(rt, dirty);
     }
 
     #[test]

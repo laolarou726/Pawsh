@@ -4867,10 +4867,12 @@ mod tests {
                     reasoning_text: "Inspecting active OS (macOS) and shell (zsh) to pick non-destructive listening socket lookup.".to_string(),
                     is_thinking_active: phase == AiStreamPhase::Streaming && !expanded,
                     reasoning_expanded: expanded,
+                    retry_status: None,
                     usage: Some(StreamUsage {
                         input: Some(48),
                         output: Some(21),
                         reasoning: Some(15),
+                        cached_input: None,
                         total: Some(84),
                     }),
                     finish_reason: (phase == AiStreamPhase::Completed)
@@ -4975,6 +4977,368 @@ mod tests {
                                     "[ai-stream-modal {theme_name} scale={ui_scale} compact={compact} {locale:?}] card bounds out of range: {card_w:.1}x{card_h:.1}"
                                 );
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "plugin-ai")]
+    #[gpui_kit::test]
+    fn p3_3_ai_settings_limits_model_picker_pricing_and_usage_badge_audit(cx: &mut TestAppContext) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_ai::{
+            AiConfig, AiOverlayMode, AiProviderKind, AiStreamPhase, AiStreamViewState, AiUiState,
+            ModelInfo, ModelPricing, PLUGIN_ID, RetryStatus, StreamUsage,
+            overlay::{AiOverlaySnapshot, render_ai_drawer},
+            settings_tab::{AiSettingsSnapshot, render_settings_tab},
+        };
+        use std::time::Duration;
+
+        struct P33AuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            settings_snap: AiSettingsSnapshot,
+            drawer_snap: AiOverlaySnapshot,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            settings_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P33AuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(pawsh_plugin_ai::TAB_AI),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let sb = Rc::clone(&self.settings_bounds);
+                let db = Rc::clone(&self.drawer_bounds);
+                let settings_w = (self.vp_w * 0.56).clamp(360.0, 620.0);
+
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(settings_w))
+                            .p(px(12.0))
+                            .child(render_settings_tab(&self.settings_snap, &view, &sink))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *sb.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(self.vp_h))
+                            .child(render_ai_drawer(&self.drawer_snap, 1.0, &view, &sink))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *db.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(&PluginId::from(PLUGIN_ID), pawsh_plugin_ai::i18n::BUNDLES);
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let mut cfg = AiConfig {
+            provider: AiProviderKind::OpenAi,
+            max_retries: 3,
+            ..AiConfig::default()
+        };
+        cfg.profile_mut(AiProviderKind::OpenAi).model = "o3-mini".to_string();
+        cfg.profile_mut(AiProviderKind::OpenAi).max_tokens = 4096;
+        cfg.profile_mut(AiProviderKind::OpenAi).temperature = 0.4;
+        cfg.model_prices.insert(
+            "custom-corporate-llm".to_string(),
+            ModelPricing::new(1.25, 5.0),
+        );
+        cfg.sanitize();
+
+        let make_snaps = |unknown_model_usage: bool| -> (AiSettingsSnapshot, AiOverlaySnapshot) {
+            let mut ui = AiUiState {
+                drawer_open: true,
+                mode: AiOverlayMode::GenerateCommand,
+                busy: true,
+                model_fetch_error: Some(
+                    "provider HTTP error (429): rate limit exceeded".to_string(),
+                ),
+                stream: AiStreamViewState {
+                    phase: AiStreamPhase::Streaming,
+                    mode: Some(AiOverlayMode::GenerateCommand),
+                    visible_text: String::new(),
+                    reasoning_text: String::new(),
+                    is_thinking_active: false,
+                    reasoning_expanded: false,
+                    retry_status: Some(RetryStatus {
+                        attempt: 1,
+                        max_retries: 3,
+                        wait: Duration::from_secs(3),
+                        status_code: Some(429),
+                        from_retry_after: true,
+                    }),
+                    usage: None,
+                    finish_reason: None,
+                },
+                ..AiUiState::default()
+            };
+            ui.inputs.sync_from_config(&cfg);
+            ui.keychain_has_key.insert(AiProviderKind::OpenAi, true);
+            ui.fetched_models.insert(
+                AiProviderKind::OpenAi,
+                vec![
+                    ModelInfo {
+                        id: "gpt-4o-mini".to_string(),
+                        display_name: None,
+                    },
+                    ModelInfo {
+                        id: "o3-mini".to_string(),
+                        display_name: Some("OpenAI o3-mini".to_string()),
+                    },
+                    ModelInfo {
+                        id: "gpt-4.1".to_string(),
+                        display_name: None,
+                    },
+                ],
+            );
+            let usage_model = if unknown_model_usage {
+                "unknown-local-proxy-model"
+            } else {
+                "gpt-4o-mini"
+            };
+            let _ = ui.session_usage.record(
+                AiProviderKind::OpenAi,
+                usage_model,
+                &StreamUsage {
+                    input: Some(1_240),
+                    output: Some(340),
+                    reasoning: None,
+                    cached_input: Some(200),
+                    total: Some(1_580),
+                },
+                &cfg.model_prices,
+            );
+            (
+                AiSettingsSnapshot::capture(&cfg, &ui),
+                AiOverlaySnapshot::capture(&cfg, &ui),
+            )
+        };
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for unknown_model_usage in [false, true] {
+                            let (vp_w, vp_h) = (1180.0_f32, 820.0_f32);
+                            let settings_bounds = Rc::new(RefCell::new(None));
+                            let drawer_bounds = Rc::new(RefCell::new(None));
+                            let (settings_snap, drawer_snap) = make_snaps(unknown_model_usage);
+                            let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                let theme = Arc::clone(&theme);
+                                let sb = Rc::clone(&settings_bounds);
+                                let db = Rc::clone(&drawer_bounds);
+                                move |_, _| P33AuditHarness {
+                                    locale,
+                                    theme,
+                                    ui_scale,
+                                    vp_w,
+                                    vp_h,
+                                    settings_snap,
+                                    drawer_snap,
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    settings_bounds: sb,
+                                    drawer_bounds: db,
+                                }
+                            });
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw p3.3 audit");
+
+                            let sb = settings_bounds
+                                .borrow()
+                                .expect("p3.3 settings tab should prepaint");
+                            let db = drawer_bounds.borrow().expect("p3.3 drawer should prepaint");
+                            let expected_max_w = (vp_w * 0.56).clamp(360.0, 620.0) + 2.0;
+                            assert!(
+                                f32::from(sb.size.width) <= expected_max_w
+                                    && f32::from(sb.size.height) >= 400.0,
+                                "[p3.3-settings {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {:.1}x{:.1}",
+                                f32::from(sb.size.width),
+                                f32::from(sb.size.height)
+                            );
+                            assert!(
+                                f32::from(db.size.width) >= 280.0
+                                    && f32::from(db.size.width) <= vp_w + 1.0
+                                    && f32::from(db.size.height) >= 200.0
+                                    && f32::from(db.size.height) <= vp_h + 1.0,
+                                "[p3.3-drawer {theme_name} scale={ui_scale} compact={compact} {locale:?} unknown={unknown_model_usage}] invalid bounds: {:.1}x{:.1}",
+                                f32::from(db.size.width),
+                                f32::from(db.size.height)
+                            );
                         }
                     }
                 }

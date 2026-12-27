@@ -11,10 +11,11 @@
 
 use crate::config::{AiConfig, AiProviderKind, EnvironmentTier, ShellKind, TargetOs};
 use crate::credentials::AiCredentialVault;
+use crate::models::{ModelInfo, fetch_models};
 use crate::providers::{
-    AiError, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest, build_chat_request,
-    build_streaming_chat_request, execute_chat_request, parse_command_synthesis_reply,
-    parse_explain_fix_reply, parse_output_summary_reply,
+    AiError, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest,
+    build_chat_request_for_profile, build_streaming_chat_request_for_profile, execute_chat_request,
+    parse_command_synthesis_reply, parse_explain_fix_reply, parse_output_summary_reply,
 };
 use crate::safety::AiCommandProposal;
 use crate::streaming::{StreamCancelToken, StreamCompletion, StreamEvent, execute_chat_stream};
@@ -247,10 +248,9 @@ pub fn build_redacted_http_request(
     payload: &RedactedAiPayload,
 ) -> Result<PreparedHttpRequest, AiError> {
     let profile = cfg.active_profile();
-    build_chat_request(
+    build_chat_request_for_profile(
         cfg.provider,
-        &profile.base_url,
-        &profile.model,
+        &profile,
         api_key,
         cfg.allow_insecure_http,
         &payload.system_prompt,
@@ -266,10 +266,9 @@ pub fn build_redacted_streaming_http_request(
     payload: &RedactedAiPayload,
 ) -> Result<PreparedHttpRequest, AiError> {
     let profile = cfg.active_profile();
-    build_streaming_chat_request(
+    build_streaming_chat_request_for_profile(
         cfg.provider,
-        &profile.base_url,
-        &profile.model,
+        &profile,
         api_key,
         cfg.allow_insecure_http,
         &payload.system_prompt,
@@ -623,6 +622,35 @@ impl AiAssistantService {
         }
         let summary = parse_output_summary_reply(&completion.text)?;
         Ok((Some(summary), completion, payload))
+    }
+
+    /// Fetches available models from the active provider's model catalog API using OS Keychain
+    /// credentials (bounded size, 10s timeout, cancellation-aware).
+    pub async fn fetch_available_models(
+        &self,
+        cancel: &StreamCancelToken,
+    ) -> Result<Vec<ModelInfo>, AiError> {
+        self.ensure_active()?;
+        let cfg = self.config_snapshot();
+        let api_key = self.load_active_key(&cfg).await?;
+        let provider = cfg.provider.slug();
+        tracing::info!(
+            operation = "fetch_models",
+            provider,
+            "AI model list fetch started"
+        );
+        let models = fetch_models(&cfg, api_key.as_ref(), cancel)
+            .await
+            .inspect_err(|err| {
+                tracing::error!(operation = "fetch_models", provider, %err, "AI model list fetch failed");
+            })?;
+        tracing::info!(
+            operation = "fetch_models",
+            provider,
+            count = models.len(),
+            "AI model list fetch completed"
+        );
+        Ok(models)
     }
 
     /// Runs an explicit connectivity & credential check against the active provider.

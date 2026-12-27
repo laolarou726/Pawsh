@@ -910,3 +910,461 @@ async fn escape_stops_unfocused_drawer_stream_and_open_drawer_mode_switch_cancel
     assert!(!coordinator.ui.read().busy);
     assert_eq!(coordinator.ui.read().mode, AiOverlayMode::ExplainFailed);
 }
+
+#[test]
+fn profile_limits_and_temperature_serialize_correctly_across_all_five_providers() {
+    use zeroize::Zeroizing;
+
+    let key = Zeroizing::new("sk-limits-test".to_string());
+
+    // 1. OpenAI standard model
+    let oai = build_chat_request_for_profile(
+        AiProviderKind::OpenAi,
+        &ProviderProfileConfig {
+            base_url: "https://api.openai.com/v1".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            max_tokens: 4096,
+            temperature: 0.75,
+        },
+        Some(&key),
+        false,
+        "sys",
+        "usr",
+    )
+    .expect("openai");
+    assert_eq!(oai.body["max_tokens"], 4096);
+    assert_eq!(oai.body["temperature"], 0.75);
+
+    // 1b. OpenAI reasoning-only model (`o3-mini`) omits temperature & uses max_completion_tokens
+    let o3 = build_chat_request_for_profile(
+        AiProviderKind::OpenAi,
+        &ProviderProfileConfig {
+            base_url: "https://api.openai.com/v1".to_string(),
+            model: "o3-mini".to_string(),
+            max_tokens: 8192,
+            temperature: 0.7,
+        },
+        Some(&key),
+        false,
+        "sys",
+        "usr",
+    )
+    .expect("o3-mini");
+    assert_eq!(o3.body["max_completion_tokens"], 8192);
+    assert!(o3.body.get("temperature").is_none());
+    assert!(o3.body.get("max_tokens").is_none());
+
+    // 2. Anthropic clamps temperature to 1.0 and uses configured max_tokens (NOT hardcoded 1024)
+    let ant = build_chat_request_for_profile(
+        AiProviderKind::Anthropic,
+        &ProviderProfileConfig {
+            base_url: "https://api.anthropic.com".to_string(),
+            model: "claude-sonnet-4-20250514".to_string(),
+            max_tokens: 8192,
+            temperature: 1.8,
+        },
+        Some(&key),
+        false,
+        "sys",
+        "usr",
+    )
+    .expect("anthropic");
+    assert_eq!(ant.body["max_tokens"], 8192);
+    assert_eq!(ant.body["temperature"], 1.0);
+
+    // 3. Gemini maps to generationConfig.{maxOutputTokens, temperature}
+    let gem = build_chat_request_for_profile(
+        AiProviderKind::Gemini,
+        &ProviderProfileConfig {
+            base_url: "https://generativelanguage.googleapis.com/v1beta".to_string(),
+            model: "gemini-2.5-flash".to_string(),
+            max_tokens: 3072,
+            temperature: 1.4,
+        },
+        Some(&key),
+        false,
+        "sys",
+        "usr",
+    )
+    .expect("gemini");
+    assert_eq!(gem.body["generationConfig"]["maxOutputTokens"], 3072);
+    assert_eq!(gem.body["generationConfig"]["temperature"], 1.4);
+
+    // 4. OpenAI-Compatible
+    let compat = build_chat_request_for_profile(
+        AiProviderKind::OpenAiCompatible,
+        &ProviderProfileConfig {
+            base_url: "http://127.0.0.1:8080/v1".to_string(),
+            model: "deepseek-chat".to_string(),
+            max_tokens: 4096,
+            temperature: 0.5,
+        },
+        None,
+        false,
+        "sys",
+        "usr",
+    )
+    .expect("compat");
+    assert_eq!(compat.body["max_tokens"], 4096);
+    assert_eq!(compat.body["temperature"], 0.5);
+
+    // 5. Ollama maps to options.{num_predict, temperature}
+    let ollama = build_chat_request_for_profile(
+        AiProviderKind::Ollama,
+        &ProviderProfileConfig {
+            base_url: "http://127.0.0.1:11434".to_string(),
+            model: "llama3.2".to_string(),
+            max_tokens: 1536,
+            temperature: 0.6,
+        },
+        None,
+        false,
+        "sys",
+        "usr",
+    )
+    .expect("ollama");
+    assert_eq!(ollama.body["options"]["num_predict"], 1536);
+    assert_eq!(ollama.body["options"]["temperature"], 0.6);
+
+    // Non-streaming usage extraction covers cached & reasoning tokens
+    let (_, usage) = parse_chat_response_with_usage(
+        AiProviderKind::OpenAi,
+        200,
+        r#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":40,"total_tokens":140,"prompt_tokens_details":{"cached_tokens":25},"completion_tokens_details":{"reasoning_tokens":10}}}"#,
+    )
+    .expect("parse openai usage");
+    assert_eq!(
+        usage,
+        Some(StreamUsage {
+            input: Some(100),
+            output: Some(40),
+            reasoning: Some(10),
+            cached_input: Some(25),
+            total: Some(140),
+        })
+    );
+}
+
+#[tokio::test]
+async fn coordinator_fetches_models_edits_pricing_and_tracks_session_usage() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let srv = tokio::spawn(async move {
+        // Request 1: GET /v1/models
+        let (mut s1, _) = listener.accept().await.expect("accept models");
+        let mut b1 = vec![0u8; 4096];
+        let _ = s1.read(&mut b1).await;
+        let body1 = r#"{"data":[{"id":"gpt-4o-mini"},{"id":"custom-internal-model"}]}"#;
+        let r1 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body1.len(),
+            body1
+        );
+        s1.write_all(r1.as_bytes()).await.expect("write models");
+
+        // Request 2: POST /v1/chat/completions returning SSE + usage
+        let (mut s2, _) = listener.accept().await.expect("accept chat");
+        let mut b2 = vec![0u8; 4096];
+        let _ = s2.read(&mut b2).await;
+        let r2 = concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"command\\\":\\\"ls -la\\\"}\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":250,\"total_tokens\":1250}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s2.write_all(r2.as_bytes()).await.expect("write chat");
+    });
+
+    let mut cfg = AiConfig {
+        provider: AiProviderKind::OpenAiCompatible,
+        ..AiConfig::default()
+    };
+    cfg.profile_mut(AiProviderKind::OpenAiCompatible).base_url = format!("http://{addr}/v1");
+
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let active = Arc::new(RwLock::new(true));
+    let config = Arc::new(RwLock::new(cfg));
+    let service = Arc::new(AiAssistantService::new(
+        Arc::clone(&active),
+        Arc::clone(&config),
+        AiCredentialVault::with_store(store),
+    ));
+    let coordinator = Arc::new(AiCoordinator::new(service, active, config));
+    *coordinator.runtime.write() = Some(tokio::runtime::Handle::current());
+    let ui_plugin = AiUiPlugin::new(Arc::clone(&coordinator));
+
+    // 1. Async FetchModels populates fetched_models without blocking
+    let _ = ui_plugin.process_message(AiMessage::FetchModels);
+    for _ in 0..80 {
+        if !coordinator.ui.read().fetching_models {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    {
+        let ui = coordinator.ui.read();
+        let list = ui
+            .fetched_models
+            .get(&AiProviderKind::OpenAiCompatible)
+            .expect("models loaded");
+        assert_eq!(list.len(), 2);
+        assert!(ui.model_fetch_error.is_none());
+    }
+
+    // 2. Select fetched model + set custom price override
+    let _ = ui_plugin.process_message(AiMessage::SelectModel("custom-internal-model".to_string()));
+    assert_eq!(
+        coordinator.config.read().active_profile().model,
+        "custom-internal-model"
+    );
+    {
+        let mut ui = coordinator.ui.write();
+        ui.inputs.settings_price_model =
+            pawsh_ui::TextEditState::new("custom-internal-model".to_string());
+        ui.inputs.settings_price_input = pawsh_ui::TextEditState::new("2.0".to_string());
+        ui.inputs.settings_price_output = pawsh_ui::TextEditState::new("8.0".to_string());
+    }
+    let _ = ui_plugin.process_message(AiMessage::SaveModelPrice);
+    assert!(
+        coordinator
+            .config
+            .read()
+            .model_prices
+            .contains_key("custom-internal-model")
+    );
+
+    // 3. Generate command and confirm per-message + per-session token usage & cost tracking!
+    coordinator
+        .ui
+        .write()
+        .inputs
+        .prompt
+        .set_text("list files".to_string());
+    let _ = ui_plugin.process_message(AiMessage::SubmitGenerate);
+    for _ in 0..80 {
+        if !coordinator.ui.read().busy {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    srv.await.expect("server join");
+
+    {
+        let ui = coordinator.ui.read();
+        assert_eq!(ui.session_usage.request_count, 1);
+        assert_eq!(ui.session_usage.total_input_tokens, 1000);
+        assert_eq!(ui.session_usage.total_output_tokens, 250);
+        // 1000 * $2/1M + 250 * $8/1M = $0.002 + $0.002 = $0.004
+        let cost = ui
+            .session_usage
+            .last_message
+            .as_ref()
+            .and_then(|m| m.estimated_cost_usd)
+            .expect("custom price applied");
+        assert!((cost - 0.004).abs() < 1e-9);
+    }
+
+    // 4. ResetSessionUsage & ResetModelPrices work cleanly
+    let _ = ui_plugin.process_message(AiMessage::ResetSessionUsage);
+    assert!(!coordinator.ui.read().session_usage.has_usage());
+    let _ = ui_plugin.process_message(AiMessage::ResetModelPrices);
+    assert!(coordinator.config.read().model_prices.is_empty());
+}
+
+#[tokio::test]
+async fn non_streaming_request_enforces_bounded_response_and_cancels_mid_send() {
+    use std::time::Instant;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // 1. Oversized non-streaming response body rejected with AiError::StreamLimitExceeded
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut buf = vec![0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let big = format!(
+            r#"{{"choices":[{{"message":{{"content":"{}"}}}}]}}"#,
+            "x".repeat(2048)
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            big.len(),
+            big
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+    });
+
+    let mut cfg = AiConfig {
+        provider: AiProviderKind::OpenAiCompatible,
+        ..AiConfig::default()
+    };
+    cfg.profile_mut(AiProviderKind::OpenAiCompatible).base_url = format!("http://{addr}/v1");
+    let err = providers::execute_chat_request_with_bounds(
+        &cfg,
+        None,
+        "sys",
+        "usr",
+        &StreamCancelToken::new(),
+        256,
+    )
+    .await
+    .expect_err("oversized non-streaming body must fail");
+    assert!(matches!(err, AiError::StreamLimitExceeded(_)));
+    srv.await.expect("srv join");
+
+    // 2. Cancellation during stalled send().await aborts immediately
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.expect("bind 2");
+    let addr2 = listener2.local_addr().expect("addr 2");
+    let _srv2 = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener2.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
+    cfg.profile_mut(AiProviderKind::OpenAiCompatible).base_url = format!("http://{addr2}/v1");
+    let cancel = StreamCancelToken::new();
+    let cancel_bg = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        cancel_bg.cancel();
+    });
+    let started = Instant::now();
+    let err2 = execute_chat_request_with_usage(&cfg, None, "sys", "usr", &cancel)
+        .await
+        .expect_err("cancelled non-streaming send must fail with Cancelled");
+    assert_eq!(err2, AiError::Cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "cancellation during send().await must abort promptly"
+    );
+}
+
+#[tokio::test]
+async fn mid_stream_provider_switch_attributes_usage_to_dispatched_model_and_guards_fetch_race() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let gate = Arc::new(Notify::new());
+    let gate_srv = Arc::clone(&gate);
+
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.expect("accept");
+        let mut buf = vec![0u8; 4096];
+        let _ = sock.read(&mut buf).await;
+        let _ = sock
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+        let _ = sock
+            .write_all(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"command\\\":\\\"ls\"}}]}\n\n",
+            )
+            .await;
+        let _ = sock.flush().await;
+        gate_srv.notified().await;
+        let _ = sock
+            .write_all(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"\\\"}\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000000,\"completion_tokens\":0,\"total_tokens\":1000000}}\n\ndata: [DONE]\n\n",
+            )
+            .await;
+        let _ = sock.flush().await;
+    });
+
+    let mut cfg = AiConfig {
+        provider: AiProviderKind::OpenAiCompatible,
+        ..AiConfig::default()
+    };
+    cfg.profile_mut(AiProviderKind::OpenAiCompatible).base_url = format!("http://{addr}/v1");
+    cfg.profile_mut(AiProviderKind::OpenAiCompatible).model = "gpt-4o-mini".to_string();
+
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let active = Arc::new(RwLock::new(true));
+    let config = Arc::new(RwLock::new(cfg));
+    let service = Arc::new(AiAssistantService::new(
+        Arc::clone(&active),
+        Arc::clone(&config),
+        AiCredentialVault::with_store(store),
+    ));
+    let coordinator = Arc::new(AiCoordinator::new(service, active, config));
+    *coordinator.runtime.write() = Some(tokio::runtime::Handle::current());
+    let ui_plugin = AiUiPlugin::new(Arc::clone(&coordinator));
+
+    coordinator
+        .ui
+        .write()
+        .inputs
+        .prompt
+        .set_text("list".to_string());
+    let _ = ui_plugin.process_message(AiMessage::SubmitGenerate);
+
+    for _ in 0..80 {
+        if !coordinator.ui.read().stream.visible_text.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // Switch active provider to Ollama ($0.00) mid-stream while gpt-4o-mini ($0.15/1M) is finishing!
+    let _ = ui_plugin.process_message(AiMessage::SetProvider(AiProviderKind::Ollama));
+    gate.notify_one();
+
+    for _ in 0..80 {
+        if !coordinator.ui.read().busy {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    srv.await.expect("srv join");
+
+    {
+        let ui = coordinator.ui.read();
+        let rec = ui
+            .session_usage
+            .last_message
+            .as_ref()
+            .expect("usage attributed");
+        assert_eq!(rec.provider, AiProviderKind::OpenAiCompatible);
+        assert_eq!(rec.model, "gpt-4o-mini");
+        // Must be billed at dispatched gpt-4o-mini ($0.15), NOT Ollama ($0.00)!
+        assert!((rec.estimated_cost_usd.expect("priced") - 0.15).abs() < 1e-9);
+    }
+
+    // Verify fetch_models_async race guard: slow failing fetch for OpenAiCompatible cancelled by
+    // provider switch to Ollama MUST NOT clobber Ollama's UI error/fetching state.
+    let slow_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind slow");
+    let slow_addr = slow_listener.local_addr().expect("slow addr");
+    let _slow_srv = tokio::spawn(async move {
+        if let Ok((mut s, _)) = slow_listener.accept().await {
+            let mut b = vec![0u8; 2048];
+            let _ = s.read(&mut b).await;
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let _ = s
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail")
+                .await;
+        }
+    });
+    {
+        let mut c = coordinator.config.write();
+        c.provider = AiProviderKind::OpenAiCompatible;
+        c.profile_mut(AiProviderKind::OpenAiCompatible).base_url = format!("http://{slow_addr}/v1");
+    }
+    let _ = ui_plugin.process_message(AiMessage::FetchModels);
+    assert!(coordinator.ui.read().fetching_models);
+    let _ = ui_plugin.process_message(AiMessage::SetProvider(AiProviderKind::Ollama));
+    assert!(!coordinator.ui.read().fetching_models);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        coordinator.ui.read().model_fetch_error.is_none(),
+        "cancelled prior provider fetch must never overwrite new provider error state"
+    );
+}

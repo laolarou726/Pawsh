@@ -17,9 +17,12 @@ use pawsh_ui::ui_rem;
 pub mod config;
 pub mod credentials;
 pub mod i18n;
+pub mod models;
 pub mod overlay;
 pub mod overlay_stream;
+pub mod pricing;
 pub mod providers;
+pub mod retry;
 pub mod safety;
 pub mod service;
 pub mod settings_tab;
@@ -31,14 +34,32 @@ mod tests;
 pub mod thinking;
 
 pub use config::{
-    AiConfig, AiProviderKind, EnvironmentTier, ProviderProfileConfig, ShellKind, TargetOs,
+    ANTHROPIC_MAX_TEMPERATURE, AiConfig, AiProviderKind, DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOKENS,
+    DEFAULT_TEMPERATURE, EnvironmentTier, MAX_MAX_TOKENS, MAX_RETRIES_CAP, MAX_TEMPERATURE,
+    MIN_MAX_TOKENS, MIN_TEMPERATURE, ProviderProfileConfig, ShellKind, TargetOs,
 };
 pub use credentials::{AiCredentialVault, provider_credential_key};
+pub use models::{
+    MAX_MODELS_RESPONSE_BYTES, MODEL_FETCH_TIMEOUT, ModelInfo, PreparedModelsRequest,
+    build_models_request, fetch_models, fetch_models_with_options, parse_models_response,
+};
+pub use pricing::{
+    MessageUsageRecord, ModelPricing, PriceInputError, PricingEntryView, SessionUsageTracker,
+    default_model_pricing_table, effective_pricing_entries, estimate_usage_cost,
+    format_price_input_error, format_rate_pair, format_token_count, format_usd_cost,
+    parse_price_input, resolve_model_pricing,
+};
 pub use providers::{
     AiError, FailedCommandDiagnosis, OutputSummary, PreparedHttpRequest, build_chat_request,
-    build_http_client, build_streaming_chat_request, ensure_rustls_ring_provider,
-    execute_chat_request, parse_chat_response, parse_command_synthesis_reply,
-    parse_explain_fix_reply, parse_output_summary_reply, strip_reasoning_blocks, validate_base_url,
+    build_chat_request_for_profile, build_http_client, build_streaming_chat_request,
+    build_streaming_chat_request_for_profile, ensure_rustls_ring_provider, execute_chat_request,
+    execute_chat_request_with_usage, model_omits_temperature, parse_chat_response,
+    parse_chat_response_with_usage, parse_command_synthesis_reply, parse_explain_fix_reply,
+    parse_output_summary_reply, strip_reasoning_blocks, validate_base_url,
+};
+pub use retry::{
+    MAX_RETRY_AFTER_WAIT, RetryDelay, RetryPolicy, RetryStatus, is_retryable_status,
+    parse_http_date, parse_retry_after, sleep_with_cancel,
 };
 pub use safety::{
     AiCommandProposal, ElevatedWarningBanner, PreparedCommandAction, SafetyViolation,
@@ -257,14 +278,19 @@ impl PawshPlugin for AiPlugin {
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         *self.coordinator.active.write() = false;
         let _ = self.coordinator.cancel_active_stream(false);
+        self.coordinator.cancel_model_fetch();
         self.coordinator.refresh_observer_interest();
         let mut ui = self.coordinator.ui.write();
         ui.drawer_open = false;
         ui.inputs.focused = None;
         ui.inputs.clear_secret_input();
         ui.inputs.clear_redaction_inputs();
+        ui.inputs.clear_price_inputs();
         ui.busy = false;
         ui.testing_connection = false;
+        ui.fetching_models = false;
+        ui.model_fetch_error = None;
+        ui.session_usage.reset();
         ui.proposal = None;
         ui.diagnosis = None;
         ui.summary = None;
@@ -551,7 +577,7 @@ impl AiUiPlugin {
         if focus.is_secret() {
             return vec![HostAction::NotifyPluginUi];
         }
-        if focus.is_redaction_pattern() {
+        if focus.is_redaction_pattern() || focus.is_price_editor() {
             self.coordinator.ui.write().inputs.clear_error_for(focus);
             return vec![HostAction::NotifyPluginUi];
         }
@@ -592,6 +618,7 @@ impl AiUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             AiMessage::SetProvider(provider) => {
+                self.coordinator.cancel_model_fetch();
                 let save = {
                     let mut cfg = self.coordinator.config.write();
                     let mut ui = self.coordinator.ui.write();
@@ -602,10 +629,85 @@ impl AiUiPlugin {
                     ui.inputs.focused = None;
                     ui.inputs.clear_secret_input();
                     ui.inputs.sync_from_config(&cfg);
+                    ui.model_fetch_error = None;
                     HostAction::save_plugin_config(PLUGIN_ID, cfg.to_toml())
                 };
                 self.coordinator.refresh_keychain_status_async(provider);
                 vec![save, HostAction::NotifyPluginUi]
+            }
+            AiMessage::FetchModels => self.coordinator.fetch_models_async(),
+            AiMessage::SelectModel(model_id) => {
+                let trimmed = model_id.trim().to_string();
+                if trimmed.is_empty() {
+                    return Vec::new();
+                }
+                let toml_cfg = {
+                    let mut cfg = self.coordinator.config.write();
+                    let provider = cfg.provider;
+                    cfg.profile_mut(provider).model = trimmed;
+                    cfg.sanitize();
+                    self.coordinator.ui.write().inputs.sync_from_config(&cfg);
+                    cfg.to_toml()
+                };
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
+            }
+            AiMessage::DismissModelFetchError => {
+                self.coordinator.ui.write().model_fetch_error = None;
+                vec![HostAction::NotifyPluginUi]
+            }
+            AiMessage::SetMaxTokensPreset(tokens) => {
+                let toml_cfg = {
+                    let mut cfg = self.coordinator.config.write();
+                    let provider = cfg.provider;
+                    cfg.profile_mut(provider).max_tokens =
+                        tokens.clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS);
+                    cfg.sanitize();
+                    self.coordinator.ui.write().inputs.sync_from_config(&cfg);
+                    cfg.to_toml()
+                };
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
+            }
+            AiMessage::SetTemperature(temp) => {
+                let toml_cfg = {
+                    let mut cfg = self.coordinator.config.write();
+                    let provider = cfg.provider;
+                    cfg.profile_mut(provider).temperature = temp;
+                    cfg.sanitize();
+                    cfg.to_toml()
+                };
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
+            }
+            AiMessage::StepTemperature(delta) => {
+                let toml_cfg = {
+                    let mut cfg = self.coordinator.config.write();
+                    let provider = cfg.provider;
+                    let profile = cfg.profile_mut(provider);
+                    profile.temperature = ((profile.temperature + delta) * 10.0).round() / 10.0;
+                    cfg.sanitize();
+                    cfg.to_toml()
+                };
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
+            }
+            AiMessage::StepMaxRetries(delta) => {
+                let toml_cfg = {
+                    let mut cfg = self.coordinator.config.write();
+                    let next = if delta < 0 {
+                        cfg.max_retries.saturating_sub(delta.unsigned_abs())
+                    } else {
+                        cfg.max_retries.saturating_add(delta.unsigned_abs())
+                    };
+                    cfg.max_retries = next.clamp(0, MAX_RETRIES_CAP);
+                    cfg.to_toml()
+                };
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
+            }
+            AiMessage::SaveModelPrice => self.coordinator.save_model_price(),
+            AiMessage::EditModelPrice(model) => self.coordinator.edit_model_price(&model),
+            AiMessage::DeleteModelPrice(model) => self.coordinator.delete_model_price(&model),
+            AiMessage::ResetModelPrices => self.coordinator.reset_model_prices(),
+            AiMessage::ResetSessionUsage => {
+                self.coordinator.ui.write().session_usage.reset();
+                vec![HostAction::NotifyPluginUi]
             }
             AiMessage::ToggleAllowHttp => {
                 let mut cfg = self.coordinator.config.write();
@@ -637,12 +739,15 @@ impl AiUiPlugin {
             AiMessage::ClearApiKeyFromKeychain => self.coordinator.clear_api_key_async(),
             AiMessage::TestConnection => self.coordinator.test_connection_async(),
             AiMessage::ResetDefaults => {
+                self.coordinator.cancel_model_fetch();
                 let mut cfg = self.coordinator.config.write();
                 *cfg = AiConfig::default();
                 let mut ui = self.coordinator.ui.write();
                 ui.inputs.sync_from_config(&cfg);
                 ui.inputs.clear_secret_input();
                 ui.inputs.clear_redaction_inputs();
+                ui.inputs.clear_price_inputs();
+                ui.model_fetch_error = None;
                 ui.feedback = None;
                 HostAction::save_plugin_config_and_notify(PLUGIN_ID, cfg.to_toml())
             }
@@ -848,6 +953,7 @@ impl UiPlugin for AiUiPlugin {
         self.coordinator.pending_actions.lock().clear();
         *self.coordinator.active.write() = false;
         let _ = self.coordinator.cancel_active_stream(false);
+        self.coordinator.cancel_model_fetch();
         self.coordinator.refresh_observer_interest();
         {
             let mut ui = self.coordinator.ui.write();
@@ -855,6 +961,9 @@ impl UiPlugin for AiUiPlugin {
             ui.inputs.focused = None;
             ui.inputs.clear_secret_input();
             ui.inputs.clear_redaction_inputs();
+            ui.inputs.clear_price_inputs();
+            ui.model_fetch_error = None;
+            ui.session_usage.reset();
             ui.preview_payload_open = false;
             ui.last_sent_payload = None;
         }
@@ -979,6 +1088,21 @@ impl UiPlugin for AiUiPlugin {
                     }
                     AiInputFocus::SettingsRedactionAllowlist => {
                         self.coordinator.add_allowlist_pattern()
+                    }
+                    AiInputFocus::SettingsPriceModel
+                    | AiInputFocus::SettingsPriceInput
+                    | AiInputFocus::SettingsPriceOutput => self.coordinator.save_model_price(),
+                    AiInputFocus::SettingsMaxTokens => {
+                        let mut actions = self.flush_non_secret_settings(focus);
+                        let cfg = self.coordinator.config.read();
+                        self.coordinator.ui.write().inputs.settings_max_tokens =
+                            pawsh_ui::TextEditState::new(
+                                cfg.active_profile().max_tokens.to_string(),
+                            );
+                        if actions.is_empty() {
+                            actions.push(HostAction::NotifyPluginUi);
+                        }
+                        actions
                     }
                     AiInputFocus::SettingsModel | AiInputFocus::SettingsBaseUrl => {
                         self.flush_non_secret_settings(focus)
@@ -1216,7 +1340,21 @@ impl UiPlugin for AiUiPlugin {
             ]),
             SettingsSearchItem::new(TAB_AI, K::FieldModel.key())
                 .with_section(K::SectionProvider.key())
-                .with_keyword(K::PlaceholderModel.key()),
+                .with_keywords([K::PlaceholderModel.key(), K::ActionFetchModels.key()]),
+            SettingsSearchItem::new(TAB_AI, K::FieldMaxTokens.key())
+                .with_section(K::SectionLimits.key())
+                .with_description(K::DescMaxTokens.key())
+                .with_keywords(["max_tokens", "limit", "output", "budget"]),
+            SettingsSearchItem::new(TAB_AI, K::FieldTemperature.key())
+                .with_section(K::SectionLimits.key())
+                .with_keywords(["temperature", "sampling", "creativity"]),
+            SettingsSearchItem::new(TAB_AI, K::FieldMaxRetries.key())
+                .with_section(K::SectionLimits.key())
+                .with_description(K::DescMaxRetries.key())
+                .with_keywords(["retry", "429", "5xx", "backoff", "rate limit"]),
+            SettingsSearchItem::new(TAB_AI, K::SectionPricing.key())
+                .with_description(K::PricingOverview.key())
+                .with_keywords(["cost", "price", "usd", "billing", "usage", "token"]),
             SettingsSearchItem::new(TAB_AI, K::FieldBaseUrl.key())
                 .with_section(K::SectionProvider.key())
                 .with_keyword(K::HintOpenAiCompatUrl.key()),

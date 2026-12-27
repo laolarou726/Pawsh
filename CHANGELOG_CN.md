@@ -10,6 +10,9 @@
 
 ### 新增
 
+- **AI 助手可配置输出上限与异步模型选择器（`pawsh.ai`）**：新增按服务商独立配置的 `max_tokens`（64–128,000，取代原有的 1024 硬编码限制）与 `temperature`（遵循 Anthropic 0.0–1.0 上限并为 OpenAI `o1`/`o3`/`o4` 推理模型自动省略 temperature），并在「偏好设置 → AI 助手」新增非阻塞的**获取模型列表**选择器（支持 OpenAI、Anthropic、Gemini `generateContent` 过滤、OpenAI 兼容接口与本地 Ollama，同时保留手动输入自定义模型 ID）。
+- **AI 429/5xx 指数退避与 `Retry-After` 自动重试（`pawsh.ai`）**：为请求阶段新增可配置的自动重试策略，支持 HTTP 429/5xx（含 Anthropic 529）及临时断连重试，完整解析 RFC 9110 `Retry-After`（相对秒数与 HTTP-date，单次上限 60 秒）并配合带抖动的指数退避，流式卡片实时显示重试倒计时且点击停止/按 Esc/停用插件时立即中止等待。
+- **AI Token 用量与预估费用统计（`pawsh.ai`）**：全面采集 5 家服务商流式与非流式响应中的输入、输出、推理及缓存命中 Token 数，在 AI 面板展示单条与本会话累计 Token 及预估美元费用徽章，并在「偏好设置 → AI 助手」提供可查看、添加、编辑与重置的模型价格表（本地 Ollama 默认 `$0.00`，未知模型优雅仅显示 Token 数）。
 - **AI 助手实时流式输出、即时中断与可折叠思考过程（`pawsh.ai`）**：为全部 5 个 BYOK 模型服务商（OpenAI、Anthropic、Gemini、OpenAI 兼容接口、Ollama）升级纯 Rust SSE/NDJSON 增量流式传输，支持有界缓冲限额、UTF-8/CRLF 跨分片边界保护、空闲与总超时控制、可保留已生成内容的「停止」按钮（`Esc`）与热禁用即时中止，以及可折叠的思考过程区域（兼容结构化推理流与 `<think>` 标签，并严格从提取/填入的 Shell 命令中剔除思考内容）。
 
 ## [1.9.0] - 2026-12-27

@@ -17,6 +17,10 @@ use crate::providers::{
     AiError, ChatRequestSpec, build_chat_request_with_options, build_streaming_http_client,
     extract_error_detail, is_loopback_host,
 };
+use crate::retry::{
+    RetryPolicy, RetryStatus, is_retryable_status, is_retryable_transport_error, next_jitter_seed,
+    sleep_with_cancel,
+};
 use crate::state::AiOverlayMode;
 use crate::streaming_parsers::{ProviderStreamDecoder, parse_non_sse_json_fallback};
 use crate::thinking::ThinkStreamParser;
@@ -24,7 +28,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use zeroize::Zeroizing;
@@ -87,12 +91,15 @@ pub enum StreamDelta {
 /// Normalized token usage counts reported by providers (reusable by P3.2 / P3.3).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamUsage {
-    /// Prompt / input token count.
+    /// Prompt / input token count (includes cached input tokens when reported).
     pub input: Option<u64>,
     /// Generated / completion token count.
     pub output: Option<u64>,
     /// Reasoning / thinking token count when separately reported.
     pub reasoning: Option<u64>,
+    /// Cached / prompt-cache read input token count when reported.
+    #[serde(default)]
+    pub cached_input: Option<u64>,
     /// Total combined token count.
     pub total: Option<u64>,
 }
@@ -108,6 +115,9 @@ impl StreamUsage {
         if other.reasoning.is_some() {
             self.reasoning = other.reasoning;
         }
+        if other.cached_input.is_some() {
+            self.cached_input = other.cached_input;
+        }
         if other.total.is_some() {
             self.total = other.total;
         } else if let (Some(i), Some(o)) = (self.input, self.output) {
@@ -120,6 +130,7 @@ impl StreamUsage {
         self.input.is_none()
             && self.output.is_none()
             && self.reasoning.is_none()
+            && self.cached_input.is_none()
             && self.total.is_none()
     }
 }
@@ -127,6 +138,9 @@ impl StreamUsage {
 /// Normalized events emitted incrementally during a streaming AI provider call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
+    /// Request encountered a retryable pre-stream HTTP 429 / 5xx or transport failure and is
+    /// sleeping before retrying (never emitted after streaming tokens begin arriving).
+    Retrying(RetryStatus),
     /// Incremental visible text or reasoning delta.
     Delta(StreamDelta),
     /// Token usage update (may arrive at stream start, stream end, or both).
@@ -171,6 +185,7 @@ pub struct AiStreamViewState {
     pub reasoning_text: String,
     pub is_thinking_active: bool,
     pub reasoning_expanded: bool,
+    pub retry_status: Option<RetryStatus>,
     pub usage: Option<StreamUsage>,
     pub finish_reason: Option<String>,
 }
@@ -183,6 +198,7 @@ impl AiStreamViewState {
         self.reasoning_text.clear();
         self.is_thinking_active = false;
         self.reasoning_expanded = false;
+        self.retry_status = None;
         self.usage = None;
         self.finish_reason = None;
     }
@@ -285,11 +301,12 @@ impl Drop for StreamingHandle {
     }
 }
 
-/// Bundled limits and timeout policies passed to [`execute_chat_stream_with_options`].
+/// Bundled limits, timeout, and retry policies passed to [`execute_chat_stream_with_options`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamExecOptions {
     pub limits: StreamLimits,
     pub timeouts: StreamTimeouts,
+    pub retry: RetryPolicy,
 }
 
 impl StreamExecOptions {
@@ -297,6 +314,7 @@ impl StreamExecOptions {
         Self {
             limits: StreamLimits::default(),
             timeouts: StreamTimeouts::from_config(config),
+            retry: RetryPolicy::from_config(config),
         }
     }
 }
@@ -345,6 +363,7 @@ where
 {
     let limits = options.limits;
     let timeouts = options.timeouts;
+    let retry_policy = options.retry;
     if cancel.is_cancelled() {
         return Ok(StreamCompletion {
             cancelled: true,
@@ -356,11 +375,13 @@ where
     let safe_user_prompt = config.build_redactor().redact(user_prompt);
     let started = Instant::now();
     let deadline = started + timeouts.overall;
+    let jitter_seed = next_jitter_seed();
 
     let mut include_stream_options = matches!(
         config.provider,
         AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible
     );
+    let mut retry_attempt: u32 = 0;
 
     let resp = loop {
         let prepared = build_chat_request_with_options(
@@ -368,6 +389,8 @@ where
                 provider: config.provider,
                 base_url: &profile.base_url,
                 model: &profile.model,
+                max_tokens: profile.max_tokens,
+                temperature: profile.temperature,
                 api_key,
                 allow_insecure_http: config.allow_insecure_http,
                 system_prompt,
@@ -401,7 +424,37 @@ where
             res = tokio::time::timeout(send_wait, req.json(&prepared.body).send()) => {
                 match res {
                     Ok(Ok(r)) => r,
-                    Ok(Err(e)) => return Err(AiError::Network(e.to_string())),
+                    Ok(Err(e)) => {
+                        if retry_attempt < retry_policy.max_retries
+                            && is_retryable_transport_error(&e)
+                        {
+                            retry_attempt += 1;
+                            let delay = retry_policy.compute_delay(
+                                retry_attempt,
+                                None,
+                                SystemTime::now(),
+                                jitter_seed,
+                            );
+                            let rem = deadline.saturating_duration_since(Instant::now());
+                            if delay.wait < rem {
+                                on_event(StreamEvent::Retrying(RetryStatus {
+                                    attempt: retry_attempt,
+                                    max_retries: retry_policy.max_retries,
+                                    wait: delay.wait,
+                                    status_code: None,
+                                    from_retry_after: false,
+                                }));
+                                if !sleep_with_cancel(delay.wait, cancel).await {
+                                    return Ok(StreamCompletion {
+                                        cancelled: true,
+                                        ..StreamCompletion::default()
+                                    });
+                                }
+                                continue;
+                            }
+                        }
+                        return Err(AiError::Network(e.to_string()));
+                    }
                     Err(_) => {
                         return Err(AiError::Timeout(
                             "timed out waiting for provider response headers".to_string(),
@@ -414,6 +467,41 @@ where
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             break response;
+        }
+
+        // Transient HTTP 429 / 5xx retry with Retry-After + exponential backoff + jitter
+        // (strictly pre-stream: never retried once 2xx streaming tokens start arriving).
+        if is_retryable_status(status) && retry_attempt < retry_policy.max_retries {
+            let retry_after_header = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string);
+            let delay = retry_policy.compute_delay(
+                retry_attempt + 1,
+                retry_after_header.as_deref(),
+                SystemTime::now(),
+                jitter_seed,
+            );
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if delay.wait < rem {
+                drop(response);
+                retry_attempt += 1;
+                on_event(StreamEvent::Retrying(RetryStatus {
+                    attempt: retry_attempt,
+                    max_retries: retry_policy.max_retries,
+                    wait: delay.wait,
+                    status_code: Some(status),
+                    from_retry_after: delay.from_retry_after,
+                }));
+                if !sleep_with_cancel(delay.wait, cancel).await {
+                    return Ok(StreamCompletion {
+                        cancelled: true,
+                        ..StreamCompletion::default()
+                    });
+                }
+                continue;
+            }
         }
 
         let err_body = read_bounded_body(
@@ -567,7 +655,7 @@ fn remaining_until(deadline: Instant) -> Result<Duration, AiError> {
         .ok_or_else(|| AiError::Timeout("overall AI stream timeout exceeded".to_string()))
 }
 
-async fn read_bounded_body(
+pub(crate) async fn read_bounded_body(
     mut resp: reqwest::Response,
     cancel: &StreamCancelToken,
     deadline: Instant,
@@ -622,6 +710,9 @@ where
 {
     for ev in raw_events {
         match ev {
+            StreamEvent::Retrying(rs) => {
+                on_event(StreamEvent::Retrying(rs));
+            }
             StreamEvent::Delta(StreamDelta::Reasoning(r)) => {
                 let split = think_parser.push_reasoning(&r);
                 if !split.reasoning.is_empty() {
@@ -779,6 +870,7 @@ mod tests {
                 input: Some(12),
                 output: Some(8),
                 reasoning: None,
+                cached_input: None,
                 total: Some(20),
             })
         );
@@ -934,6 +1026,7 @@ mod tests {
                     overall: Duration::from_secs(2),
                     chunk_idle: Duration::from_millis(80),
                 },
+                retry: RetryPolicy::default(),
             },
             |_| {},
         )
@@ -968,6 +1061,7 @@ mod tests {
                     response: 512,
                 },
                 timeouts: StreamTimeouts::from_config(&cfg),
+                retry: RetryPolicy::default(),
             },
             |_| {},
         )

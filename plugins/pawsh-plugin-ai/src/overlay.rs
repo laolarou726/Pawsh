@@ -17,7 +17,9 @@ use crate::config::{AiConfig, AiProviderKind};
 use crate::i18n::AiKey;
 use crate::overlay_stream::{
     render_reasoning_disclosure, render_stop_button, render_streaming_response_card,
+    render_usage_cost_strip,
 };
+use crate::pricing::SessionUsageTracker;
 use crate::providers::{FailedCommandDiagnosis, OutputSummary};
 use crate::safety::{AiCommandProposal, ElevatedWarningBanner, UserCommandIntent};
 use crate::service::RedactedAiPayload;
@@ -84,6 +86,7 @@ pub struct AiOverlaySnapshot {
     pub preview_payload_open: bool,
     pub elevated_confirmed: bool,
     pub run_confirmation_armed: bool,
+    pub session_usage: SessionUsageTracker,
     pub feedback: Option<AiFeedback>,
 }
 
@@ -126,6 +129,7 @@ impl AiOverlaySnapshot {
             preview_payload_open: ui.preview_payload_open,
             elevated_confirmed: ui.elevated_confirmed,
             run_confirmation_armed: ui.run_confirmation_armed,
+            session_usage: ui.session_usage.clone(),
             feedback: ui.feedback.clone(),
         }
     }
@@ -595,6 +599,17 @@ fn render_ai_panel_body(
                 body = body.child(render_summarize_onboarding(view, ct, motion));
             }
         }
+    }
+
+    if let Some(usage_strip) = render_usage_cost_strip(
+        snap.session_usage.last_message.as_ref(),
+        &snap.session_usage,
+        view,
+        ct,
+        motion,
+        sink,
+    ) {
+        body = body.child(usage_strip);
     }
 
     body.into_any_element()

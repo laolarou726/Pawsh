@@ -410,16 +410,8 @@ impl ProviderStreamDecoder {
 
         match event_kind {
             "message_start" => {
-                if let Some(usage_val) = json.pointer("/message/usage") {
-                    let usage = StreamUsage {
-                        input: usage_val.get("input_tokens").and_then(Value::as_u64),
-                        output: usage_val.get("output_tokens").and_then(Value::as_u64),
-                        reasoning: None,
-                        total: None,
-                    };
-                    if !usage.is_empty() {
-                        out.push(StreamEvent::Usage(usage));
-                    }
+                if let Some(usage) = parse_anthropic_usage(json.pointer("/message/usage")) {
+                    out.push(StreamEvent::Usage(usage));
                 }
             }
             "content_block_start" => {
@@ -475,16 +467,8 @@ impl ProviderStreamDecoder {
                 {
                     self.last_finish_reason = Some(stop_reason.to_string());
                 }
-                if let Some(usage_val) = json.get("usage") {
-                    let usage = StreamUsage {
-                        input: usage_val.get("input_tokens").and_then(Value::as_u64),
-                        output: usage_val.get("output_tokens").and_then(Value::as_u64),
-                        reasoning: None,
-                        total: None,
-                    };
-                    if !usage.is_empty() {
-                        out.push(StreamEvent::Usage(usage));
-                    }
+                if let Some(usage) = parse_anthropic_usage(json.get("usage")) {
+                    out.push(StreamEvent::Usage(usage));
                 }
             }
             "message_stop" => {
@@ -546,16 +530,8 @@ impl ProviderStreamDecoder {
             self.last_finish_reason = Some(reason.to_string());
         }
 
-        if let Some(meta) = json.get("usageMetadata") {
-            let usage = StreamUsage {
-                input: meta.get("promptTokenCount").and_then(Value::as_u64),
-                output: meta.get("candidatesTokenCount").and_then(Value::as_u64),
-                reasoning: meta.get("thoughtsTokenCount").and_then(Value::as_u64),
-                total: meta.get("totalTokenCount").and_then(Value::as_u64),
-            };
-            if !usage.is_empty() {
-                out.push(StreamEvent::Usage(usage));
-            }
+        if let Some(usage) = parse_gemini_usage(json.get("usageMetadata")) {
+            out.push(StreamEvent::Usage(usage));
         }
     }
 
@@ -607,19 +583,8 @@ impl ProviderStreamDecoder {
             self.last_finish_reason = Some(reason.to_string());
         }
 
-        let input = json.get("prompt_eval_count").and_then(Value::as_u64);
-        let output = json.get("eval_count").and_then(Value::as_u64);
-        if input.is_some() || output.is_some() {
-            let total = match (input, output) {
-                (Some(i), Some(o)) => Some(i.saturating_add(o)),
-                _ => None,
-            };
-            out.push(StreamEvent::Usage(StreamUsage {
-                input,
-                output,
-                reasoning: None,
-                total,
-            }));
+        if let Some(usage) = parse_ollama_usage(json) {
+            out.push(StreamEvent::Usage(usage));
         }
 
         if json.get("done").and_then(Value::as_bool) == Some(true) && !self.done_emitted {
@@ -741,16 +706,8 @@ pub fn parse_non_sse_json_fallback(
                 .get("stop_reason")
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
-            if let Some(u) = json.get("usage") {
-                let usage = StreamUsage {
-                    input: u.get("input_tokens").and_then(Value::as_u64),
-                    output: u.get("output_tokens").and_then(Value::as_u64),
-                    reasoning: None,
-                    total: None,
-                };
-                if !usage.is_empty() {
-                    events.push(StreamEvent::Usage(usage));
-                }
+            if let Some(usage) = parse_anthropic_usage(json.get("usage")) {
+                events.push(StreamEvent::Usage(usage));
             }
         }
         AiProviderKind::Gemini => {
@@ -775,16 +732,8 @@ pub fn parse_non_sse_json_fallback(
                 .pointer("/candidates/0/finishReason")
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
-            if let Some(meta) = json.get("usageMetadata") {
-                let usage = StreamUsage {
-                    input: meta.get("promptTokenCount").and_then(Value::as_u64),
-                    output: meta.get("candidatesTokenCount").and_then(Value::as_u64),
-                    reasoning: meta.get("thoughtsTokenCount").and_then(Value::as_u64),
-                    total: meta.get("totalTokenCount").and_then(Value::as_u64),
-                };
-                if !usage.is_empty() {
-                    events.push(StreamEvent::Usage(usage));
-                }
+            if let Some(usage) = parse_gemini_usage(json.get("usageMetadata")) {
+                events.push(StreamEvent::Usage(usage));
             }
         }
         AiProviderKind::Ollama => {
@@ -799,6 +748,21 @@ pub fn parse_non_sse_json_fallback(
     Ok(events)
 }
 
+/// Extracts normalized token usage from any non-streaming provider JSON payload.
+pub(crate) fn extract_response_usage(
+    provider: AiProviderKind,
+    json: &Value,
+) -> Option<StreamUsage> {
+    match provider {
+        AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => {
+            parse_openai_usage(json.get("usage"))
+        }
+        AiProviderKind::Anthropic => parse_anthropic_usage(json.get("usage")),
+        AiProviderKind::Gemini => parse_gemini_usage(json.get("usageMetadata")),
+        AiProviderKind::Ollama => parse_ollama_usage(json),
+    }
+}
+
 fn parse_openai_usage(val: Option<&Value>) -> Option<StreamUsage> {
     let u = val?.as_object()?;
     let usage = StreamUsage {
@@ -808,9 +772,75 @@ fn parse_openai_usage(val: Option<&Value>) -> Option<StreamUsage> {
             .get("completion_tokens_details")
             .and_then(|d| d.get("reasoning_tokens"))
             .and_then(Value::as_u64),
+        cached_input: u
+            .get("prompt_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64),
         total: u.get("total_tokens").and_then(Value::as_u64),
     };
     (!usage.is_empty()).then_some(usage)
+}
+
+fn parse_anthropic_usage(val: Option<&Value>) -> Option<StreamUsage> {
+    let u = val?.as_object()?;
+    let base_input = u.get("input_tokens").and_then(Value::as_u64);
+    let cache_read = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+    let cache_create = u
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    // Normalize Anthropic's disjoint `input_tokens` + `cache_read_input_tokens` so `cached_input <= input`
+    // holds uniformly across all 5 providers.
+    let total_input = match (base_input, cache_read) {
+        (Some(i), Some(c)) => Some(i.saturating_add(c).saturating_add(cache_create)),
+        (Some(i), None) => Some(i.saturating_add(cache_create)),
+        (None, Some(c)) => Some(c.saturating_add(cache_create)),
+        (None, None) => (cache_create > 0).then_some(cache_create),
+    };
+    let output = u.get("output_tokens").and_then(Value::as_u64);
+    let total = match (total_input, output) {
+        (Some(i), Some(o)) => Some(i.saturating_add(o)),
+        _ => None,
+    };
+    let usage = StreamUsage {
+        input: total_input,
+        output,
+        reasoning: None,
+        cached_input: cache_read,
+        total,
+    };
+    (!usage.is_empty()).then_some(usage)
+}
+
+fn parse_gemini_usage(val: Option<&Value>) -> Option<StreamUsage> {
+    let meta = val?.as_object()?;
+    let usage = StreamUsage {
+        input: meta.get("promptTokenCount").and_then(Value::as_u64),
+        output: meta.get("candidatesTokenCount").and_then(Value::as_u64),
+        reasoning: meta.get("thoughtsTokenCount").and_then(Value::as_u64),
+        cached_input: meta.get("cachedContentTokenCount").and_then(Value::as_u64),
+        total: meta.get("totalTokenCount").and_then(Value::as_u64),
+    };
+    (!usage.is_empty()).then_some(usage)
+}
+
+fn parse_ollama_usage(json: &Value) -> Option<StreamUsage> {
+    let input = json.get("prompt_eval_count").and_then(Value::as_u64);
+    let output = json.get("eval_count").and_then(Value::as_u64);
+    if input.is_none() && output.is_none() {
+        return None;
+    }
+    let total = match (input, output) {
+        (Some(i), Some(o)) => Some(i.saturating_add(o)),
+        _ => None,
+    };
+    Some(StreamUsage {
+        input,
+        output,
+        reasoning: None,
+        cached_input: None,
+        total,
+    })
 }
 
 #[cfg(test)]
@@ -856,6 +886,7 @@ mod tests {
             input: Some(42),
             output: Some(18),
             reasoning: Some(7),
+            cached_input: None,
             total: Some(60),
         })));
         assert!(events.contains(&StreamEvent::Done {
@@ -899,12 +930,14 @@ mod tests {
             input: Some(120),
             output: None,
             reasoning: None,
+            cached_input: None,
             total: None,
         })));
         assert!(events.contains(&StreamEvent::Usage(StreamUsage {
             input: None,
             output: Some(25),
             reasoning: None,
+            cached_input: None,
             total: None,
         })));
         assert!(events.contains(&StreamEvent::Done {
@@ -941,6 +974,7 @@ mod tests {
             input: Some(30),
             output: Some(12),
             reasoning: Some(9),
+            cached_input: None,
             total: Some(51),
         })));
         assert!(events.contains(&StreamEvent::Done {
@@ -1000,6 +1034,7 @@ mod tests {
             input: Some(55),
             output: Some(14),
             reasoning: None,
+            cached_input: None,
             total: Some(69),
         })));
         assert!(events.contains(&StreamEvent::Done {

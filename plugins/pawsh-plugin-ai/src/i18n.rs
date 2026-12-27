@@ -37,6 +37,170 @@ pawsh_core::define_catalog! {
             en: "Secret Redaction",
             zh_cn: "敏感信息脱敏",
         },
+        SectionLimits => "section.limits" {
+            en: "Generation & Retry Limits",
+            zh_cn: "生成参数与重试限制",
+        },
+        SectionPricing => "section.pricing" {
+            en: "Token Pricing (USD / 1M)",
+            zh_cn: "令牌定价（美元 / 百万 Token）",
+        },
+        ActionFetchModels => "models.action.fetch" {
+            en: "Fetch Models",
+            zh_cn: "获取模型列表",
+        },
+        StatusFetchingModels => "models.status.fetching" {
+            en: "Fetching…",
+            zh_cn: "获取中…",
+        },
+        ModelsAvailableCount => "models.available_count" (fn models_available_count(count)) {
+            en: "Available models ({count}) — click to select or type a custom ID above",
+            zh_cn: "可用模型（{count}）— 点击选择，或在上方手动输入自定义模型 ID",
+        },
+        ModelsEmpty => "models.empty" {
+            en: "Provider returned no compatible chat models.",
+            zh_cn: "服务商未返回可用的对话模型。",
+        },
+        ModelsFetchSuccess => "models.fetch_success" (fn models_fetch_success(count)) {
+            en: "Loaded {count} models from provider.",
+            zh_cn: "已从服务商加载 {count} 个模型。",
+        },
+        FieldMaxTokens => "limits.max_tokens.label" {
+            en: "Max Output Tokens",
+            zh_cn: "最大输出 Token 数",
+        },
+        DescMaxTokens => "limits.max_tokens.desc" {
+            en: "Per-provider response cap (64–128,000). Applied to the active provider profile.",
+            zh_cn: "按服务商独立配置的响应上限（64–128,000），作用于当前服务商配置。",
+        },
+        FieldTemperature => "limits.temperature.label" {
+            en: "Temperature",
+            zh_cn: "采样温度（Temperature）",
+        },
+        DescTemperatureRange => "limits.temperature.desc" (fn desc_temperature_range(max)) {
+            en: "Controls randomness (0.0–{max} for this provider). Lower values give more deterministic commands.",
+            zh_cn: "控制输出随机性（当前服务商支持 0.0–{max}），较低值生成命令更稳定。",
+        },
+        HintReasoningTempOmitted => "limits.temperature.omitted_reasoning" {
+            en: "Note: Reasoning models (o1/o3/o4) ignore temperature; Pawsh omits it automatically.",
+            zh_cn: "提示：推理模型（o1/o3/o4）不支持 temperature 参数，Pawsh 将自动省略。",
+        },
+        FieldMaxRetries => "limits.max_retries.label" {
+            en: "Automatic Retries (429 / 5xx)",
+            zh_cn: "自动重试次数（429 / 5xx）",
+        },
+        DescMaxRetries => "limits.max_retries.desc" {
+            en: "Retries rate-limited (429) and server errors (5xx) with Retry-After and exponential backoff (0–6).",
+            zh_cn: "遇到限流（429）或服务端错误（5xx）时按 Retry-After 与指数退避自动重试（0–6 次）。",
+        },
+        PricingOverview => "pricing.overview" {
+            en: "Estimated USD cost per 1M input/output tokens. Local Ollama models default to $0.00; customize or add any model below.",
+            zh_cn: "按每百万输入/输出 Token 的美元单价估算费用。本地 Ollama 默认 $0.00，可在下方自定义或添加任意模型价格。",
+        },
+        FieldPriceEditor => "pricing.editor.label" {
+            en: "Add or Override Model Price",
+            zh_cn: "添加或覆盖模型单价",
+        },
+        PlaceholderPriceModel => "pricing.placeholder.model" {
+            en: "Model ID (e.g. gpt-4o-mini)",
+            zh_cn: "模型 ID（如 gpt-4o-mini）",
+        },
+        PlaceholderPriceInput => "pricing.placeholder.input" {
+            en: "In $/1M",
+            zh_cn: "输入 $/1M",
+        },
+        PlaceholderPriceOutput => "pricing.placeholder.output" {
+            en: "Out $/1M",
+            zh_cn: "输出 $/1M",
+        },
+        ActionSavePrice => "pricing.action.save" {
+            en: "Save",
+            zh_cn: "保存",
+        },
+        ActionResetPrices => "pricing.action.reset" {
+            en: "Reset Prices",
+            zh_cn: "重置默认价格",
+        },
+        ActionEditPrice => "pricing.action.edit" {
+            en: "Edit model price",
+            zh_cn: "编辑模型单价",
+        },
+        ActionRemovePrice => "pricing.action.remove" {
+            en: "Remove custom price",
+            zh_cn: "移除自定义单价",
+        },
+        BadgeCustomPrice => "pricing.badge.custom" {
+            en: "Custom",
+            zh_cn: "自定义",
+        },
+        PricingEmptyModelError => "pricing.error.empty_model" {
+            en: "Enter a model ID first.",
+            zh_cn: "请先输入模型 ID。",
+        },
+        PricingEmptyPriceError => "pricing.error.empty_price" {
+            en: "Enter a numeric USD price.",
+            zh_cn: "请输入美元数字价格。",
+        },
+        PricingInvalidPriceError => "pricing.error.invalid_price" (fn pricing_invalid_price_error(value)) {
+            en: "Invalid price '{value}'.",
+            zh_cn: "无效价格“{value}”。",
+        },
+        PricingNegativePriceError => "pricing.error.negative_price" {
+            en: "Price must be a non-negative number.",
+            zh_cn: "价格必须为非负数。",
+        },
+        PricingTooHighPriceError => "pricing.error.too_high_price" (fn pricing_too_high_price_error(max)) {
+            en: "Price must be <= ${max}.",
+            zh_cn: "价格不能超过 ${max}。",
+        },
+        PricingSavedFeedback => "pricing.feedback.saved" (fn pricing_saved_feedback(model)) {
+            en: "Saved pricing override for {model}.",
+            zh_cn: "已保存 {model} 的自定义单价。",
+        },
+        PricingResetFeedback => "pricing.feedback.reset" {
+            en: "Model pricing restored to built-in defaults.",
+            zh_cn: "模型价格表已恢复为内置默认值。",
+        },
+        RetryRateLimited => "retry.rate_limited" (fn retry_rate_limited(secs, attempt, max)) {
+            en: "Rate limited — retrying in {secs}s ({attempt}/{max})…",
+            zh_cn: "触发频率限制 — {secs} 秒后重试（{attempt}/{max}）…",
+        },
+        RetryServerError => "retry.server_error" (fn retry_server_error(status, secs, attempt, max)) {
+            en: "Provider error ({status}) — retrying in {secs}s ({attempt}/{max})…",
+            zh_cn: "服务商临时错误（{status}）— {secs} 秒后重试（{attempt}/{max}）…",
+        },
+        RetryNetworkError => "retry.network_error" (fn retry_network_error(secs, attempt, max)) {
+            en: "Connection interrupted — retrying in {secs}s ({attempt}/{max})…",
+            zh_cn: "连接中断 — {secs} 秒后重试（{attempt}/{max}）…",
+        },
+        UsageMsgInOut => "usage.msg_in_out" (fn usage_msg_in_out(input, output)) {
+            en: "{input} in / {output} out",
+            zh_cn: "输入 {input} / 输出 {output}",
+        },
+        UsageMsgInOutCost => "usage.msg_in_out_cost" (fn usage_msg_in_out_cost(input, output, cost)) {
+            en: "{input} in / {output} out · {cost}",
+            zh_cn: "输入 {input} / 输出 {output} · {cost}",
+        },
+        UsageMsgTotal => "usage.msg_total" (fn usage_msg_total(total)) {
+            en: "{total} tokens",
+            zh_cn: "{total} tokens",
+        },
+        UsageMsgTotalCost => "usage.msg_total_cost" (fn usage_msg_total_cost(total, cost)) {
+            en: "{total} tokens · {cost}",
+            zh_cn: "{total} tokens · {cost}",
+        },
+        UsageSessionTotal => "usage.session_total" (fn usage_session_total(total)) {
+            en: "Session: {total} tokens",
+            zh_cn: "本会话：{total} tokens",
+        },
+        UsageSessionTotalCost => "usage.session_total_cost" (fn usage_session_total_cost(total, cost)) {
+            en: "Session: {total} tokens · {cost}",
+            zh_cn: "本会话：{total} tokens · {cost}",
+        },
+        TooltipResetSessionUsage => "usage.tooltip_reset" {
+            en: "Reset session token & cost counters",
+            zh_cn: "重置本会话 Token 与费用统计",
+        },
         RedactionOverview => "redaction.overview" {
             en: "Built-in rules automatically scrub AWS keys, JWTs, passwords, PEM private keys, GitHub/Slack/API tokens, auth headers, and database credentials before any AI request.",
             zh_cn: "在发送任何 AI 请求前，内置规则会自动脱敏 AWS 密钥、JWT、密码、PEM 私钥、GitHub/Slack/API 令牌、认证头及数据库连接凭据。",

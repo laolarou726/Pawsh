@@ -8,15 +8,26 @@
 //! Request formatting and response parsing are pure functions so all 5 providers are
 //! deterministically unit-tested offline.
 
-use crate::config::{AiConfig, AiProviderKind, EnvironmentTier};
+use crate::config::{
+    AiConfig, AiProviderKind, DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, EnvironmentTier,
+    MAX_MAX_TOKENS, MIN_MAX_TOKENS, ProviderProfileConfig,
+};
+use crate::retry::{
+    RetryPolicy, is_retryable_status, is_retryable_transport_error, next_jitter_seed,
+    sleep_with_cancel,
+};
 use crate::safety::AiCommandProposal;
+use crate::streaming::{
+    MAX_STREAM_RESPONSE_BYTES, StreamCancelToken, StreamUsage, read_bounded_body,
+};
+use crate::streaming_parsers::extract_response_usage;
 pub use crate::thinking::strip_reasoning_blocks;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt;
 use std::sync::Once;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -184,8 +195,31 @@ pub fn validate_base_url(raw: &str, allow_insecure_http: bool) -> Result<String,
     }
 }
 
+/// Returns `true` for reasoning-only OpenAI models (`o1*`, `o3*`, `o4*`) whose API rejects
+/// custom `temperature` values and uses `max_completion_tokens` instead of `max_tokens`.
+pub fn model_omits_temperature(provider: AiProviderKind, model: &str) -> bool {
+    if !matches!(provider, AiProviderKind::OpenAi) {
+        return false;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    matches!(name, "o1" | "o3" | "o4")
+        || name.starts_with("o1-")
+        || name.starts_with("o3-")
+        || name.starts_with("o4-")
+}
+
+fn clean_temperature_f64(temp: f32, max_temp: f32) -> f64 {
+    let clamped = if temp.is_finite() {
+        f64::from(temp).clamp(0.0, f64::from(max_temp))
+    } else {
+        f64::from(DEFAULT_TEMPERATURE)
+    };
+    (clamped * 100.0).round() / 100.0
+}
+
 /// Builds the exact provider-specific non-streaming HTTP request URL, auth headers, and JSON body
-/// for any of the 5 supported BYOK providers.
+/// for any of the 5 supported BYOK providers (using default `max_tokens` & `temperature`).
 pub fn build_chat_request(
     provider: AiProviderKind,
     base_url: &str,
@@ -195,11 +229,38 @@ pub fn build_chat_request(
     system_prompt: &str,
     user_prompt: &str,
 ) -> Result<PreparedHttpRequest, AiError> {
+    let profile = ProviderProfileConfig {
+        base_url: base_url.to_string(),
+        model: model.to_string(),
+        max_tokens: DEFAULT_MAX_TOKENS,
+        temperature: DEFAULT_TEMPERATURE,
+    };
+    build_chat_request_for_profile(
+        provider,
+        &profile,
+        api_key,
+        allow_insecure_http,
+        system_prompt,
+        user_prompt,
+    )
+}
+
+/// Builds a non-streaming HTTP request honoring per-provider `max_tokens` and `temperature`.
+pub fn build_chat_request_for_profile(
+    provider: AiProviderKind,
+    profile: &ProviderProfileConfig,
+    api_key: Option<&Zeroizing<String>>,
+    allow_insecure_http: bool,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<PreparedHttpRequest, AiError> {
     build_chat_request_with_options(
         &ChatRequestSpec {
             provider,
-            base_url,
-            model,
+            base_url: &profile.base_url,
+            model: &profile.model,
+            max_tokens: profile.max_tokens,
+            temperature: profile.temperature,
             api_key,
             allow_insecure_http,
             system_prompt,
@@ -211,11 +272,36 @@ pub fn build_chat_request(
 }
 
 /// Builds the exact provider-specific streaming HTTP request (`"stream": true` / `:streamGenerateContent?alt=sse`)
-/// for any of the 5 supported BYOK providers.
+/// for any of the 5 supported BYOK providers (using default `max_tokens` & `temperature`).
 pub fn build_streaming_chat_request(
     provider: AiProviderKind,
     base_url: &str,
     model: &str,
+    api_key: Option<&Zeroizing<String>>,
+    allow_insecure_http: bool,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<PreparedHttpRequest, AiError> {
+    let profile = ProviderProfileConfig {
+        base_url: base_url.to_string(),
+        model: model.to_string(),
+        max_tokens: DEFAULT_MAX_TOKENS,
+        temperature: DEFAULT_TEMPERATURE,
+    };
+    build_streaming_chat_request_for_profile(
+        provider,
+        &profile,
+        api_key,
+        allow_insecure_http,
+        system_prompt,
+        user_prompt,
+    )
+}
+
+/// Builds a streaming HTTP request honoring per-provider `max_tokens` and `temperature`.
+pub fn build_streaming_chat_request_for_profile(
+    provider: AiProviderKind,
+    profile: &ProviderProfileConfig,
     api_key: Option<&Zeroizing<String>>,
     allow_insecure_http: bool,
     system_prompt: &str,
@@ -228,8 +314,10 @@ pub fn build_streaming_chat_request(
     build_chat_request_with_options(
         &ChatRequestSpec {
             provider,
-            base_url,
-            model,
+            base_url: &profile.base_url,
+            model: &profile.model,
+            max_tokens: profile.max_tokens,
+            temperature: profile.temperature,
             api_key,
             allow_insecure_http,
             system_prompt,
@@ -244,6 +332,8 @@ pub(crate) struct ChatRequestSpec<'a> {
     pub provider: AiProviderKind,
     pub base_url: &'a str,
     pub model: &'a str,
+    pub max_tokens: u32,
+    pub temperature: f32,
     pub api_key: Option<&'a Zeroizing<String>>,
     pub allow_insecure_http: bool,
     pub system_prompt: &'a str,
@@ -265,6 +355,8 @@ pub(crate) fn build_chat_request_with_options(
             "model name must not be empty".to_string(),
         ));
     }
+    let max_tokens = spec.max_tokens.clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS);
+    let temp_val = clean_temperature_f64(spec.temperature, provider.max_temperature());
 
     let non_empty_key = spec
         .api_key
@@ -302,21 +394,29 @@ pub(crate) fn build_chat_request_with_options(
                     Zeroizing::new(format!("Bearer {}", key.as_str())),
                 ));
             }
+            let omit_temp = model_omits_temperature(provider, model);
             let mut body = json!({
                 "model": model,
-                "temperature": 0.2,
                 "messages": [
                     { "role": "system", "content": system_prompt },
                     { "role": "user", "content": user_prompt }
                 ]
             });
-            if stream && let Some(obj) = body.as_object_mut() {
-                obj.insert("stream".to_string(), Value::Bool(true));
-                if include_stream_options {
-                    obj.insert(
-                        "stream_options".to_string(),
-                        json!({ "include_usage": true }),
-                    );
+            if let Some(obj) = body.as_object_mut() {
+                if omit_temp {
+                    obj.insert("max_completion_tokens".to_string(), json!(max_tokens));
+                } else {
+                    obj.insert("max_tokens".to_string(), json!(max_tokens));
+                    obj.insert("temperature".to_string(), json!(temp_val));
+                }
+                if stream {
+                    obj.insert("stream".to_string(), Value::Bool(true));
+                    if include_stream_options {
+                        obj.insert(
+                            "stream_options".to_string(),
+                            json!({ "include_usage": true }),
+                        );
+                    }
                 }
             }
             Ok(PreparedHttpRequest { url, headers, body })
@@ -344,8 +444,8 @@ pub(crate) fn build_chat_request_with_options(
             ));
             let mut body = json!({
                 "model": model,
-                "max_tokens": 1024,
-                "temperature": 0.2,
+                "max_tokens": max_tokens,
+                "temperature": temp_val,
                 "system": system_prompt,
                 "messages": [
                     { "role": "user", "content": user_prompt }
@@ -384,7 +484,8 @@ pub(crate) fn build_chat_request_with_options(
                     }
                 ],
                 "generationConfig": {
-                    "temperature": 0.2
+                    "temperature": temp_val,
+                    "maxOutputTokens": max_tokens
                 }
             });
             Ok(PreparedHttpRequest { url, headers, body })
@@ -404,6 +505,10 @@ pub(crate) fn build_chat_request_with_options(
             let body = json!({
                 "model": model,
                 "stream": stream,
+                "options": {
+                    "temperature": temp_val,
+                    "num_predict": max_tokens
+                },
                 "messages": [
                     { "role": "system", "content": system_prompt },
                     { "role": "user", "content": user_prompt }
@@ -420,6 +525,16 @@ pub fn parse_chat_response(
     status: u16,
     raw_body: &str,
 ) -> Result<String, AiError> {
+    parse_chat_response_with_usage(provider, status, raw_body).map(|(text, _)| text)
+}
+
+/// Parses a provider's raw HTTP status & JSON response body into `(text, usage)` across all
+/// 5 providers so non-streaming callers also capture real prompt/completion/cached/reasoning tokens.
+pub fn parse_chat_response_with_usage(
+    provider: AiProviderKind,
+    status: u16,
+    raw_body: &str,
+) -> Result<(String, Option<StreamUsage>), AiError> {
     if !(200..300).contains(&status) {
         let detail = extract_error_detail(raw_body);
         return Err(AiError::HttpStatus { status, detail });
@@ -427,6 +542,7 @@ pub fn parse_chat_response(
 
     let json: Value = serde_json::from_str(raw_body)
         .map_err(|e| AiError::InvalidResponse(format!("malformed JSON response: {e}")))?;
+    let usage = extract_response_usage(provider, &json);
 
     let text = match provider {
         AiProviderKind::OpenAi | AiProviderKind::OpenAiCompatible => {
@@ -464,14 +580,16 @@ pub fn parse_chat_response(
             .map(ToString::to_string),
     };
 
-    text.map(|s| s.trim().to_string())
+    let clean_text = text
+        .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             AiError::InvalidResponse(format!(
                 "missing text content in {} response",
                 provider.slug()
             ))
-        })
+        })?;
+    Ok((clean_text, usage))
 }
 
 pub(crate) fn extract_error_detail(raw_body: &str) -> String {
@@ -492,7 +610,8 @@ pub(crate) fn extract_error_detail(raw_body: &str) -> String {
     }
 }
 
-/// Executes a [`PreparedHttpRequest`] using a lazy pure-Rust `reqwest` + `rustls` client.
+/// Executes a [`PreparedHttpRequest`] using a lazy pure-Rust `reqwest` + `rustls` client
+/// with automatic HTTP 429 / 5xx `Retry-After` exponential backoff.
 ///
 /// Applies a final defense-in-depth secret redaction pass to `user_prompt` using
 /// [`AiConfig::build_redactor`] so raw credentials can never be transmitted even if a caller
@@ -503,16 +622,57 @@ pub async fn execute_chat_request(
     system_prompt: &str,
     user_prompt: &str,
 ) -> Result<String, AiError> {
+    let cancel = StreamCancelToken::new();
+    execute_chat_request_with_usage(config, api_key, system_prompt, user_prompt, &cancel)
+        .await
+        .map(|(text, _)| text)
+}
+
+/// Non-streaming execution variant also returning captured [`StreamUsage`] and honoring
+/// cooperative cancellation during `Retry-After` backoff waits and bounded response reads.
+pub async fn execute_chat_request_with_usage(
+    config: &AiConfig,
+    api_key: Option<&Zeroizing<String>>,
+    system_prompt: &str,
+    user_prompt: &str,
+    cancel: &StreamCancelToken,
+) -> Result<(String, Option<StreamUsage>), AiError> {
+    execute_chat_request_with_bounds(
+        config,
+        api_key,
+        system_prompt,
+        user_prompt,
+        cancel,
+        MAX_STREAM_RESPONSE_BYTES,
+    )
+    .await
+}
+
+/// Bounded non-streaming execution helper used by [`execute_chat_request_with_usage`] and tests.
+pub(crate) async fn execute_chat_request_with_bounds(
+    config: &AiConfig,
+    api_key: Option<&Zeroizing<String>>,
+    system_prompt: &str,
+    user_prompt: &str,
+    cancel: &StreamCancelToken,
+    max_response_bytes: usize,
+) -> Result<(String, Option<StreamUsage>), AiError> {
     let profile = config.active_profile();
     let safe_user_prompt = config.build_redactor().redact(user_prompt);
-    let prepared = build_chat_request(
-        config.provider,
-        &profile.base_url,
-        &profile.model,
-        api_key,
-        config.allow_insecure_http,
-        system_prompt,
-        &safe_user_prompt,
+    let prepared = build_chat_request_with_options(
+        &ChatRequestSpec {
+            provider: config.provider,
+            base_url: &profile.base_url,
+            model: &profile.model,
+            max_tokens: profile.max_tokens,
+            temperature: profile.temperature,
+            api_key,
+            allow_insecure_http: config.allow_insecure_http,
+            system_prompt,
+            user_prompt: &safe_user_prompt,
+        },
+        false,
+        false,
     )?;
 
     let is_loopback = Url::parse(&prepared.url)
@@ -520,23 +680,91 @@ pub async fn execute_chat_request(
         .and_then(|u| u.host_str().map(is_loopback_host))
         .unwrap_or(false);
     let client = build_http_client_inner(config.timeout_secs, is_loopback)?;
-    let mut req = client.post(&prepared.url);
-    for (k, v) in &prepared.headers {
-        req = req.header(k.as_str(), v.as_str());
+    let retry_policy = RetryPolicy::from_config(config);
+    let overall = Duration::from_secs(config.timeout_secs.clamp(5, 180));
+    let deadline = Instant::now() + overall;
+    let jitter_seed = next_jitter_seed();
+    let mut attempt: u32 = 0;
+
+    loop {
+        if cancel.is_cancelled() {
+            return Err(AiError::Cancelled);
+        }
+        let rem = deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| AiError::Timeout("overall AI request timeout exceeded".to_string()))?;
+
+        let mut req = client.post(&prepared.url);
+        for (k, v) in &prepared.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let resp = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(AiError::Cancelled),
+            res = tokio::time::timeout(rem, req.json(&prepared.body).send()) => {
+                match res {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(e)) => {
+                        if attempt < retry_policy.max_retries && is_retryable_transport_error(&e) {
+                            attempt += 1;
+                            let delay = retry_policy.compute_delay(
+                                attempt,
+                                None,
+                                SystemTime::now(),
+                                jitter_seed,
+                            );
+                            let remaining = deadline.saturating_duration_since(Instant::now());
+                            if delay.wait < remaining {
+                                if !sleep_with_cancel(delay.wait, cancel).await {
+                                    return Err(AiError::Cancelled);
+                                }
+                                continue;
+                            }
+                        }
+                        return Err(AiError::Network(e.to_string()));
+                    }
+                    Err(_) => {
+                        return Err(AiError::Timeout(
+                            "timed out waiting for provider response".to_string(),
+                        ));
+                    }
+                }
+            }
+        };
+
+        let status = resp.status().as_u16();
+        if is_retryable_status(status) && attempt < retry_policy.max_retries {
+            let retry_after = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .map(ToString::to_string);
+            let delay = retry_policy.compute_delay(
+                attempt + 1,
+                retry_after.as_deref(),
+                SystemTime::now(),
+                jitter_seed,
+            );
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if delay.wait < remaining {
+                drop(resp);
+                attempt += 1;
+                if !sleep_with_cancel(delay.wait, cancel).await {
+                    return Err(AiError::Cancelled);
+                }
+                continue;
+            }
+        }
+
+        let body_opt =
+            read_bounded_body(resp, cancel, deadline, overall, max_response_bytes).await?;
+        let Some(body) = body_opt else {
+            return Err(AiError::Cancelled);
+        };
+
+        return parse_chat_response_with_usage(config.provider, status, &body);
     }
-    let resp = req
-        .json(&prepared.body)
-        .send()
-        .await
-        .map_err(|e| AiError::Network(e.to_string()))?;
-
-    let status = resp.status().as_u16();
-    let body = resp
-        .text()
-        .await
-        .map_err(|e| AiError::Network(e.to_string()))?;
-
-    parse_chat_response(config.provider, status, &body)
 }
 
 /// Extracts assistant text from OpenAI / OpenAI-compatible payloads, including:
