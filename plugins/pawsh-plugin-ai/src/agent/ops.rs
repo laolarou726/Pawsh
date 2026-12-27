@@ -356,8 +356,9 @@ impl AiCoordinator {
                             .map(|rec| (run_id, rec))
                     }
                     Err(prep_err) => {
-                        ui.agent.fail_planning(prep_err.clone());
-                        ui.feedback = Some(AiFeedback::Error(prep_err));
+                        let safe_err = redactor.redact(&prep_err);
+                        ui.agent.fail_planning(safe_err.clone());
+                        ui.feedback = Some(AiFeedback::Error(safe_err));
                         None
                     }
                 }

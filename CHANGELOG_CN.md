@@ -21,6 +21,10 @@
 - **AI Token 用量与预估费用统计（`pawsh.ai`）**：全面采集 5 家服务商流式与非流式响应中的输入、输出、推理及缓存命中 Token 数，在 AI 面板展示单条与本会话累计 Token 及预估美元费用徽章，并在「偏好设置 → AI 助手」提供可查看、添加、编辑与重置的模型价格表（本地 Ollama 默认 `$0.00`，未知模型优雅仅显示 Token 数）。
 - **AI 助手实时流式输出、即时中断与可折叠思考过程（`pawsh.ai`）**：为全部 5 个 BYOK 模型服务商（OpenAI、Anthropic、Gemini、OpenAI 兼容接口、Ollama）升级纯 Rust SSE/NDJSON 增量流式传输，支持有界缓冲限额、UTF-8/CRLF 跨分片边界保护、空闲与总超时控制、可保留已生成内容的「停止」按钮（`Esc`）与热禁用即时中止，以及可折叠的思考过程区域（兼容结构化推理流与 `<think>` 标签，并严格从提取/填入的 Shell 命令中剔除思考内容）。
 
+### 修复
+
+- **AI 助手测试加固与边界缺陷修复（`pawsh.ai`）**：将 `pawsh-plugin-ai` 测试套件扩展至 123 项测试，全面覆盖全部 5 个供应商的流式解析（SSE/NDJSON、UTF-8 分片、`<think>` 分离与错误帧）、5 大 AI 流程的 P1.5 敏感信息脱敏、高危命令分类（`dd of=/dev/*`、分段作用域 base64 管道执行、拆分/长参数 `rm`、链式命令与 `PROD`/`STAGING` 双重确认）、加密对话持久化防篡改/防降级保护、人工审批驱动的 Agent 模式（`ReadFile`/`RunCommand`/`McpTool`/审计日志）及 Mock stdio / Streamable HTTP MCP 服务器；同步修复了 Anthropic 缓存输入 Token 合并覆盖、Gemini `promptFeedback.blockReason` 兜底、MCP JSON 转义导致敏感参数预览漏脱敏、按 `[A-Z0-9 ]*` 严格校验的截断 PEM 私钥正文防泄漏以及危险命令规则遗漏问题。
+
 ## [1.9.0] - 2026-12-27
 
 ### 亮点

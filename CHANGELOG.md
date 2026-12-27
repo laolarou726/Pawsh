@@ -21,6 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **AI Token Usage & Estimated Cost Tracking (`pawsh.ai`)**: Captured prompt, completion, reasoning, and cached input token usage across all 5 providers' streaming and non-streaming responses; added per-message and per-session cumulative token + estimated USD cost badges in the AI drawer/overlay and an editable, resettable USD/1M pricing table in **Preferences → AI** (`$0.00` for local Ollama, tokens-only display for unpriced custom models).
 - **AI Assistant Real-Time Streaming, Cancellation & Reasoning Blocks (`pawsh.ai`)**: Upgraded all 5 BYOK providers (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama) to incremental pure-Rust SSE/NDJSON streaming with bounded buffer limits, UTF-8/CRLF chunk-boundary safety, idle/overall timeouts, a bilingual Stop button (`Esc`) that aborts in-flight requests cleanly while preserving partial output, and a collapsible Reasoning disclosure for structured thinking deltas and `<think>` blocks strictly stripped from extracted shell commands.
 
+### Fixed
+
+- **AI Assistant Test Hardening & Edge-Case Fixes (`pawsh.ai`)**: Expanded the `pawsh-plugin-ai` test suite to 123 tests covering all 5 provider streaming parsers (SSE/NDJSON, split UTF-8, `<think>` separation, error envelopes), P1.5 secret redaction across all 5 AI workflows, shell hazard classification (`dd of=/dev/*`, segment-scoped base64-piped execution, split/long-flag `rm`, chained commands, `PROD`/`STAGING` double-confirm), encrypted chat persistence tamper/no-downgrade guards, approval-gated Agent Mode (`ReadFile`/`RunCommand`/`McpTool`/audit log), and mock stdio/Streamable HTTP MCP servers; fixed Anthropic cached-input token merge, Gemini `promptFeedback.blockReason` fallback, JSON-escaped MCP secret preview redaction, unclosed-PEM truncation scrubbing (`[A-Z0-9 ]*` marker grammar), and shell safety rule gaps.
+
 ## [1.9.0] - 2026-12-27
 
 ### Highlights

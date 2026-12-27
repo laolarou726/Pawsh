@@ -7,11 +7,13 @@ use crate::agent::state_machine::{
 use crate::mcp::{McpClientManager, McpServerConfig};
 use crate::streaming::StreamCancelToken;
 use pawsh_core::SecretRedactor;
+use regex::Regex;
 use serde_json::Value;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::AsyncReadExt;
@@ -217,10 +219,14 @@ pub fn execute_read_file_bounded(
         }
     };
 
+    // Redact the full bounded UTF-8 text BEFORE slicing to `max_lines` (and close any PEM private
+    // key block truncated at the 64 KiB cap) so multi-line PEM private key body lines straddling
+    // `max_lines` or the 64 KiB boundary can NEVER leak unredacted!
+    let sanitized_full = redact_with_unclosed_pem_guard(text_str, redactor);
     let line_cap = max_lines.clamp(1, MAX_READ_FILE_LINES);
     let mut lines: Vec<&str> = Vec::with_capacity(line_cap.min(256));
     let mut line_truncated = false;
-    for line in text_str.lines() {
+    for line in sanitized_full.text.lines() {
         if lines.len() >= line_cap {
             line_truncated = true;
             break;
@@ -228,22 +234,61 @@ pub fn execute_read_file_bounded(
         lines.push(line);
     }
 
-    let mut excerpt = Zeroizing::new(lines.join("\n"));
+    let mut excerpt = lines.join("\n");
     if byte_truncated || line_truncated {
         excerpt.push_str("\n...[truncated to safe 64 KiB / line limit]");
     }
 
-    let redacted = redactor.redact_detailed(&excerpt);
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok(AgentStepOutcome {
         succeeded: true,
         exit_code: None,
-        redacted_output: redacted.text,
-        redacted_secrets_count: redacted.redacted_count,
+        redacted_output: excerpt,
+        redacted_secrets_count: sanitized_full.redacted_count,
         error: None,
         timed_out: false,
         duration_ms,
     })
+}
+
+static PEM_BEGIN_RE: OnceLock<Option<Regex>> = OnceLock::new();
+static PEM_END_RE: OnceLock<Option<Regex>> = OnceLock::new();
+
+fn pem_begin_re() -> Option<&'static Regex> {
+    PEM_BEGIN_RE
+        .get_or_init(|| Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----").ok())
+        .as_ref()
+}
+
+fn pem_end_re() -> Option<&'static Regex> {
+    PEM_END_RE
+        .get_or_init(|| Regex::new(r"-----END [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----").ok())
+        .as_ref()
+}
+
+/// Redacts `raw` through `redactor`, automatically closing any unclosed PEM private key block
+/// (e.g. truncated by a 64 KiB file or stdout cap) using the exact PEM marker grammar from
+/// `pawsh_core::redaction` so prose/docs are never corrupted and trailing key material never leaks.
+fn redact_with_unclosed_pem_guard(
+    raw: &str,
+    redactor: &SecretRedactor,
+) -> pawsh_core::RedactionResult {
+    if !redactor.is_enabled() || !raw.contains("PRIVATE KEY") {
+        return redactor.redact_detailed(raw);
+    }
+    let (Some(begin_re), Some(end_re)) = (pem_begin_re(), pem_end_re()) else {
+        return redactor.redact_detailed(raw);
+    };
+    if let Some(last_begin) = begin_re.find_iter(raw).last() {
+        let has_valid_end_after = end_re.is_match(&raw[last_begin.end()..]);
+        if !has_valid_end_after {
+            let mut closed = Zeroizing::new(String::with_capacity(raw.len() + 32));
+            closed.push_str(raw);
+            closed.push_str("\n-----END PRIVATE KEY-----");
+            return redactor.redact_detailed(&closed);
+        }
+    }
+    redactor.redact_detailed(raw)
 }
 
 /// Executes an explicitly user-approved local shell command off the UI thread with bounded
@@ -381,7 +426,7 @@ pub async fn execute_run_command_bounded(
         }
     }
 
-    let redacted = redactor.redact_detailed(&combined);
+    let redacted = redact_with_unclosed_pem_guard(&combined, redactor);
     let exit_code = status.code();
     let succeeded = exit_code == Some(0);
     let error = if succeeded {

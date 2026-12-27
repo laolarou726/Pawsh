@@ -46,6 +46,7 @@ const MAX_RATIONALE_LEN: usize = 2 * 1024;
 const MAX_PATH_LEN: usize = 1024;
 const MAX_SUMMARY_LEN: usize = 8 * 1024;
 const MAX_ARGUMENTS_JSON_BYTES: usize = 64 * 1024;
+const MAX_RAW_AGENT_RESPONSE_BYTES: usize = 256 * 1024;
 const MAX_PLAN_ITEMS: usize = 20;
 
 const fn default_read_file_max_lines() -> usize {
@@ -110,6 +111,11 @@ pub fn parse_agent_model_response(raw: &str) -> Result<AgentModelResponse, Agent
     let trimmed = stripped.trim();
     if trimmed.is_empty() {
         return Err(AgentParseError::EmptyResponse);
+    }
+    if trimmed.len() > MAX_RAW_AGENT_RESPONSE_BYTES {
+        return Err(AgentParseError::PayloadTooLarge(format!(
+            "agent response exceeds {MAX_RAW_AGENT_RESPONSE_BYTES} bytes"
+        )));
     }
 
     let json_slice = extract_json_object_slice(trimmed).ok_or_else(|| {
@@ -761,7 +767,7 @@ impl AgentRunState {
         }
 
         // Feed P1.5-redacted observation back into the next LLM planning turn.
-        let obs = format_step_observation(step_index, &step, &clean_outcome);
+        let obs = redactor.redact(&format_step_observation(step_index, &step, &clean_outcome));
         self.conversation_turns.push(ProviderChatMessage::user(obs));
         self.status = AgentRunStatus::Planning;
         Some((rec, true))
@@ -824,7 +830,9 @@ pub fn prepare_mcp_tool_step(
         ));
     }
     let policy = server.policy_for_tool(tool);
-    let raw_args = serde_json::to_string_pretty(&arguments).unwrap_or_else(|_| "{}".to_string());
+    let redacted_value = redact_json_value(&arguments, redactor);
+    let raw_args =
+        serde_json::to_string_pretty(&redacted_value).unwrap_or_else(|_| "{}".to_string());
     let redacted_arguments_preview = redactor.redact(&raw_args);
     Ok(PreparedAgentStep::McpTool {
         server_id: server.id.clone(),
@@ -835,6 +843,26 @@ pub fn prepare_mcp_tool_step(
         rationale: rationale.to_string(),
         policy,
     })
+}
+
+/// Recursively scrubs string leaves in a JSON value BEFORE serialization so JSON string escaping
+/// (e.g. `\"password\": \"...\"`) can never prevent [`SecretRedactor`] from matching secrets.
+fn redact_json_value(value: &Value, redactor: &SecretRedactor) -> Value {
+    match value {
+        Value::String(s) => Value::String(redactor.redact(s)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| redact_json_value(v, redactor))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), redact_json_value(v, redactor)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// Formats the strict system prompt instructing the LLM to emit exactly ONE structured JSON step.

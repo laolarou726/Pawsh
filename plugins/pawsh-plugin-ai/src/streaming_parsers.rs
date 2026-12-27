@@ -214,6 +214,11 @@ pub struct ProviderStreamDecoder {
     framing: ProviderFraming,
     last_finish_reason: Option<String>,
     done_emitted: bool,
+    /// Preserves Anthropic `message_start` uncached input token counts so a later `message_delta`
+    /// carrying `cache_read_input_tokens` without repeating `input_tokens` never clobbers `input`.
+    anthropic_base_input: Option<u64>,
+    anthropic_cache_create: u64,
+    anthropic_cache_read: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -238,6 +243,9 @@ impl ProviderStreamDecoder {
             framing,
             last_finish_reason: None,
             done_emitted: false,
+            anthropic_base_input: None,
+            anthropic_cache_create: 0,
+            anthropic_cache_read: None,
         }
     }
 
@@ -332,7 +340,7 @@ impl ProviderStreamDecoder {
 
     fn decode_openai_chunk(&mut self, json: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(err_val) = json.get("error").filter(|v| !v.is_null()) {
-            let detail = extract_error_detail(&err_val.to_string());
+            let detail = extract_json_error_detail(err_val);
             out.push(StreamEvent::Error(AiError::InvalidResponse(detail)));
             return;
         }
@@ -410,8 +418,19 @@ impl ProviderStreamDecoder {
 
         match event_kind {
             "message_start" => {
-                if let Some(usage) = parse_anthropic_usage(json.pointer("/message/usage")) {
-                    out.push(StreamEvent::Usage(usage));
+                if let Some(u) = json.pointer("/message/usage") {
+                    if let Some(i) = u.get("input_tokens").and_then(Value::as_u64) {
+                        self.anthropic_base_input = Some(i);
+                    }
+                    if let Some(cc) = u.get("cache_creation_input_tokens").and_then(Value::as_u64) {
+                        self.anthropic_cache_create = cc;
+                    }
+                    if let Some(cr) = u.get("cache_read_input_tokens").and_then(Value::as_u64) {
+                        self.anthropic_cache_read = Some(cr);
+                    }
+                    if let Some(usage) = parse_anthropic_usage(Some(u)) {
+                        out.push(StreamEvent::Usage(usage));
+                    }
                 }
             }
             "content_block_start" => {
@@ -467,7 +486,7 @@ impl ProviderStreamDecoder {
                 {
                     self.last_finish_reason = Some(stop_reason.to_string());
                 }
-                if let Some(usage) = parse_anthropic_usage(json.get("usage")) {
+                if let Some(usage) = self.parse_anthropic_delta_usage(json.get("usage")) {
                     out.push(StreamEvent::Usage(usage));
                 }
             }
@@ -499,7 +518,7 @@ impl ProviderStreamDecoder {
 
     fn decode_gemini_chunk(&mut self, json: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(err_val) = json.get("error").filter(|v| !v.is_null()) {
-            let detail = extract_error_detail(&err_val.to_string());
+            let detail = extract_json_error_detail(err_val);
             out.push(StreamEvent::Error(AiError::InvalidResponse(detail)));
             return;
         }
@@ -524,6 +543,7 @@ impl ProviderStreamDecoder {
 
         if let Some(reason) = json
             .pointer("/candidates/0/finishReason")
+            .or_else(|| json.pointer("/promptFeedback/blockReason"))
             .and_then(Value::as_str)
             && !reason.is_empty()
         {
@@ -533,6 +553,49 @@ impl ProviderStreamDecoder {
         if let Some(usage) = parse_gemini_usage(json.get("usageMetadata")) {
             out.push(StreamEvent::Usage(usage));
         }
+    }
+
+    fn parse_anthropic_delta_usage(&mut self, val: Option<&Value>) -> Option<StreamUsage> {
+        let u = val?.as_object()?;
+        let delta_input = u.get("input_tokens").and_then(Value::as_u64);
+        let delta_cache_read = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+        let delta_cache_create = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
+        let output = u.get("output_tokens").and_then(Value::as_u64);
+
+        if let Some(i) = delta_input {
+            self.anthropic_base_input = Some(i);
+        }
+        if let Some(cc) = delta_cache_create {
+            self.anthropic_cache_create = cc;
+        }
+        if let Some(cr) = delta_cache_read {
+            self.anthropic_cache_read = Some(cr);
+        }
+
+        let has_any_input_update =
+            delta_input.is_some() || delta_cache_read.is_some() || delta_cache_create.is_some();
+        let total_input = if has_any_input_update {
+            let base = self.anthropic_base_input.unwrap_or(0);
+            let cr = self.anthropic_cache_read.unwrap_or(0);
+            let sum = base
+                .saturating_add(cr)
+                .saturating_add(self.anthropic_cache_create);
+            Some(sum)
+        } else {
+            None
+        };
+        let total = match (total_input, output) {
+            (Some(i), Some(o)) => Some(i.saturating_add(o)),
+            _ => None,
+        };
+        let usage = StreamUsage {
+            input: total_input,
+            output,
+            reasoning: None,
+            cached_input: delta_cache_read,
+            total,
+        };
+        (!usage.is_empty()).then_some(usage)
     }
 
     fn decode_ollama_line(
@@ -551,13 +614,12 @@ impl ProviderStreamDecoder {
     }
 
     fn decode_ollama_json(&mut self, json: &Value, out: &mut Vec<StreamEvent>) {
-        if let Some(err) = json.get("error").and_then(Value::as_str)
-            && !err.trim().is_empty()
-        {
-            out.push(StreamEvent::Error(AiError::InvalidResponse(
-                err.trim().to_string(),
-            )));
-            return;
+        if let Some(err_val) = json.get("error").filter(|v| !v.is_null()) {
+            let detail = extract_json_error_detail(err_val);
+            if !detail.is_empty() {
+                out.push(StreamEvent::Error(AiError::InvalidResponse(detail)));
+                return;
+            }
         }
 
         if let Some(thinking) = json.pointer("/message/thinking").and_then(Value::as_str)
@@ -613,9 +675,7 @@ pub fn parse_non_sse_json_fallback(
     })?;
 
     if let Some(err_val) = json.get("error").filter(|v| !v.is_null()) {
-        return Err(AiError::InvalidResponse(extract_error_detail(
-            &err_val.to_string(),
-        )));
+        return Err(AiError::InvalidResponse(extract_json_error_detail(err_val)));
     }
 
     let mut events = Vec::new();
@@ -746,6 +806,13 @@ pub fn parse_non_sse_json_fallback(
 
     events.push(StreamEvent::Done { finish_reason });
     Ok(events)
+}
+
+fn extract_json_error_detail(err_val: &Value) -> String {
+    if let Some(s) = err_val.as_str().map(str::trim) {
+        return s.chars().take(240).collect();
+    }
+    extract_error_detail(&err_val.to_string())
 }
 
 /// Extracts normalized token usage from any non-streaming provider JSON payload.

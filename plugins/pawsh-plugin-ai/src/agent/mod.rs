@@ -3,6 +3,8 @@
 
 pub mod audit;
 pub mod executor;
+#[cfg(test)]
+mod hardening_tests;
 pub mod i18n;
 pub mod ops;
 pub mod state_machine;

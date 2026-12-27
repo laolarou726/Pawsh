@@ -15,6 +15,8 @@
 
 pub mod agent;
 pub mod chat;
+#[cfg(test)]
+mod chat_hardening_tests;
 pub mod chat_ops;
 #[cfg(test)]
 mod chat_tests;
@@ -31,12 +33,18 @@ pub mod overlay;
 pub mod overlay_stream;
 pub mod pricing;
 pub mod providers;
+#[cfg(test)]
+mod redaction_hardening_tests;
 pub mod retry;
 pub mod safety;
+#[cfg(test)]
+mod safety_hardening_tests;
 pub mod service;
 pub mod settings_tab;
 pub mod state;
 pub mod streaming;
+#[cfg(test)]
+mod streaming_hardening_tests;
 pub mod streaming_parsers;
 #[cfg(test)]
 mod tests;

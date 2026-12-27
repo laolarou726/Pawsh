@@ -310,12 +310,12 @@ fn hazard_rules() -> &'static [HazardRule] {
         let specs: &[(&str, CommandHazardLevel, &str)] = &[
             // Critical destructive / irreversible patterns (aligned with env-isolation guard)
             (
-                r"(?i)\brm\s+-[a-z]*r[a-z]*f\s+(/($|\s|\*)|~|\$HOME\b)|\brm\s+-[a-z]*f[a-z]*r\s+(/($|\s|\*)|~|\$HOME\b)",
+                r"(?i)\brm\s+(?:(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-[a-z]*r\b\s+-[a-z]*f|-[a-z]*f\b\s+-[a-z]*r|--recursive\s+--force|--force\s+--recursive)(?:\s+--[a-z0-9-]+)*)\s+(/($|\s|\*)|~|\$HOME\b)",
                 CommandHazardLevel::Critical,
                 "Catastrophic recursive root or home deletion",
             ),
             (
-                r"(?i)\b(mkfs(\.[a-z0-9]+)?|fdisk|parted|dd\s+if=)\b",
+                r"(?i)\b(mkfs(\.[a-z0-9]+)?|fdisk|parted)\b|\bdd\b[^\r\n;|&]*\b(if=|of=/dev/)",
                 CommandHazardLevel::Critical,
                 "Low-level disk/filesystem overwrite",
             ),
@@ -344,9 +344,14 @@ fn hazard_rules() -> &'static [HazardRule] {
                 CommandHazardLevel::Critical,
                 "Piping remote script directly into shell",
             ),
+            (
+                r"(?i)\bbase64\b[^\r\n|;&]*\|\s*(sudo\s+)?(sh|bash|zsh|dash|ksh|pwsh|powershell|eval|iex)\b",
+                CommandHazardLevel::Critical,
+                "Piping base64-decoded payload directly into shell",
+            ),
             // Dangerous state-destroying or privileged patterns
             (
-                r"(?i)\brm\s+-[a-z]*r[a-z]*f|\brm\s+-[a-z]*f[a-z]*r|\bRemove-Item\b.*-Recurse.*-Force",
+                r"(?i)\brm\s+(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-[a-z]*r\b\s+-[a-z]*f|-[a-z]*f\b\s+-[a-z]*r|--recursive\s+--force|--force\s+--recursive)\b|\bRemove-Item\b.*-Recurse.*-Force",
                 CommandHazardLevel::Dangerous,
                 "Recursive forced file deletion",
             ),
@@ -361,7 +366,7 @@ fn hazard_rules() -> &'static [HazardRule] {
                 "Destructive Git history overwrite",
             ),
             (
-                r"(?i)\bchmod\s+-R\s+777\b",
+                r"(?i)\bchmod\s+(?:(?:-[a-z]*R[a-z]*|--recursive)\s+0?777|0?777\s+(?:-[a-z]*R[a-z]*|--recursive))\b",
                 CommandHazardLevel::Dangerous,
                 "Overly permissive recursive chmod 777",
             ),

@@ -1,6 +1,8 @@
 //! Pure-Rust Model Context Protocol (MCP) client layer (stdio & Streamable HTTP) plus
 //! connection lifecycle management and Preferences UI for `pawsh.ai`.
 
+#[cfg(test)]
+mod hardening_tests;
 pub mod http;
 pub mod ops;
 pub mod protocol;
