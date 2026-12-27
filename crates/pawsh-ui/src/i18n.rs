@@ -7,7 +7,7 @@
 use crate::extension::WorkspaceRenderView;
 use gpui_kit::SharedString;
 use pawsh_core::{FormatArg, FormattedMessage, I18nSnapshot, LocalizedText, MessageKey};
-use pawsh_plugin_api::SettingsTabDescriptor;
+use pawsh_plugin_api::{SettingsTabDescriptor, TitlebarButtonDescriptor};
 
 /// Zero-copy conversion from [`LocalizedText`] (or `&'static str`) into GPUI [`SharedString`].
 pub trait LocalizedTextExt {
@@ -81,6 +81,10 @@ pub trait I18nUiExt {
     /// pre-translated literal labels (only queries the registry when `tab.label` looks like a
     /// dot-separated i18n key without whitespace).
     fn resolve_settings_tab_label(&self, tab: &SettingsTabDescriptor) -> SharedString;
+
+    /// Resolves a [`TitlebarButtonDescriptor`]'s label without wasting HashMap lookups on
+    /// already pre-translated literal labels.
+    fn resolve_titlebar_button_label(&self, button: &TitlebarButtonDescriptor) -> SharedString;
 }
 
 impl I18nUiExt for I18nSnapshot {
@@ -139,6 +143,16 @@ impl I18nUiExt for I18nSnapshot {
             SharedString::new(raw)
         }
     }
+
+    #[inline]
+    fn resolve_titlebar_button_label(&self, button: &TitlebarButtonDescriptor) -> SharedString {
+        let raw = button.label.as_str();
+        if looks_like_i18n_key(raw) {
+            self.tr_dyn(raw)
+        } else {
+            SharedString::new(raw)
+        }
+    }
 }
 
 impl I18nUiExt for WorkspaceRenderView<'_> {
@@ -180,6 +194,11 @@ impl I18nUiExt for WorkspaceRenderView<'_> {
     #[inline]
     fn resolve_settings_tab_label(&self, tab: &SettingsTabDescriptor) -> SharedString {
         self.i18n.resolve_settings_tab_label(tab)
+    }
+
+    #[inline]
+    fn resolve_titlebar_button_label(&self, button: &TitlebarButtonDescriptor) -> SharedString {
+        self.i18n.resolve_titlebar_button_label(button)
     }
 }
 

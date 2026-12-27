@@ -2343,6 +2343,7 @@ max_fuel = 1000
                     &empty_prog,
                     None,
                     None,
+                    &[],
                     &sink,
                 );
                 let sidebar = render_ssh_sidebar(

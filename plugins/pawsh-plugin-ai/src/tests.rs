@@ -1374,3 +1374,101 @@ async fn mid_stream_provider_switch_attributes_usage_to_dispatched_model_and_gua
         "cancelled prior provider fetch must never overwrite new provider error state"
     );
 }
+
+#[test]
+fn titlebar_button_filters_while_preserving_side_effects() {
+    use gpui_kit::{px, size};
+    use pawsh_core::{
+        ConnectionState, I18nRegistry, LocalShellConfig, SessionTarget, TerminalSize, ThemeTone,
+        WindowId,
+    };
+    use pawsh_plugin_api::{CommandRegistry, ServiceRegistry, TitlebarSlot};
+    use pawsh_ui::{
+        ActiveSessionsDisplay, ChromeLayoutState, HostActionSink, IconName, MotionPolicy,
+        ResolvedTheme, TerminalSettings, UiPlugin, WorkspaceRenderView,
+    };
+    use std::rc::Rc;
+
+    let store = Arc::new(InMemoryCredentialStore::new());
+    let active = Arc::new(RwLock::new(true));
+    let config = Arc::new(RwLock::new(AiConfig::default()));
+    let service = Arc::new(AiAssistantService::new(
+        Arc::clone(&active),
+        Arc::clone(&config),
+        AiCredentialVault::with_store(store),
+    ));
+    let coordinator = Arc::new(AiCoordinator::new(service, active, config));
+    let ui_plugin = AiUiPlugin::new(Arc::clone(&coordinator));
+
+    let btns = ui_plugin.titlebar_buttons();
+    assert_eq!(btns.len(), 1);
+    assert_eq!(btns[0].id, TITLEBAR_BTN_TOGGLE);
+    assert_eq!(btns[0].slot, TitlebarSlot::Right);
+    assert_eq!(
+        btns[0].icon_path.as_deref(),
+        Some(IconName::Sparkles.asset_path())
+    );
+
+    let theme = Arc::new(ResolvedTheme::core_default());
+    let motion = MotionPolicy::instant();
+    let i18n = I18nRegistry::new().snapshot();
+    let term_cfg = TerminalSettings::default();
+    let commands = CommandRegistry::new();
+    let services = ServiceRegistry::new();
+    let sid = SessionId::new();
+    let active_session = pawsh_ui::SessionSummary {
+        id: sid,
+        target: SessionTarget::local(&LocalShellConfig::default()),
+        title: "shell".to_string(),
+        detail_text: None,
+        connection_state: ConnectionState::Connected,
+        size: TerminalSize::new(80, 24),
+    };
+    let view = WorkspaceRenderView {
+        window_id: WindowId::new(),
+        theme: &theme,
+        motion: &motion,
+        i18n: &i18n,
+        system_tone: ThemeTone::Dark,
+        system_accent: None,
+        terminal_settings: &term_cfg,
+        active_sessions_display: ActiveSessionsDisplay::default(),
+        chrome_layout: ChromeLayoutState::default(),
+        tabs: &[],
+        active_tab: TabId::new(),
+        active_pane: None,
+        active_session: Some(&active_session),
+        active_cursor: None,
+        active_env_style: None,
+        all_sessions: &[],
+        zoomed_pane: None,
+        font_zoom_percent: None,
+        window_focused: true,
+        viewport_size: size(px(1100.0), px(760.0)),
+        active_overlay: None,
+        active_popover: None,
+        settings_open: false,
+        active_settings_tab: None,
+        reduce_motion: false,
+        commands: &commands,
+        quick_connect: &[],
+        plugin_descriptors: &[],
+        services: &services,
+    };
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+
+    assert_eq!(
+        ui_plugin
+            .render_titlebar_slot_filtered(TitlebarSlot::Right, &view, &[], &sink)
+            .len(),
+        1
+    );
+    let hidden_out = ui_plugin.render_titlebar_slot_filtered(
+        TitlebarSlot::Right,
+        &view,
+        &[TITLEBAR_BTN_TOGGLE.to_string()],
+        &sink,
+    );
+    assert_eq!(hidden_out.len(), 0);
+    assert_eq!(coordinator.ui.read().active_context.session_id, Some(sid));
+}

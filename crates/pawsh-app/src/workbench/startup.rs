@@ -178,6 +178,7 @@ impl PawshWorkbench {
             initial_shared_rev,
             initial_locale_rev,
             initial_appearance_rev,
+            initial_titlebar_buttons_rev,
             initial_plugin_config_rev,
             initial_config_watch_rev,
             initial_tab_transfer_rev,
@@ -198,6 +199,7 @@ impl PawshWorkbench {
                 shared.revision,
                 shared.locale_revision,
                 shared.appearance_revision,
+                shared.titlebar_buttons_revision,
                 shared.plugin_config_revision,
                 shared.config_watch_revision,
                 shared.tab_transfer_revision,
@@ -230,6 +232,7 @@ impl PawshWorkbench {
                 LogRuntime::noop(log_dir, config.logging.enabled),
                 fallback_updater,
                 fallback_history,
+                0,
                 0,
                 0,
                 0,
@@ -814,6 +817,8 @@ impl PawshWorkbench {
                     shared_ui_reduce,
                     shared_ui_scale,
                     shared_ui_density,
+                    titlebar_buttons_rev,
+                    shared_hidden_titlebar_buttons,
                     shared_system_accent,
                     shared_system_high_contrast,
                     shared_configs,
@@ -821,6 +826,8 @@ impl PawshWorkbench {
                     let shared = cx.global::<AppSharedContext>();
                     let appearance_changed =
                         shared.appearance_revision != this.last_seen_appearance_rev;
+                    let tb_changed =
+                        shared.titlebar_buttons_revision != this.last_seen_titlebar_buttons_rev;
                     let plugin_cfg_changed =
                         shared.plugin_config_revision != this.last_seen_plugin_config_rev;
                     let configs = if appearance_changed || plugin_cfg_changed {
@@ -836,6 +843,11 @@ impl PawshWorkbench {
                         != this.last_seen_config_watch_rev)
                         .then(|| shared.last_config_watch_event.clone())
                         .flatten();
+                    let hidden_tb = if tb_changed {
+                        shared.shared_hidden_titlebar_buttons.clone()
+                    } else {
+                        Vec::new()
+                    };
                     (
                         shared.revision,
                         shared.locale_revision,
@@ -849,6 +861,8 @@ impl PawshWorkbench {
                         shared.ui_reduce_motion,
                         shared.shared_ui_scale,
                         shared.shared_ui_density,
+                        shared.titlebar_buttons_revision,
+                        hidden_tb,
                         shared.shared_system_accent,
                         shared.shared_system_high_contrast,
                         configs,
@@ -892,6 +906,11 @@ impl PawshWorkbench {
                         this.plugin_host
                             .notify_config_changed(&PluginId::new(pid), &cfg);
                     }
+                    should_notify = true;
+                }
+                if titlebar_buttons_rev != this.last_seen_titlebar_buttons_rev {
+                    this.last_seen_titlebar_buttons_rev = titlebar_buttons_rev;
+                    this.state.config.ui.hidden_titlebar_buttons = shared_hidden_titlebar_buttons;
                     should_notify = true;
                 }
                 if config_watch_rev != this.last_seen_config_watch_rev {
@@ -1456,6 +1475,7 @@ impl PawshWorkbench {
             last_seen_shared_rev: initial_shared_rev,
             last_seen_locale_rev: initial_locale_rev,
             last_seen_appearance_rev: initial_appearance_rev,
+            last_seen_titlebar_buttons_rev: initial_titlebar_buttons_rev,
             last_seen_plugin_config_rev: initial_plugin_config_rev,
             last_seen_config_watch_rev: initial_config_watch_rev,
             last_seen_tab_transfer_rev: initial_tab_transfer_rev,

@@ -279,6 +279,7 @@ pub struct PawshWorkbench {
     pub(super) last_seen_shared_rev: u64,
     pub(super) last_seen_locale_rev: u64,
     last_seen_appearance_rev: u64,
+    last_seen_titlebar_buttons_rev: u64,
     last_seen_plugin_config_rev: u64,
     last_seen_config_watch_rev: u64,
     last_seen_tab_transfer_rev: u64,

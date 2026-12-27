@@ -17,7 +17,7 @@ use parking_lot::RwLock;
 use pawsh_core::{ConnectionState, PaneId, PluginId, SessionId, TabId};
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, PluginActions, PluginCapabilities,
-    SettingsSearchItem, SettingsTabDescriptor, TitlebarSlot,
+    SettingsSearchItem, SettingsTabDescriptor, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
@@ -825,6 +825,16 @@ impl UiPlugin for ContainersUiPlugin {
         }
         FormKeyDispatch::handle_paste(&mut self.ui_state.search, text);
         Some(vec![HostAction::NotifyPluginUi])
+    }
+
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: "pawsh.containers.sidebar".to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Left,
+            label: ContainersKey::SidebarTitle.key().to_string(),
+            icon_path: Some(IconName::Container.asset_path().to_string()),
+        }]
     }
 
     fn render_titlebar_slot(

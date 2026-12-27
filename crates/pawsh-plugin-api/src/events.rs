@@ -50,6 +50,16 @@ pub enum TitlebarSlot {
     Right,
 }
 
+/// Descriptor for a user-toggleable titlebar toolbar button contributed by Core or a plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitlebarButtonDescriptor {
+    pub id: String,
+    pub owner: PluginId,
+    pub slot: TitlebarSlot,
+    pub label: String,
+    pub icon_path: Option<String>,
+}
+
 /// Alignment clusters inside the bottom status bar plugin (`pawsh.status_bar`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StatusAlign {

@@ -48,7 +48,7 @@ use pawsh_core::{ConnectionState, PluginId, SessionId, SplitDirection};
 use pawsh_plugin_api::{
     AsyncRuntimeService, CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginActions,
     PluginCapabilities, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TerminalBarDock,
-    TitlebarSlot,
+    TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ssh::{
     AuthResponse, CredentialKey, CredentialStore, HostKeyDecision, ProfileJumpHostResolver,
@@ -2023,6 +2023,16 @@ impl UiPlugin for SshUiPlugin {
             && view.active_popover.is_none();
         self.ui_state
             .copy_focused_selection(active_overlay, sidebar_visible)
+    }
+
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: "pawsh.ssh.sidebar".to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Left,
+            label: SshKey::TitlebarSidebarLabel.key().to_string(),
+            icon_path: Some(IconName::Sidebar.asset_path().to_string()),
+        }]
     }
 
     fn render_titlebar_slot(

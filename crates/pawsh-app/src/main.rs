@@ -913,6 +913,8 @@ fn main() {
             ui_reduce_motion: config.ui.reduce_motion,
             shared_ui_scale: config.ui.resolved_ui_scale(),
             shared_ui_density: config.ui.ui_density,
+            titlebar_buttons_revision: 1,
+            shared_hidden_titlebar_buttons: config.ui.hidden_titlebar_buttons.clone(),
             shared_system_accent: None,
             shared_system_high_contrast: pawsh_ui::detect_system_high_contrast_cached(),
             shared_plugin_configs: HashMap::new(),

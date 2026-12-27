@@ -54,7 +54,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor, TitlebarSlot,
+    SettingsTabDescriptor, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{Badge, ButtonVariant, IconButton, TooltipView};
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
@@ -1210,6 +1210,16 @@ impl UiPlugin for SftpUiPlugin {
             return None;
         }
         self.shared.copy_focused_selection()
+    }
+
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: "pawsh.sftp.toggle".to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Right,
+            label: SftpKey::DrawerTitle.key().to_string(),
+            icon_path: Some(IconName::FolderSync.asset_path().to_string()),
+        }]
     }
 
     fn render_titlebar_slot(

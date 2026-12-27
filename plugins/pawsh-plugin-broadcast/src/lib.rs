@@ -21,7 +21,7 @@ use pawsh_plugin_api::{
     BroadcastTargetInfo, CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
     PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, TerminalBarDock,
-    TitlebarSlot,
+    TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
@@ -652,6 +652,16 @@ impl UiPlugin for BroadcastUiPlugin {
             return None;
         }
         self.process_text_input(text)
+    }
+
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: "pawsh.broadcast.toggle".to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Right,
+            label: i18n::BroadcastKey::TitlebarLabel.key().to_string(),
+            icon_path: Some(IconName::Radio.asset_path().to_string()),
+        }]
     }
 
     fn render_titlebar_slot(

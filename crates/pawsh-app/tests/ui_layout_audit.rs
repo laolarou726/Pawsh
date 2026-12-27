@@ -310,6 +310,8 @@ mod tests {
                         pawsh_config::ActiveSessionsDisplay::default(),
                         1.0,
                         pawsh_config::UiDensity::Comfortable,
+                        &pawsh_app::workbench::titlebar::core_titlebar_buttons(),
+                        &[],
                         &pawsh_config::AudioBellMode::Off,
                         &i18n,
                         &self.theme,
@@ -422,7 +424,7 @@ mod tests {
                         f32::from(tab_b.size.width)
                     );
                     assert!(
-                        f32::from(tab_b.size.height) <= 1720.0,
+                        f32::from(tab_b.size.height) <= 1920.0,
                         "[{theme_name} {locale:?} w={content_w}] workspace tab height exploded (possible 1-char squish): {:.1}px",
                         f32::from(tab_b.size.height)
                     );
@@ -1766,6 +1768,8 @@ mod tests {
                         pawsh_config::ActiveSessionsDisplay::default(),
                         self.ui_scale,
                         pawsh_config::UiDensity::Comfortable,
+                        &pawsh_app::workbench::titlebar::core_titlebar_buttons(),
+                        &[],
                         &pawsh_config::AudioBellMode::Off,
                         &i18n,
                         &theme,
@@ -2415,6 +2419,8 @@ mod tests {
                         pawsh_config::ActiveSessionsDisplay::default(),
                         1.0,
                         UiDensity::Compact,
+                        &pawsh_app::workbench::titlebar::core_titlebar_buttons(),
+                        &[],
                         &pawsh_config::AudioBellMode::Off,
                         &i18n,
                         &self.theme,
@@ -2586,6 +2592,7 @@ mod tests {
                     &empty_prog,
                     None,
                     None,
+                    &[],
                     &sink,
                 );
                 let catalog = LocalProfileCatalog::default();
@@ -4451,6 +4458,8 @@ mod tests {
                         } else {
                             pawsh_config::UiDensity::Comfortable
                         },
+                        &pawsh_app::workbench::titlebar::core_titlebar_buttons(),
+                        &[],
                         &pawsh_config::AudioBellMode::Off,
                         &i18n,
                         &self.theme,

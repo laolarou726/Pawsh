@@ -89,6 +89,10 @@ pawsh_core::define_catalog! {
             en: "{title} · Right-click to unpin",
             zh_cn: "{title} · 右键取消固定",
         },
+        TitlebarSearchLabel => "titlebar.search_label" {
+            en: "Command Palette",
+            zh_cn: "命令面板",
+        },
     }
 }
 

@@ -30,7 +30,8 @@ use pawsh_core::{ConnectionState, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
+    TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ssh::{ProfileId, TunnelId};
 use pawsh_ui::{
@@ -549,6 +550,8 @@ impl SshTunnelsUiPlugin {
     }
 }
 
+pub const TITLEBAR_BTN_TOGGLE: &str = "pawsh.ssh_tunnels.toggle";
+
 fn is_tunnels_tab_active(view: &WorkspaceRenderView<'_>) -> bool {
     view.tabs
         .iter()
@@ -735,15 +738,38 @@ impl UiPlugin for SshTunnelsUiPlugin {
         self.handle_paste(text, view)
     }
 
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: TITLEBAR_BTN_TOGGLE.to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Right,
+            label: SshTunnelsKey::Title.key().to_string(),
+            icon_path: Some(IconName::Route.asset_path().to_string()),
+        }]
+    }
+
     fn render_titlebar_slot(
         &self,
         slot: TitlebarSlot,
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
+        self.render_titlebar_slot_filtered(slot, view, &[], sink)
+    }
+
+    fn render_titlebar_slot_filtered(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        hidden_buttons: &[String],
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
         self.shared.sync_services(view.services);
         if slot == TitlebarSlot::Right {
             self.shared.set_page_open(is_tunnels_tab_active(view));
+            if hidden_buttons.iter().any(|h| h == TITLEBAR_BTN_TOGGLE) {
+                return Vec::new();
+            }
             vec![page::render_titlebar_button(&self.shared, view, sink)]
         } else {
             Vec::new()
@@ -1388,5 +1414,97 @@ Host prod-bastion
         let known = shared.known_profiles();
         assert_eq!(known.len(), 1);
         assert_eq!(known[0].name, "shared-bastion");
+    }
+
+    #[test]
+    fn titlebar_button_filters_while_preserving_side_effects() {
+        let shared = Arc::new(TunnelsSharedState::new());
+        let ui = SshTunnelsUiPlugin::with_shared(Arc::clone(&shared));
+
+        let btns = ui.titlebar_buttons();
+        assert_eq!(btns.len(), 1);
+        assert_eq!(btns[0].id, TITLEBAR_BTN_TOGGLE);
+        assert_eq!(btns[0].slot, TitlebarSlot::Right);
+        assert_eq!(
+            btns[0].icon_path.as_deref(),
+            Some(IconName::Route.asset_path())
+        );
+
+        let theme = Arc::new(pawsh_ui::ResolvedTheme::core_default());
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let i18n = pawsh_core::I18nRegistry::new().snapshot();
+        let term_cfg = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let published = Arc::new(parking_lot::RwLock::new(vec![SshProfile::new(
+            "synced-host",
+            "10.0.0.2",
+            "admin",
+        )]));
+        services.register(PluginId::from("pawsh.ssh"), published);
+        let tab_id = pawsh_core::TabId::new();
+        let tabs = [pawsh_ui::TabSummary {
+            id: tab_id,
+            title: "Tunnels".to_string(),
+            transport_id: PLUGIN_ID.to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: None,
+            has_custom_title: false,
+            is_plugin_view: true,
+            running_command: None,
+        }];
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term_cfg,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &tabs,
+            active_tab: tab_id,
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1100.0), gpui_kit::px(760.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let sink: HostActionSink = std::rc::Rc::new(|_, _, _| {});
+
+        assert_eq!(
+            ui.render_titlebar_slot_filtered(TitlebarSlot::Right, &view, &[], &sink)
+                .len(),
+            1
+        );
+        shared.set_page_open(false);
+        let hidden_out = ui.render_titlebar_slot_filtered(
+            TitlebarSlot::Right,
+            &view,
+            &[TITLEBAR_BTN_TOGGLE.to_string()],
+            &sink,
+        );
+        assert_eq!(hidden_out.len(), 0);
+        assert!(shared.is_page_open());
+        shared.refresh_known_profiles();
+        assert_eq!(shared.known_profiles().len(), 1);
     }
 }

@@ -374,6 +374,10 @@ pawsh_core::define_catalog! {
             en: "Toggle Tabs Tree Sidebar",
             zh_cn: "切换标签树侧边栏",
         },
+        TitlebarSidebarLabel => "titlebar.sidebar_label" {
+            en: "Tab Tree",
+            zh_cn: "标签树",
+        },
         SidebarViewTree => "sidebar.view_tree" {
             en: "Switch to Tree View",
             zh_cn: "切换为树形视图",

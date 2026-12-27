@@ -19,7 +19,7 @@ use pawsh_core::{
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
     PluginDescriptor, PluginState, QuickConnectProvider, ServiceRegistry, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign, TerminalBarDock, TitlebarSlot,
+    SettingsTabDescriptor, StatusAlign, TerminalBarDock, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use std::any::Any;
 use std::borrow::Cow;
@@ -305,6 +305,12 @@ impl WorkspaceRenderView<'_> {
     #[inline]
     pub fn resolve_settings_tab_label(&self, tab: &SettingsTabDescriptor) -> SharedString {
         self.i18n.resolve_settings_tab_label(tab)
+    }
+
+    /// Resolves a [`TitlebarButtonDescriptor`] label without hashing already-translated literal labels.
+    #[inline]
+    pub fn resolve_titlebar_button_label(&self, button: &TitlebarButtonDescriptor) -> SharedString {
+        self.i18n.resolve_titlebar_button_label(button)
     }
 
     /// Lock-free translation lookup against the frame's [`I18nSnapshot`].
@@ -670,7 +676,12 @@ pub trait UiPlugin: 'static {
 
     // --- 9 Visual Contribution Points ---
 
-    /// 1. Titlebar slot controls (`TitlebarSlot::Left`, `TitlebarSlot::Right`).
+    /// 1. User-toggleable titlebar toolbar buttons contributed by this plugin.
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        Vec::new()
+    }
+
+    /// Titlebar slot controls (`TitlebarSlot::Left`, `TitlebarSlot::Right`).
     fn render_titlebar_slot(
         &self,
         _slot: TitlebarSlot,
@@ -678,6 +689,31 @@ pub trait UiPlugin: 'static {
         _sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         Vec::new()
+    }
+
+    /// Filtered variant of [`Self::render_titlebar_slot`] respecting `hidden_buttons`.
+    ///
+    /// Default behavior hides the entire slot output when this plugin declares **exactly one**
+    /// button in `slot` and that button's ID appears in `hidden_buttons`. Plugins that render
+    /// multiple buttons or run non-visual sync side effects inside `render_titlebar_slot` should
+    /// override this method.
+    fn render_titlebar_slot_filtered(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        hidden_buttons: &[String],
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        if !hidden_buttons.is_empty() {
+            let mut slot_buttons = self.titlebar_buttons().into_iter().filter(|b| b.slot == slot);
+            if let Some(only) = slot_buttons.next()
+                && slot_buttons.next().is_none()
+                && hidden_buttons.iter().any(|h| h == &only.id)
+            {
+                return Vec::new();
+            }
+        }
+        self.render_titlebar_slot(slot, view, sink)
     }
 
     /// 2. Optional badge rendered inside each tab pill (e.g. split pane count).
@@ -1035,6 +1071,7 @@ pub struct UiExtensionRegistry {
     active_env_isolation: Vec<usize>,
     active_desktop_controls: Vec<usize>,
     cached_settings_tabs: Vec<SettingsTabDescriptor>,
+    cached_titlebar_buttons: Vec<TitlebarButtonDescriptor>,
 }
 
 impl UiExtensionRegistry {
@@ -1511,10 +1548,26 @@ impl UiExtensionRegistry {
         self.slots[idx].plugin.handle_text_input(text, view)
     }
 
+    /// Returns cached user-toggleable titlebar button descriptors contributed by active plugins,
+    /// ordered by plugin `(priority, registration_index)` matching titlebar render order.
+    pub fn titlebar_buttons(&self) -> &[TitlebarButtonDescriptor] {
+        &self.cached_titlebar_buttons
+    }
+
     pub fn render_titlebar_slot(
         &self,
         slot: TitlebarSlot,
         view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        self.render_titlebar_slot_filtered(slot, view, &[], sink)
+    }
+
+    pub fn render_titlebar_slot_filtered(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        hidden_buttons: &[String],
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         if self.active_titlebar.is_empty() {
@@ -1522,11 +1575,12 @@ impl UiExtensionRegistry {
         }
         let mut out = Vec::new();
         for &idx in &self.active_titlebar {
-            out.extend(
-                self.slots[idx]
-                    .plugin
-                    .render_titlebar_slot(slot, view, sink),
-            );
+            out.extend(self.slots[idx].plugin.render_titlebar_slot_filtered(
+                slot,
+                view,
+                hidden_buttons,
+                sink,
+            ));
         }
         out
     }
@@ -1686,6 +1740,7 @@ impl UiExtensionRegistry {
     /// locale switching so translated tab labels update immediately).
     pub fn refresh_settings_tabs(&mut self) {
         self.cached_settings_tabs.clear();
+        self.cached_titlebar_buttons.clear();
         for &idx in &self.active_settings {
             self.cached_settings_tabs
                 .extend(self.slots[idx].plugin.settings_tabs());
@@ -2121,6 +2176,7 @@ impl UiExtensionRegistry {
         self.active_env_isolation.clear();
         self.active_desktop_controls.clear();
         self.cached_settings_tabs.clear();
+        self.cached_titlebar_buttons.clear();
 
         let mut active_sorted: Vec<(i32, usize)> = self
             .slots
@@ -2141,6 +2197,8 @@ impl UiExtensionRegistry {
             }
             if caps.contains(PluginCapabilities::TITLEBAR_UI) {
                 self.active_titlebar.push(idx);
+                self.cached_titlebar_buttons
+                    .extend(self.slots[idx].plugin.titlebar_buttons());
                 if self.slots[idx].plugin.provides_tab_strip() {
                     self.active_tab_strip.push(idx);
                 }
@@ -3187,5 +3245,159 @@ mod tests {
             &pawsh_components::DensityMetrics::COMFORTABLE
         );
         assert_eq!(quake_view.chrome_metrics(), &crate::ChromeMetrics::COMPACT);
+    }
+
+    #[gpui_kit::test]
+    fn titlebar_buttons_cache_order_deactivation_and_filtered_rendering(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::IntoElement as _;
+
+        struct SingleBtnPlugin {
+            id: &'static str,
+            btn_id: &'static str,
+            prio: i32,
+            slot: TitlebarSlot,
+        }
+
+        impl UiPlugin for SingleBtnPlugin {
+            fn id(&self) -> PluginId {
+                PluginId::from(self.id)
+            }
+
+            fn capabilities(&self) -> PluginCapabilities {
+                PluginCapabilities::TITLEBAR_UI
+            }
+
+            fn priority(&self) -> i32 {
+                self.prio
+            }
+
+            fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+                vec![TitlebarButtonDescriptor {
+                    id: self.btn_id.to_string(),
+                    owner: self.id(),
+                    slot: self.slot,
+                    label: self.btn_id.to_string(),
+                    icon_path: None,
+                }]
+            }
+
+            fn render_titlebar_slot(
+                &self,
+                slot: TitlebarSlot,
+                _view: &WorkspaceRenderView<'_>,
+                _sink: &HostActionSink,
+            ) -> Vec<AnyElement> {
+                if slot == self.slot {
+                    vec![gpui_kit::div().into_any_element()]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+
+        let mut reg = UiExtensionRegistry::new();
+        reg.register(Box::new(SingleBtnPlugin {
+            id: "test.b",
+            btn_id: "test.b.btn",
+            prio: 50,
+            slot: TitlebarSlot::Right,
+        }));
+        reg.register(Box::new(SingleBtnPlugin {
+            id: "test.a",
+            btn_id: "test.a.btn",
+            prio: 10,
+            slot: TitlebarSlot::Right,
+        }));
+        reg.register(Box::new(SingleBtnPlugin {
+            id: "test.left",
+            btn_id: "test.left.btn",
+            prio: 20,
+            slot: TitlebarSlot::Left,
+        }));
+        assert_eq!(reg.titlebar_buttons(), &[]);
+
+        activate_slot_for_test(&mut reg, "test.b");
+        activate_slot_for_test(&mut reg, "test.a");
+        activate_slot_for_test(&mut reg, "test.left");
+
+        let ids: Vec<&str> = reg
+            .titlebar_buttons()
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["test.a.btn", "test.left.btn", "test.b.btn"]);
+
+        let theme = Arc::new(ResolvedTheme::resolve(
+            &ThemePalette::core_default(),
+            &SurfaceStyle::core_opaque(),
+        ));
+        let motion = MotionPolicy::instant();
+        let i18n = Arc::new(pawsh_core::I18nRegistry::new().snapshot());
+        let term = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term,
+            active_sessions_display: ActiveSessionsDisplay::default(),
+            chrome_layout: crate::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(600.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let sink = host_action_sink(|_, _, _| {});
+
+        assert_eq!(
+            reg.render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
+                .len(),
+            2
+        );
+        let hidden = vec!["test.a.btn".to_string()];
+        assert_eq!(
+            reg.render_titlebar_slot_filtered(TitlebarSlot::Right, &view, &hidden, &sink)
+                .len(),
+            1
+        );
+        assert_eq!(
+            reg.render_titlebar_slot_filtered(TitlebarSlot::Left, &view, &hidden, &sink)
+                .len(),
+            1
+        );
+
+        let win = cx.add_window(|_, _| gpui_kit::EmptyView);
+        gpui_kit::AppContext::update_window(cx, win.into(), |_, window, cx| {
+            let _ = reg.deactivate(&PluginId::from("test.b"), window, cx);
+        })
+        .unwrap();
+        let remaining: Vec<&str> = reg
+            .titlebar_buttons()
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect();
+        assert_eq!(remaining, vec!["test.a.btn", "test.left.btn"]);
     }
 }

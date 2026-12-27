@@ -9,8 +9,9 @@
 use crate::i18n::AppSettingsKey;
 use gpui_kit::{AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div};
 use pawsh_components::{
-    Button, ButtonVariant, Chip, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
-    SegmentedPillStyle, SettingRow, SettingsGroup, Slider, TextEditState, TextInput, ToggleRow,
+    Button, ButtonVariant, Chip, ControlSize, IconSource, SectionHeader, SegmentedControl,
+    SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup, Slider, TextEditState, TextInput,
+    ToggleRow,
 };
 use pawsh_config::{
     ActiveSessionsDisplay, AudioBellMode, QuakeEdge, QuakeLayoutPreset, QuakeMonitor,
@@ -19,10 +20,20 @@ use pawsh_config::{
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
+use pawsh_plugin_api::{TitlebarButtonDescriptor, TitlebarSlot};
 use pawsh_ui::icons::IconName;
 use pawsh_ui::{I18nUiExt, ResolvedTheme, UiScale, ui_rem};
+use rustc_hash::FxHasher;
 use std::cell::Cell;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+
+#[inline]
+fn titlebar_button_id_hash(id: &str) -> u64 {
+    let mut hasher = FxHasher::default();
+    id.hash(&mut hasher);
+    hasher.finish()
+}
 
 /// Canonical slug for Core's built-in `Workspace & Window` preferences tab.
 pub const TAB_WORKSPACE: &str = "workspace";
@@ -126,6 +137,11 @@ pub enum CoreWorkspaceAction {
     SetUiScale(f32),
     ResetUiScale,
     SetUiDensity(UiDensity),
+    SetTitlebarButtonVisible {
+        button_id: String,
+        visible: bool,
+    },
+    ResetTitlebarButtons,
     SetRestoreWorkspace(bool),
     SetRestoreWindowBounds(bool),
     SetPersistScrollback(bool),
@@ -206,6 +222,8 @@ pub fn render_workspace_tab(
     active_sessions_display: ActiveSessionsDisplay,
     ui_scale: f32,
     ui_density: UiDensity,
+    titlebar_buttons: &[TitlebarButtonDescriptor],
+    hidden_titlebar_buttons: &[String],
     audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -220,6 +238,8 @@ pub fn render_workspace_tab(
         active_sessions_display,
         ui_scale,
         ui_density,
+        titlebar_buttons,
+        hidden_titlebar_buttons,
         audio_bell,
         i18n,
         theme,
@@ -245,6 +265,8 @@ pub(crate) fn render_workspace_tab_with_highlight(
     active_sessions_display: ActiveSessionsDisplay,
     ui_scale: f32,
     ui_density: UiDensity,
+    titlebar_buttons: &[TitlebarButtonDescriptor],
+    hidden_titlebar_buttons: &[String],
     audio_bell: &AudioBellMode,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
@@ -400,6 +422,106 @@ pub(crate) fn render_workspace_tab_with_highlight(
             .motion(*motion),
         )
         .child(ui_density_row);
+
+    // 0.5 Titlebar Buttons visibility section
+    let left_tb_buttons: Vec<&TitlebarButtonDescriptor> = titlebar_buttons
+        .iter()
+        .filter(|b| b.slot == TitlebarSlot::Left)
+        .collect();
+    let right_tb_buttons: Vec<&TitlebarButtonDescriptor> = titlebar_buttons
+        .iter()
+        .filter(|b| b.slot == TitlebarSlot::Right)
+        .collect();
+    let render_tb_chips = |buttons: &[&TitlebarButtonDescriptor]| {
+        div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(ui_rem(6.0))
+            .children(buttons.iter().map(|desc| {
+                let is_hidden = hidden_titlebar_buttons.iter().any(|h| h == &desc.id);
+                let visible = !is_hidden;
+                let cb = Rc::clone(on_action);
+                let button_id = desc.id.clone();
+                let label = i18n.resolve_titlebar_button_label(desc);
+                let tip = if visible {
+                    i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonHideTip)
+                } else {
+                    i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonShowTip)
+                };
+                let mut chip = Chip::new(("ws-tb-btn", titlebar_button_id_hash(&desc.id)), label, ct)
+                    .size(ControlSize::Sm)
+                    .bordered(true)
+                    .active(visible)
+                    .tooltip(tip)
+                    .motion(*motion)
+                    .on_click(move |window, cx| {
+                        cb(
+                            CoreWorkspaceAction::SetTitlebarButtonVisible {
+                                button_id: button_id.clone(),
+                                visible: !visible,
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                if let Some(ref icon_path) = desc.icon_path {
+                    chip = chip.icon(IconSource::from(icon_path.clone()));
+                }
+                chip
+            }))
+    };
+    let mut tb_group = SettingsGroup::new(ct).motion(*motion);
+    let has_left_tb = !left_tb_buttons.is_empty();
+    if has_left_tb {
+        tb_group = tb_group.child(
+            SettingRow::new(
+                "ws-titlebar-buttons-left-row",
+                i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonsLeftTitle),
+                ct,
+            )
+            .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonsDesc))
+            .stacked(true)
+            .control(render_tb_chips(&left_tb_buttons))
+            .motion(*motion),
+        );
+    }
+    let mut right_tb_row = SettingRow::new(
+        "ws-titlebar-buttons-right-row",
+        i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonsRightTitle),
+        ct,
+    )
+    .stacked(true)
+    .control(render_tb_chips(&right_tb_buttons))
+    .motion(*motion);
+    if !has_left_tb {
+        right_tb_row = right_tb_row
+            .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonsDesc));
+    }
+    tb_group = tb_group.child(right_tb_row);
+
+    let mut tb_header = SectionHeader::new(
+        i18n.msg_shared(AppSettingsKey::WorkspaceSectionTitlebarButtons),
+        ct,
+    )
+    .icon(IconName::PanelTop);
+    if !hidden_titlebar_buttons.is_empty() {
+        let reset_tb_cb = Rc::clone(on_action);
+        tb_header = tb_header.trailing_element(
+            Button::new(
+                "ws-titlebar-buttons-show-all",
+                i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonsShowAll),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Xs)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                reset_tb_cb(CoreWorkspaceAction::ResetTitlebarButtons, window, cx);
+            }),
+        );
+    }
 
     // 1. Workspace Restoration section
     let restore_ws = workspace.restore_workspace;
@@ -1408,6 +1530,17 @@ pub(crate) fn render_workspace_tab_with_highlight(
                     .icon(IconName::ZoomIn),
                 )
                 .child(ui_scale_group)
+                .into_any_element(),
+        ))
+        .child(wrap(
+            "titlebar_buttons",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(tb_header)
+                .child(tb_group)
                 .into_any_element(),
         ))
         .child(wrap(

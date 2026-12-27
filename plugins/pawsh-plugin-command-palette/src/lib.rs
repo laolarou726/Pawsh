@@ -16,7 +16,7 @@ use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
     OverlayId, PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginInitContext, PluginManifest, PluginResult, QuickConnectProvider, SnippetProvider,
-    TitlebarSlot,
+    TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{TextEditOutcome, TextEditState};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
@@ -33,6 +33,7 @@ pub const PLUGIN_ID: &str = "pawsh.command_palette";
 pub const OVERLAY_ID: &str = "pawsh.command_palette";
 pub const CMD_TOGGLE_PALETTE: &str = "palette.toggle";
 pub const CMD_CLEAR_PINNED: &str = "palette.clear_pinned";
+pub const TITLEBAR_BTN_SEARCH: &str = "pawsh.command_palette.search";
 pub const CLI_FLAG_OPEN_QUICK_CONNECT: &str = "--open-quick-connect";
 pub const MAX_PINNED_COMMANDS: usize = 16;
 
@@ -936,17 +937,39 @@ impl UiPlugin for CommandPaletteUiPlugin {
         self.process_text_input(text, view.active_overlay)
     }
 
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: TITLEBAR_BTN_SEARCH.to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Right,
+            label: i18n::PaletteKey::TitlebarSearchLabel.key().to_string(),
+            icon_path: Some(IconName::Search.asset_path().to_string()),
+        }]
+    }
+
     fn render_titlebar_slot(
         &self,
         slot: TitlebarSlot,
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
+        self.render_titlebar_slot_filtered(slot, view, &[], sink)
+    }
+
+    fn render_titlebar_slot_filtered(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        hidden_buttons: &[String],
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
         match slot {
             TitlebarSlot::Right => {
                 let pinned = self.config.read().pinned_commands.clone();
                 let mut items = modal::render_titlebar_pinned_commands(&pinned, view, sink);
-                items.push(modal::render_titlebar_search_button(view, sink));
+                if !hidden_buttons.iter().any(|h| h == TITLEBAR_BTN_SEARCH) {
+                    items.push(modal::render_titlebar_search_button(view, sink));
+                }
                 items
             }
             TitlebarSlot::Left => Vec::new(),
@@ -1516,6 +1539,12 @@ mod tests {
             // Only active `split.right` + divider + search button render; disabled command stays in config.
             let slot_items = ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink);
             assert_eq!(slot_items.len(), 3);
+
+            // Hiding the Search button keeps user-pinned commands and their divider visible.
+            let hidden = vec![TITLEBAR_BTN_SEARCH.to_string()];
+            let filtered_items =
+                ui.render_titlebar_slot_filtered(TitlebarSlot::Right, &view, &hidden, &sink);
+            assert_eq!(filtered_items.len(), 2);
 
             // Toggling pin emits SavePluginConfig + NotifyPluginUi WITHOUT CloseOverlay.
             let actions = ui.handle_message(

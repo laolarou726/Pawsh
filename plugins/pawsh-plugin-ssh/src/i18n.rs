@@ -161,6 +161,10 @@ define_catalog! {
             en: "Toggle SSH Sidebar",
             zh_cn: "切换 SSH 侧边栏",
         },
+        TitlebarSidebarLabel => "titlebar.sidebar_label" {
+            en: "SSH Sidebar",
+            zh_cn: "SSH 侧边栏",
+        },
         TooltipAddHost => "tooltip.add_host" {
             en: "New SSH Host",
             zh_cn: "新建 SSH 主机",

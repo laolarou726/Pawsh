@@ -8,7 +8,7 @@ use crate::core_settings::{
 };
 use crate::updater::{ApplyOutcome, UpdateManager};
 use crate::workbench::PawshWorkbench;
-use gpui_kit::{ClipboardItem, Context, Window};
+use gpui_kit::{BorrowAppContext, ClipboardItem, Context, Window};
 use pawsh_components::TextEditState;
 use pawsh_config::{AudioBellMode, KeybindingOverride, NewSessionWorkingDirMode, TerminalSettings};
 use pawsh_core::PluginId;
@@ -1078,6 +1078,52 @@ impl PawshWorkbench {
             }
             CoreWorkspaceAction::SetUiDensity(density) => {
                 self.set_ui_density(density, window, cx);
+                return;
+            }
+            CoreWorkspaceAction::SetTitlebarButtonVisible { button_id, visible } => {
+                if self
+                    .state
+                    .config
+                    .ui
+                    .set_titlebar_button_visible(&button_id, visible)
+                {
+                    let hidden = self.state.config.ui.hidden_titlebar_buttons.clone();
+                    if cx.has_global::<crate::workspace_hub::AppSharedContext>() {
+                        let mut next_rev = self.last_seen_titlebar_buttons_rev;
+                        let mut next_shared_rev = self.last_seen_shared_rev;
+                        cx.update_global::<crate::workspace_hub::AppSharedContext, _>(
+                            |shared, _cx| {
+                                shared.publish_hidden_titlebar_buttons(&hidden);
+                                next_rev = shared.titlebar_buttons_revision;
+                                next_shared_rev = shared.revision;
+                            },
+                        );
+                        self.last_seen_titlebar_buttons_rev = next_rev;
+                        self.last_seen_shared_rev = next_shared_rev;
+                    }
+                    self.schedule_debounced_save(cx);
+                    cx.notify();
+                }
+                return;
+            }
+            CoreWorkspaceAction::ResetTitlebarButtons => {
+                if self.state.config.ui.reset_hidden_titlebar_buttons() {
+                    if cx.has_global::<crate::workspace_hub::AppSharedContext>() {
+                        let mut next_rev = self.last_seen_titlebar_buttons_rev;
+                        let mut next_shared_rev = self.last_seen_shared_rev;
+                        cx.update_global::<crate::workspace_hub::AppSharedContext, _>(
+                            |shared, _cx| {
+                                shared.publish_hidden_titlebar_buttons(&[]);
+                                next_rev = shared.titlebar_buttons_revision;
+                                next_shared_rev = shared.revision;
+                            },
+                        );
+                        self.last_seen_titlebar_buttons_rev = next_rev;
+                        self.last_seen_shared_rev = next_shared_rev;
+                    }
+                    self.schedule_debounced_save(cx);
+                    cx.notify();
+                }
                 return;
             }
             CoreWorkspaceAction::SetRestoreWorkspace(enabled) => {

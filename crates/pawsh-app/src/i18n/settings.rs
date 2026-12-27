@@ -1298,6 +1298,38 @@ pawsh_core::define_catalog! {
             en: "Compact",
             zh_cn: "紧凑",
         },
+        WorkspaceSectionTitlebarButtons => "workspace.section.titlebar_buttons" {
+            en: "TITLEBAR BUTTONS",
+            zh_cn: "顶部标题栏按钮",
+        },
+        WorkspaceTitlebarButtonsSearchTitle => "workspace.titlebar_buttons.search_title" {
+            en: "Titlebar Buttons",
+            zh_cn: "标题栏按钮",
+        },
+        WorkspaceTitlebarButtonsLeftTitle => "workspace.titlebar_buttons.left_title" {
+            en: "Left Area",
+            zh_cn: "左侧区域",
+        },
+        WorkspaceTitlebarButtonsRightTitle => "workspace.titlebar_buttons.right_title" {
+            en: "Right Area",
+            zh_cn: "右侧区域",
+        },
+        WorkspaceTitlebarButtonsDesc => "workspace.titlebar_buttons.desc" {
+            en: "Click to show or hide individual titlebar buttons. The Preferences button always stays visible.",
+            zh_cn: "点击可单独显示或隐藏顶部标题栏按钮，偏好设置按钮始终保留。",
+        },
+        WorkspaceTitlebarButtonsShowAll => "workspace.titlebar_buttons.show_all" {
+            en: "Show All",
+            zh_cn: "全部显示",
+        },
+        WorkspaceTitlebarButtonHideTip => "workspace.titlebar_buttons.hide_tip" {
+            en: "Shown in titlebar — click to hide",
+            zh_cn: "当前显示在标题栏中 — 点击隐藏",
+        },
+        WorkspaceTitlebarButtonShowTip => "workspace.titlebar_buttons.show_tip" {
+            en: "Hidden from titlebar — click to show",
+            zh_cn: "当前已从标题栏隐藏 — 点击显示",
+        },
         WorkspaceSectionSession => "workspace.section.session" {
             en: "WORKSPACE RESTORATION",
             zh_cn: "工作区会话恢复",

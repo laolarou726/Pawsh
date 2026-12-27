@@ -515,6 +515,11 @@ fn compute_index_fingerprint(
         tab.label.hash(&mut tabs_h);
         tab.priority.hash(&mut tabs_h);
     }
+    for btn in ctx.ui_extensions.titlebar_buttons() {
+        btn.id.hash(&mut tabs_h);
+        btn.label.hash(&mut tabs_h);
+        std::mem::discriminant(&btn.slot).hash(&mut tabs_h);
+    }
 
     let mut kb_h = FxHasher::default();
     ctx.view.commands.all().len().hash(&mut kb_h);
@@ -1360,6 +1365,35 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
             "紧凑模式",
             "界面风格",
         ],
+    );
+    let mut tb_keywords: Vec<&str> = vec![
+        AppSettingsKey::WorkspaceTitlebarButtonsLeftTitle.key(),
+        AppSettingsKey::WorkspaceTitlebarButtonsRightTitle.key(),
+        AppSettingsKey::WorkspaceTitlebarButtonsShowAll.key(),
+        "titlebar",
+        "toolbar",
+        "button",
+        "hide",
+        "show",
+        "top bar",
+        "标题栏",
+        "工具栏",
+        "按钮",
+        "隐藏",
+        "显示",
+        "顶栏",
+    ];
+    let all_tb_buttons = crate::workbench::titlebar::all_titlebar_buttons(ctx.ui_extensions);
+    for btn in &all_tb_buttons {
+        tb_keywords.push(btn.label.as_str());
+    }
+    push_ws(
+        &mut out,
+        "titlebar_buttons",
+        AppSettingsKey::WorkspaceSectionTitlebarButtons,
+        AppSettingsKey::WorkspaceTitlebarButtonsSearchTitle,
+        Some(AppSettingsKey::WorkspaceTitlebarButtonsDesc),
+        &tb_keywords,
     );
     push_ws(
         &mut out,
@@ -3657,6 +3691,92 @@ mod tests {
                         m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("audio_bell")
                     }),
                     "expected Visual Bell match in TAB_TERMINAL for ({locale:?}, '{query}')"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_search_finds_titlebar_buttons_in_en_and_zh_cn() {
+        for (locale, queries) in [
+            (Locale::En, &["titlebar buttons", "hide"][..]),
+            (Locale::ZhCn, &["标题栏按钮", "隐藏"][..]),
+        ] {
+            let i18n = test_snapshot_for_locale(locale);
+            let theme = Arc::new(ResolvedTheme::resolve(
+                &ThemePalette::core_default(),
+                &SurfaceStyle::core_opaque(),
+            ));
+            let motion = MotionPolicy::instant();
+            let term = TerminalSettings::default();
+            let ui_ext = UiExtensionRegistry::default();
+            let services = ServiceRegistry::new();
+            let cmds = CommandRegistry::default();
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme: &theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &term,
+                active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                tabs: &[],
+                active_tab: TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: size(px(1100.0), px(760.0)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: true,
+                active_settings_tab: Some(TAB_WORKSPACE),
+                reduce_motion: false,
+                commands: &cmds,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            };
+            let kb_cfg = KeybindingsConfig::default();
+            let ws_cfg = WorkspaceSettings::default();
+            let win_cfg = WindowSettings::default();
+            let ui_cfg = UiSettings::default();
+            let log_cfg = LogConfig::default();
+            let profiles = LocalProfileCatalog::default();
+            let upd_snap = make_update_snap();
+            let upd_cfg = UpdateSettings::default();
+            let cfg_dir = std::path::PathBuf::from("/tmp/pawsh-titlebar-buttons-search");
+            let ctx = make_search_context(
+                &view,
+                &ui_ext,
+                &kb_cfg,
+                &[],
+                &ws_cfg,
+                &win_cfg,
+                &ui_cfg,
+                &log_cfg,
+                &cfg_dir,
+                &profiles,
+                &upd_snap,
+                &upd_cfg,
+            );
+
+            let mut search_ui = CoreSettingsSearchUiState::default();
+            for query in queries {
+                search_ui.search_input.set_text(*query);
+                let res = search_ui.evaluate(&ctx);
+                assert!(
+                    res.displayed.iter().any(|m| {
+                        m.tab_id == TAB_WORKSPACE
+                            && m.anchor_id.as_deref() == Some("titlebar_buttons")
+                    }),
+                    "expected titlebar_buttons match in TAB_WORKSPACE for ({locale:?}, '{query}')"
                 );
             }
         }

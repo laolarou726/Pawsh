@@ -37,7 +37,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActions, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor, TabOrganizationProvider, TitlebarSlot,
+    SettingsTabDescriptor, TabOrganizationProvider, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::{
     ButtonVariant, DrawerContainer, DrawerDock, IconButton, TextEditOutcome, TextEditState,
@@ -1302,6 +1302,16 @@ impl UiPlugin for TabsUiPlugin {
             .collect();
         edit.insert_single_line(&sanitized);
         Some(vec![HostAction::NotifyPluginUi])
+    }
+
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: "pawsh.tabs.sidebar".to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Left,
+            label: i18n::TabsKey::TitlebarSidebarLabel.key().to_string(),
+            icon_path: Some(IconName::ListTree.asset_path().to_string()),
+        }]
     }
 
     fn render_titlebar_slot(

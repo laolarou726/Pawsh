@@ -118,7 +118,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
-    SettingsTabDescriptor, StatusAlign, TitlebarSlot,
+    SettingsTabDescriptor, StatusAlign, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ssh::credentials::CredentialStore;
 use pawsh_ui::components::Tone;
@@ -131,6 +131,8 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+
+pub const TITLEBAR_BTN_TOGGLE: &str = "pawsh.ai.toggle";
 
 pub const PLUGIN_ID: &str = "pawsh.ai";
 pub const TAB_AI: &str = "ai";
@@ -1371,10 +1373,30 @@ impl UiPlugin for AiUiPlugin {
         Some(self.flush_non_secret_settings(focus))
     }
 
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: TITLEBAR_BTN_TOGGLE.to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Right,
+            label: i18n::AiKey::DrawerTitle.key().to_string(),
+            icon_path: Some(IconName::Sparkles.asset_path().to_string()),
+        }]
+    }
+
     fn render_titlebar_slot(
         &self,
         slot: TitlebarSlot,
         view: &WorkspaceRenderView<'_>,
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
+        self.render_titlebar_slot_filtered(slot, view, &[], sink)
+    }
+
+    fn render_titlebar_slot_filtered(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        hidden_buttons: &[String],
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         if slot != TitlebarSlot::Right || !*self.coordinator.active.read() {
@@ -1383,6 +1405,9 @@ impl UiPlugin for AiUiPlugin {
         self.attach_sink(sink);
         self.coordinator.sync_services(view.services);
         self.capture_session_context(view);
+        if hidden_buttons.iter().any(|h| h == TITLEBAR_BTN_TOGGLE) {
+            return Vec::new();
+        }
         let drawer_open = self.coordinator.ui.read().drawer_open;
         vec![overlay::render_titlebar_toggle(drawer_open, view, sink)]
     }

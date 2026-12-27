@@ -18,7 +18,7 @@ use pawsh_core::{LayoutNode, PaneId, PluginId, SessionId, SplitDirection, TabId}
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginInitContext, PluginManifest,
-    PluginResult, TitlebarSlot,
+    PluginResult, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::{
     ActiveSessionSummary, HostActionSink, IconName, TabSummary, UiPlugin, WorkspaceRenderView,
@@ -26,6 +26,8 @@ use pawsh_ui::{
 use std::cell::RefCell;
 
 pub const PLUGIN_ID: &str = "pawsh.split_panes";
+pub const TITLEBAR_BTN_SPLIT_RIGHT: &str = "pawsh.split_panes.split_right";
+pub const TITLEBAR_BTN_SPLIT_DOWN: &str = "pawsh.split_panes.split_down";
 
 pub const CMD_SPLIT_RIGHT: &str = "split.right";
 pub const CMD_SPLIT_DOWN: &str = "split.down";
@@ -490,14 +492,49 @@ impl UiPlugin for SplitPanesUiPlugin {
         )
     }
 
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![
+            TitlebarButtonDescriptor {
+                id: TITLEBAR_BTN_SPLIT_RIGHT.to_string(),
+                owner: self.id(),
+                slot: TitlebarSlot::Right,
+                label: i18n::SplitPanesCmdKey::SplitRightTitle.key().to_string(),
+                icon_path: Some(IconName::SplitHorizontal.asset_path().to_string()),
+            },
+            TitlebarButtonDescriptor {
+                id: TITLEBAR_BTN_SPLIT_DOWN.to_string(),
+                owner: self.id(),
+                slot: TitlebarSlot::Right,
+                label: i18n::SplitPanesCmdKey::SplitDownTitle.key().to_string(),
+                icon_path: Some(IconName::SplitVertical.asset_path().to_string()),
+            },
+        ]
+    }
+
     fn render_titlebar_slot(
         &self,
         slot: TitlebarSlot,
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
+        self.render_titlebar_slot_filtered(slot, view, &[], sink)
+    }
+
+    fn render_titlebar_slot_filtered(
+        &self,
+        slot: TitlebarSlot,
+        view: &WorkspaceRenderView<'_>,
+        hidden_buttons: &[String],
+        sink: &HostActionSink,
+    ) -> Vec<AnyElement> {
         match slot {
-            TitlebarSlot::Right => layout::render_titlebar_split_buttons(view, sink),
+            TitlebarSlot::Right => {
+                let show_right = !hidden_buttons
+                    .iter()
+                    .any(|h| h == TITLEBAR_BTN_SPLIT_RIGHT);
+                let show_down = !hidden_buttons.iter().any(|h| h == TITLEBAR_BTN_SPLIT_DOWN);
+                layout::render_titlebar_split_buttons_filtered(view, show_right, show_down, sink)
+            }
             TitlebarSlot::Left => Vec::new(),
         }
     }
@@ -970,6 +1007,96 @@ mod tests {
         assert_eq!(
             host.i18n().t("cmd.pawsh.split_panes.equalize.title"),
             "均分所有窗格"
+        );
+    }
+
+    #[test]
+    fn titlebar_split_buttons_filter_independently() {
+        let (_, ui) = create_plugin();
+        let ids: Vec<String> = ui.titlebar_buttons().into_iter().map(|b| b.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                TITLEBAR_BTN_SPLIT_RIGHT.to_string(),
+                TITLEBAR_BTN_SPLIT_DOWN.to_string(),
+            ]
+        );
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let i18n = pawsh_core::I18nRegistry::new().snapshot();
+        let cmds = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let sink: HostActionSink = std::rc::Rc::new(|_, _, _| {});
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &pawsh_ui::TerminalSettings::default(),
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::TopTab,
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: true,
+            commands: &cmds,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        assert_eq!(
+            ui.render_titlebar_slot_filtered(TitlebarSlot::Right, &view, &[], &sink)
+                .len(),
+            2
+        );
+        assert_eq!(
+            ui.render_titlebar_slot_filtered(
+                TitlebarSlot::Right,
+                &view,
+                &[TITLEBAR_BTN_SPLIT_RIGHT.to_string()],
+                &sink,
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            ui.render_titlebar_slot_filtered(
+                TitlebarSlot::Right,
+                &view,
+                &[TITLEBAR_BTN_SPLIT_DOWN.to_string()],
+                &sink,
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            ui.render_titlebar_slot_filtered(
+                TitlebarSlot::Right,
+                &view,
+                &[
+                    TITLEBAR_BTN_SPLIT_RIGHT.to_string(),
+                    TITLEBAR_BTN_SPLIT_DOWN.to_string(),
+                ],
+                &sink,
+            )
+            .len(),
+            0
         );
     }
 }

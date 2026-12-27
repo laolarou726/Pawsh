@@ -180,6 +180,7 @@ impl Render for AppChromeHarnessView {
                 &empty_progress,
                 None,
                 None,
+                &[],
                 &sink,
             ),
         );
@@ -574,6 +575,7 @@ impl PawshWorkbench {
             last_seen_shared_rev: 0,
             last_seen_locale_rev: 0,
             last_seen_appearance_rev: 0,
+            last_seen_titlebar_buttons_rev: 0,
             last_seen_plugin_config_rev: 0,
             last_seen_config_watch_rev: 0,
             last_seen_tab_transfer_rev: 0,
@@ -1186,6 +1188,8 @@ impl PawshWorkbench {
                 ui_reduce_motion: Some(true),
                 shared_ui_scale: 1.0,
                 shared_ui_density: UiDensity::Comfortable,
+                titlebar_buttons_revision: 0,
+                shared_hidden_titlebar_buttons: Vec::new(),
                 shared_system_accent: None,
                 shared_system_high_contrast: SystemHighContrast::inactive(),
                 shared_plugin_configs: HashMap::new(),
@@ -1349,6 +1353,7 @@ impl PawshWorkbench {
             last_seen_shared_rev: 0,
             last_seen_locale_rev: 0,
             last_seen_appearance_rev: 0,
+            last_seen_titlebar_buttons_rev: 0,
             last_seen_plugin_config_rev: 0,
             last_seen_config_watch_rev: 0,
             last_seen_tab_transfer_rev: 0,
@@ -4346,4 +4351,67 @@ fn history_ctrl_r_intercept_vs_off_and_clear_history_confirmation_work_end_to_en
         wb.sessions.close_all();
     })
     .expect("workbench history lifecycle assertions");
+}
+
+#[gpui_kit::test]
+fn titlebar_button_visibility_actions_update_config_shared_state_and_render(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::CoreWorkspaceAction;
+    use pawsh_plugin_api::{TitlebarButtonDescriptor, TitlebarSlot};
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (wb, _, _) = PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        wb.handle_core_workspace_action(
+            CoreWorkspaceAction::SetTitlebarButtonVisible {
+                button_id: titlebar::CORE_TITLEBAR_BTN_NEW_WINDOW.to_string(),
+                visible: false,
+            },
+            window,
+            cx,
+        );
+        assert_eq!(
+            wb.state.config.ui.hidden_titlebar_buttons,
+            vec![titlebar::CORE_TITLEBAR_BTN_NEW_WINDOW.to_string()]
+        );
+        assert_eq!(
+            cx.global::<AppSharedContext>().shared_hidden_titlebar_buttons,
+            vec![titlebar::CORE_TITLEBAR_BTN_NEW_WINDOW.to_string()]
+        );
+
+        let core_btns = titlebar::core_titlebar_buttons();
+        assert_eq!(
+            core_btns.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
+            vec![
+                titlebar::CORE_TITLEBAR_BTN_NEW_WINDOW,
+                titlebar::CORE_TITLEBAR_BTN_ALWAYS_ON_TOP,
+            ]
+        );
+        assert!(
+            core_btns
+                .iter()
+                .all(|b| b.slot == TitlebarSlot::Right && b.icon_path.is_some())
+        );
+
+        let all_btns: Vec<TitlebarButtonDescriptor> =
+            titlebar::all_titlebar_buttons(&wb.ui_extensions);
+        assert_eq!(all_btns.len(), core_btns.len());
+
+        wb.handle_core_workspace_action(CoreWorkspaceAction::ResetTitlebarButtons, window, cx);
+        assert_eq!(wb.state.config.ui.hidden_titlebar_buttons, Vec::<String>::new());
+        assert_eq!(
+            cx.global::<AppSharedContext>()
+                .shared_hidden_titlebar_buttons,
+            Vec::<String>::new()
+        );
+
+        wb.sessions.close_all();
+    })
+    .expect("titlebar button visibility assertions");
 }

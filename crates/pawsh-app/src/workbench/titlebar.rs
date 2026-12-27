@@ -18,7 +18,7 @@ use pawsh_motion::{
 use pawsh_plugin_api::{
     CommandId, HostAction, OverlayId, TabDragPayload, TabDragVisualMode, TabDropIndicator,
     TabOrganizationProvider, TabSlotRect, TerminalProgressState, TerminalProgressUpdate,
-    TitlebarSlot, WorkspaceHub,
+    TitlebarButtonDescriptor, TitlebarSlot, WorkspaceHub,
 };
 use pawsh_term::LocalProfileKind;
 use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, IconName, render_icon};
@@ -50,6 +50,40 @@ pub const fn local_profile_icon(kind: LocalProfileKind) -> IconName {
         | LocalProfileKind::UnixShell
         | LocalProfileKind::Custom => IconName::Terminal,
     }
+}
+
+/// Stable ID for Core's titlebar "New Window" button.
+pub const CORE_TITLEBAR_BTN_NEW_WINDOW: &str = "core.new_window";
+
+/// Stable ID for Core's titlebar "Always on Top" pin button.
+pub const CORE_TITLEBAR_BTN_ALWAYS_ON_TOP: &str = "core.always_on_top";
+
+/// Returns Core's user-toggleable titlebar button descriptors (Preferences always remains visible).
+pub fn core_titlebar_buttons() -> Vec<TitlebarButtonDescriptor> {
+    let core_owner = PluginId::from("pawsh.core");
+    vec![
+        TitlebarButtonDescriptor {
+            id: CORE_TITLEBAR_BTN_NEW_WINDOW.to_string(),
+            owner: core_owner.clone(),
+            slot: TitlebarSlot::Right,
+            label: WorkbenchKey::TooltipNewWindow.key().to_string(),
+            icon_path: Some(IconName::AppWindow.asset_path().to_string()),
+        },
+        TitlebarButtonDescriptor {
+            id: CORE_TITLEBAR_BTN_ALWAYS_ON_TOP.to_string(),
+            owner: core_owner,
+            slot: TitlebarSlot::Right,
+            label: WorkbenchKey::TooltipAlwaysOnTop.key().to_string(),
+            icon_path: Some(IconName::Pin.asset_path().to_string()),
+        },
+    ]
+}
+
+/// Returns all user-toggleable titlebar button descriptors (active plugins + Core buttons).
+pub fn all_titlebar_buttons(ui_extensions: &UiExtensionRegistry) -> Vec<TitlebarButtonDescriptor> {
+    let mut out = ui_extensions.titlebar_buttons().to_vec();
+    out.extend(core_titlebar_buttons());
+    out
 }
 
 /// Popover ID for Core's local terminal profile switcher dropdown.
@@ -142,6 +176,7 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     tab_progress: &HashMap<TabId, TerminalProgressUpdate, S>,
     update_badge: Option<&TitlebarUpdateBadge>,
     core_drag_indicator: Option<TabDropIndicator>,
+    hidden_titlebar_buttons: &[String],
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = view.theme.as_ref();
@@ -209,7 +244,12 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     let left_items = if chrome.hide_toolbar_actions {
         Vec::new()
     } else {
-        ui_extensions.render_titlebar_slot(TitlebarSlot::Left, view, sink)
+        ui_extensions.render_titlebar_slot_filtered(
+            TitlebarSlot::Left,
+            view,
+            hidden_titlebar_buttons,
+            sink,
+        )
     };
     if !left_items.is_empty() {
         let mut left_group = div()
@@ -530,13 +570,19 @@ pub fn render_core_titlebar_with_drag<S: std::hash::BuildHasher>(
     let right_items = if chrome.hide_toolbar_actions {
         Vec::new()
     } else {
-        ui_extensions.render_titlebar_slot(TitlebarSlot::Right, view, sink)
+        ui_extensions.render_titlebar_slot_filtered(
+            TitlebarSlot::Right,
+            view,
+            hidden_titlebar_buttons,
+            sink,
+        )
     };
     bar = bar.child(render_right_toolbar(
         right_items,
         always_on_top,
         quake_visor_active,
         update_badge,
+        hidden_titlebar_buttons,
         view,
         sink,
     ));
@@ -994,6 +1040,7 @@ fn render_right_toolbar(
     always_on_top: bool,
     quake_visor_active: bool,
     update_badge: Option<&TitlebarUpdateBadge>,
+    hidden_titlebar_buttons: &[String],
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -1238,15 +1285,15 @@ fn render_right_toolbar(
         );
     }
     if !chrome.hide_toolbar_actions {
-        let new_win_sink = sink.clone();
-        let pin_sink = sink.clone();
-        let pin_tip = if always_on_top {
-            view.msg(WorkbenchKey::TooltipUnpinAlwaysOnTop)
-        } else {
-            view.msg(WorkbenchKey::TooltipAlwaysOnTop)
-        };
-        row = row
-            .child(
+        let show_new_window = !hidden_titlebar_buttons
+            .iter()
+            .any(|h| h == CORE_TITLEBAR_BTN_NEW_WINDOW);
+        let show_always_on_top = !hidden_titlebar_buttons
+            .iter()
+            .any(|h| h == CORE_TITLEBAR_BTN_ALWAYS_ON_TOP);
+        if show_new_window {
+            let new_win_sink = sink.clone();
+            row = row.child(
                 div()
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1274,8 +1321,16 @@ fn render_right_toolbar(
                             new_win_sink(HostAction::OpenNewWindow, window, cx);
                         }),
                     ),
-            )
-            .child(
+            );
+        }
+        if show_always_on_top {
+            let pin_sink = sink.clone();
+            let pin_tip = if always_on_top {
+                view.msg(WorkbenchKey::TooltipUnpinAlwaysOnTop)
+            } else {
+                view.msg(WorkbenchKey::TooltipAlwaysOnTop)
+            };
+            row = row.child(
                 div()
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1307,6 +1362,7 @@ fn render_right_toolbar(
                             }),
                     ),
             );
+        }
     }
     row.child(
         div()

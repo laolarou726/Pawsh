@@ -166,6 +166,10 @@ pub struct UiSettings {
     /// Chrome and control spacing density (`comfortable` vs `compact`).
     #[serde(default)]
     pub ui_density: UiDensity,
+    /// Stable IDs of titlebar toolbar buttons explicitly hidden by the user
+    /// (e.g. `"core.new_window"`, `"core.always_on_top"`, `"pawsh.ai.toggle"`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_titlebar_buttons: Vec<String>,
 }
 
 impl Default for UiSettings {
@@ -178,6 +182,7 @@ impl Default for UiSettings {
             active_sessions_display: ActiveSessionsDisplay::default(),
             ui_scale: Self::DEFAULT_UI_SCALE,
             ui_density: UiDensity::default(),
+            hidden_titlebar_buttons: Vec::new(),
         }
     }
 }
@@ -227,7 +232,72 @@ impl UiSettings {
         }
     }
 
-    /// Returns a copy with `ui_scale` clamped to safe bounds.
+    /// Normalizes a list of hidden titlebar button IDs (trims, drops empty entries, sorts, deduplicates).
+    pub fn normalize_hidden_titlebar_buttons(ids: &[String]) -> Vec<String> {
+        let mut out: Vec<String> = ids
+            .iter()
+            .map(|id| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(ToString::to_string)
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Returns `true` when `button_id` is explicitly hidden from the titlebar.
+    #[inline]
+    pub fn is_titlebar_button_hidden(&self, button_id: &str) -> bool {
+        let trimmed = button_id.trim();
+        !trimmed.is_empty() && self.hidden_titlebar_buttons.iter().any(|id| id == trimmed)
+    }
+
+    /// Returns `true` when `button_id` is visible in the titlebar.
+    #[inline]
+    pub fn is_titlebar_button_visible(&self, button_id: &str) -> bool {
+        !self.is_titlebar_button_hidden(button_id)
+    }
+
+    /// Sets whether `button_id` is visible in the titlebar.
+    ///
+    /// Returns `false` when `button_id` is blank or no state change occurred.
+    pub fn set_titlebar_button_visible(&mut self, button_id: &str, visible: bool) -> bool {
+        let trimmed = button_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut normalized = Self::normalize_hidden_titlebar_buttons(&self.hidden_titlebar_buttons);
+        let was_hidden = normalized.iter().any(|id| id == trimmed);
+        if visible {
+            if !was_hidden {
+                return false;
+            }
+            normalized.retain(|id| id != trimmed);
+        } else {
+            if was_hidden {
+                return false;
+            }
+            normalized.push(trimmed.to_string());
+            normalized.sort();
+            normalized.dedup();
+        }
+        let changed = self.hidden_titlebar_buttons != normalized;
+        self.hidden_titlebar_buttons = normalized;
+        changed
+    }
+
+    /// Restores all hidden titlebar buttons to visible.
+    ///
+    /// Returns `true` when at least one button was previously hidden.
+    pub fn reset_hidden_titlebar_buttons(&mut self) -> bool {
+        if self.hidden_titlebar_buttons.is_empty() {
+            return false;
+        }
+        self.hidden_titlebar_buttons.clear();
+        true
+    }
+
+    /// Returns a copy with `ui_scale` clamped to safe bounds and `hidden_titlebar_buttons` normalized.
     #[inline]
     #[must_use]
     pub fn clamped(&self) -> Self {
@@ -239,6 +309,9 @@ impl UiSettings {
             active_sessions_display: self.active_sessions_display,
             ui_scale: self.resolved_ui_scale(),
             ui_density: self.ui_density,
+            hidden_titlebar_buttons: Self::normalize_hidden_titlebar_buttons(
+                &self.hidden_titlebar_buttons,
+            ),
         }
     }
 
@@ -279,6 +352,7 @@ mod tests {
         );
         assert_eq!(def.active_sessions_display, ActiveSessionsDisplay::TopTab);
         assert_eq!(def.ui_density, UiDensity::Comfortable);
+        assert_eq!(def.hidden_titlebar_buttons, Vec::<String>::new());
         assert!(def.is_first_run());
 
         let zh = UiSettings {
@@ -289,6 +363,10 @@ mod tests {
             active_sessions_display: ActiveSessionsDisplay::LeftList,
             ui_scale: 1.25,
             ui_density: UiDensity::Compact,
+            hidden_titlebar_buttons: vec![
+                "core.always_on_top".to_string(),
+                "pawsh.ai.toggle".to_string(),
+            ],
         };
         let toml_str = toml::to_string(&zh).unwrap();
         assert!(toml_str.contains("zh-CN"));
@@ -298,6 +376,7 @@ mod tests {
         assert!(toml_str.contains("active_sessions_display = \"left_list\""));
         assert!(toml_str.contains("ui_scale = 1.25"));
         assert!(toml_str.contains("ui_density = \"compact\""));
+        assert!(toml_str.contains("hidden_titlebar_buttons"));
         let parsed: UiSettings = toml::from_str(&toml_str).unwrap();
         assert_eq!(parsed, zh);
         assert_eq!(parsed.resolved_locale(), Locale::ZhCn);
@@ -313,6 +392,57 @@ mod tests {
         );
         assert_eq!(parsed.ui_scale_percent(), 125);
         assert_eq!(parsed.ui_density, UiDensity::Compact);
+        assert!(parsed.is_titlebar_button_hidden("pawsh.ai.toggle"));
+        assert!(!parsed.is_titlebar_button_visible("core.always_on_top"));
+        assert!(parsed.is_titlebar_button_visible("core.new_window"));
+    }
+
+    #[test]
+    fn hidden_titlebar_buttons_normalize_toggle_reset_and_omit_when_empty() {
+        let legacy: AppConfig = toml::from_str("[ui]\nlocale = \"en\"\n").unwrap();
+        assert_eq!(legacy.ui.hidden_titlebar_buttons, Vec::<String>::new());
+        let encoded_empty = toml::to_string(&legacy.ui).unwrap();
+        assert!(!encoded_empty.contains("hidden_titlebar_buttons"));
+
+        let mut ui = UiSettings::default();
+        assert!(!ui.set_titlebar_button_visible("   ", false));
+        assert!(!ui.set_titlebar_button_visible("core.new_window", true));
+        assert!(ui.set_titlebar_button_visible("pawsh.ai.toggle", false));
+        assert!(!ui.set_titlebar_button_visible("pawsh.ai.toggle", false));
+        assert!(ui.set_titlebar_button_visible(" core.always_on_top ", false));
+        assert_eq!(
+            ui.hidden_titlebar_buttons,
+            vec![
+                "core.always_on_top".to_string(),
+                "pawsh.ai.toggle".to_string(),
+            ]
+        );
+        assert!(ui.set_titlebar_button_visible("core.always_on_top", true));
+        assert_eq!(
+            ui.hidden_titlebar_buttons,
+            vec!["pawsh.ai.toggle".to_string()]
+        );
+        assert!(ui.reset_hidden_titlebar_buttons());
+        assert!(!ui.reset_hidden_titlebar_buttons());
+        assert_eq!(ui.hidden_titlebar_buttons, Vec::<String>::new());
+
+        let dirty = UiSettings {
+            hidden_titlebar_buttons: vec![
+                "  pawsh.sftp.toggle ".to_string(),
+                String::new(),
+                "   ".to_string(),
+                "core.new_window".to_string(),
+                "pawsh.sftp.toggle".to_string(),
+            ],
+            ..UiSettings::default()
+        };
+        assert_eq!(
+            dirty.clamped().hidden_titlebar_buttons,
+            vec![
+                "core.new_window".to_string(),
+                "pawsh.sftp.toggle".to_string(),
+            ]
+        );
     }
 
     #[test]

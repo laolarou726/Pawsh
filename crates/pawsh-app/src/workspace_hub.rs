@@ -617,6 +617,8 @@ pub struct AppSharedContext {
     pub ui_reduce_motion: Option<bool>,
     pub shared_ui_scale: f32,
     pub shared_ui_density: UiDensity,
+    pub titlebar_buttons_revision: u64,
+    pub shared_hidden_titlebar_buttons: Vec<String>,
     pub shared_system_accent: Option<RgbColor>,
     pub shared_system_high_contrast: SystemHighContrast,
     pub shared_plugin_configs: HashMap<String, toml::Value>,
@@ -708,6 +710,13 @@ impl AppSharedContext {
         self.shared_system_accent = system_accent;
         self.shared_system_high_contrast = system_high_contrast;
         self.appearance_revision = self.appearance_revision.saturating_add(1);
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub fn publish_hidden_titlebar_buttons(&mut self, hidden: &[String]) {
+        self.shared_hidden_titlebar_buttons =
+            pawsh_config::UiSettings::normalize_hidden_titlebar_buttons(hidden);
+        self.titlebar_buttons_revision = self.titlebar_buttons_revision.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
     }
 }
@@ -1080,6 +1089,8 @@ mod tests {
             ui_reduce_motion: None,
             shared_ui_scale: 1.0,
             shared_ui_density: UiDensity::Comfortable,
+            titlebar_buttons_revision: 0,
+            shared_hidden_titlebar_buttons: Vec::new(),
             shared_system_accent: None,
             shared_system_high_contrast: SystemHighContrast::inactive(),
             shared_plugin_configs: HashMap::new(),

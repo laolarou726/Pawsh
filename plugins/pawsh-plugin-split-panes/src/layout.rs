@@ -86,22 +86,30 @@ pub fn render_titlebar_split_buttons(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> Vec<AnyElement> {
+    render_titlebar_split_buttons_filtered(view, true, true, sink)
+}
+
+/// Filtered variant of [`render_titlebar_split_buttons`] toggling each button independently.
+pub fn render_titlebar_split_buttons_filtered(
+    view: &WorkspaceRenderView<'_>,
+    show_right: bool,
+    show_down: bool,
+    sink: &HostActionSink,
+) -> Vec<AnyElement> {
+    if !show_right && !show_down {
+        return Vec::new();
+    }
     let policy = view.effective_motion();
     let btn_box = view.chrome_metrics().titlebar_btn_box;
-    let split_right_sink = sink.clone();
-    let split_down_sink = sink.clone();
+    let mut out = Vec::with_capacity(usize::from(show_right) + usize::from(show_down));
 
-    let right_shortcut = view
-        .commands
-        .get(&CommandId::from(CMD_SPLIT_RIGHT))
-        .and_then(CommandSpec::shortcut_hint);
-    let down_shortcut = view
-        .commands
-        .get(&CommandId::from(CMD_SPLIT_DOWN))
-        .and_then(CommandSpec::shortcut_hint);
-
-    vec![
-        titlebar_icon_button(
+    if show_right {
+        let split_right_sink = sink.clone();
+        let right_shortcut = view
+            .commands
+            .get(&CommandId::from(CMD_SPLIT_RIGHT))
+            .and_then(CommandSpec::shortcut_hint);
+        out.push(titlebar_icon_button(
             "titlebar-split-right",
             IconName::SplitHorizontal,
             btn_box,
@@ -119,8 +127,16 @@ pub fn render_titlebar_split_buttons(
                     cx,
                 );
             },
-        ),
-        titlebar_icon_button(
+        ));
+    }
+
+    if show_down {
+        let split_down_sink = sink.clone();
+        let down_shortcut = view
+            .commands
+            .get(&CommandId::from(CMD_SPLIT_DOWN))
+            .and_then(CommandSpec::shortcut_hint);
+        out.push(titlebar_icon_button(
             "titlebar-split-down",
             IconName::SplitVertical,
             btn_box,
@@ -138,8 +154,10 @@ pub fn render_titlebar_split_buttons(
                     cx,
                 );
             },
-        ),
-    ]
+        ));
+    }
+
+    out
 }
 
 #[allow(

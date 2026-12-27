@@ -44,7 +44,7 @@ use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, OverlayId,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SnippetProvider,
-    SyncContributor, TitlebarSlot,
+    SyncContributor, TitlebarButtonDescriptor, TitlebarSlot,
 };
 use pawsh_ui::components::TextEditOutcome;
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
@@ -1030,6 +1030,16 @@ impl UiPlugin for SnippetsUiPlugin {
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
         self.handle_paste(text, view)
+    }
+
+    fn titlebar_buttons(&self) -> Vec<TitlebarButtonDescriptor> {
+        vec![TitlebarButtonDescriptor {
+            id: "pawsh.snippets.toggle".to_string(),
+            owner: self.id(),
+            slot: TitlebarSlot::Right,
+            label: i18n::SnippetsKey::DrawerTitle.key().to_string(),
+            icon_path: Some(IconName::Code.asset_path().to_string()),
+        }]
     }
 
     fn render_titlebar_slot(

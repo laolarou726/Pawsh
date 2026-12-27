@@ -194,6 +194,7 @@ impl Render for PawshWorkbench {
                 &self.state.tab_progress,
                 titlebar_update_badge.as_ref(),
                 self.core_tab_drag_indicator,
+                &self.state.config.ui.hidden_titlebar_buttons,
                 &sink,
             ))
         } else {
