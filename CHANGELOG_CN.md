@@ -8,8 +8,18 @@
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-27
+
+### 亮点
+
+全面交付第四阶段**远程工作流升级**，以纯 Rust 覆盖 SSH、SFTP、串口、容器、RDP 与 VNC 六大场景：新增终端带内 **ZMODEM 与 `trzsz` 文件传输**（支持 `ZRPOS` 断点续传、递归目录、拖放上传以及串口 XMODEM/XMODEM-1K/YMODEM）；发布 **SFTP 2.0**，带来可配置并发传输、速率/ETA 估算、断线自动续传、带预演预览表的单向/双向文件夹比对与同步、服务端压缩/解压/符号链接/`chown`/`copy-data`、语义化文件图标与持久化传输历史；新增面向 RDP、VNC 及常用数据库端口的**通过 SSH 主机连接**临时隧道与快捷模板；补齐 **OpenSSH 配置指令**、`Match exec`/`localnetwork`/`tagged` 求值与按主机开启的**旧设备弱加密兼容模式**；升级 SSH 认证体系，带来**macOS/Linux 原生纯 Rust FIDO2 CTAP2 HID**、**钥匙串托管 RFC 6238 TOTP 自动填充**与**运行时动态加载 GSSAPI/Kerberos**；并完善远程体验：SSH 实时延迟徽章与多级嵌套主机文件夹、容器全生命周期管理/详情/实时监控/托管 `kubectl port-forward`、RDP 沙箱驱动器重定向（`rdpdr`）/本地音频（`rdpsnd`）/纯 Rust RD Gateway/多显示器布局，以及 VNC Apple ARD 与 MS-Logon II 认证。
+
 ### 新增
 
+- **SSH 实时延迟徽章与多级嵌套主机文件夹（`pawsh.ssh`）**：新增零空闲唤醒周期性 `session.ping()` 延迟测速（可在**偏好设置 → SSH** 配置间隔，断开或禁用时自动暂停），在标签页、状态栏与 SSH 侧边栏显示适配全部 4 款高对比度主题的语义色彩延迟徽章（`< 80 ms` 绿色、`80–200 ms` 琥珀色、`> 200 ms` 红色）；无缝兼容迁移原有单层 `group` 为斜杠分隔的多级嵌套文件夹树（如 `Prod/EU/DB`），支持侧边栏拖拽移动与键盘无障碍**移动到文件夹…**弹窗。
+- **容器生命周期控制、详情查看、实时监控与端口转发（`pawsh.containers`）**：新增非阻塞后台容器 Start/Stop/Restart 与带二次确认弹窗的 Remove / `kubectl delete pod` 操作（支持本地及远程 SSH 上的 Docker、Podman、nerdctl 与 Kubernetes）、经校验的已发布端口解析与一键复制/浏览器打开、托管式 `kubectl port-forward` 隧道（启动超时、`kill_on_drop` 与热禁用确定性清理）、2 MiB 流式上限的可搜索 JSON **详情**弹窗，以及仅在打开时按需轮询、关闭即中止的**实时监控**面板。
+- **RDP 沙箱驱动器重定向、本地音频、RD 网关与多显示器布局（`pawsh.rdp`）**：新增纯 Rust `rdpdr` 驱动器重定向（`O_NOFOLLOW` 文件描述符固定与规范化路径沙箱，拦截 `../` 与 TOCTOU 符号链接越界，支持只读开关）、`rdpsnd` 本地 PCM 音频通道解码（支持**本地播放**与实时静音开关，无 C 工具链依赖）、纯 Rust `rustls` HTTPS RD Gateway 隧道（凭据仅存系统钥匙串并自动清零，鉴权/TLS 错误立即终止避免 AD 锁定重试），以及遵循 `8192×4320` 上限与共享边校验的多显示器布局配置（`CS_MONITOR` 与 MS-RDPEDISP 动态更新）。
+- **VNC Apple ARD 与 UltraVNC MS-Logon II 身份验证（`pawsh.vnc`）**：新增纯 Rust Apple ARD（RFB 安全类型 `30`，Diffie-Hellman + MD5 + AES-128-ECB，严格限制模数长度防 DoS）与 UltraVNC MS-Logon II（RFB 安全类型 `113`，64 位 Diffie-Hellman + DES-CBC）认证，全程自动清零凭据内存，同时完整保留 VeNCrypt TLS 优先策略与非加密链路上的明文认证二次确认拦截。
 - **macOS 与 Linux 原生纯 Rust FIDO2 硬件安全密钥支持（`pawsh-ssh`、`pawsh.ssh`）**：新增零 C/CMake/`libhidapi` 构建依赖的纯 Rust CTAP2 HID 协议栈（CTAPHID 分包与重组、规范 CBOR、`GetInfo`、基于 ECDH P-256 + AES-256-CBC + HMAC-SHA-256 的 `ClientPin` v1/v2，以及面向 `sk-ed25519`/`sk-ecdsa` 的 `GetAssertion`），直接对接 Linux `/dev/hidraw*` 与 macOS `IOKit.framework` `IOHIDManager`，并集成双语实时触碰提示（`UPNEEDED`）、内存清零的 FIDO2 PIN 输入及 `CTAPHID_CANCEL` 取消流程。
 - **按主机系统钥匙串托管 TOTP (RFC 6238) 与键盘交互自动填充（`pawsh-ssh`、`pawsh.ssh`）**：新增纯 Rust RFC 6238 TOTP 生成器（支持 `SHA1`/`SHA256`/`SHA512`、6/8 位及自定义周期），密钥仅安全存储于系统钥匙串（绝不写入 `config.toml` 或主机配置），主机编辑器支持粘贴 `otpauth://` URI 自动解析，支持按正则自动填充 SSH 键盘交互 MFA 验证码（带单次防循环保护），并提供关闭后零空闲唤醒的实时验证码与倒计时复制弹窗。
 - **动态加载系统库实现 GSSAPI / Kerberos 认证（`pawsh-ssh`、`pawsh.ssh`）**：通过运行时动态加载系统 Kerberos 库（macOS `GSS.framework`、Linux `libgssapi_krb5.so.2`、Windows `Secur32.dll` SSPI，零 C 编译期依赖）接入 `russh` 的 RFC 4462 `gssapi-with-mic` 认证流程，具备有界 KDC 超时、RFC 2744 状态位掩码与缺少系统库或 Kerberos 票据时的自动回退。

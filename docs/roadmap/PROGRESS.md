@@ -51,7 +51,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 ---
 
-## Phase 4 — Remote Workflows (target `v1.11.0`)
+## Phase 4 — Remote Workflows (`v1.11.0` — complete, 6/6)
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -59,8 +59,8 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | P4.2 | SFTP 2.0 | `done` | `8b6ec34` | Parallel transfers (`1–8`, default `3`) with rolling speed/ETA/queue totals & verified-offset auto-resume, async local↔remote Folder Compare & 1-way/2-way Sync with mandatory Dry-Run Preview, POSIX-escaped server-side `tar.gz`/`zip` archive/extract, `SSH_FXP_SYMLINK`, `chown`, `copy-data`/`cp -RP`, semantic icons, and serialized Transfer History (`p4-sftp2`) |
 | P4.3 | "Connect via SSH host" for RDP, VNC and generic ports | `done` | `5f65600` | Decoupled `SshJumpTunnelProvider` (`pawsh-plugin-api`/`pawsh.ssh`), RDP & VNC **Via SSH Host** ephemeral `-L` forward preserving logical TLS/TOFU hostnames + RAII teardown, SSH Tunnels quick DB templates (PostgreSQL/MySQL/Redis/MongoDB/Custom) with clipboard copy & cancel (`p4-via-ssh`) |
 | P4.4 | SSH config completeness and legacy devices | `done` | `fec7b15` | Full OpenSSH first-match-wins directives (`StrictHostKeyChecking` with `@revoked`, `UserKnownHostsFile`/`GlobalKnownHostsFile`, `HostKeyAlias`, prompt-aware `ConnectTimeout`, `ConnectionAttempts`, `RemoteCommand`+`RequestTTY`, bounded `AddKeysToAgent`, `ServerAlive*`, `ForwardX11Timeout`, `Tag`, `+`/`-`/`^` algorithm lists), `Match exec`/`localnetwork`/`tagged`, and per-host **Legacy compatibility** toggle with HC-safe `LEGACY` badges/banner (`p4-ssh-cfg`) |
-| P4.5 | Authentication improvements | `done` | *(recorded next)* | Pure-Rust CTAP2 HID (`ctap2_cbor`/`ctap2_hid`/`ctap2_os` via Linux `/dev/hidraw*` & macOS `IOKit.framework`, `UPNEEDED`/PIN/cancel, zero C deps), RFC 6238 keychain-backed TOTP (`otpauth://` paste, KBI auto-fill + loop guard, live countdown modal), and real RFC 4462 `gssapi-with-mic` Kerberos auth via dynamic runtime loading (`GSS.framework`/`libgssapi_krb5.so.2`/`Secur32.dll`, zero C build deps, bounded KDC timeouts + graceful fallback) (`p4-auth`) |
-| P4.6 | Remote UX | `in_progress` | — | Assigned (`p4-remote-ux`) |
+| P4.5 | Authentication improvements | `done` | `61c1a04` | Pure-Rust CTAP2 HID (`ctap2_cbor`/`ctap2_hid`/`ctap2_os` via Linux `/dev/hidraw*` & macOS `IOKit.framework`, `UPNEEDED`/PIN/cancel, zero C deps), RFC 6238 keychain-backed TOTP (`otpauth://` paste, KBI auto-fill + loop guard, live countdown modal), and real RFC 4462 `gssapi-with-mic` Kerberos auth via dynamic runtime loading (`GSS.framework`/`libgssapi_krb5.so.2`/`Secur32.dll`, zero C build deps, bounded KDC timeouts + graceful fallback) (`p4-auth`) |
+| P4.6 | Remote UX | `done` | `83594e8` | SSH zero-idle-wakeup RTT latency badges + slash-separated nested host folders (drag-and-drop & keyboard Move modal), Containers CRUD/Inspect/Live Stats/managed `kubectl port-forward`, RDP `rdpdr` fd-pinned sandboxed drive redirection + `rdpsnd` PCM audio + pure-Rust `rustls` RD Gateway + multi-monitor layout, and VNC Apple ARD (30) & UltraVNC MS-Logon II (113) with cleartext gating (`p4-remote-ux`) |
 
 ---
 
@@ -68,12 +68,13 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P5.1 | Launch configs and project workspaces | `pending` | — | |
-| P5.2 | Workflows and runbooks | `pending` | — | |
-| P5.3 | Snippets and triggers | `pending` | — | |
-| P5.4 | Notifications | `pending` | — | |
+| P5.1 | Launch configs and project workspaces | `in_progress` | — | Approved (`#236`, held pending `v1.11.0`) |
+| P5.2 | Workflows and runbooks | `in_progress` | — | Approved (`#231`, held pending `v1.11.0`) |
+| P5.3 | Snippets and triggers | `in_progress` | — | Approved (`#204`, held pending `v1.11.0`) |
+| P5.4 | Notifications | `in_progress` | — | Approved (`#193`, held pending `v1.11.0`) |
 | P5.5 | Cloud Sync | `pending` | — | |
-| P5.6 | IntelliSense extensibility | `pending` | — | |
+| P5.6 | IntelliSense extensibility | `in_progress` | — | Approved (`#192`, held pending `v1.11.0`) |
+| P5.7 | History side-panel plugin & configurable left/right side-panel docking | `in_progress` | — | User request (`#233`/`#238`), assigned (`p5-history-dock`) |
 
 ---
 
