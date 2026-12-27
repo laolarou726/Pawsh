@@ -4362,7 +4362,8 @@ fn titlebar_button_visibility_actions_update_config_shared_state_and_render(
 
     let (rt, hub, dir) = test_runtime_and_hub();
     let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
-        let (wb, _, _) = PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        let (wb, _, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
         wb
     });
     cx.run_until_parked();
@@ -4381,7 +4382,8 @@ fn titlebar_button_visibility_actions_update_config_shared_state_and_render(
             vec![titlebar::CORE_TITLEBAR_BTN_NEW_WINDOW.to_string()]
         );
         assert_eq!(
-            cx.global::<AppSharedContext>().shared_hidden_titlebar_buttons,
+            cx.global::<AppSharedContext>()
+                .shared_hidden_titlebar_buttons,
             vec![titlebar::CORE_TITLEBAR_BTN_NEW_WINDOW.to_string()]
         );
 
@@ -4404,7 +4406,10 @@ fn titlebar_button_visibility_actions_update_config_shared_state_and_render(
         assert_eq!(all_btns.len(), core_btns.len());
 
         wb.handle_core_workspace_action(CoreWorkspaceAction::ResetTitlebarButtons, window, cx);
-        assert_eq!(wb.state.config.ui.hidden_titlebar_buttons, Vec::<String>::new());
+        assert_eq!(
+            wb.state.config.ui.hidden_titlebar_buttons,
+            Vec::<String>::new()
+        );
         assert_eq!(
             cx.global::<AppSharedContext>()
                 .shared_hidden_titlebar_buttons,

@@ -705,7 +705,10 @@ pub trait UiPlugin: 'static {
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
         if !hidden_buttons.is_empty() {
-            let mut slot_buttons = self.titlebar_buttons().into_iter().filter(|b| b.slot == slot);
+            let mut slot_buttons = self
+                .titlebar_buttons()
+                .into_iter()
+                .filter(|b| b.slot == slot);
             if let Some(only) = slot_buttons.next()
                 && slot_buttons.next().is_none()
                 && hidden_buttons.iter().any(|h| h == &only.id)

@@ -679,7 +679,8 @@ pub fn render_core_settings_modal(
                 on_keybindings_action,
             ),
             TAB_WORKSPACE => {
-                let all_tb_buttons = crate::workbench::titlebar::all_titlebar_buttons(ui_extensions);
+                let all_tb_buttons =
+                    crate::workbench::titlebar::all_titlebar_buttons(ui_extensions);
                 workspace_tab::render_workspace_tab_with_highlight(
                     workspace_ui,
                     workspace_settings,

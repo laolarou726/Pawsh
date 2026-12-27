@@ -30,8 +30,8 @@ use pawsh_core::{ConnectionState, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
     PluginCapabilities, PluginCategory, PluginDeactivateContext, PluginInitContext, PluginManifest,
-    PluginResult, SettingsSearchItem, SettingsTabDescriptor, StatusAlign,
-    TitlebarButtonDescriptor, TitlebarSlot,
+    PluginResult, SettingsSearchItem, SettingsTabDescriptor, StatusAlign, TitlebarButtonDescriptor,
+    TitlebarSlot,
 };
 use pawsh_ssh::{ProfileId, TunnelId};
 use pawsh_ui::{

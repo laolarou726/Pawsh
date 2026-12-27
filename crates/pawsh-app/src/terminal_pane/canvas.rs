@@ -71,7 +71,11 @@ pub struct GridPositionPlan {
 }
 
 #[inline]
-fn cell_ordinal_for_byte(byte_to_cell: Option<&[usize]>, text_len: usize, byte_idx: usize) -> usize {
+fn cell_ordinal_for_byte(
+    byte_to_cell: Option<&[usize]>,
+    text_len: usize,
+    byte_idx: usize,
+) -> usize {
     let clamped = byte_idx.min(text_len);
     byte_to_cell.map_or(clamped, |map| map[clamped])
 }
@@ -297,10 +301,12 @@ fn shape_grid_segment(
     font_size: Pixels,
     cell_width: f32,
 ) -> GridShapedSegment {
-    let shaped =
-        window
-            .text_system()
-            .shape_line(SharedString::from(text.to_string()), font_size, runs, None);
+    let shaped = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        font_size,
+        runs,
+        None,
+    );
 
     if stride == SegmentStride::Natural || text.is_empty() {
         return GridShapedSegment::native(shaped);
@@ -907,11 +913,12 @@ impl Element for TerminalCanvas {
                             underline: None,
                             strikethrough: None,
                         };
-                        GridShapedSegment::native(
-                            window
-                                .text_system()
-                                .shape_line(text.clone(), px(wm_px), &[run], None),
-                        )
+                        GridShapedSegment::native(window.text_system().shape_line(
+                            text.clone(),
+                            px(wm_px),
+                            &[run],
+                            None,
+                        ))
                     });
                 let line_h = px(wm_px * 1.15);
                 let line_w = line.width_px();

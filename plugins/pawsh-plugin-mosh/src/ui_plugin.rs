@@ -481,7 +481,11 @@ impl MoshUiPlugin {
                         .find(|p| p.id == id)
                         .cloned()
                 });
-                match self.ui_state.draft.build_profile_with_existing(existing.as_ref()) {
+                match self
+                    .ui_state
+                    .draft
+                    .build_profile_with_existing(existing.as_ref())
+                {
                     Ok(profile) => {
                         self.ui_state.draft.validation_error = None;
                         self.ui_state.focused_field = None;
@@ -508,7 +512,11 @@ impl MoshUiPlugin {
                         .find(|p| p.id == id)
                         .cloned()
                 });
-                match self.ui_state.draft.build_profile_with_existing(existing.as_ref()) {
+                match self
+                    .ui_state
+                    .draft
+                    .build_profile_with_existing(existing.as_ref())
+                {
                     Ok(profile) => {
                         let target = profile.to_session_target();
                         let saved_id = profile.id.clone();
@@ -952,7 +960,10 @@ mod tests {
             a,
             HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_MOSH_CONNECT
         )));
-        assert_eq!(ui.ui_state().draft.editing_id.as_deref(), Some(pid.as_str()));
+        assert_eq!(
+            ui.ui_state().draft.editing_id.as_deref(),
+            Some(pid.as_str())
+        );
         assert_eq!(ui.ui_state().draft.name.text(), "Prod Mosh");
         assert_eq!(ui.ui_state().draft.host.text(), "mosh-prod.example.com");
         assert_eq!(ui.ui_state().draft.ssh_port.text(), "2222");

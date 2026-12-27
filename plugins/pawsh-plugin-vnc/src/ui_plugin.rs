@@ -25,9 +25,8 @@ use crate::ui_insecure_auth::{
     INSECURE_AUTH_BTN_CANCEL, handle_insecure_auth_key_down, render_insecure_auth_modal,
 };
 use crate::{
-    CMD_DELETE_HOST_PREFIX, CMD_EDIT_HOST_PREFIX, CMD_OPEN_CONNECT, CMD_SETTINGS,
-    OVERLAY_VNC_AUTH, OVERLAY_VNC_CONNECT, OVERLAY_VNC_INSECURE_AUTH, OVERLAY_VNC_TLS_CERT,
-    PLUGIN_ID, TAB_VNC,
+    CMD_DELETE_HOST_PREFIX, CMD_EDIT_HOST_PREFIX, CMD_OPEN_CONNECT, CMD_SETTINGS, OVERLAY_VNC_AUTH,
+    OVERLAY_VNC_CONNECT, OVERLAY_VNC_INSECURE_AUTH, OVERLAY_VNC_TLS_CERT, PLUGIN_ID, TAB_VNC,
 };
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,

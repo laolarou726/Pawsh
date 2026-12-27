@@ -529,9 +529,7 @@ impl UiPlugin for SplitPanesUiPlugin {
     ) -> Vec<AnyElement> {
         match slot {
             TitlebarSlot::Right => {
-                let show_right = !hidden_buttons
-                    .iter()
-                    .any(|h| h == TITLEBAR_BTN_SPLIT_RIGHT);
+                let show_right = !hidden_buttons.iter().any(|h| h == TITLEBAR_BTN_SPLIT_RIGHT);
                 let show_down = !hidden_buttons.iter().any(|h| h == TITLEBAR_BTN_SPLIT_DOWN);
                 layout::render_titlebar_split_buttons_filtered(view, show_right, show_down, sink)
             }

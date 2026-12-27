@@ -331,36 +331,36 @@ pub fn render_rdp_settings_tab(
             let e_sink = Rc::clone(sink);
             let d_sink = Rc::clone(sink);
             profiles_col = profiles_col.child(
-                ListRow::new(("rdp-settings-profile-row", idx), profile.display_name(), ct)
-                    .subtitle(profile.display_subtitle())
-                    .icon(IconName::Monitor.asset_path())
-                    .motion(motion)
-                    .on_click(move |w, cx| {
-                        r_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                RdpUiMsg::OpenEditModal(p_row.clone()),
-                            ),
-                            w,
-                            cx,
-                        );
-                    })
-                    .trailing(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(ui_rem(4.0))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                Badge::new(view.msg(profile.security_protocol.message_key()), ct)
-                                    .tone(Tone::Neutral),
-                            )
-                            .child(
-                                IconButton::new(
-                                    ("rdp-settings-profile-edit", idx),
-                                    IconName::Edit,
-                                    ct,
-                                )
+                ListRow::new(
+                    ("rdp-settings-profile-row", idx),
+                    profile.display_name(),
+                    ct,
+                )
+                .subtitle(profile.display_subtitle())
+                .icon(IconName::Monitor.asset_path())
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    r_sink(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            RdpUiMsg::OpenEditModal(p_row.clone()),
+                        ),
+                        w,
+                        cx,
+                    );
+                })
+                .trailing(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(4.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Badge::new(view.msg(profile.security_protocol.message_key()), ct)
+                                .tone(Tone::Neutral),
+                        )
+                        .child(
+                            IconButton::new(("rdp-settings-profile-edit", idx), IconName::Edit, ct)
                                 .variant(ButtonVariant::Ghost)
                                 .box_size(22.0)
                                 .icon_size(13.0)
@@ -377,13 +377,9 @@ pub fn render_rdp_settings_tab(
                                         cx,
                                     );
                                 }),
-                            )
-                            .child(
-                                IconButton::new(
-                                    ("rdp-settings-profile-del", idx),
-                                    IconName::Trash,
-                                    ct,
-                                )
+                        )
+                        .child(
+                            IconButton::new(("rdp-settings-profile-del", idx), IconName::Trash, ct)
                                 .variant(ButtonVariant::Ghost)
                                 .danger_hover(true)
                                 .box_size(22.0)
@@ -401,8 +397,8 @@ pub fn render_rdp_settings_tab(
                                         cx,
                                     );
                                 }),
-                            ),
-                    ),
+                        ),
+                ),
             );
         }
     }

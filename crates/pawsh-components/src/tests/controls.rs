@@ -2156,8 +2156,8 @@ fn list_row_trailing_buttons_stop_mouse_down_and_click_propagation(cx: &mut Test
 
             let track = |cell: Rc<Cell<Bounds<Pixels>>>| {
                 canvas(move |b, _, _| cell.set(b), |_, (), _, _| {})
-                .absolute()
-                .inset_0()
+                    .absolute()
+                    .inset_0()
             };
 
             div().w(px(480.0)).h(px(160.0)).p(px(12.0)).child(
@@ -2178,15 +2178,8 @@ fn list_row_trailing_buttons_stop_mouse_down_and_click_propagation(cx: &mut Test
                                     .items_center()
                                     .gap(px(4.0))
                                     .child(
-                                        div()
-                                            .relative()
-                                            .child(track(edit_bounds))
-                                            .child(
-                                                IconButton::new(
-                                                    "prop-edit",
-                                                    "icons/edit.svg",
-                                                    &theme,
-                                                )
+                                        div().relative().child(track(edit_bounds)).child(
+                                            IconButton::new("prop-edit", "icons/edit.svg", &theme)
                                                 .variant(ButtonVariant::Ghost)
                                                 .box_size(22.0)
                                                 .icon_size(13.0)
@@ -2194,21 +2187,18 @@ fn list_row_trailing_buttons_stop_mouse_down_and_click_propagation(cx: &mut Test
                                                 .on_click(move |_, _| {
                                                     edit_clicks.set(edit_clicks.get() + 1);
                                                 }),
-                                            ),
+                                        ),
                                     )
                                     .child(
-                                        div()
-                                            .relative()
-                                            .child(track(btn_bounds))
-                                            .child(
-                                                Button::new("prop-btn", "Del", &theme)
-                                                    .variant(ButtonVariant::Ghost)
-                                                    .size(ControlSize::Xs)
-                                                    .motion(policy)
-                                                    .on_click(move |_, _| {
-                                                        btn_clicks.set(btn_clicks.get() + 1);
-                                                    }),
-                                            ),
+                                        div().relative().child(track(btn_bounds)).child(
+                                            Button::new("prop-btn", "Del", &theme)
+                                                .variant(ButtonVariant::Ghost)
+                                                .size(ControlSize::Xs)
+                                                .motion(policy)
+                                                .on_click(move |_, _| {
+                                                    btn_clicks.set(btn_clicks.get() + 1);
+                                                }),
+                                        ),
                                     ),
                             ),
                     ),

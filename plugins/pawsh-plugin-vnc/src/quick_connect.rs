@@ -2,12 +2,12 @@
 //! and `vnc host[:display|:port]` quick-connect parsing to Pawsh's Command Palette and unified
 //! connections sidebar with zero cross-plugin coupling.
 
-use crate::{CMD_DELETE_HOST_PREFIX, CMD_EDIT_HOST_PREFIX, CMD_OPEN_CONNECT};
 use crate::config::{
     VNC_TRANSPORT_ID, VNCS_TRANSPORT_ID, VncProfile, VncSecurityMode, parse_vnc_uri,
 };
 use crate::i18n::VncKey;
 use crate::plugin::VncSharedState;
+use crate::{CMD_DELETE_HOST_PREFIX, CMD_EDIT_HOST_PREFIX, CMD_OPEN_CONNECT};
 use parking_lot::RwLock;
 use pawsh_plugin_api::{
     CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,

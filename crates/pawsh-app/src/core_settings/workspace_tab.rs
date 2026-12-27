@@ -450,22 +450,23 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 } else {
                     i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonShowTip)
                 };
-                let mut chip = Chip::new(("ws-tb-btn", titlebar_button_id_hash(&desc.id)), label, ct)
-                    .size(ControlSize::Sm)
-                    .bordered(true)
-                    .active(visible)
-                    .tooltip(tip)
-                    .motion(*motion)
-                    .on_click(move |window, cx| {
-                        cb(
-                            CoreWorkspaceAction::SetTitlebarButtonVisible {
-                                button_id: button_id.clone(),
-                                visible: !visible,
-                            },
-                            window,
-                            cx,
-                        );
-                    });
+                let mut chip =
+                    Chip::new(("ws-tb-btn", titlebar_button_id_hash(&desc.id)), label, ct)
+                        .size(ControlSize::Sm)
+                        .bordered(true)
+                        .active(visible)
+                        .tooltip(tip)
+                        .motion(*motion)
+                        .on_click(move |window, cx| {
+                            cb(
+                                CoreWorkspaceAction::SetTitlebarButtonVisible {
+                                    button_id: button_id.clone(),
+                                    visible: !visible,
+                                },
+                                window,
+                                cx,
+                            );
+                        });
                 if let Some(ref icon_path) = desc.icon_path {
                     chip = chip.icon(IconSource::from(icon_path.clone()));
                 }
@@ -496,8 +497,8 @@ pub(crate) fn render_workspace_tab_with_highlight(
     .control(render_tb_chips(&right_tb_buttons))
     .motion(*motion);
     if !has_left_tb {
-        right_tb_row = right_tb_row
-            .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonsDesc));
+        right_tb_row =
+            right_tb_row.subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceTitlebarButtonsDesc));
     }
     tb_group = tb_group.child(right_tb_row);
 

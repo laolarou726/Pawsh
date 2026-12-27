@@ -8,7 +8,10 @@ use crate::config::{
 };
 use crate::i18n::RdpKey;
 use crate::ui_plugin::{RdpInputFocus, RdpProfileDraft, RdpUiMsg};
-use gpui_kit::{AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled, div};
+use gpui_kit::{
+    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled,
+    div,
+};
 use pawsh_core::{CoreKey, DesktopClipboardMode};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
@@ -451,7 +454,11 @@ pub fn render_rdp_connect_modal(
                 .icon(IconName::Trash)
                 .motion(motion)
                 .on_click(move |w, cx| {
-                    del_sink(ACTIONS.message(RdpUiMsg::DeleteProfile(edit_id.clone())), w, cx);
+                    del_sink(
+                        ACTIONS.message(RdpUiMsg::DeleteProfile(edit_id.clone())),
+                        w,
+                        cx,
+                    );
                 }),
         );
     } else {

@@ -4413,9 +4413,7 @@ mod tests {
     ) {
         use gpui_kit::{Render, px, size};
         use pawsh_plugin_api::{CommandRegistry, ServiceRegistry};
-        use pawsh_ui::{
-            ActiveSessionsDisplay, ChromeLayoutState, MotionPolicy, TerminalSettings,
-        };
+        use pawsh_ui::{ActiveSessionsDisplay, ChromeLayoutState, MotionPolicy, TerminalSettings};
         use std::cell::RefCell;
 
         struct QcRowHarness {

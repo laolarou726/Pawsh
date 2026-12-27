@@ -166,7 +166,7 @@ pub fn localized_command_category<'a>(
 /// Unified result row inside the Command Palette & Quick Connect modal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteItem {
-    QuickConnect(QuickConnectEntry),
+    QuickConnect(Box<QuickConnectEntry>),
     Snippet(SnippetSummary),
     Command(CommandSpec),
     OpenLocalTab,
@@ -536,7 +536,7 @@ pub fn build_palette_items_with_snippets(
                     entry.is_direct = true;
                     let key = (entry.provider_id.clone(), entry.id.clone());
                     if seen_direct.insert(key) {
-                        items.push(PaletteItem::QuickConnect(entry));
+                        items.push(PaletteItem::QuickConnect(Box::new(entry)));
                     }
                 }
             }
@@ -586,7 +586,7 @@ pub fn build_palette_items_with_snippets(
         });
 
         for (_, _, _, entry) in scored_entries {
-            items.push(PaletteItem::QuickConnect(entry));
+            items.push(PaletteItem::QuickConnect(Box::new(entry)));
         }
     }
 
