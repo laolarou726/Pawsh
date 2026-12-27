@@ -357,6 +357,124 @@ pub enum SshProfileSource {
     QuickConnect,
 }
 
+/// OpenSSH `StrictHostKeyChecking` policy controlling how unknown and changed server host keys
+/// are handled during SSH handshake verification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrictHostKeyChecking {
+    /// Prompt interactively (TOFU for unknown keys, MITM alert for changed keys).
+    #[default]
+    Ask,
+    /// Automatically reject unknown and changed host keys without prompting (`yes`).
+    Yes,
+    /// Auto-accept and record unknown host keys, but automatically refuse changed keys (`accept-new`).
+    AcceptNew,
+    /// Bypass host-key verification with a loud warning log (`no` / `off`).
+    No,
+}
+
+impl StrictHostKeyChecking {
+    /// Parses an OpenSSH `StrictHostKeyChecking` value (`yes`, `accept-new`, `no`, `off`, `ask`).
+    pub fn parse_openssh(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "yes" | "true" => Some(Self::Yes),
+            "accept-new" | "accept_new" => Some(Self::AcceptNew),
+            "no" | "off" | "false" => Some(Self::No),
+            "ask" => Some(Self::Ask),
+            _ => None,
+        }
+    }
+
+    pub const fn as_openssh_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Yes => "yes",
+            Self::AcceptNew => "accept-new",
+            Self::No => "no",
+        }
+    }
+}
+
+/// OpenSSH `RequestTTY` directive controlling PTY allocation for interactive shells and `RemoteCommand`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestTty {
+    /// Allocate a PTY for interactive shells, skip PTY when `RemoteCommand` is set (`auto`).
+    #[default]
+    Auto,
+    /// Allocate a PTY whenever running in a terminal session (`yes`).
+    Yes,
+    /// Never allocate a PTY (`no`).
+    No,
+    /// Always force PTY allocation, including with `RemoteCommand` (`force`).
+    Force,
+}
+
+impl RequestTty {
+    /// Parses an OpenSSH `RequestTTY` value (`yes`, `no`, `force`, `auto`).
+    pub fn parse_openssh(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "yes" | "true" => Some(Self::Yes),
+            "no" | "false" => Some(Self::No),
+            "force" => Some(Self::Force),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+
+    /// Returns whether a remote PTY should be requested for this session.
+    #[inline]
+    pub const fn should_request_pty(self, has_remote_command: bool) -> bool {
+        match self {
+            Self::No => false,
+            Self::Yes | Self::Force => true,
+            Self::Auto => !has_remote_command,
+        }
+    }
+}
+
+/// OpenSSH `AddKeysToAgent` policy controlling whether unlocked private keys are added to
+/// a reachable SSH agent after authentication.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum AddKeysToAgent {
+    #[default]
+    No,
+    Yes,
+    Confirm {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifetime_secs: Option<u32>,
+    },
+    Ask {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifetime_secs: Option<u32>,
+    },
+    Timed {
+        lifetime_secs: u32,
+    },
+}
+
+impl AddKeysToAgent {
+    #[inline]
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::No)
+    }
+
+    #[inline]
+    pub const fn lifetime_secs(self) -> Option<u32> {
+        match self {
+            Self::No | Self::Yes => None,
+            Self::Confirm { lifetime_secs } | Self::Ask { lifetime_secs } => lifetime_secs,
+            Self::Timed { lifetime_secs } => Some(lifetime_secs),
+        }
+    }
+
+    #[inline]
+    pub const fn requires_confirmation(self) -> bool {
+        matches!(self, Self::Confirm { .. } | Self::Ask { .. })
+    }
+}
+
 /// Connection profile for an SSH host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshProfile {
@@ -413,6 +531,58 @@ pub struct SshProfile {
     /// OpenSSH `GSSAPIDelegateCredentials` preference.
     #[serde(default, skip_serializing_if = "is_false")]
     pub gssapi_delegate_credentials: bool,
+    /// OpenSSH `StrictHostKeyChecking` policy (`ask` | `yes` | `accept-new` | `no`).
+    #[serde(default, skip_serializing_if = "is_default_value")]
+    pub strict_host_key_checking: StrictHostKeyChecking,
+    /// OpenSSH `UserKnownHostsFile` paths (`None` = default `~/.ssh/known_hosts`; `Some([])` = `none`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_known_hosts_files: Option<Vec<PathBuf>>,
+    /// OpenSSH `GlobalKnownHostsFile` read-only paths (`None` = unset; `Some([])` = `none`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_known_hosts_files: Option<Vec<PathBuf>>,
+    /// OpenSSH `HostKeyAlias` alternate hostname key used for `known_hosts` lookup/storage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_alias: Option<String>,
+    /// OpenSSH `ConnectTimeout` in seconds (`None` = transport default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout_secs: Option<u64>,
+    /// OpenSSH `ConnectionAttempts` bounded retry count on initial refusal/timeout (`1..=10`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_attempts: Option<u8>,
+    /// OpenSSH `RemoteCommand` executed on connect instead of an interactive login shell
+    /// (supports `%h`, `%n`, `%p`, `%r`, `%u`, `%d`, `%%` token expansion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_command: Option<String>,
+    /// OpenSSH `RequestTTY` controlling PTY allocation (`auto` | `yes` | `no` | `force`).
+    #[serde(default, skip_serializing_if = "is_default_value")]
+    pub request_tty: RequestTty,
+    /// OpenSSH `AddKeysToAgent` policy (`no` | `yes` | `confirm` | `ask` | `<time>`).
+    #[serde(default, skip_serializing_if = "is_default_value")]
+    pub add_keys_to_agent: AddKeysToAgent,
+    /// OpenSSH `Ciphers` specification (explicit comma list or `+`/`-`/`^` modifier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ciphers: Option<String>,
+    /// OpenSSH `KexAlgorithms` specification (explicit comma list or `+`/`-`/`^` modifier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kex_algorithms: Option<String>,
+    /// OpenSSH `HostKeyAlgorithms` specification (explicit comma list or `+`/`-`/`^` modifier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_algorithms: Option<String>,
+    /// OpenSSH `MACs` specification (explicit comma list or `+`/`-`/`^` modifier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macs: Option<String>,
+    /// OpenSSH `PubkeyAcceptedAlgorithms` (and `PubkeyAcceptedKeyTypes`) specification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pubkey_accepted_algorithms: Option<String>,
+    /// OpenSSH `Tag` directive value attached to this host for `Match tagged` evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_tag: Option<String>,
+    /// Per-host opt-in legacy crypto compatibility toggle enabling SHA-1 host/pubkeys (`ssh-rsa`),
+    /// legacy DH SHA-1 KEX (`diffie-hellman-group1-sha1`, `diffie-hellman-group14-sha1`,
+    /// `diffie-hellman-group-exchange-sha1`), AES-CBC ciphers, and `hmac-sha1` MACs for older
+    /// routers/switches/embedded devices. Strictly `false` by default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub legacy_compatibility: bool,
     #[serde(default = "default_keepalive_secs")]
     pub keepalive_interval_secs: Option<u64>,
     /// Maximum unanswered keepalives before declaring connection dead (`ServerAliveCountMax`, default `3`).
@@ -514,6 +684,22 @@ impl SshProfile {
             send_env: Vec::new(),
             gssapi_authentication: false,
             gssapi_delegate_credentials: false,
+            strict_host_key_checking: StrictHostKeyChecking::Ask,
+            user_known_hosts_files: None,
+            global_known_hosts_files: None,
+            host_key_alias: None,
+            connect_timeout_secs: None,
+            connection_attempts: None,
+            remote_command: None,
+            request_tty: RequestTty::Auto,
+            add_keys_to_agent: AddKeysToAgent::No,
+            ciphers: None,
+            kex_algorithms: None,
+            host_key_algorithms: None,
+            macs: None,
+            pubkey_accepted_algorithms: None,
+            ssh_tag: None,
+            legacy_compatibility: false,
             keepalive_interval_secs: default_keepalive_secs(),
             keepalive_max: None,
             reconnect: None,
@@ -567,6 +753,63 @@ impl SshProfile {
         DEFAULT_SSH_TERM.to_string()
     }
 
+    /// Returns the bounded initial connection attempt count (`1..=10`, default `1`).
+    #[inline]
+    pub fn effective_connection_attempts(&self) -> u8 {
+        self.connection_attempts.unwrap_or(1).clamp(1, 10)
+    }
+
+    /// Resolves the effective TCP/SSH connect timeout, honoring `ConnectTimeout` when set.
+    #[inline]
+    pub fn effective_connect_timeout(&self, fallback: std::time::Duration) -> std::time::Duration {
+        self.connect_timeout_secs
+            .filter(|&secs| secs > 0)
+            .map_or(fallback, std::time::Duration::from_secs)
+    }
+
+    /// Returns the `(host, port)` tuple used for `known_hosts` lookup and persistence,
+    /// honoring OpenSSH `HostKeyAlias` (bare alias with default port 22) when configured.
+    pub fn effective_known_hosts_target(&self) -> (&str, u16) {
+        if let Some(alias) = self
+            .host_key_alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            (alias, 22)
+        } else {
+            (self.host.as_str(), self.port)
+        }
+    }
+
+    /// Resolves and expands OpenSSH `%` tokens in [`Self::remote_command`], if configured.
+    ///
+    /// Returns `None` when unset, empty, or explicitly `"none"`.
+    pub fn resolved_remote_command(&self) -> Option<String> {
+        let raw = self.remote_command.as_deref()?.trim();
+        if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        let alias = self
+            .ssh_config_alias
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.name.as_str());
+        let local_user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "root".to_string());
+        let home_dir = dirs::home_dir();
+        Some(expand_remote_command_tokens(
+            raw,
+            alias,
+            &self.host,
+            self.port,
+            &self.username,
+            &local_user,
+            home_dir.as_deref(),
+        ))
+    }
+
     /// Encodes this [`SshProfile`] as a transport-agnostic [`SessionTarget`] (`transport_id = "ssh"`).
     pub fn to_session_target(&self) -> SessionTarget {
         let addr = self.display_address();
@@ -615,6 +858,65 @@ impl SshProfile {
 
 /// Default SSH `pty-req` terminal type when neither profile nor global config specifies one.
 pub const DEFAULT_SSH_TERM: &str = "xterm-256color";
+
+/// Expands OpenSSH `%` tokens (`%h`, `%n`, `%p`, `%r`, `%u`, `%d`, `%%`) inside `RemoteCommand`.
+pub fn expand_remote_command_tokens(
+    raw: &str,
+    alias: &str,
+    hostname: &str,
+    port: u16,
+    remote_user: &str,
+    local_user: &str,
+    home_dir: Option<&std::path::Path>,
+) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '%' {
+            match chars.peek().copied() {
+                Some('h') => {
+                    chars.next();
+                    out.push_str(hostname);
+                }
+                Some('n') => {
+                    chars.next();
+                    out.push_str(alias);
+                }
+                Some('p') => {
+                    chars.next();
+                    out.push_str(&port.to_string());
+                }
+                Some('r') => {
+                    chars.next();
+                    out.push_str(remote_user);
+                }
+                Some('u') => {
+                    chars.next();
+                    out.push_str(local_user);
+                }
+                Some('d') => {
+                    chars.next();
+                    if let Some(home) = home_dir {
+                        out.push_str(&home.to_string_lossy());
+                    }
+                }
+                Some('%') => {
+                    chars.next();
+                    out.push('%');
+                }
+                Some(other) => {
+                    chars.next();
+                    out.push('%');
+                    out.push(other);
+                }
+                None => out.push('%'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
 
 /// Validates and sanitizes an SSH `TERM` value (`1..=64` ASCII graphic chars, no whitespace/NUL).
 pub fn sanitize_ssh_term(raw: &str) -> Option<String> {

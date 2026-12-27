@@ -474,7 +474,7 @@ pub async fn run_copy_id(
             }
             let profile =
                 target_profile.ok_or_else(|| localize(SshKey::KeymgrCopyidErrProfileGone))?;
-            let sftp = SftpClient::connect_standalone(profile, connect_opts)
+            let sftp = Box::pin(SftpClient::connect_standalone(profile, connect_opts))
                 .await
                 .map_err(|e| e.to_string())?;
             let result = SshKeyManager::copy_id_via_sftp(&sftp, &public_key)

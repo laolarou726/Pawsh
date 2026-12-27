@@ -56,9 +56,9 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | P4.1 | ZMODEM and trzsz | `in_progress` | — | Assigned (`p4-zmodem`) |
-| P4.2 | SFTP 2.0 | `done` | *(recorded next)* | Parallel transfers (`1–8`, default `3`) with rolling speed/ETA/queue totals & verified-offset auto-resume, async local↔remote Folder Compare & 1-way/2-way Sync with mandatory Dry-Run Preview, POSIX-escaped server-side `tar.gz`/`zip` archive/extract, `SSH_FXP_SYMLINK`, `chown`, `copy-data`/`cp -RP`, semantic icons, and serialized Transfer History (`p4-sftp2`) |
+| P4.2 | SFTP 2.0 | `done` | `8b6ec34` | Parallel transfers (`1–8`, default `3`) with rolling speed/ETA/queue totals & verified-offset auto-resume, async local↔remote Folder Compare & 1-way/2-way Sync with mandatory Dry-Run Preview, POSIX-escaped server-side `tar.gz`/`zip` archive/extract, `SSH_FXP_SYMLINK`, `chown`, `copy-data`/`cp -RP`, semantic icons, and serialized Transfer History (`p4-sftp2`) |
 | P4.3 | "Connect via SSH host" for RDP, VNC and generic ports | `done` | `5f65600` | Decoupled `SshJumpTunnelProvider` (`pawsh-plugin-api`/`pawsh.ssh`), RDP & VNC **Via SSH Host** ephemeral `-L` forward preserving logical TLS/TOFU hostnames + RAII teardown, SSH Tunnels quick DB templates (PostgreSQL/MySQL/Redis/MongoDB/Custom) with clipboard copy & cancel (`p4-via-ssh`) |
-| P4.4 | SSH config completeness and legacy devices | `in_progress` | — | Assigned (`p4-ssh-cfg`) |
+| P4.4 | SSH config completeness and legacy devices | `done` | *(recorded next)* | Full OpenSSH first-match-wins directives (`StrictHostKeyChecking` with `@revoked`, `UserKnownHostsFile`/`GlobalKnownHostsFile`, `HostKeyAlias`, prompt-aware `ConnectTimeout`, `ConnectionAttempts`, `RemoteCommand`+`RequestTTY`, bounded `AddKeysToAgent`, `ServerAlive*`, `ForwardX11Timeout`, `Tag`, `+`/`-`/`^` algorithm lists), `Match exec`/`localnetwork`/`tagged`, and per-host **Legacy compatibility** toggle with HC-safe `LEGACY` badges/banner (`p4-ssh-cfg`) |
 | P4.5 | Authentication improvements | `in_progress` | — | Assigned (`p4-auth`) |
 | P4.6 | Remote UX | `in_progress` | — | Assigned (`p4-remote-ux`) |
 

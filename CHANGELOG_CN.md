@@ -10,6 +10,8 @@
 
 ### 新增
 
+- **OpenSSH 配置指令完整支持与 `Match` 条件块求值（`pawsh-ssh`）**：补齐 `StrictHostKeyChecking`（`yes`/`accept-new`/`no`/`ask`，始终无条件拒绝 `@revoked` 吊销密钥）、`UserKnownHostsFile`/`GlobalKnownHostsFile`（多文件、`none` 与 `~`/`%` 展开）、`HostKeyAlias`、交互提示感知的 `ConnectTimeout`（含 `ProxyJump` `direct-tcpip`）、`ConnectionAttempts`、`RemoteCommand` + `RequestTTY`、带超时的 `AddKeysToAgent`、`ServerAliveInterval`/`ServerAliveCountMax`、`ForwardX11Timeout`、`Tag` 以及支持 `+`/`-`/`^` 语法的算法列表（`Ciphers`、`KexAlgorithms`、`HostKeyAlgorithms`、`MACs`、`PubkeyAcceptedAlgorithms`/`PubkeyAcceptedKeyTypes`）的首匹配优先解析与运行时接入；新增 `Match exec`（默认关闭防不可信配置风险，支持显式启用、3 秒超时、`kill_on_drop` 与 CVE-2023-51385 令牌校验）、`Match localnetwork`（纯 Rust 本机网卡枚举 + IPv4/IPv6 CIDR 与 `!` 取反）及 `Match tagged` 求值。
+- **按主机开启的旧设备弱加密兼容模式（`pawsh-ssh`、`pawsh.ssh`）**：默认配置严格禁用弱 SHA-1 与 AES-CBC 算法；在 SSH 主机编辑器中新增按主机生效的**旧设备兼容模式**开关（`legacy_compatibility`，默认关闭），用于连接老旧路由器、交换机及嵌入式设备，并在侧边栏、标签页、状态栏与活跃会话顶部展示高对比度适配的双语「弱加密兼容」安全警示徽章与横幅。
 - **SFTP 2.0 并发传输、剩余时间估算与断线自动续传（`pawsh-ssh`、`pawsh.sftp`）**：传输调度升级为可配置并发队列（**偏好设置 → SFTP** 中支持 `1–8` 并发，默认 `3`），提供实时滑动速率、单文件与总队列进度/ETA，并在临时断线或部分失败后自动校验偏移量续传（服务端不支持偏移寻址时安全回退为全量传输）。
 - **SFTP 文件夹比对与单向/双向同步（`pawsh-ssh`、`pawsh.sftp`）**：新增非阻塞本地与远端目录递归比对，支持按大小/修改时间或可选 SHA-256 哈希（优先 `check-file-name`/`check-file-handle` 扩展，回退 SSH `sha256sum`），执行前强制展示预演预览表，支持逐项勾选、空目录创建与显式冲突裁决。
 - **SFTP 服务端文件操作、文件类型图标与持久化传输历史（`pawsh-ssh`、`pawsh.sftp`）**：新增严格 POSIX 转义的服务端 `tar.gz`/`zip` 打包与解压、创建符号链接（`SSH_FXP_SYMLINK`）、修改属主（`chown`）、服务端复制（优先 `copy-data` 扩展，回退转义 `cp -RP`），为文件浏览器补齐语义化文件类型图标，并新增后台串行持久化、支持重试与清空的传输历史。

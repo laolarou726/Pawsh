@@ -16,6 +16,9 @@ use crate::credentials::{
 };
 use crate::known_hosts::KnownHostsStore;
 use crate::prompts::SshPromptBroker;
+use crate::transport::algorithms::{
+    is_pubkey_algorithm_accepted, resolve_allowed_rsa_hashes, resolve_pubkey_accepted_algorithms,
+};
 use crate::transport::gssapi::{GssapiProvider, UnsupportedGssapiProvider};
 use crate::transport::handler::PawshClientHandler;
 use crate::types::{
@@ -32,7 +35,12 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
+
+/// Bounded timeout for post-authentication `AddKeysToAgent` SSH agent RPCs so a wedged agent
+/// socket can never stall SSH session opening.
+const ADD_KEYS_TO_AGENT_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Maximum interactive password / passphrase retry attempts per authentication phase.
 const MAX_INTERACTIVE_AUTH_ATTEMPTS: usize = 3;
@@ -110,29 +118,80 @@ impl SessionAuthCache {
     }
 }
 
-/// Cached lazy query for `Handle::best_supported_rsa_hash`.
-struct RsaHashCache {
-    fetched: bool,
-    hash_alg: Option<HashAlg>,
+#[derive(Clone, Copy, Debug)]
+enum ServerRsaSupport {
+    Unchecked,
+    Unadvertised,
+    Advertised(Option<HashAlg>),
 }
 
-impl RsaHashCache {
-    fn new() -> Self {
+/// Cached lazy query for `Handle::best_supported_rsa_hash` paired with the profile's
+/// `PubkeyAcceptedAlgorithms` / `legacy_compatibility` policy.
+struct PubkeyAuthPolicy {
+    accepted_algs: Vec<ssh_key::Algorithm>,
+    allowed_rsa_hashes: Vec<Option<HashAlg>>,
+    server_rsa: ServerRsaSupport,
+}
+
+impl PubkeyAuthPolicy {
+    fn for_profile(profile: &SshProfile) -> Self {
+        let accepted_algs = resolve_pubkey_accepted_algorithms(profile);
+        let allowed_rsa_hashes = resolve_allowed_rsa_hashes(&accepted_algs);
         Self {
-            fetched: false,
-            hash_alg: None,
+            accepted_algs,
+            allowed_rsa_hashes,
+            server_rsa: ServerRsaSupport::Unchecked,
         }
     }
 
-    async fn get(&mut self, handle: &Handle<PawshClientHandler>) -> Option<HashAlg> {
-        if !self.fetched {
-            self.fetched = true;
-            self.hash_alg = match handle.best_supported_rsa_hash().await {
-                Ok(Some(alg)) => alg,
-                Ok(None) | Err(_) => Some(HashAlg::Sha256),
+    fn allows_key_algorithm(&self, alg: &ssh_key::Algorithm) -> bool {
+        is_pubkey_algorithm_accepted(alg, &self.accepted_algs)
+    }
+
+    fn resolve_candidates_for_server_rsa(
+        &self,
+        server_rsa: ServerRsaSupport,
+    ) -> Vec<Option<HashAlg>> {
+        if self.allowed_rsa_hashes.is_empty() {
+            return Vec::new();
+        }
+        if let ServerRsaSupport::Advertised(best) = server_rsa {
+            if self.allowed_rsa_hashes.contains(&best) {
+                return vec![best];
+            }
+            // Server advertised only SHA-1 `ssh-rsa` (`best == None`) and our policy forbids SHA-1:
+            // never downgrade to a disallowed algorithm.
+            if best.is_none() {
+                return Vec::new();
+            }
+            // Server advertised a stronger RSA hash (e.g. `rsa-sha2-512`) while our policy restricts
+            // to another RSA hash (e.g. `PubkeyAcceptedAlgorithms rsa-sha2-256`). Because russh's
+            // `best_supported_rsa_hash()` returns only the single highest hash from `server-sig-algs`,
+            // fall through and try the profile's allowed RSA hashes in preference order.
+        }
+        let mut ordered = Vec::with_capacity(self.allowed_rsa_hashes.len());
+        for pref in [Some(HashAlg::Sha256), Some(HashAlg::Sha512), None] {
+            if self.allowed_rsa_hashes.contains(&pref) {
+                ordered.push(pref);
+            }
+        }
+        ordered
+    }
+
+    async fn candidate_rsa_hashes(
+        &mut self,
+        handle: &Handle<PawshClientHandler>,
+    ) -> Vec<Option<HashAlg>> {
+        if self.allowed_rsa_hashes.is_empty() {
+            return Vec::new();
+        }
+        if matches!(self.server_rsa, ServerRsaSupport::Unchecked) {
+            self.server_rsa = match handle.best_supported_rsa_hash().await {
+                Ok(Some(best)) => ServerRsaSupport::Advertised(best),
+                Ok(None) | Err(_) => ServerRsaSupport::Unadvertised,
             };
         }
-        self.hash_alg
+        self.resolve_candidates_for_server_rsa(self.server_rsa)
     }
 }
 
@@ -158,7 +217,7 @@ pub(crate) async fn authenticate_handle(
     silent_mode: bool,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<(), TransportError> {
-    let mut rsa_cache = RsaHashCache::new();
+    let mut rsa_cache = PubkeyAuthPolicy::for_profile(profile);
 
     match &profile.auth {
         SshAuthMethod::Agent => {
@@ -670,9 +729,18 @@ async fn authenticate_with_loaded_key(
     key_path: &Path,
     key: PrivateKey,
     fido2_provider: &Arc<dyn Fido2Provider>,
-    rsa_cache: &mut RsaHashCache,
+    rsa_cache: &mut PubkeyAuthPolicy,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<AuthAttemptOutcome, TransportError> {
+    if !rsa_cache.allows_key_algorithm(&key.algorithm()) {
+        tracing::debug!(
+            path = %key_path.display(),
+            alg = %key.algorithm(),
+            "skipping private key disallowed by PubkeyAcceptedAlgorithms"
+        );
+        return Ok(AuthAttemptOutcome::Failed(None));
+    }
+
     let matching_cert = load_matching_user_certificate(key_path, &key, &profile.certificate_files);
 
     if let Some(sk_handle) = SecurityKeyHandle::from_private_key(&key) {
@@ -715,45 +783,198 @@ async fn authenticate_with_loaded_key(
         return Ok(map_auth_result(res));
     }
 
-    let hash_alg = if key.algorithm().is_rsa() {
-        rsa_cache.get(handle).await
+    let candidate_hashes: Vec<Option<HashAlg>> = if key.algorithm().is_rsa() {
+        let hashes = rsa_cache.candidate_rsa_hashes(handle).await;
+        if hashes.is_empty() {
+            tracing::debug!(
+                path = %key_path.display(),
+                "skipping RSA key because no allowed RSA hash algorithm matches server/policy"
+            );
+            return Ok(AuthAttemptOutcome::Failed(None));
+        }
+        hashes
     } else {
-        None
+        vec![None]
     };
+
     let key_arc = Arc::new(key);
 
     if let Some(cert) = matching_cert {
-        let key_with_hash = PrivateKeyWithHashAlg::new(Arc::clone(&key_arc), hash_alg);
-        let cert_res = handle
-            .authenticate_openssh_cert(&profile.username, key_with_hash, cert)
-            .await
-            .map_err(|err| {
-                TransportError::AuthFailed(format!("OpenSSH certificate auth error: {err}"))
-            })?;
-        match map_auth_result(cert_res) {
-            outcome @ (AuthAttemptOutcome::Authenticated
-            | AuthAttemptOutcome::PartialSuccess(_)) => return Ok(outcome),
-            AuthAttemptOutcome::Failed(ref rem)
-                if !method_allowed(rem.as_ref(), MethodKind::PublicKey) =>
-            {
-                return Ok(AuthAttemptOutcome::Failed(rem.clone()));
-            }
-            AuthAttemptOutcome::Failed(_) => {
-                tracing::debug!(
-                    path = %key_path.display(),
-                    "OpenSSH certificate rejected; falling back to bare public key"
-                );
+        for &hash_alg in &candidate_hashes {
+            let key_with_hash = PrivateKeyWithHashAlg::new(Arc::clone(&key_arc), hash_alg);
+            let cert_res = handle
+                .authenticate_openssh_cert(&profile.username, key_with_hash, cert.clone())
+                .await
+                .map_err(|err| {
+                    TransportError::AuthFailed(format!("OpenSSH certificate auth error: {err}"))
+                })?;
+            match map_auth_result(cert_res) {
+                outcome @ (AuthAttemptOutcome::Authenticated
+                | AuthAttemptOutcome::PartialSuccess(_)) => {
+                    maybe_add_key_to_agent(profile, &key_arc).await;
+                    return Ok(outcome);
+                }
+                AuthAttemptOutcome::Failed(ref rem)
+                    if !method_allowed(rem.as_ref(), MethodKind::PublicKey) =>
+                {
+                    return Ok(AuthAttemptOutcome::Failed(rem.clone()));
+                }
+                AuthAttemptOutcome::Failed(_) => {
+                    tracing::debug!(
+                        path = %key_path.display(),
+                        ?hash_alg,
+                        "OpenSSH certificate rejected; trying next hash or bare public key"
+                    );
+                }
             }
         }
     }
 
-    let key_with_hash = PrivateKeyWithHashAlg::new(key_arc, hash_alg);
-    let res = handle
-        .authenticate_publickey(&profile.username, key_with_hash)
-        .await
-        .map_err(|err| TransportError::AuthFailed(format!("publickey auth error: {err}")))?;
+    let mut last_outcome = AuthAttemptOutcome::Failed(None);
+    for hash_alg in candidate_hashes {
+        let key_with_hash = PrivateKeyWithHashAlg::new(Arc::clone(&key_arc), hash_alg);
+        let res = handle
+            .authenticate_publickey(&profile.username, key_with_hash)
+            .await
+            .map_err(|err| TransportError::AuthFailed(format!("publickey auth error: {err}")))?;
+        match map_auth_result(res) {
+            outcome @ (AuthAttemptOutcome::Authenticated
+            | AuthAttemptOutcome::PartialSuccess(_)) => {
+                maybe_add_key_to_agent(profile, &key_arc).await;
+                return Ok(outcome);
+            }
+            AuthAttemptOutcome::Failed(rem) => {
+                let stop = !method_allowed(rem.as_ref(), MethodKind::PublicKey);
+                last_outcome = AuthAttemptOutcome::Failed(rem);
+                if stop {
+                    break;
+                }
+            }
+        }
+    }
 
-    Ok(map_auth_result(res))
+    Ok(last_outcome)
+}
+
+/// Wires OpenSSH `AddKeysToAgent` (`yes` | `confirm` | `ask` | `<time>`) to add an unlocked
+/// software private key to the first reachable SSH agent within a bounded timeout, logging cleanly
+/// if unavailable or stalled so session startup never hangs.
+pub(crate) async fn maybe_add_key_to_agent(profile: &SshProfile, key: &PrivateKey) {
+    maybe_add_key_to_agent_with_timeout(profile, key, ADD_KEYS_TO_AGENT_TIMEOUT).await;
+}
+
+pub(crate) async fn maybe_add_key_to_agent_with_timeout(
+    profile: &SshProfile,
+    key: &PrivateKey,
+    timeout: Duration,
+) {
+    if !profile.add_keys_to_agent.is_enabled()
+        || matches!(profile.agent, crate::agent::SshAgentPreference::Disabled)
+        || SecurityKeyHandle::from_private_key(key).is_some()
+    {
+        return;
+    }
+
+    let op = async {
+        let candidates = AgentDiscovery::discover(&profile.agent);
+        let mut connected_agent = None;
+        for agent_info in candidates {
+            if !agent_info.available {
+                continue;
+            }
+            match connect_agent_client(&agent_info.endpoint).await {
+                Ok(client) => {
+                    connected_agent = Some((agent_info.display_name, client));
+                    break;
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        agent = %agent_info.display_name,
+                        ?err,
+                        "AddKeysToAgent: unable to connect to discovered SSH agent"
+                    );
+                }
+            }
+        }
+
+        let Some((agent_name, mut agent)) = connected_agent else {
+            tracing::info!(
+                host = %profile.host,
+                policy = ?profile.add_keys_to_agent,
+                "AddKeysToAgent configured but no reachable SSH agent is available; skipping"
+            );
+            return;
+        };
+
+        add_key_to_connected_agent(profile, key, &agent_name, &mut agent).await;
+    };
+
+    if tokio::time::timeout(timeout, op).await.is_err() {
+        tracing::warn!(
+            host = %profile.host,
+            policy = ?profile.add_keys_to_agent,
+            timeout_ms = timeout.as_millis(),
+            "AddKeysToAgent timed out contacting SSH agent; continuing session startup"
+        );
+    }
+}
+
+pub(crate) async fn add_key_to_connected_agent<S>(
+    profile: &SshProfile,
+    key: &PrivateKey,
+    agent_name: &str,
+    agent: &mut russh::keys::agent::client::AgentClient<S>,
+) where
+    S: russh::keys::agent::client::AgentStream + Send + Unpin + 'static,
+{
+    use russh::keys::agent::{AgentIdentity, Constraint};
+
+    if let Ok(identities) = agent.request_identities().await {
+        let target_key_data = key.public_key().key_data();
+        let already_loaded = identities.iter().any(|id| match id {
+            AgentIdentity::PublicKey { key: existing, .. } => {
+                existing.key_data() == target_key_data
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                certificate.public_key() == target_key_data
+            }
+        });
+        if already_loaded {
+            tracing::debug!(
+                host = %profile.host,
+                agent = agent_name,
+                "AddKeysToAgent: key already present in SSH agent"
+            );
+            return;
+        }
+    }
+
+    let mut constraints = Vec::new();
+    if let Some(seconds) = profile.add_keys_to_agent.lifetime_secs() {
+        constraints.push(Constraint::KeyLifetime { seconds });
+    }
+    if profile.add_keys_to_agent.requires_confirmation() {
+        constraints.push(Constraint::Confirm);
+    }
+
+    match agent.add_identity(key, &constraints).await {
+        Ok(()) => {
+            tracing::info!(
+                host = %profile.host,
+                agent = agent_name,
+                policy = ?profile.add_keys_to_agent,
+                "AddKeysToAgent: added unlocked key to SSH agent"
+            );
+        }
+        Err(err) => {
+            tracing::warn!(
+                host = %profile.host,
+                agent = agent_name,
+                ?err,
+                "AddKeysToAgent: SSH agent declined adding key (e.g. read-only or locked agent)"
+            );
+        }
+    }
 }
 
 fn map_auth_result(res: AuthResult) -> AuthAttemptOutcome {
@@ -948,7 +1169,7 @@ async fn try_agents_auth(
     handle: &mut Handle<PawshClientHandler>,
     session_id: SessionId,
     profile: &SshProfile,
-    rsa_cache: &mut RsaHashCache,
+    rsa_cache: &mut PubkeyAuthPolicy,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<AuthAttemptOutcome, TransportError> {
     let candidates = AgentDiscovery::discover(&profile.agent);
@@ -995,7 +1216,7 @@ async fn authenticate_with_agent_client<S>(
     session_id: SessionId,
     profile: &SshProfile,
     agent: &mut russh::keys::agent::client::AgentClient<S>,
-    rsa_cache: &mut RsaHashCache,
+    rsa_cache: &mut PubkeyAuthPolicy,
     control_tx: &mpsc::UnboundedSender<SessionControlEvent>,
 ) -> Result<AuthAttemptOutcome, TransportError>
 where
@@ -1018,12 +1239,29 @@ where
     let mut last_remaining: Option<MethodSet> = None;
 
     for identity in identities {
-        let is_sk = match &identity {
-            AgentIdentity::PublicKey { key, .. } => is_security_key_algorithm(&key.algorithm()),
-            AgentIdentity::Certificate { certificate, .. } => {
-                is_security_key_algorithm(&certificate.algorithm())
-            }
+        let id_alg = match &identity {
+            AgentIdentity::PublicKey { key, .. } => key.algorithm(),
+            AgentIdentity::Certificate { certificate, .. } => certificate.algorithm(),
         };
+        if !rsa_cache.allows_key_algorithm(&id_alg) {
+            tracing::debug!(
+                alg = %id_alg,
+                "skipping agent identity disallowed by PubkeyAcceptedAlgorithms"
+            );
+            continue;
+        }
+        let candidate_hashes: Vec<Option<HashAlg>> =
+            if matches!(id_alg, ssh_key::Algorithm::Rsa { .. }) {
+                let hashes = rsa_cache.candidate_rsa_hashes(handle).await;
+                if hashes.is_empty() {
+                    continue;
+                }
+                hashes
+            } else {
+                vec![None]
+            };
+
+        let is_sk = is_security_key_algorithm(&id_alg);
 
         if is_sk {
             let (key_type, fp) = match &identity {
@@ -1051,28 +1289,60 @@ where
             ));
         }
 
-        let auth_res = match identity {
-            AgentIdentity::PublicKey { key, .. } => {
-                let hash_alg = if key.algorithm().is_rsa() {
-                    rsa_cache.get(handle).await
-                } else {
-                    None
-                };
-                handle
-                    .authenticate_publickey_with(&profile.username, key, hash_alg, agent)
-                    .await
+        let mut stop_pubkey = false;
+        let mut final_outcome: Option<AuthAttemptOutcome> = None;
+        for hash_alg in candidate_hashes {
+            let auth_res = match &identity {
+                AgentIdentity::PublicKey { key, .. } => {
+                    handle
+                        .authenticate_publickey_with(
+                            &profile.username,
+                            key.clone(),
+                            hash_alg,
+                            agent,
+                        )
+                        .await
+                }
+                AgentIdentity::Certificate { certificate, .. } => {
+                    handle
+                        .authenticate_certificate_with(
+                            &profile.username,
+                            certificate.clone(),
+                            hash_alg,
+                            agent,
+                        )
+                        .await
+                }
+            };
+
+            match auth_res {
+                Ok(AuthResult::Success) => {
+                    final_outcome = Some(AuthAttemptOutcome::Authenticated);
+                    break;
+                }
+                Ok(AuthResult::Failure {
+                    remaining_methods,
+                    partial_success: true,
+                }) => {
+                    final_outcome = Some(AuthAttemptOutcome::PartialSuccess(remaining_methods));
+                    break;
+                }
+                Ok(AuthResult::Failure {
+                    remaining_methods,
+                    partial_success: false,
+                }) => {
+                    let still_pubkey = remaining_methods.contains(&MethodKind::PublicKey);
+                    last_remaining = Some(remaining_methods);
+                    if !still_pubkey {
+                        stop_pubkey = true;
+                        break;
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(?err, "agent signing attempt failed; trying next identity");
+                }
             }
-            AgentIdentity::Certificate { certificate, .. } => {
-                let hash_alg = if certificate.algorithm().is_rsa() {
-                    rsa_cache.get(handle).await
-                } else {
-                    None
-                };
-                handle
-                    .authenticate_certificate_with(&profile.username, certificate, hash_alg, agent)
-                    .await
-            }
-        };
+        }
 
         if is_sk {
             let _ = control_tx.send(SessionControlEvent::PluginEvent(
@@ -1081,25 +1351,11 @@ where
             ));
         }
 
-        match auth_res {
-            Ok(AuthResult::Success) => return Ok(AuthAttemptOutcome::Authenticated),
-            Ok(AuthResult::Failure {
-                remaining_methods,
-                partial_success: true,
-            }) => return Ok(AuthAttemptOutcome::PartialSuccess(remaining_methods)),
-            Ok(AuthResult::Failure {
-                remaining_methods,
-                partial_success: false,
-            }) => {
-                let still_pubkey = remaining_methods.contains(&MethodKind::PublicKey);
-                last_remaining = Some(remaining_methods);
-                if !still_pubkey {
-                    break;
-                }
-            }
-            Err(err) => {
-                tracing::debug!(?err, "agent signing attempt failed; trying next identity");
-            }
+        if let Some(outcome) = final_outcome {
+            return Ok(outcome);
+        }
+        if stop_pubkey {
+            break;
         }
     }
 
@@ -1724,4 +1980,111 @@ fn candidate_key_paths(profile: &SshProfile) -> Vec<PathBuf> {
     }
 
     paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::AddKeysToAgent;
+
+    #[test]
+    fn pubkey_auth_policy_rsa_candidates_honor_sha256_restriction_and_block_sha1_downgrade() {
+        // Profile explicitly restricting RSA to `rsa-sha2-256` against a server advertising
+        // `rsa-sha2-512` (highest in server-sig-algs): must still try `rsa-sha2-256`.
+        let mut sha256_only = SshProfile::new("rsa256", "10.0.0.1", "ops");
+        sha256_only.pubkey_accepted_algorithms = Some("rsa-sha2-256".into());
+        let policy = PubkeyAuthPolicy::for_profile(&sha256_only);
+        assert_eq!(
+            policy.resolve_candidates_for_server_rsa(ServerRsaSupport::Advertised(Some(
+                HashAlg::Sha512
+            ))),
+            vec![Some(HashAlg::Sha256)]
+        );
+        // Fast path when server advertised best matches policy directly.
+        assert_eq!(
+            policy.resolve_candidates_for_server_rsa(ServerRsaSupport::Advertised(Some(
+                HashAlg::Sha256
+            ))),
+            vec![Some(HashAlg::Sha256)]
+        );
+        // Server advertised only SHA-1 `ssh-rsa` (`None`): modern/sha256 policy MUST refuse downgrade.
+        assert_eq!(
+            policy.resolve_candidates_for_server_rsa(ServerRsaSupport::Advertised(None)),
+            Vec::new()
+        );
+
+        // Modern default profile against SHA-1-only server refuses downgrade; legacy profile permits it.
+        let modern = PubkeyAuthPolicy::for_profile(&SshProfile::new("mod", "10.0.0.1", "ops"));
+        assert_eq!(
+            modern.resolve_candidates_for_server_rsa(ServerRsaSupport::Advertised(None)),
+            Vec::new()
+        );
+        assert_eq!(
+            modern.resolve_candidates_for_server_rsa(ServerRsaSupport::Advertised(Some(
+                HashAlg::Sha512
+            ))),
+            vec![Some(HashAlg::Sha512)]
+        );
+
+        let mut legacy_prof = SshProfile::new("leg", "10.0.0.1", "ops");
+        legacy_prof.legacy_compatibility = true;
+        let legacy = PubkeyAuthPolicy::for_profile(&legacy_prof);
+        assert_eq!(
+            legacy.resolve_candidates_for_server_rsa(ServerRsaSupport::Advertised(None)),
+            vec![None]
+        );
+        assert_eq!(
+            legacy.resolve_candidates_for_server_rsa(ServerRsaSupport::Unadvertised),
+            vec![Some(HashAlg::Sha256), Some(HashAlg::Sha512), None]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn maybe_add_key_to_agent_times_out_promptly_on_wedged_agent_socket() {
+        use std::time::{Instant, SystemTime, UNIX_EPOCH};
+        use tokio::net::UnixListener;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let sock_path = PathBuf::from(format!(
+            "/tmp/pawsh-ag-wedge-{}-{}.sock",
+            std::process::id(),
+            nanos % 1_000_000_000
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).expect("bind wedged socket");
+
+        // Accept the client connection and hold it open forever without writing any response.
+        let holder = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                std::future::pending::<()>().await;
+            }
+        });
+
+        let key = PrivateKey::random(
+            &mut russh::keys::key::safe_rng(),
+            ssh_key::Algorithm::Ed25519,
+        )
+        .expect("generate ed25519 key");
+        let mut profile = SshProfile::new("wedged-agent", "10.0.0.1", "ops");
+        profile.agent = crate::agent::SshAgentPreference::CustomPath {
+            path: sock_path.clone(),
+        };
+        profile.add_keys_to_agent = AddKeysToAgent::Yes;
+
+        let start = Instant::now();
+        maybe_add_key_to_agent_with_timeout(&profile, &key, Duration::from_millis(150)).await;
+        let elapsed = start.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "wedged SSH agent socket should time out promptly, took {elapsed:?}"
+        );
+
+        holder.abort();
+        let _ = std::fs::remove_file(&sock_path);
+    }
 }

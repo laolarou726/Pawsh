@@ -1,5 +1,7 @@
-//! Dismissible bilingual terminal-top warning banner surfacing SSH channel request denials
-//! (agent forwarding, X11, env vars, PTY allocation) and OS keychain credential-save failures.
+//! Terminal-top bilingual warning banners for SSH sessions:
+//! - Persistent visible warning banner when per-host `legacy_compatibility` weak crypto is enabled
+//! - Dismissible warning banner for SSH channel request denials (agent forwarding, X11, env vars,
+//!   PTY allocation) and OS keychain credential-save failures.
 
 use crate::PLUGIN_ID;
 use crate::i18n::SshKey;
@@ -11,12 +13,58 @@ use gpui_kit::{
 use pawsh_core::SessionId;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ssh::{SshSessionWarning, SshSessionWarningKind};
-use pawsh_ui::components::{Banner, Tone};
+use pawsh_ui::components::{Badge, Banner, ControlSize, Tone};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
+
+/// Renders a visible, high-contrast-safe warning badge (`LEGACY` / `弱加密兼容`) used across
+/// the SSH sidebar, tab strip, status bar, and host editor whenever legacy weak crypto is enabled.
+pub fn render_legacy_compat_badge(view: &WorkspaceRenderView<'_>) -> AnyElement {
+    let ct = &view.theme.components;
+    Badge::new(view.msg(SshKey::BadgeLegacy), ct)
+        .tone(Tone::Warning)
+        .icon(IconName::AlertTriangle)
+        .bordered(true)
+        .size(ControlSize::Xs)
+        .max_width(92.0)
+        .into_any_element()
+}
+
+/// Renders a persistent terminal-top warning banner docked above an active SSH session running
+/// with `legacy_compatibility == true` (weak SHA-1 / DH-group1 / AES-CBC algorithms permitted).
+pub fn render_legacy_crypto_banner(
+    session_id: SessionId,
+    host: &str,
+    view: &WorkspaceRenderView<'_>,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let density = view.density();
+    let motion = view.effective_motion();
+    let pad_x = density.row_pad_x;
+    let pad_y = density.form_field_gap.clamp(2.0, 6.0);
+
+    let banner = Banner::new(
+        ("ssh-legacy-crypto-banner", session_id.as_u64()),
+        view.fmt(SshKey::banner_legacy_crypto(host)),
+        ct,
+    )
+    .title(view.msg(SshKey::BadgeLegacy))
+    .tone(Tone::Warning)
+    .icon(IconName::AlertTriangle)
+    .motion(motion);
+
+    div()
+        .id(("ssh-legacy-crypto-banner-wrap", session_id.as_u64()))
+        .w_full()
+        .px(ui_rem(pad_x))
+        .py(ui_rem(pad_y))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(banner)
+        .into_any_element()
+}
 
 /// Formats a single [`SshSessionWarning`] using the active GPUI view's bilingual translation catalog.
 pub fn format_warning_for_view(

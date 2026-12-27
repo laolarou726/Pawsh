@@ -22,7 +22,9 @@ use crate::plugin::{
     ssh_capabilities,
 };
 use crate::quick_connect::build_quick_connect_profile;
-use crate::session_banner::render_session_warning_bar;
+use crate::session_banner::{
+    render_legacy_compat_badge, render_legacy_crypto_banner, render_session_warning_bar,
+};
 use crate::settings_tab::render_ssh_settings_tab;
 use crate::sidebar::{
     compute_sidebar_width, render_new_connection_menu_popover, render_ssh_sidebar,
@@ -62,8 +64,8 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionPolicy, PresenceController, SpringPreset};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    FormKeyDispatch, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, UiPlugin,
-    WorkspaceRenderView, spawn_notify_refresh_task,
+    FormKeyDispatch, HostActionSink, ICON_TOOLBAR, IconName, SidebarRenderOutput, TabSummary,
+    UiPlugin, WorkspaceRenderView, spawn_notify_refresh_task,
 };
 use std::any::Any;
 use std::path::Path;
@@ -251,6 +253,24 @@ impl SshUiPlugin {
 
     pub fn filter_cache(&self) -> &SidebarFilterCache {
         &self.filter_cache
+    }
+
+    fn is_session_legacy(&self, session_id: SessionId, view: &WorkspaceRenderView<'_>) -> bool {
+        if self.ui_state.legacy_sessions.contains(&session_id) {
+            return true;
+        }
+        if let Some(active) = view.active_session
+            && active.id == session_id
+            && active.target.transport_id == SSH_TRANSPORT_ID
+            && SshProfile::from_session_target(&active.target).is_ok_and(|p| p.legacy_compatibility)
+        {
+            return true;
+        }
+        self.shared
+            .read()
+            .session_registry
+            .get(session_id)
+            .is_some_and(|live| live.profile().legacy_compatibility)
     }
 
     fn save_by_default(&self) -> bool {
@@ -1293,6 +1313,11 @@ impl SshUiPlugin {
                     !self.ui_state.host_draft.gssapi_delegate_credentials;
                 vec![HostAction::NotifyPluginUi]
             }
+            SshUiMessage::ToggleHostDraftLegacyCompatibility => {
+                self.ui_state.host_draft.legacy_compatibility =
+                    !self.ui_state.host_draft.legacy_compatibility;
+                vec![HostAction::NotifyPluginUi]
+            }
             // P1.4 Built-in SSH Key Manager
             SshUiMessage::OpenKeyManager => {
                 let save_default = self.save_by_default();
@@ -1631,8 +1656,10 @@ impl SshUiPlugin {
                 }
             }
             HostEvent::SessionClosed { session_id } => {
+                let had_legacy = self.ui_state.legacy_sessions.remove(session_id);
                 let had_notice = self.ui_state.reconnect_notices.contains_key(session_id)
-                    || self.ui_state.session_warnings.contains_key(session_id);
+                    || self.ui_state.session_warnings.contains_key(session_id)
+                    || had_legacy;
                 let save_default = self.save_by_default();
                 let (hk_changed, auth_changed, touch_cleared) = self
                     .ui_state
@@ -1672,9 +1699,26 @@ impl SshUiPlugin {
                 }
                 Vec::new()
             }
-            HostEvent::ActivePaneChanged(_)
-            | HostEvent::ActiveTabChanged(_)
-            | HostEvent::SessionOpened { .. } => {
+            HostEvent::SessionOpened { session_id, target } => {
+                let mut changed = false;
+                if target.transport_id == SSH_TRANSPORT_ID
+                    && SshProfile::from_session_target(target).is_ok_and(|p| p.legacy_compatibility)
+                {
+                    changed |= self.ui_state.legacy_sessions.insert(*session_id);
+                }
+                if matches!(
+                    self.ui_state.focused_input,
+                    Some(SshInputFocus::SidebarFilter)
+                ) {
+                    self.ui_state.focused_input = None;
+                    changed = true;
+                }
+                if changed {
+                    return vec![HostAction::NotifyPluginUi];
+                }
+                Vec::new()
+            }
+            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_) => {
                 // Release non-modal sidebar filter focus when the user focuses or opens a
                 // terminal pane so terminal keyboard input and copy/paste are never hijacked.
                 if matches!(
@@ -2079,6 +2123,21 @@ impl UiPlugin for SshUiPlugin {
         vec![button]
     }
 
+    fn render_tab_badge(
+        &self,
+        tab: &TabSummary,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<AnyElement> {
+        if !self.shared.read().active || tab.transport_id != SSH_TRANSPORT_ID {
+            return None;
+        }
+        let sid = tab.focused_session_id?;
+        if !self.is_session_legacy(sid, view) {
+            return None;
+        }
+        Some(render_legacy_compat_badge(view))
+    }
+
     fn render_sidebar(
         &mut self,
         view: &WorkspaceRenderView<'_>,
@@ -2158,6 +2217,10 @@ impl UiPlugin for SshUiPlugin {
         let session_id = session.id;
         let mut segments: Vec<AnyElement> = Vec::new();
         let mut actively_reconnecting = false;
+
+        if self.shared.read().active && self.is_session_legacy(session_id, view) {
+            segments.push(render_legacy_compat_badge(view));
+        }
 
         if let Some(notice) = self.ui_state.reconnect_notices.get(&session_id) {
             match &notice.state {
@@ -2366,7 +2429,7 @@ impl UiPlugin for SshUiPlugin {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Vec<AnyElement> {
-        if dock != TerminalBarDock::Top {
+        if dock != TerminalBarDock::Top || !self.shared.read().active {
             return Vec::new();
         }
         let Some(session) = view.active_session else {
@@ -2375,12 +2438,18 @@ impl UiPlugin for SshUiPlugin {
         if session.target.transport_id != SSH_TRANSPORT_ID {
             return Vec::new();
         }
-        let Some(warnings) = self.ui_state.session_warnings.get(&session.id) else {
-            return Vec::new();
-        };
-        render_session_warning_bar(session.id, warnings, view, sink)
-            .into_iter()
-            .collect()
+        let mut bars = Vec::new();
+        if self.is_session_legacy(session.id, view) {
+            let host_label = SshProfile::from_session_target(&session.target)
+                .map_or_else(|_| session.title.clone(), |p| p.display_name());
+            bars.push(render_legacy_crypto_banner(session.id, &host_label, view));
+        }
+        if let Some(warnings) = self.ui_state.session_warnings.get(&session.id)
+            && let Some(bar) = render_session_warning_bar(session.id, warnings, view, sink)
+        {
+            bars.push(bar);
+        }
+        bars
     }
 
     fn settings_tabs(&self) -> Vec<SettingsTabDescriptor> {

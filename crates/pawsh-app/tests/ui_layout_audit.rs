@@ -7436,4 +7436,415 @@ mod tests {
                 .is_empty()
         );
     }
+
+    #[cfg(feature = "plugin-ssh")]
+    #[gpui_kit::test]
+    fn p44_ssh_legacy_toggle_and_warning_badges_layout_audit(cx: &mut TestAppContext) {
+        use pawsh_core::{
+            ConnectionState, PaneId, PluginId, SessionId, TabId, TerminalSize, ThemeColors,
+        };
+        use pawsh_plugin_ssh::host_editor::render_host_editor_modal;
+        use pawsh_plugin_ssh::session_banner::{
+            render_legacy_compat_badge, render_legacy_crypto_banner,
+        };
+        use pawsh_plugin_ssh::sidebar::render_ssh_sidebar;
+        use pawsh_plugin_ssh::{HostEditorDraft, SidebarFilterCache, SshSharedState, SshUiState};
+        use pawsh_ui::{ActiveSessionSummary, SessionSummary, TabSummary};
+
+        struct LegacySshAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            sidebar_w: f32,
+            shared: Arc<parking_lot::RwLock<SshSharedState>>,
+            cache: SidebarFilterCache,
+            ui_state: SshUiState,
+            active_session: SessionSummary,
+            tab_summary: TabSummary,
+            active_sessions: Vec<ActiveSessionSummary>,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            sidebar_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            banner_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            badge_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            modal_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for LegacySshAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let motion = MotionPolicy::instant();
+                let i18n = make_i18n(self.locale);
+                let terminal_settings = TerminalSettings::default();
+                let overlay_id =
+                    pawsh_plugin_api::OverlayId::new(pawsh_plugin_ssh::OVERLAY_HOST_EDITOR);
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: None,
+                    terminal_settings: &terminal_settings,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: std::slice::from_ref(&self.tab_summary),
+                    active_tab: self.tab_summary.id,
+                    active_pane: Some(self.active_sessions[0].pane_id),
+                    active_session: Some(&self.active_session),
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &self.active_sessions,
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: Some(&overlay_id),
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+                let sink = host_action_sink(|_, _, _| {});
+                let st = self.shared.read();
+
+                let sb_slot = Rc::clone(&self.sidebar_bounds);
+                let bn_slot = Rc::clone(&self.banner_bounds);
+                let bg_slot = Rc::clone(&self.badge_bounds);
+                let md_slot = Rc::clone(&self.modal_bounds);
+
+                let sidebar = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .w(px(self.sidebar_w))
+                    .h_full()
+                    .child(render_ssh_sidebar(
+                        self.sidebar_w,
+                        &st.saved_profiles,
+                        &st.imported_profiles,
+                        &self.cache,
+                        &self.ui_state,
+                        true,
+                        None,
+                        &view,
+                        &sink,
+                    ))
+                    .child(
+                        canvas(
+                            move |b, _, _| *sb_slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let badge_bar = div()
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(render_legacy_compat_badge(&view))
+                    .child(
+                        canvas(
+                            move |b, _, _| *bg_slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let banner = div()
+                    .relative()
+                    .w_full()
+                    .child(render_legacy_crypto_banner(
+                        self.active_session.id,
+                        "cisco-core-sw",
+                        &view,
+                    ))
+                    .child(
+                        canvas(
+                            move |b, _, _| *bn_slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let modal = div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .child(render_host_editor_modal(
+                        &self.ui_state,
+                        "Keychain",
+                        false,
+                        false,
+                        true,
+                        None,
+                        &view,
+                        &sink,
+                    ))
+                    .child(
+                        canvas(
+                            move |b, _, _| *md_slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .flex_row()
+                    .child(sidebar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(badge_bar)
+                            .child(banner)
+                            .child(modal),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_ssh::PLUGIN_ID),
+            pawsh_plugin_ssh::i18n::BUNDLES,
+        );
+
+        let (ssh_domain, _) = pawsh_plugin_ssh::create_plugin_pair();
+        let shared = Arc::clone(ssh_domain.shared_state());
+        let mut draft = HostEditorDraft::new_blank();
+        draft.name = "cisco-core-sw".to_string();
+        draft.hostname = "192.168.100.1".to_string();
+        draft.username = "netadmin".to_string();
+        draft.legacy_compatibility = true;
+        let profile = draft
+            .validate_and_build()
+            .expect("valid legacy ssh profile");
+        let target = profile.to_session_target();
+        shared.write().upsert_saved_profile(profile);
+
+        let mut cache = SidebarFilterCache::new();
+        {
+            let st = shared.read();
+            cache.ensure_fresh(
+                "",
+                st.profiles_version,
+                &st.saved_profiles,
+                &st.imported_profiles,
+            );
+        }
+
+        let sid = SessionId::new();
+        let tab_id = TabId::new();
+        let pane_id = PaneId::new();
+        let mut ui_state = SshUiState::new();
+        ui_state.host_draft = draft;
+        ui_state.legacy_sessions.insert(sid);
+
+        let active_session = SessionSummary {
+            id: sid,
+            target,
+            title: "cisco-core-sw".into(),
+            detail_text: Some("netadmin@192.168.100.1".into()),
+            connection_state: ConnectionState::Connected,
+            size: TerminalSize::new(100, 30),
+        };
+        let tab_summary = TabSummary {
+            id: tab_id,
+            title: "cisco-core-sw".into(),
+            transport_id: "ssh".into(),
+            icon_path: Some("icons/server.svg".into()),
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: Some(sid),
+            has_custom_title: false,
+            is_plugin_view: false,
+            running_command: None,
+        };
+        let active_sessions = vec![ActiveSessionSummary {
+            tab_id,
+            pane_id,
+            session_id: sid,
+            transport_id: "ssh".into(),
+            icon_path: Some("icons/server.svg".into()),
+            title: "cisco-core-sw".into(),
+            subtitle: "netadmin@192.168.100.1".into(),
+            connection_state: ConnectionState::Connected,
+            is_active: true,
+        }];
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0xFFF5CC,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0x14100A,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let (vp_w, vp_h, sidebar_w) = (1180.0_f32, 820.0_f32, 264.0_f32);
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let sidebar_bounds = Rc::new(RefCell::new(None));
+                        let banner_bounds = Rc::new(RefCell::new(None));
+                        let badge_bounds = Rc::new(RefCell::new(None));
+                        let modal_bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let theme = Arc::clone(&theme);
+                            let shared = Arc::clone(&shared);
+                            let cache = cache.clone();
+                            let ui_state = ui_state.clone();
+                            let active_session = active_session.clone();
+                            let tab_summary = tab_summary.clone();
+                            let active_sessions = active_sessions.clone();
+                            let sb = Rc::clone(&sidebar_bounds);
+                            let bn = Rc::clone(&banner_bounds);
+                            let bg = Rc::clone(&badge_bounds);
+                            let md = Rc::clone(&modal_bounds);
+                            move |_, _| LegacySshAuditHarness {
+                                locale,
+                                theme,
+                                ui_scale,
+                                vp_w,
+                                vp_h,
+                                sidebar_w,
+                                shared,
+                                cache,
+                                ui_state,
+                                active_session,
+                                tab_summary,
+                                active_sessions,
+                                commands: CommandRegistry::new(),
+                                services: ServiceRegistry::new(),
+                                sidebar_bounds: sb,
+                                banner_bounds: bn,
+                                badge_bounds: bg,
+                                modal_bounds: md,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                        })
+                        .expect("draw p4.4 ssh legacy audit");
+
+                        let sb = sidebar_bounds.borrow().expect("sidebar prepainted");
+                        let bn = banner_bounds.borrow().expect("legacy banner prepainted");
+                        let bg = badge_bounds.borrow().expect("legacy badge prepainted");
+                        let md = modal_bounds.borrow().expect("host editor modal prepainted");
+                        assert!(
+                            (f32::from(sb.size.width) - sidebar_w).abs() <= 1.0,
+                            "[p4.4 {theme_name} scale={ui_scale} compact={compact} {locale:?}] sidebar bounds: {sb:?}"
+                        );
+                        assert!(
+                            f32::from(bn.size.height) >= 24.0
+                                && f32::from(bn.size.width) <= vp_w - sidebar_w + 1.0,
+                            "[p4.4 {theme_name} scale={ui_scale} compact={compact} {locale:?}] legacy banner bounds: {bn:?}"
+                        );
+                        assert!(
+                            f32::from(bg.size.width) >= 32.0 && f32::from(bg.size.height) >= 14.0,
+                            "[p4.4 {theme_name} scale={ui_scale} compact={compact} {locale:?}] legacy badge bounds: {bg:?}"
+                        );
+                        assert!(
+                            f32::from(md.size.width) >= 320.0 && f32::from(md.size.height) >= 200.0,
+                            "[p4.4 {theme_name} scale={ui_scale} compact={compact} {locale:?}] host editor modal bounds: {md:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

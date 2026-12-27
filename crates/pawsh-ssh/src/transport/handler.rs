@@ -2,7 +2,7 @@
 //! cross-platform agent forwarding, incoming `-R` remote port forwarding, and disconnect reporting.
 
 use crate::agent::{SshAgentPreference, connect_forward_agent_stream};
-use crate::known_hosts::{HostKeyVerification, KnownHostsStore};
+use crate::known_hosts::{HostKeyPolicyOutcome, KnownHostsStore};
 use crate::prompts::SshPromptBroker;
 use crate::session::RemoteForwardRegistry;
 use crate::transport::proxy::format_socket_addr;
@@ -21,7 +21,30 @@ use std::sync::Arc;
 use thiserror::Error;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+
+/// RAII guard that signals when `PawshClientHandler::check_server_key` is paused awaiting an
+/// interactive user host-key decision so handshake `ConnectTimeout` timers suspend cleanly.
+struct PromptActiveGuard<'a> {
+    tx: Option<&'a watch::Sender<bool>>,
+}
+
+impl<'a> PromptActiveGuard<'a> {
+    fn activate(tx: Option<&'a watch::Sender<bool>>) -> Self {
+        if let Some(tx) = tx {
+            let _ = tx.send(true);
+        }
+        Self { tx }
+    }
+}
+
+impl Drop for PromptActiveGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx {
+            let _ = tx.send(false);
+        }
+    }
+}
 
 /// Custom error type for [`PawshClientHandler`] so host-key rejection and user cancellation
 /// propagate cleanly out of `russh::client::connect_stream`.
@@ -67,6 +90,9 @@ pub(crate) struct PawshClientHandler {
     pub(crate) x11_forwarding: Option<Arc<X11ForwardingConfig>>,
     /// When `true` (silent reconnect), suppress auth banners to avoid cluttering terminal scrollback.
     pub(crate) silent_banner: bool,
+    /// Optional watch channel toggled to `true` while awaiting an interactive host-key prompt so
+    /// the outer handshake `ConnectTimeout` pauses instead of killing an active user prompt.
+    pub(crate) prompt_active_tx: Option<watch::Sender<bool>>,
 }
 
 impl Handler for PawshClientHandler {
@@ -89,9 +115,9 @@ impl Handler for PawshClientHandler {
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         let pubkey = server_public_key.public_key();
-        let verification = self
+        let outcome = self
             .known_hosts
-            .verify_server_key_async(&self.host, self.port, server_public_key)
+            .evaluate_server_key_policy_async(&self.host, self.port, server_public_key)
             .await
             .map_err(|err| {
                 SshHandlerError::HostKeyRejected(format!(
@@ -100,124 +126,135 @@ impl Handler for PawshClientHandler {
                 ))
             })?;
 
-        match verification {
-            HostKeyVerification::Trusted => Ok(true),
-            HostKeyVerification::Revoked {
-                fingerprint,
-                key_type,
-            } => Err(SshHandlerError::HostKeyRejected(format!(
-                "host key for {}:{} ({key_type} {fingerprint}) is marked @revoked in known_hosts",
-                self.host, self.port
-            ))),
-            HostKeyVerification::CertificateInvalid {
-                reason,
-                fingerprint,
-                key_type,
-            } => Err(SshHandlerError::HostKeyRejected(format!(
-                "host certificate for {}:{} ({key_type} {fingerprint}) failed verification: {reason}",
-                self.host, self.port
-            ))),
-            HostKeyVerification::Unknown {
-                fingerprint,
-                key_type,
-            } => {
-                let decision = self
-                    .prompts
-                    .request_host_key(
-                        &self.control_tx,
-                        self.session_id,
-                        self.host.clone(),
-                        self.port,
-                        key_type,
-                        fingerprint,
-                        HostKeyStatus::Unknown,
-                    )
+        match outcome {
+            HostKeyPolicyOutcome::Accept => Ok(true),
+            HostKeyPolicyOutcome::AcceptAndSaveNew => {
+                tracing::info!(
+                    session_id = %self.session_id,
+                    host = %self.host,
+                    port = self.port,
+                    host_key_alias = ?self.known_hosts.host_key_alias(),
+                    "StrictHostKeyChecking=accept-new automatically accepted and recorded new host key"
+                );
+                if let Err(err) = self
+                    .known_hosts
+                    .trust_and_append_async(&self.host, self.port, &pubkey)
                     .await
-                    .map_err(|err| match err {
-                        TransportError::Closed => SshHandlerError::Cancelled,
-                        other => SshHandlerError::PromptTimedOut(other.to_string()),
-                    })?;
-
-                match decision {
-                    HostKeyDecision::AcceptOnce => Ok(true),
-                    HostKeyDecision::AcceptAndSave => {
-                        if let Err(err) = self
-                            .known_hosts
-                            .trust_and_append_async(&self.host, self.port, &pubkey)
-                            .await
-                        {
-                            tracing::warn!(?err, "failed to append trusted key to known_hosts");
-                            let _ = self.control_tx.send(SessionControlEvent::Error(format!(
-                                "Warning: could not save host key to known_hosts: {err}"
-                            )));
-                        }
-                        Ok(true)
-                    }
-                    HostKeyDecision::Reject => {
-                        tracing::warn!(
-                            session_id = %self.session_id,
-                            host = %self.host,
-                            port = self.port,
-                            "SSH unknown host key rejected by user"
-                        );
-                        Err(SshHandlerError::HostKeyRejected(format!(
-                            "{}:{} (rejected by user)",
-                            self.host, self.port
-                        )))
-                    }
+                {
+                    tracing::warn!(?err, "failed to append accepted host key to known_hosts");
+                    let _ = self.control_tx.send(SessionControlEvent::Error(format!(
+                        "Warning: could not save host key to known_hosts: {err}"
+                    )));
                 }
+                Ok(true)
             }
-            HostKeyVerification::Mismatch {
-                expected_fingerprint,
-                actual_fingerprint,
+            HostKeyPolicyOutcome::BypassWithWarning {
+                fingerprint,
                 key_type,
             } => {
-                // Always surface the MITM mismatch alert to the UI (safe default: Reject).
                 tracing::warn!(
                     session_id = %self.session_id,
                     host = %self.host,
                     port = self.port,
-                    expected = %expected_fingerprint,
-                    actual = %actual_fingerprint,
-                    "SSH host key mismatch detected"
+                    host_key_alias = ?self.known_hosts.host_key_alias(),
+                    %key_type,
+                    %fingerprint,
+                    "SECURITY WARNING: StrictHostKeyChecking=no bypassed SSH host key verification"
                 );
-                let decision = self
-                    .prompts
-                    .request_host_key(
-                        &self.control_tx,
-                        self.session_id,
-                        self.host.clone(),
-                        self.port,
-                        key_type,
-                        actual_fingerprint,
-                        HostKeyStatus::Mismatch {
-                            expected_fingerprint: expected_fingerprint.clone(),
-                        },
-                    )
-                    .await
-                    .map_err(|err| match err {
-                        TransportError::Closed => SshHandlerError::Cancelled,
-                        other => SshHandlerError::PromptTimedOut(other.to_string()),
-                    })?;
+                Ok(true)
+            }
+            HostKeyPolicyOutcome::Reject { reason } => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    host = %self.host,
+                    port = self.port,
+                    %reason,
+                    "SSH host key rejected by known_hosts policy"
+                );
+                Err(SshHandlerError::HostKeyRejected(reason))
+            }
+            HostKeyPolicyOutcome::Prompt {
+                host,
+                port,
+                key_type,
+                fingerprint,
+                status,
+            } => {
+                let is_mismatch = matches!(status, HostKeyStatus::Mismatch { .. });
+                if let HostKeyStatus::Mismatch {
+                    ref expected_fingerprint,
+                } = status
+                {
+                    tracing::warn!(
+                        session_id = %self.session_id,
+                        host = %host,
+                        port,
+                        expected = %expected_fingerprint,
+                        actual = %fingerprint,
+                        "SSH host key mismatch detected"
+                    );
+                }
+                let expected_for_err = match &status {
+                    HostKeyStatus::Mismatch {
+                        expected_fingerprint,
+                    } => Some(expected_fingerprint.clone()),
+                    HostKeyStatus::Unknown => None,
+                };
+                let decision = {
+                    let _prompt_guard = PromptActiveGuard::activate(self.prompt_active_tx.as_ref());
+                    self.prompts
+                        .request_host_key(
+                            &self.control_tx,
+                            self.session_id,
+                            host.clone(),
+                            port,
+                            key_type,
+                            fingerprint,
+                            status,
+                        )
+                        .await
+                }
+                .map_err(|err| match err {
+                    TransportError::Closed => SshHandlerError::Cancelled,
+                    other => SshHandlerError::PromptTimedOut(other.to_string()),
+                })?;
 
                 match decision {
-                    HostKeyDecision::Reject => Err(SshHandlerError::HostKeyRejected(format!(
-                        "host key mismatch for {}:{} (expected {expected_fingerprint})",
-                        self.host, self.port
-                    ))),
                     HostKeyDecision::AcceptOnce => Ok(true),
                     HostKeyDecision::AcceptAndSave => {
-                        if let Err(err) = self
-                            .known_hosts
-                            .replace_host_key_async(&self.host, self.port, &pubkey)
-                            .await
-                        {
-                            tracing::warn!(?err, "failed to replace host key in known_hosts");
+                        let save_res = if is_mismatch {
+                            self.known_hosts
+                                .replace_host_key_async(&self.host, self.port, &pubkey)
+                                .await
+                        } else {
+                            self.known_hosts
+                                .trust_and_append_async(&self.host, self.port, &pubkey)
+                                .await
+                        };
+                        if let Err(err) = save_res {
+                            tracing::warn!(?err, "failed to save trusted host key to known_hosts");
                             let _ = self.control_tx.send(SessionControlEvent::Error(format!(
                                 "Warning: could not update known_hosts: {err}"
                             )));
                         }
                         Ok(true)
+                    }
+                    HostKeyDecision::Reject => {
+                        if let Some(expected) = expected_for_err {
+                            Err(SshHandlerError::HostKeyRejected(format!(
+                                "host key mismatch for {host}:{port} (expected {expected})"
+                            )))
+                        } else {
+                            tracing::warn!(
+                                session_id = %self.session_id,
+                                host = %host,
+                                port,
+                                "SSH unknown host key rejected by user"
+                            );
+                            Err(SshHandlerError::HostKeyRejected(format!(
+                                "{host}:{port} (rejected by user)"
+                            )))
+                        }
                     }
                 }
             }
@@ -550,6 +587,7 @@ mod tests {
             remote_forwards: Arc::new(RemoteForwardRegistry::new()),
             x11_forwarding: x11_cfg,
             silent_banner: true,
+            prompt_active_tx: None,
         };
 
         let tcp = TcpStream::connect(("127.0.0.1", ssh_port)).await.unwrap();

@@ -5,6 +5,7 @@
 //! passwords, and Visual Environment Isolation tags (`Prod` / `Staging` / `Dev` / `Test` / `Sandbox` / `Custom`).
 
 use crate::i18n::SshKey;
+use crate::session_banner::render_legacy_compat_badge;
 use crate::state::{
     HostAgentChoice, HostAuthChoice, HostDraftField, HostEnvironmentChoice, HostProxyChoice,
     SshInputFocus, SshUiMessage, SshUiState,
@@ -448,6 +449,71 @@ pub fn render_host_editor_modal(
             motion,
             sink,
         ));
+
+    // Per-host Legacy compatibility toggle card (weak crypto opt-in for older network devices)
+    {
+        let legacy_on = draft.legacy_compatibility;
+        let legacy_sink = Rc::clone(sink);
+        let density = view.density();
+        let (_, warn_fg, _) = ct.tone_colors(Tone::Warning);
+        let mut toggle_row = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(ui_rem(6.0))
+            .child(
+                Checkbox::new(
+                    "ssh-host-legacy-compat-toggle",
+                    legacy_on,
+                    IconName::Check,
+                    ct,
+                )
+                .label(view.msg(SshKey::EditorLegacyCompatToggle))
+                .motion(motion)
+                .on_toggle(move |window, cx| {
+                    legacy_sink(
+                        ACTIONS.message(SshUiMessage::ToggleHostDraftLegacyCompatibility),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        if legacy_on {
+            toggle_row = toggle_row.child(render_legacy_compat_badge(view));
+        }
+
+        let legacy_card = Card::new(ct)
+            .tone(if legacy_on {
+                Tone::Warning
+            } else {
+                Tone::Neutral
+            })
+            .padding(density.card_pad.clamp(8.0, 12.0))
+            .motion(motion)
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(4.0))
+                    .child(toggle_row)
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .pl(ui_rem(24.0))
+                            .text_size(ui_rem(10.5))
+                            .text_color(if legacy_on { warn_fg } else { theme.text_muted })
+                            .child(view.msg(SshKey::EditorLegacyCompatDesc)),
+                    ),
+            );
+        openssh_section = openssh_section.child(legacy_card);
+    }
 
     // Environment Isolation Tag section (Feature 15)
     let mut env_section = div()
@@ -1892,6 +1958,7 @@ mod gpui_tests {
                 SshUiMessage::ToggleHostDraftForwardX11Trusted,
                 SshUiMessage::ToggleHostDraftGssapiAuth,
                 SshUiMessage::ToggleHostDraftGssapiDelegate,
+                SshUiMessage::ToggleHostDraftLegacyCompatibility,
                 SshUiMessage::SetHostDraftRemoteShellIntegration(
                     RemoteShellIntegrationMode::InjectMemory,
                 ),
@@ -1994,6 +2061,215 @@ mod gpui_tests {
             let renders = harness.read_with(visual_cx, |h, _| h.renders);
             assert!(renders > 30, "expected many rendered frames, got {renders}");
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn legacy_compatibility_toggle_badges_banner_and_hot_disable(cx: &mut TestAppContext) {
+        use pawsh_core::{ConnectionState, SessionId, TerminalSize};
+        use pawsh_plugin_api::{HostEvent, StatusAlign, TerminalBarDock};
+        use pawsh_ssh::{SshProfile, StrictHostKeyChecking};
+        use pawsh_ui::{SessionSummary, TabSummary};
+
+        let (dir, ssh_cfg) = unique_ssh_cfg_path("legacy-badge");
+        let theme =
+            ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
+        let motion = MotionPolicy::instant();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(motion);
+        });
+
+        let (win, visual_cx) = cx.add_window_view(move |window, cx| {
+            let harness = cx.new(|_| HostEditorHarness::new(ssh_cfg, theme, motion, Locale::En));
+            gpui_kit::base::Root::new(harness, window, cx)
+        });
+        let harness = win.read_with(visual_cx, |root, _| {
+            root.view()
+                .clone()
+                .downcast::<HostEditorHarness>()
+                .expect("HostEditorHarness")
+        });
+
+        visual_cx.update(|window, cx| {
+            harness.update(cx, |h, cx| {
+                h.shared.write().active = true;
+
+                // Seed a host with OpenSSH directives + legacy_compatibility=false, edit it,
+                // toggle Legacy compatibility ON, save, and verify lossless preservation!
+                let mut existing = SshProfile::new("cisco-core", "192.168.10.1", "admin");
+                existing.strict_host_key_checking = StrictHostKeyChecking::AcceptNew;
+                existing.host_key_alias = Some("core-sw-alias".to_string());
+                existing.ciphers = Some("+aes128-cbc".to_string());
+                existing.forward_x11_timeout = Some(600);
+                let existing_arc = Arc::new(existing);
+
+                h.process_actions(
+                    vec![
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::OpenEditHostModal(existing_arc),
+                        ),
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            SshUiMessage::ToggleHostDraftLegacyCompatibility,
+                        ),
+                        HostAction::plugin_message(PLUGIN_ID, SshUiMessage::SubmitHostEditor),
+                    ],
+                    window,
+                    cx,
+                );
+            });
+            window.draw(cx).clear(cx);
+        });
+
+        let saved_profile = harness.read_with(visual_cx, |h, _| {
+            h.shared
+                .read()
+                .saved_profiles
+                .iter()
+                .find(|p| p.name == "cisco-core")
+                .cloned()
+                .expect("saved legacy host profile")
+        });
+        assert!(saved_profile.legacy_compatibility);
+        assert_eq!(
+            saved_profile.strict_host_key_checking,
+            StrictHostKeyChecking::AcceptNew
+        );
+        assert_eq!(
+            saved_profile.host_key_alias.as_deref(),
+            Some("core-sw-alias")
+        );
+        assert_eq!(saved_profile.ciphers.as_deref(), Some("+aes128-cbc"));
+        assert_eq!(saved_profile.forward_x11_timeout, Some(600));
+
+        // Verify tab badge, status badge, and terminal-top legacy banner are emitted when active,
+        // NOT emitted for non-legacy sessions, and disappear cleanly on hot-disable!
+        let legacy_sid = SessionId::new();
+        let modern_sid = SessionId::new();
+        let legacy_target = saved_profile.to_session_target();
+        let modern_target = SshProfile::new("modern-srv", "10.0.0.5", "ops").to_session_target();
+
+        visual_cx.update(|window, cx| {
+            harness.update(cx, |h, cx| {
+                let _ = h.ui.handle_event(
+                    &HostEvent::SessionOpened {
+                        session_id: legacy_sid,
+                        target: legacy_target.clone(),
+                    },
+                    window,
+                    cx,
+                );
+                let _ = h.ui.handle_event(
+                    &HostEvent::SessionOpened {
+                        session_id: modern_sid,
+                        target: modern_target.clone(),
+                    },
+                    window,
+                    cx,
+                );
+
+                let sink = host_action_sink(|_, _, _| {});
+                let legacy_tab = TabSummary {
+                    id: TabId::new(),
+                    title: "cisco-core".into(),
+                    transport_id: "ssh".into(),
+                    icon_path: None,
+                    color_tag: None,
+                    connection_state: ConnectionState::Connected,
+                    pane_count: 1,
+                    is_active: true,
+                    focused_session_id: Some(legacy_sid),
+                    has_custom_title: false,
+                    is_plugin_view: false,
+                    running_command: None,
+                };
+                let modern_tab = TabSummary {
+                    id: TabId::new(),
+                    title: "modern-srv".into(),
+                    transport_id: "ssh".into(),
+                    icon_path: None,
+                    color_tag: None,
+                    connection_state: ConnectionState::Connected,
+                    pane_count: 1,
+                    is_active: false,
+                    focused_session_id: Some(modern_sid),
+                    has_custom_title: false,
+                    is_plugin_view: false,
+                    running_command: None,
+                };
+                let active_legacy = SessionSummary {
+                    id: legacy_sid,
+                    target: legacy_target.clone(),
+                    title: "cisco-core".into(),
+                    detail_text: None,
+                    connection_state: ConnectionState::Connected,
+                    size: TerminalSize::new(80, 24),
+                };
+
+                let view_active = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &h.theme,
+                    motion: &h.motion,
+                    i18n: &h.i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &h.terminal_settings,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[legacy_tab.clone(), modern_tab.clone()],
+                    active_tab: legacy_tab.id,
+                    active_pane: None,
+                    active_session: Some(&active_legacy),
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: window.viewport_size(),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &h.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &h.services,
+                };
+
+                assert!(h.ui.render_tab_badge(&legacy_tab, &view_active).is_some());
+                assert!(h.ui.render_tab_badge(&modern_tab, &view_active).is_none());
+                assert!(
+                    !h.ui
+                        .render_terminal_bar(TerminalBarDock::Top, &view_active, &sink)
+                        .is_empty()
+                );
+                assert!(
+                    !h.ui
+                        .render_status_segments(StatusAlign::Left, &view_active, &sink)
+                        .is_empty()
+                );
+
+                // Hot-disable clears tracked sessions and suppresses all badges & banners!
+                h.shared.write().active = false;
+                let _ = h.ui.on_deactivate(window, cx);
+                assert!(h.ui.ui_state().legacy_sessions.is_empty());
+                assert!(h.ui.render_tab_badge(&legacy_tab, &view_active).is_none());
+                assert!(
+                    h.ui.render_terminal_bar(TerminalBarDock::Top, &view_active, &sink)
+                        .is_empty()
+                );
+                assert!(
+                    h.ui.render_status_segments(StatusAlign::Left, &view_active, &sink)
+                        .is_empty()
+                );
+            });
+        });
 
         let _ = std::fs::remove_dir_all(&dir);
     }

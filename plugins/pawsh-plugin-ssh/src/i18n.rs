@@ -579,6 +579,26 @@ define_catalog! {
             en: "Delegate GSSAPI Credentials",
             zh_cn: "委派 GSSAPI 凭据",
         },
+        EditorLegacyCompatToggle => "editor.legacy_compat_toggle" {
+            en: "Legacy compatibility",
+            zh_cn: "旧设备兼容模式",
+        },
+        EditorLegacyCompatDesc => "editor.legacy_compat_desc" {
+            en: "Enables weak legacy SSH crypto (ssh-rsa/SHA-1, DH group1/14-sha1, AES-CBC, HMAC-SHA1) for older routers, switches, and embedded devices. Only enable for trusted legacy hosts.",
+            zh_cn: "启用弱加密旧算法（ssh-rsa/SHA-1、DH group1/14-sha1、AES-CBC、HMAC-SHA1）以兼容老旧路由器、交换机和嵌入式设备。仅在受信任的旧主机上开启。",
+        },
+        BadgeLegacy => "badge.legacy" {
+            en: "LEGACY",
+            zh_cn: "弱加密兼容",
+        },
+        TooltipLegacyBadge => "tooltip.legacy_badge" {
+            en: "Legacy weak crypto compatibility enabled for this host",
+            zh_cn: "此主机已启用弱加密旧设备兼容模式",
+        },
+        BannerLegacyCrypto => "banner.legacy_crypto" (fn banner_legacy_crypto(host)) {
+            en: "Legacy weak SSH crypto compatibility is enabled for {host} (SHA-1 / DH-group1 / AES-CBC). Use only for trusted legacy devices.",
+            zh_cn: "已为 {host} 启用弱加密旧设备兼容模式（SHA-1 / DH-group1 / AES-CBC），请仅用于受信任的老旧设备。",
+        },
         EditorFieldSetEnv => "editor.field_set_env" {
             en: "SetEnv",
             zh_cn: "SetEnv",

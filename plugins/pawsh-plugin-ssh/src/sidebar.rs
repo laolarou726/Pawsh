@@ -8,6 +8,7 @@
 
 use crate::i18n::SshKey;
 use crate::quick_connect::{build_quick_connect_profile, parse_quick_connect_target};
+use crate::session_banner::render_legacy_compat_badge;
 use crate::state::{
     SidebarFilterCache, SshInputFocus, SshUiMessage, SshUiState, profile_sidebar_subtitle,
 };
@@ -1296,6 +1297,7 @@ pub fn render_ssh_sidebar(
                     &filtered_sessions,
                     &filtered_plugin_tabs,
                     &tabs_by_id,
+                    &ui_state.legacy_sessions,
                     org,
                     provider,
                     drag_indicator,
@@ -1320,12 +1322,18 @@ pub fn render_ssh_sidebar(
                     let is_pinned = pinned_set.contains(&session.tab_id);
                     let has_unread = unread_tabs.contains(&session.tab_id)
                         || unread_sessions.contains(&session.session_id);
+                    let is_legacy = is_active_session_legacy(
+                        session.session_id,
+                        &ui_state.legacy_sessions,
+                        view,
+                    );
                     sec = sec.child(render_active_session_row(
                         session,
                         tab_summary,
                         is_pinned,
                         false,
                         has_unread,
+                        is_legacy,
                         false,
                         tab_org_provider.as_ref(),
                         drag_indicator,
@@ -2251,14 +2259,40 @@ fn render_quick_connect_row(
     wrapper.into_any_element()
 }
 
+fn is_active_session_legacy(
+    session_id: pawsh_core::SessionId,
+    legacy_sessions: &HashSet<pawsh_core::SessionId>,
+    view: &WorkspaceRenderView<'_>,
+) -> bool {
+    if legacy_sessions.contains(&session_id) {
+        return true;
+    }
+    if let Some(active) = view.active_session
+        && active.id == session_id
+        && active.target.transport_id == SSH_TRANSPORT_ID
+        && SshProfile::from_session_target(&active.target).is_ok_and(|p| p.legacy_compatibility)
+    {
+        return true;
+    }
+    if let Some(reg) = view.services.get::<pawsh_ssh::SshSessionRegistry>()
+        && reg
+            .get(session_id)
+            .is_some_and(|live| live.profile().legacy_compatibility)
+    {
+        return true;
+    }
+    false
+}
+
 #[allow(
     clippy::too_many_arguments,
-    reason = "active sessions tree renderer accepts sessions, tabs, tab organization state/provider, drag state, view, theme, motion, and sink"
+    reason = "active sessions tree renderer accepts sessions, tabs, legacy flags, tab organization state/provider, drag state, view, theme, motion, and sink"
 )]
 fn render_active_sessions_tree(
     filtered_sessions: &[&ActiveSessionSummary],
     filtered_plugin_tabs: &[&TabSummary],
     tabs_by_id: &HashMap<TabId, &TabSummary>,
+    legacy_sessions: &HashSet<pawsh_core::SessionId>,
     org: &TabOrgSnapshot,
     provider: &Arc<dyn TabOrganizationProvider>,
     drag_indicator: Option<TabDropIndicator>,
@@ -2324,6 +2358,7 @@ fn render_active_sessions_tree(
                 true,
                 unread_tabs.contains(&tab_id),
                 &unread_sessions,
+                legacy_sessions,
                 false,
                 provider,
                 drag_indicator,
@@ -2382,6 +2417,7 @@ fn render_active_sessions_tree(
                     false,
                     unread_tabs.contains(&tab_id),
                     &unread_sessions,
+                    legacy_sessions,
                     true,
                     provider,
                     drag_indicator,
@@ -2427,6 +2463,7 @@ fn render_active_sessions_tree(
             false,
             unread_tabs.contains(&tab_id),
             &unread_sessions,
+            legacy_sessions,
             false,
             provider,
             drag_indicator,
@@ -2680,6 +2717,7 @@ fn render_tree_tab_branch(
     is_pinned: bool,
     tab_unread: bool,
     unread_sessions: &HashSet<pawsh_core::SessionId>,
+    legacy_sessions: &HashSet<pawsh_core::SessionId>,
     indented: bool,
     provider: &Arc<dyn TabOrganizationProvider>,
     drag_indicator: Option<TabDropIndicator>,
@@ -2710,12 +2748,14 @@ fn render_tree_tab_branch(
     if items.len() == 1 {
         let item = items[0];
         let has_unread = tab_unread || unread_sessions.contains(&item.session_id);
+        let is_legacy = is_active_session_legacy(item.session_id, legacy_sessions, view);
         return render_active_session_row(
             item,
             tab_summary,
             is_pinned,
             false,
             has_unread,
+            is_legacy,
             indented,
             Some(provider),
             drag_indicator,
@@ -2956,12 +2996,14 @@ fn render_tree_tab_branch(
         .gap(ui_rem(1.0));
     for &item in items {
         let has_unread = unread_sessions.contains(&item.session_id);
+        let is_legacy = is_active_session_legacy(item.session_id, legacy_sessions, view);
         panes = panes.child(render_active_session_row(
             item,
             tab_summary,
             is_pinned,
             true,
             has_unread,
+            is_legacy,
             true,
             Some(provider),
             drag_indicator,
@@ -3215,6 +3257,7 @@ fn render_active_session_row(
     is_pinned: bool,
     is_multi_pane_child: bool,
     has_unread: bool,
+    is_legacy: bool,
     indented: bool,
     tab_org_provider: Option<&Arc<dyn TabOrganizationProvider>>,
     drag_indicator: Option<TabDropIndicator>,
@@ -3339,7 +3382,7 @@ fn render_active_session_row(
 
     let proto_badge = transport_badge_label(&item.transport_id);
     let show_pin = is_pinned && !is_multi_pane_child;
-    if show_pin || proto_badge.is_some() {
+    if show_pin || is_legacy || proto_badge.is_some() {
         let mut trailing = div().flex().items_center().gap(ui_rem(4.0));
         if show_pin {
             trailing = trailing.child(render_icon(
@@ -3347,6 +3390,9 @@ fn render_active_session_row(
                 11.0,
                 custom_color.unwrap_or(theme.accent),
             ));
+        }
+        if is_legacy {
+            trailing = trailing.child(render_legacy_compat_badge(view));
         }
         if let Some(badge) = proto_badge {
             trailing = trailing.child(render_quiet_meta_label(badge, false, ct));
@@ -3654,6 +3700,11 @@ fn render_profile_row(
                     .child(render_icon(IconName::Star, 12.5, warn_fg))
             },
         ));
+    }
+
+    if profile.legacy_compatibility {
+        has_trailing = true;
+        trailing = trailing.child(render_legacy_compat_badge(view));
     }
 
     if let Some(env) = profile.environment.as_ref().filter(|e| e.enabled) {

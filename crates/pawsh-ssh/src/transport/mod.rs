@@ -1,6 +1,7 @@
 //! Pure-Rust asynchronous SSH transport (`russh` + `tokio`) adapting SSH sessions to
 //! [`pawsh_core::SessionTransport`] with bounded output streams and generic [`TransportControl`].
 
+pub mod algorithms;
 pub(crate) mod auth;
 pub(crate) mod channel;
 pub(crate) mod exec;

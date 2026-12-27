@@ -48,7 +48,9 @@ pub use key_manager::{
     PublicKeyInfo, SshKeyManager, append_authorized_key_idempotent, authorized_keys_contains_key,
     certificate_path_for, fingerprint_md5, public_key_path_for,
 };
-pub use known_hosts::{HostKeyVerification, KnownHostMatch, KnownHostsError, KnownHostsStore};
+pub use known_hosts::{
+    HostKeyPolicyOutcome, HostKeyVerification, KnownHostMatch, KnownHostsError, KnownHostsStore,
+};
 pub use prompts::{DEFAULT_PROMPT_TIMEOUT, SshPromptBroker};
 pub use reconnect::{
     ReconnectNotice, ReconnectNoticeState, ReconnectPolicy, SystemLifecycleMonitor,
@@ -83,7 +85,8 @@ pub use sftp::{
     search_remote, validate_sftp_entry_name,
 };
 pub use ssh_config::{
-    SshConfigContext, SshConfigError, SshConfigLoadResult, SshConfigLoader, SshConfigWatchSnapshot,
+    MatchExecContext, MatchExecPolicy, SshConfigContext, SshConfigError, SshConfigLoadResult,
+    SshConfigLoader, SshConfigWatchSnapshot,
 };
 pub use ssh_config_sync::{
     SshConfigDocument, SshConfigSync, SshConfigSyncError, derive_ssh_config_alias,
@@ -96,6 +99,10 @@ pub use telemetry::{
 };
 pub use transport::{
     DEFAULT_CONNECT_TIMEOUT, SshExecTransport, SshTransport,
+    algorithms::{
+        apply_algorithm_spec, build_preferred_algorithms, is_pubkey_algorithm_accepted,
+        resolve_allowed_rsa_hashes, resolve_pubkey_accepted_algorithms,
+    },
     gssapi::{GssapiProvider, KRB5_MECH_OID_DER, UnsupportedGssapiProvider},
     jump::{
         JumpHop, JumpHostResolver, MAX_JUMP_HOPS, NoopJumpHostResolver, ProfileJumpHostResolver,
@@ -126,13 +133,14 @@ pub use tunnels::{
     TunnelState, TunnelStatsSnapshot, probe_local_port_conflict,
 };
 pub use types::{
-    AuthPrompt, AuthPromptKind, AuthResponse, EnvironmentPreset, HostKeyDecision, HostKeyPrompt,
-    HostKeyPromptKind, HostKeyStatus, ProfileId, ProxyConfig, ProxyKind,
-    RemoteShellIntegrationMode, SSH_CONTROL_AUTH_RESPONSE, SSH_CONTROL_CANCEL_RECONNECT,
-    SSH_CONTROL_HOST_KEY_RESPONSE, SSH_CONTROL_RECONNECT_NOW, SSH_EVENT_AUTH_CHALLENGE,
-    SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED, SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED,
-    SSH_EVENT_HOST_KEY_CHALLENGE, SSH_EVENT_PROMPT_EXPIRED, SSH_EVENT_RECONNECT_NOTICE,
-    SSH_EVENT_SESSION_WARNING, SSH_TRANSPORT_ID, SshAuthMethod, SshEnvironmentTag,
-    SshKnownHostAction, SshNoticeKey, SshPluginEvent, SshProfile, SshProfileSource,
-    SshSessionWarning, SshSessionWarningKind, SshTransportControl, is_ssh_target,
+    AddKeysToAgent, AuthPrompt, AuthPromptKind, AuthResponse, EnvironmentPreset, HostKeyDecision,
+    HostKeyPrompt, HostKeyPromptKind, HostKeyStatus, ProfileId, ProxyConfig, ProxyKind,
+    RemoteShellIntegrationMode, RequestTty, SSH_CONTROL_AUTH_RESPONSE,
+    SSH_CONTROL_CANCEL_RECONNECT, SSH_CONTROL_HOST_KEY_RESPONSE, SSH_CONTROL_RECONNECT_NOW,
+    SSH_EVENT_AUTH_CHALLENGE, SSH_EVENT_HARDWARE_KEY_TOUCH_CLEARED,
+    SSH_EVENT_HARDWARE_KEY_TOUCH_REQUIRED, SSH_EVENT_HOST_KEY_CHALLENGE, SSH_EVENT_PROMPT_EXPIRED,
+    SSH_EVENT_RECONNECT_NOTICE, SSH_EVENT_SESSION_WARNING, SSH_TRANSPORT_ID, SshAuthMethod,
+    SshEnvironmentTag, SshKnownHostAction, SshNoticeKey, SshPluginEvent, SshProfile,
+    SshProfileSource, SshSessionWarning, SshSessionWarningKind, SshTransportControl,
+    StrictHostKeyChecking, expand_remote_command_tokens, is_ssh_target,
 };

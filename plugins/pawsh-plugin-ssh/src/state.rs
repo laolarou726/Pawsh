@@ -11,10 +11,11 @@ use gpui_kit::{App, Keystroke, SharedString};
 use pawsh_core::{SessionId, SessionTarget};
 use pawsh_plugin_api::CommandId;
 use pawsh_ssh::{
-    AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt, KeyAlgorithmSpec,
-    ProfileId, ProxyConfig, ProxyKind, ReconnectNotice, ReconnectPolicy,
-    RemoteShellIntegrationMode, SecretString, SshAgentPreference, SshAuthMethod, SshEnvironmentTag,
-    SshProfile, SshProfileSource, SshSessionWarning, TunnelConfig,
+    AddKeysToAgent, AuthPrompt, CredentialKey, EnvironmentPreset, HostKeyDecision, HostKeyPrompt,
+    KeyAlgorithmSpec, ProfileId, ProxyConfig, ProxyKind, ReconnectNotice, ReconnectPolicy,
+    RemoteShellIntegrationMode, RequestTty, SecretString, SshAgentPreference, SshAuthMethod,
+    SshEnvironmentTag, SshProfile, SshProfileSource, SshSessionWarning, StrictHostKeyChecking,
+    TunnelConfig,
 };
 use pawsh_ui::{
     AppearanceEditorAction, AppearanceEditorDraft, TerminalSettings, TextEditOutcome, TextEditState,
@@ -238,6 +239,8 @@ pub enum SshUiMessage {
     ToggleHostDraftForwardX11Trusted,
     ToggleHostDraftGssapiAuth,
     ToggleHostDraftGssapiDelegate,
+    // P4.4 Legacy device compatibility toggle
+    ToggleHostDraftLegacyCompatibility,
     // P2.2 Opt-in per-host remote shell-integration bootstrap
     SetHostDraftRemoteShellIntegration(RemoteShellIntegrationMode),
     // P1.4 Built-in SSH Key Manager
@@ -313,6 +316,7 @@ pub struct HostEditorDraft {
     pub send_env: String,
     pub gssapi_authentication: bool,
     pub gssapi_delegate_credentials: bool,
+    pub legacy_compatibility: bool,
     pub remote_shell_integration: RemoteShellIntegrationMode,
     pub startup_command: String,
     pub secret_input: String,
@@ -324,6 +328,23 @@ pub struct HostEditorDraft {
     pub ssh_config_file: Option<PathBuf>,
     // Preserved non-edited profile fields so round-tripping through the Host Editor is lossless.
     pub preserved_identity_files: Vec<PathBuf>,
+    pub preserved_forward_x11_timeout: Option<u64>,
+    pub preserved_strict_host_key_checking: StrictHostKeyChecking,
+    pub preserved_user_known_hosts_files: Option<Vec<PathBuf>>,
+    pub preserved_global_known_hosts_files: Option<Vec<PathBuf>>,
+    pub preserved_host_key_alias: Option<String>,
+    pub preserved_connect_timeout_secs: Option<u64>,
+    pub preserved_connection_attempts: Option<u8>,
+    pub preserved_remote_command: Option<String>,
+    pub preserved_request_tty: RequestTty,
+    pub preserved_add_keys_to_agent: AddKeysToAgent,
+    pub preserved_ciphers: Option<String>,
+    pub preserved_kex_algorithms: Option<String>,
+    pub preserved_host_key_algorithms: Option<String>,
+    pub preserved_macs: Option<String>,
+    pub preserved_pubkey_accepted_algorithms: Option<String>,
+    pub preserved_ssh_tag: Option<String>,
+    pub preserved_term: Option<String>,
     pub preserved_keepalive_interval_secs: Option<u64>,
     pub preserved_keepalive_max: Option<usize>,
     pub preserved_reconnect: Option<ReconnectPolicy>,
@@ -381,6 +402,7 @@ impl HostEditorDraft {
             send_env: String::new(),
             gssapi_authentication: false,
             gssapi_delegate_credentials: false,
+            legacy_compatibility: false,
             remote_shell_integration: RemoteShellIntegrationMode::Off,
             startup_command: String::new(),
             secret_input: String::new(),
@@ -393,6 +415,23 @@ impl HostEditorDraft {
             original_ssh_alias: None,
             ssh_config_file: None,
             preserved_identity_files: Vec::new(),
+            preserved_forward_x11_timeout: None,
+            preserved_strict_host_key_checking: StrictHostKeyChecking::Ask,
+            preserved_user_known_hosts_files: None,
+            preserved_global_known_hosts_files: None,
+            preserved_host_key_alias: None,
+            preserved_connect_timeout_secs: None,
+            preserved_connection_attempts: None,
+            preserved_remote_command: None,
+            preserved_request_tty: RequestTty::Auto,
+            preserved_add_keys_to_agent: AddKeysToAgent::No,
+            preserved_ciphers: None,
+            preserved_kex_algorithms: None,
+            preserved_host_key_algorithms: None,
+            preserved_macs: None,
+            preserved_pubkey_accepted_algorithms: None,
+            preserved_ssh_tag: None,
+            preserved_term: None,
             preserved_keepalive_interval_secs: Some(30),
             preserved_keepalive_max: None,
             preserved_reconnect: None,
@@ -546,6 +585,7 @@ impl HostEditorDraft {
             send_env: format_send_env(&profile.send_env),
             gssapi_authentication: profile.gssapi_authentication,
             gssapi_delegate_credentials: profile.gssapi_delegate_credentials,
+            legacy_compatibility: profile.legacy_compatibility,
             remote_shell_integration: profile.remote_shell_integration,
             startup_command: profile.startup_command.clone().unwrap_or_default(),
             secret_input: String::new(),
@@ -556,6 +596,23 @@ impl HostEditorDraft {
             original_ssh_alias: profile.ssh_config_alias.clone(),
             ssh_config_file: profile.ssh_config_file.clone(),
             preserved_identity_files: profile.identity_files.clone(),
+            preserved_forward_x11_timeout: profile.forward_x11_timeout,
+            preserved_strict_host_key_checking: profile.strict_host_key_checking,
+            preserved_user_known_hosts_files: profile.user_known_hosts_files.clone(),
+            preserved_global_known_hosts_files: profile.global_known_hosts_files.clone(),
+            preserved_host_key_alias: profile.host_key_alias.clone(),
+            preserved_connect_timeout_secs: profile.connect_timeout_secs,
+            preserved_connection_attempts: profile.connection_attempts,
+            preserved_remote_command: profile.remote_command.clone(),
+            preserved_request_tty: profile.request_tty,
+            preserved_add_keys_to_agent: profile.add_keys_to_agent,
+            preserved_ciphers: profile.ciphers.clone(),
+            preserved_kex_algorithms: profile.kex_algorithms.clone(),
+            preserved_host_key_algorithms: profile.host_key_algorithms.clone(),
+            preserved_macs: profile.macs.clone(),
+            preserved_pubkey_accepted_algorithms: profile.pubkey_accepted_algorithms.clone(),
+            preserved_ssh_tag: profile.ssh_tag.clone(),
+            preserved_term: profile.term.clone(),
             preserved_keepalive_interval_secs: profile.keepalive_interval_secs,
             preserved_keepalive_max: profile.keepalive_max,
             preserved_reconnect: profile.reconnect,
@@ -1027,6 +1084,38 @@ impl HostEditorDraft {
         profile.gssapi_authentication = self.gssapi_authentication;
         profile.gssapi_delegate_credentials =
             self.gssapi_authentication && self.gssapi_delegate_credentials;
+        profile.legacy_compatibility = self.legacy_compatibility;
+        profile.forward_x11_timeout = self.preserved_forward_x11_timeout;
+        profile.strict_host_key_checking = self.preserved_strict_host_key_checking;
+        profile
+            .user_known_hosts_files
+            .clone_from(&self.preserved_user_known_hosts_files);
+        profile
+            .global_known_hosts_files
+            .clone_from(&self.preserved_global_known_hosts_files);
+        profile
+            .host_key_alias
+            .clone_from(&self.preserved_host_key_alias);
+        profile.connect_timeout_secs = self.preserved_connect_timeout_secs;
+        profile.connection_attempts = self.preserved_connection_attempts;
+        profile
+            .remote_command
+            .clone_from(&self.preserved_remote_command);
+        profile.request_tty = self.preserved_request_tty;
+        profile.add_keys_to_agent = self.preserved_add_keys_to_agent;
+        profile.ciphers.clone_from(&self.preserved_ciphers);
+        profile
+            .kex_algorithms
+            .clone_from(&self.preserved_kex_algorithms);
+        profile
+            .host_key_algorithms
+            .clone_from(&self.preserved_host_key_algorithms);
+        profile.macs.clone_from(&self.preserved_macs);
+        profile
+            .pubkey_accepted_algorithms
+            .clone_from(&self.preserved_pubkey_accepted_algorithms);
+        profile.ssh_tag.clone_from(&self.preserved_ssh_tag);
+        profile.term.clone_from(&self.preserved_term);
         profile.keepalive_interval_secs = self.preserved_keepalive_interval_secs;
         profile.keepalive_max = self.preserved_keepalive_max;
         profile.reconnect = self.preserved_reconnect;
@@ -1516,6 +1605,8 @@ pub struct SshUiState {
     pub prompt_seq: u64,
     pub reconnect_notices: HashMap<SessionId, ReconnectNotice>,
     pub session_warnings: HashMap<SessionId, Vec<SshSessionWarning>>,
+    /// Active SSH session IDs running with `legacy_compatibility == true` (for tab/sidebar/status badges).
+    pub legacy_sessions: HashSet<SessionId>,
     pub key_manager: KeyManagerUiState,
     pub host_importer: HostImporterUiState,
 }
@@ -1817,6 +1908,7 @@ impl SshUiState {
         self.active_hardware_touch = None;
         self.reconnect_notices.clear();
         self.session_warnings.clear();
+        self.legacy_sessions.clear();
         self.key_manager.zeroize_secrets();
         self.key_manager = KeyManagerUiState::new();
         self.host_importer.reset_all();

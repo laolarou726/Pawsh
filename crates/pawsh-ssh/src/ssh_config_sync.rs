@@ -596,6 +596,30 @@ impl SshConfigSync {
             gssapi_delegate_credentials,
             external.gssapi_delegate_credentials
         );
+        assign_if_changed!(strict_host_key_checking, external.strict_host_key_checking);
+        assign_if_changed!(
+            user_known_hosts_files,
+            external.user_known_hosts_files.clone()
+        );
+        assign_if_changed!(
+            global_known_hosts_files,
+            external.global_known_hosts_files.clone()
+        );
+        assign_if_changed!(host_key_alias, external.host_key_alias.clone());
+        assign_if_changed!(connect_timeout_secs, external.connect_timeout_secs);
+        assign_if_changed!(connection_attempts, external.connection_attempts);
+        assign_if_changed!(remote_command, external.remote_command.clone());
+        assign_if_changed!(request_tty, external.request_tty);
+        assign_if_changed!(add_keys_to_agent, external.add_keys_to_agent);
+        assign_if_changed!(ciphers, external.ciphers.clone());
+        assign_if_changed!(kex_algorithms, external.kex_algorithms.clone());
+        assign_if_changed!(host_key_algorithms, external.host_key_algorithms.clone());
+        assign_if_changed!(macs, external.macs.clone());
+        assign_if_changed!(
+            pubkey_accepted_algorithms,
+            external.pubkey_accepted_algorithms.clone()
+        );
+        assign_if_changed!(ssh_tag, external.ssh_tag.clone());
         assign_if_changed!(keepalive_interval_secs, external.keepalive_interval_secs);
         assign_if_changed!(keepalive_max, external.keepalive_max);
         assign_if_changed!(tunnels, external.tunnels.clone());

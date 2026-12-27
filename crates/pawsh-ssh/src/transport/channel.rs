@@ -15,6 +15,7 @@ use crate::reconnect::{
 use crate::session::{
     LiveSshSession, RemoteForwardRegistry, SshHandleGeneration, SshSessionRegistry,
 };
+use crate::transport::algorithms::build_preferred_algorithms;
 use crate::transport::auth::{
     SessionAuthCache, authenticate_handle, store_credential_with_warning,
 };
@@ -46,6 +47,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 
 /// Maximum input bytes buffered while an SSH session is silently reconnecting (4 KiB).
 const MAX_RECONNECT_INPUT_BUFFER: usize = 4 * 1024;
+
+/// Delay between bounded initial `ConnectionAttempts` retries on TCP refusal/timeout.
+const CONNECTION_ATTEMPT_RETRY_DELAY: Duration = Duration::from_millis(150);
 
 /// Internal command channel sent from [`crate::SshTransport`] methods to the active Tokio driver task.
 pub(crate) enum TransportCommand {
@@ -323,91 +327,94 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
             break Some("closed by user".to_string());
         }
 
-        // Open interactive PTY + shell channel on the active generation.
-        let reply_timeout = connect_timeout.min(Duration::from_secs(5));
+        // Open interactive PTY + shell (or RemoteCommand exec) channel on the active generation.
+        let reply_timeout = profile
+            .effective_connect_timeout(connect_timeout)
+            .min(Duration::from_secs(5));
         let effective_term = profile.effective_term(&default_term);
-        let (channel, early_output, mut bootstrap) = match open_interactive_shell(ShellOpenParams {
-            handle: &active_gen.handle,
-            session_id,
-            profile: &profile,
-            term: &effective_term,
-            x11_forwarding: active_gen.x11_forwarding.as_deref(),
-            size: current_size,
-            run_startup_command: is_first_connect,
-            control_tx: &control_tx,
-            reply_timeout,
-        })
-        .await
-        {
-            Ok(opened) => opened,
-            Err(err) => {
-                if is_first_connect {
-                    let msg = err.to_string();
-                    *last_error.lock() = Some(msg.clone());
-                    let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
-                    let _ = control_tx.send(SessionControlEvent::StateChanged(
-                        ConnectionState::Failed { error: msg },
-                    ));
-                    active_gen.disconnect_lifo("channel open failed").await;
-                    let _ = live_guard.take_live();
-                    auth_cache.clear();
-                    return;
-                }
-                // Channel setup failed immediately after a silent reconnect; fall through to retry.
-                tracing::warn!(%session_id, %err, "reconnected shell open failed; retrying");
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(500),
-                    active_gen.disconnect_lifo("shell open failed"),
-                )
-                .await;
-                let _ = live.clear_generation();
-                match run_reconnect_loop(
-                    session_id,
-                    &profile,
-                    &known_hosts,
-                    &credential_store,
-                    credential_policy,
-                    &prompts,
-                    &jump_resolver,
-                    &fido2_provider,
-                    &reconnect_policy,
-                    connect_timeout,
-                    &output_tx,
-                    &control_tx,
-                    &disconnect_reason,
-                    &remote_forwards,
-                    &mut auth_cache,
-                    &mut cmd_rx,
-                    &mut cancel_rx,
-                    &mut current_size,
-                    &mut pending_writes,
-                    &mut epoch,
-                    Some(err.to_string()),
-                )
-                .await
-                {
-                    ReconnectOutcome::Reconnected {
-                        generation,
-                        downtime_ms,
-                        attempts,
-                    } => {
-                        active_gen = Arc::new(generation);
-                        live.set_generation(Arc::clone(&active_gen));
-                        session_registry.notify_reconnected(session_id, epoch);
-                        emit_reconnected_notice(
-                            &control_tx,
-                            session_id,
-                            &profile.host,
+        let (channel, early_output, mut bootstrap, pty_allocated) =
+            match open_interactive_shell(ShellOpenParams {
+                handle: &active_gen.handle,
+                session_id,
+                profile: &profile,
+                term: &effective_term,
+                x11_forwarding: active_gen.x11_forwarding.as_deref(),
+                size: current_size,
+                run_startup_command: is_first_connect,
+                control_tx: &control_tx,
+                reply_timeout,
+            })
+            .await
+            {
+                Ok(opened) => opened,
+                Err(err) => {
+                    if is_first_connect {
+                        let msg = err.to_string();
+                        *last_error.lock() = Some(msg.clone());
+                        let _ = control_tx.send(SessionControlEvent::Error(msg.clone()));
+                        let _ = control_tx.send(SessionControlEvent::StateChanged(
+                            ConnectionState::Failed { error: msg },
+                        ));
+                        active_gen.disconnect_lifo("channel open failed").await;
+                        let _ = live_guard.take_live();
+                        auth_cache.clear();
+                        return;
+                    }
+                    // Channel setup failed immediately after a silent reconnect; fall through to retry.
+                    tracing::warn!(%session_id, %err, "reconnected shell open failed; retrying");
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(500),
+                        active_gen.disconnect_lifo("shell open failed"),
+                    )
+                    .await;
+                    let _ = live.clear_generation();
+                    match run_reconnect_loop(
+                        session_id,
+                        &profile,
+                        &known_hosts,
+                        &credential_store,
+                        credential_policy,
+                        &prompts,
+                        &jump_resolver,
+                        &fido2_provider,
+                        &reconnect_policy,
+                        connect_timeout,
+                        &output_tx,
+                        &control_tx,
+                        &disconnect_reason,
+                        &remote_forwards,
+                        &mut auth_cache,
+                        &mut cmd_rx,
+                        &mut cancel_rx,
+                        &mut current_size,
+                        &mut pending_writes,
+                        &mut epoch,
+                        Some(err.to_string()),
+                    )
+                    .await
+                    {
+                        ReconnectOutcome::Reconnected {
+                            generation,
                             downtime_ms,
                             attempts,
-                        );
-                        continue;
+                        } => {
+                            active_gen = Arc::new(generation);
+                            live.set_generation(Arc::clone(&active_gen));
+                            session_registry.notify_reconnected(session_id, epoch);
+                            emit_reconnected_notice(
+                                &control_tx,
+                                session_id,
+                                &profile.host,
+                                downtime_ms,
+                                attempts,
+                            );
+                            continue;
+                        }
+                        ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
+                        ReconnectOutcome::Failed(reason) => break Some(reason),
                     }
-                    ReconnectOutcome::Cancelled => break Some("closed by user".to_string()),
-                    ReconnectOutcome::Failed(reason) => break Some(reason),
                 }
-            }
-        };
+            };
 
         is_first_connect = false;
 
@@ -464,6 +471,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
             &mut cancel_rx,
             &mut lifecycle_rx,
             &mut current_size,
+            pty_allocated,
             bootstrap,
         )
         .await;
@@ -733,6 +741,7 @@ async fn open_interactive_shell(
         russh::Channel<client::Msg>,
         Vec<Bytes>,
         BootstrapSessionState,
+        bool,
     ),
     TransportError,
 > {
@@ -855,40 +864,51 @@ async fn open_interactive_shell(
         }
     }
 
-    // Request PTY with `want_reply = true` and verify server acceptance.
-    channel
-        .request_pty(
-            true,
-            term,
-            u32::from(size.cols.max(1)),
-            u32::from(size.rows.max(1)),
-            0,
-            0,
-            &[(russh::Pty::IUTF8, 1)],
-        )
-        .await
-        .map_err(|err| {
-            TransportError::ConnectionFailed(format!("failed to allocate remote PTY: {err}"))
-        })?;
+    let resolved_remote_cmd = profile.resolved_remote_command();
+    let allocate_pty = profile
+        .request_tty
+        .should_request_pty(resolved_remote_cmd.is_some());
 
+    // Request PTY only when permitted by `RequestTTY` (`auto` allocates for interactive shells
+    // and skips for `RemoteCommand`; `yes`/`force` always allocate; `no` never allocates).
     let mut pty_denied = false;
-    match wait_single_channel_reply(&mut channel, reply_timeout, None).await {
-        ChannelReplyStatus::Accepted => {}
-        ChannelReplyStatus::Denied => {
-            pty_denied = true;
-        }
-        ChannelReplyStatus::Closed => {
-            return Err(TransportError::ConnectionFailed(
-                "SSH session channel closed while allocating remote PTY".to_string(),
-            ));
-        }
-        ChannelReplyStatus::TimedOut => {
-            tracing::warn!(
-                %session_id,
-                host = %profile.host,
-                "SSH server did not reply to pty-req within timeout"
-            );
-            pty_denied = true;
+    let mut pty_allocated = false;
+    if allocate_pty {
+        channel
+            .request_pty(
+                true,
+                term,
+                u32::from(size.cols.max(1)),
+                u32::from(size.rows.max(1)),
+                0,
+                0,
+                &[(russh::Pty::IUTF8, 1)],
+            )
+            .await
+            .map_err(|err| {
+                TransportError::ConnectionFailed(format!("failed to allocate remote PTY: {err}"))
+            })?;
+
+        match wait_single_channel_reply(&mut channel, reply_timeout, None).await {
+            ChannelReplyStatus::Accepted => {
+                pty_allocated = true;
+            }
+            ChannelReplyStatus::Denied => {
+                pty_denied = true;
+            }
+            ChannelReplyStatus::Closed => {
+                return Err(TransportError::ConnectionFailed(
+                    "SSH session channel closed while allocating remote PTY".to_string(),
+                ));
+            }
+            ChannelReplyStatus::TimedOut => {
+                tracing::warn!(
+                    %session_id,
+                    host = %profile.host,
+                    "SSH server did not reply to pty-req within timeout"
+                );
+                pty_denied = true;
+            }
         }
     }
 
@@ -909,11 +929,48 @@ async fn open_interactive_shell(
     }
     emit_session_warnings(session_id, &profile.host, warnings, control_tx);
 
+    let mut early_output = Vec::new();
+    let mut bootstrap = BootstrapSessionState::default();
+
+    if let Some(remote_cmd) = resolved_remote_cmd {
+        channel
+            .exec(true, remote_cmd.as_bytes().to_vec())
+            .await
+            .map_err(|err| {
+                TransportError::ConnectionFailed(format!(
+                    "failed to start SSH RemoteCommand: {err}"
+                ))
+            })?;
+
+        match wait_single_channel_reply(&mut channel, reply_timeout, Some(&mut early_output)).await
+        {
+            ChannelReplyStatus::Accepted => {}
+            ChannelReplyStatus::Denied => {
+                return Err(TransportError::ConnectionFailed(
+                    "remote SSH server rejected RemoteCommand exec request".to_string(),
+                ));
+            }
+            ChannelReplyStatus::Closed => {
+                return Err(TransportError::ConnectionFailed(
+                    "SSH session channel closed before RemoteCommand started".to_string(),
+                ));
+            }
+            ChannelReplyStatus::TimedOut => {
+                tracing::warn!(
+                    %session_id,
+                    host = %profile.host,
+                    "SSH server did not acknowledge RemoteCommand exec within timeout; continuing"
+                );
+            }
+        }
+
+        return Ok((channel, early_output, bootstrap, pty_allocated));
+    }
+
     channel.request_shell(true).await.map_err(|err| {
         TransportError::ConnectionFailed(format!("failed to start remote shell: {err}"))
     })?;
 
-    let mut early_output = Vec::new();
     match wait_single_channel_reply(&mut channel, reply_timeout, Some(&mut early_output)).await {
         ChannelReplyStatus::Accepted => {}
         ChannelReplyStatus::Denied => {
@@ -935,7 +992,6 @@ async fn open_interactive_shell(
         }
     }
 
-    let mut bootstrap = BootstrapSessionState::default();
     match profile.remote_shell_integration {
         RemoteShellIntegrationMode::Off => {}
         RemoteShellIntegrationMode::InjectMemory => {
@@ -1006,7 +1062,7 @@ async fn open_interactive_shell(
         }
     }
 
-    Ok((channel, early_output, bootstrap))
+    Ok((channel, early_output, bootstrap, pty_allocated))
 }
 
 async fn install_remote_shell_integration(
@@ -1090,6 +1146,7 @@ async fn run_pty_io_loop(
     cancel_rx: &mut watch::Receiver<bool>,
     lifecycle_rx: &mut Option<broadcast::Receiver<SystemResumeEvent>>,
     current_size: &mut TerminalSize,
+    pty_allocated: bool,
     mut bootstrap: BootstrapSessionState,
 ) -> PtyLoopOutcome {
     let (mut read_half, write_half) = channel.split();
@@ -1230,14 +1287,15 @@ async fn run_pty_io_loop(
                     }
                     Some(TransportCommand::Resize(new_size)) => {
                         *current_size = new_size;
-                        if let Err(err) = write_half
-                            .window_change(
-                                u32::from(new_size.cols.max(1)),
-                                u32::from(new_size.rows.max(1)),
-                                u32::from(new_size.pixel_width()),
-                                u32::from(new_size.pixel_height()),
-                            )
-                            .await
+                        if pty_allocated
+                            && let Err(err) = write_half
+                                .window_change(
+                                    u32::from(new_size.cols.max(1)),
+                                    u32::from(new_size.rows.max(1)),
+                                    u32::from(new_size.pixel_width()),
+                                    u32::from(new_size.pixel_height()),
+                                )
+                                .await
                         {
                             tracing::debug!(?err, "SSH window_change failed");
                         }
@@ -1739,11 +1797,131 @@ async fn resolve_proxy_password(
 }
 
 /// Establishes and authenticates a complete SSH generation (outer TCP/HTTP CONNECT/SOCKS5 proxy
-/// -> 0..N chained `ProxyJump` hops via `direct-tcpip` -> target host).
+/// -> 0..N chained `ProxyJump` hops via `direct-tcpip` -> target host), honoring OpenSSH
+/// `ConnectionAttempts` bounded retries (`1..=10`) on initial connection refusal/timeout.
 ///
 /// Any intermediate handles opened before a failure or cancellation are cleanly disconnected in
 /// LIFO order.
 pub(crate) async fn establish_authenticated_generation(
+    params: EstablishParams<'_>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<SshHandleGeneration, TransportError> {
+    let max_attempts = if params.silent_mode {
+        1
+    } else {
+        params.profile.effective_connection_attempts()
+    };
+
+    for attempt in 1..=max_attempts {
+        if *cancel_rx.borrow() {
+            return Err(TransportError::Closed);
+        }
+        let attempt_params = EstablishParams {
+            session_id: params.session_id,
+            profile: params.profile,
+            known_hosts: params.known_hosts,
+            credential_store: params.credential_store,
+            credential_policy: params.credential_policy,
+            prompts: params.prompts,
+            jump_resolver: params.jump_resolver,
+            fido2_provider: params.fido2_provider,
+            connect_timeout: params.connect_timeout,
+            output_tx: params.output_tx,
+            control_tx: params.control_tx,
+            disconnect_reason: Arc::clone(&params.disconnect_reason),
+            remote_forwards: Arc::clone(&params.remote_forwards),
+            auth_cache: params.auth_cache,
+            silent_mode: params.silent_mode,
+            epoch: params.epoch,
+        };
+        match establish_authenticated_generation_once(attempt_params, cancel_rx).await {
+            Ok(generation) => return Ok(generation),
+            Err(
+                err @ (TransportError::Closed
+                | TransportError::HostKeyRejected(_)
+                | TransportError::AuthFailed(_)
+                | TransportError::Unsupported(_)),
+            ) => return Err(err),
+            Err(err) if attempt < max_attempts => {
+                tracing::warn!(
+                    session_id = %params.session_id,
+                    host = %params.profile.host,
+                    port = params.profile.port,
+                    attempt,
+                    max_attempts,
+                    %err,
+                    "SSH initial connection attempt failed; retrying"
+                );
+                tokio::select! {
+                    () = tokio::time::sleep(CONNECTION_ATTEMPT_RETRY_DELAY) => {}
+                    () = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
+                }
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Err(TransportError::ConnectionFailed(
+        "SSH connection attempts exhausted".to_string(),
+    ))
+}
+
+/// Runs `russh::client::connect_stream` under a `ConnectTimeout` deadline that pauses while
+/// `PawshClientHandler::check_server_key` is awaiting an interactive host-key prompt
+/// (`prompt_active_rx == true`), and aborts immediately on `cancel_rx`.
+async fn connect_stream_with_prompt_aware_timeout(
+    config: Arc<RusshConfig>,
+    stream: SshByteStream,
+    handler: PawshClientHandler,
+    timeout: Duration,
+    mut prompt_active_rx: watch::Receiver<bool>,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<Handle<PawshClientHandler>, TransportError> {
+    let host = handler.host.clone();
+    let port = handler.port;
+    let connect_fut = client::connect_stream(config, stream, handler);
+    tokio::pin!(connect_fut);
+
+    let mut remaining = timeout;
+    loop {
+        if *prompt_active_rx.borrow_and_update() {
+            tokio::select! {
+                res = &mut connect_fut => return res.map_err(TransportError::from),
+                _ = prompt_active_rx.changed() => {}
+                () = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
+            }
+        } else {
+            let started = Instant::now();
+            let sleep = tokio::time::sleep(remaining);
+            tokio::pin!(sleep);
+            tokio::select! {
+                biased;
+                res = &mut connect_fut => return res.map_err(TransportError::from),
+                () = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
+                changed = prompt_active_rx.changed() => {
+                    remaining = remaining.saturating_sub(started.elapsed());
+                    if changed.is_err() && remaining.is_zero() {
+                        return Err(TransportError::ConnectionFailed(format!(
+                            "SSH handshake to {host}:{port} timed out after {}s",
+                            timeout.as_secs()
+                        )));
+                    }
+                }
+                () = &mut sleep => {
+                    if *prompt_active_rx.borrow_and_update() {
+                        continue;
+                    }
+                    return Err(TransportError::ConnectionFailed(format!(
+                        "SSH handshake to {host}:{port} timed out after {}s",
+                        timeout.as_secs()
+                    )));
+                }
+            }
+        }
+    }
+}
+
+async fn establish_authenticated_generation_once(
     params: EstablishParams<'_>,
     cancel_rx: &mut watch::Receiver<bool>,
 ) -> Result<SshHandleGeneration, TransportError> {
@@ -1771,6 +1949,9 @@ pub(crate) async fn establish_authenticated_generation(
 
     // Step 1: Dial & authenticate each jump hop in outer-to-inner order.
     for (idx, hop_profile) in jump_profiles.iter().enumerate() {
+        let hop_timeout = hop_profile.effective_connect_timeout(connect_timeout);
+        let hop_known_hosts = known_hosts.for_profile(hop_profile);
+
         let stream: SshByteStream = if idx == 0 {
             if let Some(proxy_cmd) = hop_profile
                 .proxy_command
@@ -1814,7 +1995,7 @@ pub(crate) async fn establish_authenticated_generation(
                         hop_profile.port,
                         proxy_cfg,
                         proxy_pw.as_ref(),
-                        connect_timeout,
+                        hop_timeout,
                     ) => match res {
                         Ok(s) => s,
                         Err(e) => {
@@ -1831,18 +2012,30 @@ pub(crate) async fn establish_authenticated_generation(
         } else {
             let prev = jump_handles.last().expect("previous jump handle exists");
             let direct = tokio::select! {
-                res = prev.channel_open_direct_tcpip(
-                    &hop_profile.host,
-                    u32::from(hop_profile.port),
-                    "127.0.0.1",
-                    0,
+                res = tokio::time::timeout(
+                    hop_timeout,
+                    prev.channel_open_direct_tcpip(
+                        &hop_profile.host,
+                        u32::from(hop_profile.port),
+                        "127.0.0.1",
+                        0,
+                    ),
                 ) => match res {
-                    Ok(ch) => ch,
-                    Err(err) => {
+                    Ok(Ok(ch)) => ch,
+                    Ok(Err(err)) => {
                         disconnect_handles_lifo(&jump_handles).await;
                         return Err(TransportError::ConnectionFailed(format!(
                             "ProxyJump direct-tcpip to {}:{} failed: {err}",
                             hop_profile.host, hop_profile.port
+                        )));
+                    }
+                    Err(_elapsed) => {
+                        disconnect_handles_lifo(&jump_handles).await;
+                        return Err(TransportError::ConnectionFailed(format!(
+                            "ProxyJump direct-tcpip to {}:{} timed out after {}s",
+                            hop_profile.host,
+                            hop_profile.port,
+                            hop_timeout.as_secs()
                         )));
                     }
                 },
@@ -1854,13 +2047,14 @@ pub(crate) async fn establish_authenticated_generation(
             SshByteStream::Channel(direct.into_stream())
         };
 
+        let (hop_prompt_tx, hop_prompt_rx) = watch::channel(false);
         let hop_handler = PawshClientHandler {
             session_id,
             host: hop_profile.host.clone(),
             port: hop_profile.port,
             forward_agent: false,
             agent_preference: hop_profile.agent.clone(),
-            known_hosts: known_hosts.clone(),
+            known_hosts: hop_known_hosts.clone(),
             prompts: Arc::clone(prompts),
             output_tx: output_tx.clone(),
             control_tx: control_tx.clone(),
@@ -1868,29 +2062,31 @@ pub(crate) async fn establish_authenticated_generation(
             remote_forwards: Arc::new(RemoteForwardRegistry::new()),
             x11_forwarding: None,
             silent_banner: true,
+            prompt_active_tx: Some(hop_prompt_tx),
         };
 
         let hop_config = tokio::select! {
-            cfg = build_russh_config(hop_profile, known_hosts) => cfg,
+            cfg = build_russh_config(hop_profile, &hop_known_hosts) => cfg,
             () = wait_cancelled(cancel_rx) => {
                 disconnect_handles_lifo(&jump_handles).await;
                 return Err(TransportError::Closed);
             }
         };
 
-        let mut hop_handle = tokio::select! {
-            res = client::connect_stream(hop_config, stream, hop_handler) => {
-                match res {
-                    Ok(h) => h,
-                    Err(err) => {
-                        disconnect_handles_lifo(&jump_handles).await;
-                        return Err(TransportError::from(err));
-                    }
-                }
-            }
-            () = wait_cancelled(cancel_rx) => {
+        let mut hop_handle = match connect_stream_with_prompt_aware_timeout(
+            hop_config,
+            stream,
+            hop_handler,
+            hop_timeout,
+            hop_prompt_rx,
+            cancel_rx,
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(err) => {
                 disconnect_handles_lifo(&jump_handles).await;
-                return Err(TransportError::Closed);
+                return Err(err);
             }
         };
 
@@ -1933,20 +2129,35 @@ pub(crate) async fn establish_authenticated_generation(
     }
 
     // Step 2: Dial target host (via jump handle, ProxyCommand subprocess, or direct/proxy TCP).
+    let target_timeout = profile.effective_connect_timeout(connect_timeout);
+    let target_known_hosts = known_hosts.for_profile(profile);
+
     let target_stream: SshByteStream = if let Some(last_jump) = jump_handles.last() {
         let direct = tokio::select! {
-            res = last_jump.channel_open_direct_tcpip(
-                &profile.host,
-                u32::from(profile.port),
-                "127.0.0.1",
-                0,
+            res = tokio::time::timeout(
+                target_timeout,
+                last_jump.channel_open_direct_tcpip(
+                    &profile.host,
+                    u32::from(profile.port),
+                    "127.0.0.1",
+                    0,
+                ),
             ) => match res {
-                Ok(ch) => ch,
-                Err(err) => {
+                Ok(Ok(ch)) => ch,
+                Ok(Err(err)) => {
                     disconnect_handles_lifo(&jump_handles).await;
                     return Err(TransportError::ConnectionFailed(format!(
                         "ProxyJump direct-tcpip to {}:{} failed: {err}",
                         profile.host, profile.port
+                    )));
+                }
+                Err(_elapsed) => {
+                    disconnect_handles_lifo(&jump_handles).await;
+                    return Err(TransportError::ConnectionFailed(format!(
+                        "ProxyJump direct-tcpip to {}:{} timed out after {}s",
+                        profile.host,
+                        profile.port,
+                        target_timeout.as_secs()
                     )));
                 }
             },
@@ -1992,7 +2203,7 @@ pub(crate) async fn establish_authenticated_generation(
                 profile.port,
                 profile.proxy.as_ref(),
                 proxy_pw.as_ref(),
-                connect_timeout,
+                target_timeout,
             ) => res?,
             () = wait_cancelled(cancel_rx) => return Err(TransportError::Closed),
         }
@@ -2015,13 +2226,14 @@ pub(crate) async fn establish_authenticated_generation(
         None
     };
 
+    let (target_prompt_tx, target_prompt_rx) = watch::channel(false);
     let target_handler = PawshClientHandler {
         session_id,
         host: profile.host.clone(),
         port: profile.port,
         forward_agent: profile.forward_agent,
         agent_preference: profile.agent.clone(),
-        known_hosts: known_hosts.clone(),
+        known_hosts: target_known_hosts.clone(),
         prompts: Arc::clone(prompts),
         output_tx: output_tx.clone(),
         control_tx: control_tx.clone(),
@@ -2029,29 +2241,31 @@ pub(crate) async fn establish_authenticated_generation(
         remote_forwards,
         x11_forwarding: x11_forwarding.clone(),
         silent_banner: silent_mode,
+        prompt_active_tx: Some(target_prompt_tx),
     };
 
     let target_config = tokio::select! {
-        cfg = build_russh_config(profile, known_hosts) => cfg,
+        cfg = build_russh_config(profile, &target_known_hosts) => cfg,
         () = wait_cancelled(cancel_rx) => {
             disconnect_handles_lifo(&jump_handles).await;
             return Err(TransportError::Closed);
         }
     };
 
-    let mut target_handle = tokio::select! {
-        res = client::connect_stream(target_config, target_stream, target_handler) => {
-            match res {
-                Ok(h) => h,
-                Err(err) => {
-                    disconnect_handles_lifo(&jump_handles).await;
-                    return Err(TransportError::from(err));
-                }
-            }
-        }
-        () = wait_cancelled(cancel_rx) => {
+    let mut target_handle = match connect_stream_with_prompt_aware_timeout(
+        target_config,
+        target_stream,
+        target_handler,
+        target_timeout,
+        target_prompt_rx,
+        cancel_rx,
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(err) => {
             disconnect_handles_lifo(&jump_handles).await;
-            return Err(TransportError::Closed);
+            return Err(err);
         }
     };
 
@@ -2116,12 +2330,17 @@ async fn build_russh_config(
         .map(Duration::from_secs);
     let keepalive_max = profile.keepalive_max.unwrap_or(3).max(1);
 
-    let mut preferred = russh::Preferred::default();
-    if known_hosts
+    let has_cert_authority = known_hosts
         .has_cert_authority_for_async(&profile.host, profile.port)
-        .await
-    {
-        preferred.host_key_certificates.clone_from(&preferred.key);
+        .await;
+    let preferred = build_preferred_algorithms(profile, has_cert_authority);
+
+    if profile.legacy_compatibility {
+        tracing::warn!(
+            host = %profile.host,
+            port = profile.port,
+            "SSH legacy compatibility mode enabled (weak SHA-1 / DH-group1 / AES-CBC algorithms allowed)"
+        );
     }
 
     Arc::new(RusshConfig {
