@@ -23,6 +23,17 @@ use std::time::Duration;
 /// Base duration (ms) for the OOBE completion/skip exit lift-and-fade handoff.
 pub const OOBE_EXIT_BASE_MS: u64 = 180;
 
+/// Stable plugin identifier for the optional encrypted Cloud Sync plugin (zero crate coupling!).
+pub const OOBE_CLOUD_SYNC_PLUGIN_ID: &str = "pawsh.cloud_sync";
+/// Minimum debounced auto-sync interval configurable during OOBE onboarding (15 seconds).
+pub const OOBE_AUTO_SYNC_MIN_SECS: u64 = 15;
+/// Maximum debounced auto-sync interval configurable during OOBE onboarding (1 hour).
+pub const OOBE_AUTO_SYNC_MAX_SECS: u64 = 3_600;
+/// Default debounced auto-sync interval when the user opts in during onboarding (60 seconds).
+pub const OOBE_AUTO_SYNC_DEFAULT_SECS: u64 = 60;
+/// Curated debounced auto-sync interval presets offered in OOBE Step 3.
+pub const OOBE_AUTO_SYNC_INTERVAL_PRESETS: [u64; 5] = [15, 30, 60, 300, 900];
+
 /// Ordered motion performance presets exposed in the OOBE Step 2 segmented control.
 pub const OOBE_MOTION_PRESETS: [MotionPreset; 4] = [
     MotionPreset::Ultra,
@@ -621,6 +632,12 @@ pub struct OobeResult {
     pub enabled_plugins: HashMap<String, bool>,
     /// Updated `pawsh.motion` settings when the user changed the animation preset in OOBE.
     pub motion_settings: Option<MotionSettings>,
+    /// Whether `pawsh.cloud_sync` was compiled AND enabled when finishing OOBE.
+    pub cloud_sync_available: bool,
+    /// Opt-in Cloud Sync debounced auto-sync preference chosen during OOBE (default `false`!).
+    pub cloud_sync_auto_sync: bool,
+    /// Configured Cloud Sync debounce interval in seconds (`15..=3600`, default `60`).
+    pub cloud_sync_debounce_secs: u64,
     /// `true` if the user clicked "Skip Setup" / "Skip" rather than "Launch Pawsh".
     pub skipped: bool,
 }
@@ -705,6 +722,33 @@ impl OobeResult {
                 .set_typed("pawsh.motion", &motion_settings.clamped())
         {
             tracing::warn!(?err, "failed to serialize OOBE motion settings");
+        }
+
+        // Persist decoupled opt-in Cloud Sync auto-sync preference ONLY when `pawsh.cloud_sync`
+        // is present & enabled (keeps `--no-default-features` and disabled configs 100% clean!).
+        if self.cloud_sync_available {
+            let mut cs_table = config
+                .plugins
+                .raw_settings(OOBE_CLOUD_SYNC_PLUGIN_ID)
+                .and_then(toml::Value::as_table)
+                .cloned()
+                .unwrap_or_default();
+            cs_table.insert(
+                "auto_sync".to_string(),
+                toml::Value::Boolean(self.cloud_sync_auto_sync),
+            );
+            let clamped_secs = self
+                .cloud_sync_debounce_secs
+                .clamp(OOBE_AUTO_SYNC_MIN_SECS, OOBE_AUTO_SYNC_MAX_SECS);
+            if let Ok(secs_i64) = i64::try_from(clamped_secs) {
+                cs_table.insert(
+                    "auto_sync_debounce_secs".to_string(),
+                    toml::Value::Integer(secs_i64),
+                );
+            }
+            config
+                .plugins
+                .set_raw(OOBE_CLOUD_SYNC_PLUGIN_ID, toml::Value::Table(cs_table));
         }
     }
 
@@ -1258,6 +1302,10 @@ pub struct OobeLaunchConfig {
     pub core_reduce_motion: Option<bool>,
     /// Detected operating system reduced-motion accessibility preference.
     pub os_reduce_motion: bool,
+    /// Pre-loaded opt-in Cloud Sync auto-sync toggle (strictly `false` by default).
+    pub initial_cloud_sync_auto_sync: bool,
+    /// Pre-loaded Cloud Sync debounce interval in seconds (`15..=3600`, default `60`).
+    pub initial_cloud_sync_debounce_secs: u64,
 }
 
 impl Default for OobeLaunchConfig {
@@ -1275,6 +1323,8 @@ impl Default for OobeLaunchConfig {
             motion_plugin_enabled: cfg!(feature = "plugin-motion"),
             core_reduce_motion: None,
             os_reduce_motion: false,
+            initial_cloud_sync_auto_sync: false,
+            initial_cloud_sync_debounce_secs: OOBE_AUTO_SYNC_DEFAULT_SECS,
         }
     }
 }
@@ -1294,6 +1344,18 @@ impl OobeLaunchConfig {
             .clamped();
         let motion_plugin_enabled =
             cfg!(feature = "plugin-motion") && config.plugins.is_enabled("pawsh.motion", true);
+        let cs_raw = config.plugins.raw_settings(OOBE_CLOUD_SYNC_PLUGIN_ID);
+        let initial_cloud_sync_auto_sync = cs_raw
+            .and_then(|v| v.get("auto_sync"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+        let initial_cloud_sync_debounce_secs = cs_raw
+            .and_then(|v| v.get("auto_sync_debounce_secs"))
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u64::try_from(n).ok())
+            .map_or(OOBE_AUTO_SYNC_DEFAULT_SECS, |s| {
+                s.clamp(OOBE_AUTO_SYNC_MIN_SECS, OOBE_AUTO_SYNC_MAX_SECS)
+            });
         Self {
             initial_locale: config.ui.locale,
             system_tone,
@@ -1307,6 +1369,8 @@ impl OobeLaunchConfig {
             motion_plugin_enabled,
             core_reduce_motion: config.ui.reduce_motion,
             os_reduce_motion: detect_os_reduce_motion(),
+            initial_cloud_sync_auto_sync,
+            initial_cloud_sync_debounce_secs,
         }
     }
 
@@ -1376,6 +1440,10 @@ pub struct OobeState {
     pub core_reduce_motion: Option<bool>,
     /// Latest detected OS reduced-motion preference.
     pub os_reduce_motion: bool,
+    /// Opt-in Cloud Sync debounced auto-sync preference (default `false`!).
+    pub cloud_sync_auto_sync: bool,
+    /// Debounced auto-sync interval in seconds (`15..=3600`, default `60`).
+    pub cloud_sync_debounce_secs: u64,
 }
 
 impl OobeState {
@@ -1454,9 +1522,37 @@ impl OobeState {
             motion_plugin_enabled: config.motion_plugin_enabled,
             core_reduce_motion: config.core_reduce_motion,
             os_reduce_motion: config.os_reduce_motion,
+            cloud_sync_auto_sync: config.initial_cloud_sync_auto_sync,
+            cloud_sync_debounce_secs: config
+                .initial_cloud_sync_debounce_secs
+                .clamp(OOBE_AUTO_SYNC_MIN_SECS, OOBE_AUTO_SYNC_MAX_SECS),
         };
         state.apply_preset(OobePresetBundle::Recommended);
         state
+    }
+
+    /// Returns `true` ONLY when `pawsh.cloud_sync` is compiled into this build AND currently
+    /// enabled in Step 3's plugin selection (cleanly hidden under `--no-default-features` or
+    /// when disabled!).
+    #[must_use]
+    pub fn show_cloud_sync_onboarding(&self) -> bool {
+        self.plugins
+            .iter()
+            .any(|p| p.id == OOBE_CLOUD_SYNC_PLUGIN_ID)
+            && self.is_plugin_enabled(OOBE_CLOUD_SYNC_PLUGIN_ID)
+    }
+
+    /// Toggles the opt-in Cloud Sync debounced auto-sync onboarding preference.
+    pub fn toggle_cloud_sync_auto_sync(&mut self) -> bool {
+        self.cloud_sync_auto_sync = !self.cloud_sync_auto_sync;
+        self.cloud_sync_auto_sync
+    }
+
+    /// Sets the clamped Cloud Sync debounce interval (`15..=3600` seconds).
+    pub fn set_cloud_sync_debounce_secs(&mut self, secs: u64) -> u64 {
+        self.cloud_sync_debounce_secs =
+            secs.clamp(OOBE_AUTO_SYNC_MIN_SECS, OOBE_AUTO_SYNC_MAX_SECS);
+        self.cloud_sync_debounce_secs
     }
 
     /// Returns whether `pawsh.motion` is effectively active inside the OOBE wizard.
@@ -1830,6 +1926,11 @@ impl OobeState {
             cursor_blink_style: self.cursor_blink_style,
             enabled_plugins: self.enabled_plugins.clone(),
             motion_settings: self.motion_modified.then(|| self.motion_settings.clamped()),
+            cloud_sync_available: self.show_cloud_sync_onboarding(),
+            cloud_sync_auto_sync: self.show_cloud_sync_onboarding() && self.cloud_sync_auto_sync,
+            cloud_sync_debounce_secs: self
+                .cloud_sync_debounce_secs
+                .clamp(OOBE_AUTO_SYNC_MIN_SECS, OOBE_AUTO_SYNC_MAX_SECS),
             skipped,
         }
     }
@@ -1854,6 +1955,7 @@ mod tests {
             motion_plugin_enabled: true,
             core_reduce_motion: None,
             os_reduce_motion: false,
+            ..OobeLaunchConfig::default()
         })
     }
 
@@ -2473,6 +2575,130 @@ mod tests {
             normal_state
                 .find_theme(&normal_state.light_theme_id)
                 .is_some_and(|t| !t.palette.high_contrast)
+        );
+    }
+
+    #[test]
+    fn oobe_cloud_sync_auto_sync_is_opt_in_default_false_clamps_interval_and_hides_when_absent() {
+        // 1. Default OOBE state with Cloud Sync available MUST default to opt-in `false` & `60s`.
+        let mut launch = OobeLaunchConfig {
+            plugins: Some(full_catalog_plugin_options()),
+            ..OobeLaunchConfig::default()
+        };
+        assert!(!launch.initial_cloud_sync_auto_sync);
+        assert_eq!(
+            launch.initial_cloud_sync_debounce_secs,
+            OOBE_AUTO_SYNC_DEFAULT_SECS
+        );
+
+        let mut state = OobeState::new(launch.clone());
+        assert!(state.show_cloud_sync_onboarding());
+        assert!(!state.cloud_sync_auto_sync);
+        assert_eq!(state.cloud_sync_debounce_secs, OOBE_AUTO_SYNC_DEFAULT_SECS);
+
+        // Default Finish with opt-in still false persists `auto_sync = false` & `60s`.
+        let default_res = state.build_result(false);
+        assert!(default_res.cloud_sync_available);
+        assert!(!default_res.cloud_sync_auto_sync);
+        let mut default_cfg = AppConfig::default();
+        default_res.apply_to_app_config(&mut default_cfg);
+        assert_eq!(
+            default_cfg
+                .plugins
+                .raw_settings(OOBE_CLOUD_SYNC_PLUGIN_ID)
+                .and_then(|v| v.get("auto_sync"))
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
+
+        // 2. Opting in & selecting debounce clamps to `15..=3600s` and persists cleanly on Finish.
+        assert!(state.toggle_cloud_sync_auto_sync());
+        assert!(state.cloud_sync_auto_sync);
+        assert_eq!(
+            state.set_cloud_sync_debounce_secs(5),
+            OOBE_AUTO_SYNC_MIN_SECS
+        );
+        assert_eq!(
+            state.set_cloud_sync_debounce_secs(9_999),
+            OOBE_AUTO_SYNC_MAX_SECS
+        );
+        assert_eq!(state.set_cloud_sync_debounce_secs(300), 300);
+
+        // Skip MUST leave AppConfig untouched even if modified during onboarding!
+        let mut skipped_cfg = AppConfig::default();
+        state
+            .build_result(true)
+            .apply_to_app_config(&mut skipped_cfg);
+        assert!(
+            skipped_cfg
+                .plugins
+                .raw_settings(OOBE_CLOUD_SYNC_PLUGIN_ID)
+                .is_none()
+        );
+
+        // Finish persists `auto_sync = true` and `auto_sync_debounce_secs = 300` without touching other keys!
+        let mut persisted_cfg = AppConfig::default();
+        persisted_cfg.plugins.set_raw(
+            OOBE_CLOUD_SYNC_PLUGIN_ID,
+            toml::toml! {
+                provider = "local_folder"
+                folder_path = "/tmp/vault"
+            }
+            .into(),
+        );
+        state
+            .build_result(false)
+            .apply_to_app_config(&mut persisted_cfg);
+        let cs_tbl = persisted_cfg
+            .plugins
+            .raw_settings(OOBE_CLOUD_SYNC_PLUGIN_ID)
+            .and_then(toml::Value::as_table)
+            .expect("cloud sync settings table persisted");
+        assert_eq!(
+            cs_tbl.get("auto_sync").and_then(toml::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            cs_tbl
+                .get("auto_sync_debounce_secs")
+                .and_then(toml::Value::as_integer),
+            Some(300)
+        );
+        assert_eq!(
+            cs_tbl.get("provider").and_then(toml::Value::as_str),
+            Some("local_folder"),
+            "OOBE auto-sync update must preserve existing Cloud Sync settings!"
+        );
+
+        // 3. Disabling `pawsh.cloud_sync` in Step 3 hides the onboarding card & skips persisting.
+        assert_eq!(state.toggle_plugin(OOBE_CLOUD_SYNC_PLUGIN_ID), Some(false));
+        assert!(!state.show_cloud_sync_onboarding());
+        let disabled_res = state.build_result(false);
+        assert!(!disabled_res.cloud_sync_available);
+        assert!(!disabled_res.cloud_sync_auto_sync);
+        let mut disabled_cfg = AppConfig::default();
+        disabled_res.apply_to_app_config(&mut disabled_cfg);
+        assert!(
+            disabled_cfg
+                .plugins
+                .raw_settings(OOBE_CLOUD_SYNC_PLUGIN_ID)
+                .is_none()
+        );
+
+        // 4. Absent `pawsh.cloud_sync` (`--no-default-features` / empty plugins) cleanly hides card!
+        launch.plugins = Some(Vec::new());
+        let core_only = OobeState::new(launch);
+        assert!(!core_only.show_cloud_sync_onboarding());
+        let core_res = core_only.build_result(false);
+        assert!(!core_res.cloud_sync_available);
+        assert!(!core_res.cloud_sync_auto_sync);
+        let mut core_cfg = AppConfig::default();
+        core_res.apply_to_app_config(&mut core_cfg);
+        assert!(
+            core_cfg
+                .plugins
+                .raw_settings(OOBE_CLOUD_SYNC_PLUGIN_ID)
+                .is_none()
         );
     }
 }

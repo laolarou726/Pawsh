@@ -305,6 +305,78 @@ username = "deploy"
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn p55_synced_keybindings_and_launch_configs_reload_preserving_workspace_trust() {
+        use pawsh_app::workbench::launch_configs::WorkbenchLaunchConfigService;
+        use pawsh_config::{
+            KeybindingOverride, LaunchConfig, LaunchConfigStore, LaunchConfigsFile, LaunchTabSpec,
+            WorkspaceTrustFile, WorkspaceTrustStore,
+        };
+        use pawsh_plugin_api::LaunchConfigService;
+        use std::path::Path;
+
+        let root = temp_config_dir("p55-sync-reload");
+
+        // 1. Seed a local workspace_trust.json sentinel that Cloud Sync MUST NEVER alter.
+        let trust_store = WorkspaceTrustStore::in_config_dir(&root);
+        let mut trust_file = WorkspaceTrustFile::default();
+        trust_file.grant_trust(
+            Path::new("/Users/alice/trusted-repo"),
+            "deadbeef00112233",
+            1_735_000_000_000,
+        );
+        trust_store.save(&trust_file).expect("save local trust");
+        let trust_before =
+            std::fs::read_to_string(root.join("workspace_trust.json")).expect("read trust");
+
+        // 2. Simulate Cloud Sync atomically updating `<config_root>/launch_configs.toml` and
+        //    persisting synced `[keybindings]` into `config.toml`.
+        let lc_store = LaunchConfigStore::in_config_dir(&root);
+        let mut synced_lc = LaunchConfigsFile::default();
+        synced_lc
+            .upsert(&LaunchConfig {
+                name: "synced-sre-stack".to_string(),
+                description: "Synced across machines".to_string(),
+                tabs: vec![LaunchTabSpec::default()],
+            })
+            .expect("upsert synced launch config");
+        lc_store
+            .save(&synced_lc)
+            .expect("save synced launch_configs");
+
+        let svc = WorkbenchLaunchConfigService::new(
+            LaunchConfigsFile::default(),
+            trust_store.load().expect("load trust"),
+        );
+        assert_eq!(svc.list_configs().len(), 0);
+        let reloaded = lc_store.load().expect("reload launch_configs.toml");
+        svc.state.write().user_file = reloaded;
+        let summaries = svc.list_configs();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].name, "synced-sre-stack");
+
+        // Verify synced `[keybindings]` round-trips through ConfigStore cleanly.
+        let store = ConfigStore::at_dir(&root);
+        let mut cfg = AppConfig::default();
+        cfg.keybindings.bindings.insert(
+            "core.copy_selection".to_string(),
+            KeybindingOverride::Single("cmd-shift-c".to_string()),
+        );
+        store.save_config(&cfg).expect("save synced config.toml");
+        let loaded_cfg = store.load_config().expect("reload config.toml");
+        assert_eq!(
+            loaded_cfg.keybindings.bindings.get("core.copy_selection"),
+            Some(&KeybindingOverride::Single("cmd-shift-c".to_string()))
+        );
+
+        // Verify `workspace_trust.json` stayed 100% untouched byte-for-byte!
+        let trust_after =
+            std::fs::read_to_string(root.join("workspace_trust.json")).expect("re-read trust");
+        assert_eq!(trust_after, trust_before);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 #[cfg(test)]

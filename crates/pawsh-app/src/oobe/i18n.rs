@@ -656,6 +656,42 @@ pawsh_core::define_catalog! {
             en: "Motion",
             zh_cn: "动效",
         },
+        CloudSyncSectionTitle => "cloud_sync.section.title" {
+            en: "Encrypted Cloud Sync (Optional)",
+            zh_cn: "端到端加密云端同步（可选）",
+        },
+        CloudSyncAutoToggleTitle => "cloud_sync.auto_toggle.title" {
+            en: "Enable debounced auto-sync",
+            zh_cn: "启用防抖自动同步",
+        },
+        CloudSyncAutoToggleDesc => "cloud_sync.auto_toggle.desc" {
+            en: "Off by default. Coalesces rapid changes into one encrypted sync once a provider is configured (zero idle wakeups when off).",
+            zh_cn: "默认关闭。配置同步服务商后，将在防抖间隔内合并连续变更并加密推送（关闭时零后台唤醒）。",
+        },
+        CloudSyncIntervalLabel => "cloud_sync.interval.label" {
+            en: "Debounce interval",
+            zh_cn: "防抖间隔",
+        },
+        CloudSyncIntervalSecs => "cloud_sync.interval.secs" (fn cloud_sync_interval_secs(secs)) {
+            en: "{secs}s",
+            zh_cn: "{secs} 秒",
+        },
+        CloudSyncIntervalMins => "cloud_sync.interval.mins" (fn cloud_sync_interval_mins(mins)) {
+            en: "{mins}m",
+            zh_cn: "{mins} 分钟",
+        },
+        SummaryCloudSyncTitle => "summary.cloud_sync.title" {
+            en: "Cloud Sync",
+            zh_cn: "云端同步",
+        },
+        SummaryCloudSyncOff => "summary.cloud_sync.off" {
+            en: "Auto-sync off (manual)",
+            zh_cn: "自动同步已关闭（手动）",
+        },
+        SummaryCloudSyncOn => "summary.cloud_sync.on" (fn summary_cloud_sync_on(interval)) {
+            en: "Auto-sync on · {interval} debounce",
+            zh_cn: "自动同步已开启 · {interval} 防抖",
+        },
     }
 }
 

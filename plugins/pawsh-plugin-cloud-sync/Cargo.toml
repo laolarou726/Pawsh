@@ -16,6 +16,7 @@ gpui-kit.workspace = true
 hex.workspace = true
 jiff.workspace = true
 parking_lot.workspace = true
+pawsh-config.workspace = true
 pawsh-core.workspace = true
 pawsh-plugin-api.workspace = true
 pawsh-ssh.workspace = true

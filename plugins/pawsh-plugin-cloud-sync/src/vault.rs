@@ -20,6 +20,13 @@ use crate::crypto::{
     generate_random_salt, validate_passphrase, write_private_file_atomic,
 };
 use crate::payload::{PAYLOAD_SCHEMA_VERSION, SyncPayload};
+use crate::personal_scopes::{
+    HostsScopePayload, KeybindingsScopePayload, LaunchConfigsScopePayload,
+    PERSONAL_HOSTS_SCHEMA_VERSION, PERSONAL_KEYBINDINGS_SCHEMA_VERSION,
+    PERSONAL_LAUNCH_CONFIGS_SCHEMA_VERSION, PERSONAL_RUNBOOKS_SCHEMA_VERSION, RunbooksScopePayload,
+    SCOPE_HOSTS, SCOPE_KEYBINDINGS, SCOPE_LAUNCH_CONFIGS, SCOPE_RUNBOOKS,
+    prepare_history_snapshot_for_export, validate_and_redact_incoming_history,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use jiff::Timestamp;
@@ -257,7 +264,7 @@ impl fmt::Debug for VaultContributorScopeData {
 }
 
 /// Decrypted contents of an opt-in Encrypted Vault bundle.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct DecryptedVaultBundle {
     pub vault_id: String,
     pub namespace: String,
@@ -267,6 +274,10 @@ pub struct DecryptedVaultBundle {
     pub device_name: String,
     pub updated_at: String,
     pub settings: Option<SyncPayload>,
+    pub hosts: Option<HostsScopePayload>,
+    pub keybindings: Option<KeybindingsScopePayload>,
+    pub launch_configs: Option<LaunchConfigsScopePayload>,
+    pub runbooks: Option<RunbooksScopePayload>,
     pub history: Option<pawsh_core::HistorySyncSnapshot>,
     pub credentials: Vec<VaultCredentialItem>,
     pub ssh_keys: Vec<VaultSshKeyPair>,
@@ -275,6 +286,10 @@ pub struct DecryptedVaultBundle {
 
 impl Zeroize for DecryptedVaultBundle {
     fn zeroize(&mut self) {
+        self.hosts = None;
+        self.keybindings = None;
+        self.launch_configs = None;
+        self.runbooks = None;
         self.history = None;
         for c in &mut self.credentials {
             c.zeroize();
@@ -305,6 +320,19 @@ impl fmt::Debug for DecryptedVaultBundle {
             .field("revision", &self.revision)
             .field("revision_id", &self.revision_id)
             .field("has_settings", &self.settings.is_some())
+            .field(
+                "hosts_count",
+                &self.hosts.as_ref().map_or(0, |h| h.hosts.len()),
+            )
+            .field(
+                "keybindings_count",
+                &self.keybindings.as_ref().map_or(0, |k| k.keybindings.len()),
+            )
+            .field(
+                "launch_configs_count",
+                &self.launch_configs.as_ref().map_or(0, |l| l.configs.len()),
+            )
+            .field("has_runbooks", &self.runbooks.is_some())
             .field(
                 "history_records_count",
                 &self.history.as_ref().map_or(0, |h| h.records.len()),
@@ -421,6 +449,10 @@ impl VaultBundleSealMeta {
 /// Plaintext inputs passed into [`seal_vault_bundle`].
 pub struct VaultBundleInput<'a> {
     pub settings: Option<&'a SyncPayload>,
+    pub hosts: Option<&'a HostsScopePayload>,
+    pub keybindings: Option<&'a KeybindingsScopePayload>,
+    pub launch_configs: Option<&'a LaunchConfigsScopePayload>,
+    pub runbooks: Option<&'a RunbooksScopePayload>,
     pub history: Option<&'a pawsh_core::HistorySyncSnapshot>,
     pub credentials: &'a [VaultCredentialItem],
     pub ssh_keys: &'a [VaultSshKeyPair],
@@ -469,15 +501,130 @@ pub fn seal_vault_bundle(
         scope_names.push(SCOPE_SETTINGS.to_string());
     }
 
-    if let Some(history_snapshot) = input.history {
-        history_snapshot
+    if let Some(hosts_payload) = input.hosts {
+        hosts_payload
             .validate()
             .map_err(|_| CryptoError::EncryptionFailed)?;
-        // Defense-in-depth: re-run mandatory P1.5 secret redaction before encrypting history.
-        let mut sanitized = history_snapshot.clone();
-        for rec in &mut sanitized.records {
-            rec.command = pawsh_core::HistoryPrivacyPolicy::redact_command_mandatory(&rec.command);
-        }
+        let plain = Zeroizing::new(
+            serde_json::to_vec(hosts_payload).map_err(|_| CryptoError::EncryptionFailed)?,
+        );
+        let ctx = VaultAadContext {
+            vault_id: meta.vault_id.clone(),
+            namespace: meta.namespace.clone(),
+            scope: SCOPE_HOSTS.to_string(),
+            schema_version: PERSONAL_HOSTS_SCHEMA_VERSION,
+            revision_id: meta.revision_id.clone(),
+            revision: meta.revision,
+            device_id: meta.device_id.clone(),
+            device_name: meta.device_name.clone(),
+            updated_at: meta.updated_at.clone(),
+        };
+        let env = encrypt_vault_envelope_with_kek(
+            &plain,
+            &master_kek,
+            &salt,
+            meta.kdf_params,
+            ctx,
+            meta.cipher,
+        )?;
+        encrypted_scopes.insert(SCOPE_HOSTS.to_string(), env);
+        scope_names.push(SCOPE_HOSTS.to_string());
+    }
+
+    if let Some(kb_payload) = input.keybindings {
+        kb_payload
+            .validate()
+            .map_err(|_| CryptoError::EncryptionFailed)?;
+        let plain = Zeroizing::new(
+            serde_json::to_vec(kb_payload).map_err(|_| CryptoError::EncryptionFailed)?,
+        );
+        let ctx = VaultAadContext {
+            vault_id: meta.vault_id.clone(),
+            namespace: meta.namespace.clone(),
+            scope: SCOPE_KEYBINDINGS.to_string(),
+            schema_version: PERSONAL_KEYBINDINGS_SCHEMA_VERSION,
+            revision_id: meta.revision_id.clone(),
+            revision: meta.revision,
+            device_id: meta.device_id.clone(),
+            device_name: meta.device_name.clone(),
+            updated_at: meta.updated_at.clone(),
+        };
+        let env = encrypt_vault_envelope_with_kek(
+            &plain,
+            &master_kek,
+            &salt,
+            meta.kdf_params,
+            ctx,
+            meta.cipher,
+        )?;
+        encrypted_scopes.insert(SCOPE_KEYBINDINGS.to_string(), env);
+        scope_names.push(SCOPE_KEYBINDINGS.to_string());
+    }
+
+    if let Some(lc_payload) = input.launch_configs {
+        lc_payload
+            .validate()
+            .map_err(|_| CryptoError::EncryptionFailed)?;
+        let plain = Zeroizing::new(
+            serde_json::to_vec(lc_payload).map_err(|_| CryptoError::EncryptionFailed)?,
+        );
+        let ctx = VaultAadContext {
+            vault_id: meta.vault_id.clone(),
+            namespace: meta.namespace.clone(),
+            scope: SCOPE_LAUNCH_CONFIGS.to_string(),
+            schema_version: PERSONAL_LAUNCH_CONFIGS_SCHEMA_VERSION,
+            revision_id: meta.revision_id.clone(),
+            revision: meta.revision,
+            device_id: meta.device_id.clone(),
+            device_name: meta.device_name.clone(),
+            updated_at: meta.updated_at.clone(),
+        };
+        let env = encrypt_vault_envelope_with_kek(
+            &plain,
+            &master_kek,
+            &salt,
+            meta.kdf_params,
+            ctx,
+            meta.cipher,
+        )?;
+        encrypted_scopes.insert(SCOPE_LAUNCH_CONFIGS.to_string(), env);
+        scope_names.push(SCOPE_LAUNCH_CONFIGS.to_string());
+    }
+
+    if let Some(rb_payload) = input.runbooks {
+        rb_payload
+            .validate()
+            .map_err(|_| CryptoError::EncryptionFailed)?;
+        let plain = Zeroizing::new(
+            serde_json::to_vec(rb_payload).map_err(|_| CryptoError::EncryptionFailed)?,
+        );
+        let ctx = VaultAadContext {
+            vault_id: meta.vault_id.clone(),
+            namespace: meta.namespace.clone(),
+            scope: SCOPE_RUNBOOKS.to_string(),
+            schema_version: PERSONAL_RUNBOOKS_SCHEMA_VERSION,
+            revision_id: meta.revision_id.clone(),
+            revision: meta.revision,
+            device_id: meta.device_id.clone(),
+            device_name: meta.device_name.clone(),
+            updated_at: meta.updated_at.clone(),
+        };
+        let env = encrypt_vault_envelope_with_kek(
+            &plain,
+            &master_kek,
+            &salt,
+            meta.kdf_params,
+            ctx,
+            meta.cipher,
+        )?;
+        encrypted_scopes.insert(SCOPE_RUNBOOKS.to_string(), env);
+        scope_names.push(SCOPE_RUNBOOKS.to_string());
+    }
+
+    if let Some(history_snapshot) = input.history {
+        // Defense-in-depth: re-run mandatory P1.5 secret redaction & size capping before encryption.
+        let sanitized = prepare_history_snapshot_for_export(history_snapshot.clone())
+            .map_err(|_| CryptoError::EncryptionFailed)?;
         let history_payload = HistoryScopePayload {
             schema_version: VAULT_HISTORY_SCHEMA_VERSION,
             snapshot: sanitized,
@@ -674,6 +821,10 @@ pub fn open_vault_bundle(
         device_name: bundle.device_name.clone(),
         updated_at: bundle.updated_at.clone(),
         settings: None,
+        hosts: None,
+        keybindings: None,
+        launch_configs: None,
+        runbooks: None,
         history: None,
         credentials: Vec::new(),
         ssh_keys: Vec::new(),
@@ -704,6 +855,43 @@ pub fn open_vault_bundle(
                 CryptoError::AuthenticationFailed("corrupted settings payload".to_string())
             })?;
             out.settings = Some(parsed);
+        } else if scope_key == SCOPE_HOSTS {
+            let parsed: HostsScopePayload = serde_json::from_slice(&plain).map_err(|_| {
+                CryptoError::AuthenticationFailed("corrupted hosts payload".to_string())
+            })?;
+            parsed.validate().map_err(|err| {
+                CryptoError::AuthenticationFailed(format!("corrupted hosts payload: {err}"))
+            })?;
+            out.hosts = Some(parsed);
+        } else if scope_key == SCOPE_KEYBINDINGS {
+            let parsed: KeybindingsScopePayload = serde_json::from_slice(&plain).map_err(|_| {
+                CryptoError::AuthenticationFailed("corrupted keybindings payload".to_string())
+            })?;
+            parsed.validate().map_err(|err| {
+                CryptoError::AuthenticationFailed(format!("corrupted keybindings payload: {err}"))
+            })?;
+            out.keybindings = Some(parsed);
+        } else if scope_key == SCOPE_LAUNCH_CONFIGS {
+            let parsed: LaunchConfigsScopePayload =
+                serde_json::from_slice(&plain).map_err(|_| {
+                    CryptoError::AuthenticationFailed(
+                        "corrupted launch_configs payload".to_string(),
+                    )
+                })?;
+            parsed.validate().map_err(|err| {
+                CryptoError::AuthenticationFailed(format!(
+                    "corrupted launch_configs payload: {err}"
+                ))
+            })?;
+            out.launch_configs = Some(parsed);
+        } else if scope_key == SCOPE_RUNBOOKS {
+            let parsed: RunbooksScopePayload = serde_json::from_slice(&plain).map_err(|_| {
+                CryptoError::AuthenticationFailed("corrupted runbooks payload".to_string())
+            })?;
+            parsed.validate().map_err(|err| {
+                CryptoError::AuthenticationFailed(format!("corrupted runbooks payload: {err}"))
+            })?;
+            out.runbooks = Some(parsed);
         } else if scope_key == SCOPE_HISTORY {
             let parsed: HistoryScopePayload = serde_json::from_slice(&plain).map_err(|_| {
                 CryptoError::AuthenticationFailed("corrupted history payload".to_string())
@@ -711,10 +899,9 @@ pub fn open_vault_bundle(
             if parsed.schema_version != VAULT_HISTORY_SCHEMA_VERSION {
                 return Err(CryptoError::UnsupportedVersion(parsed.schema_version));
             }
-            parsed.snapshot.validate().map_err(|err| {
-                CryptoError::AuthenticationFailed(format!("corrupted history payload: {err}"))
-            })?;
-            out.history = Some(parsed.snapshot);
+            let validated = validate_and_redact_incoming_history(parsed.snapshot, plain.len())
+                .map_err(CryptoError::AuthenticationFailed)?;
+            out.history = Some(validated);
         } else if scope_key == SCOPE_SSH_CREDENTIALS {
             let parsed: CredentialsScopePayload = serde_json::from_slice(&plain).map_err(|_| {
                 CryptoError::AuthenticationFailed("corrupted credentials payload".to_string())
@@ -1026,7 +1213,8 @@ pub fn export_contributor_scopes(
     let mut out = BTreeMap::new();
     for contributor in registry.all() {
         let desc = contributor.descriptor();
-        if !cfg.is_contributor_scope_enabled(&desc.scope_id) {
+        // `"runbooks"` is owned by the dedicated first-class `scopes.runbooks` personal scope.
+        if desc.scope_id == SCOPE_RUNBOOKS || !cfg.is_contributor_scope_enabled(&desc.scope_id) {
             continue;
         }
         let raw_bytes = Zeroizing::new(
@@ -1064,7 +1252,7 @@ pub fn import_contributor_scopes(
 ) -> Result<Vec<HostAction>, String> {
     let mut actions = Vec::new();
     for (scope_id, data) in scopes {
-        if !cfg.is_contributor_scope_enabled(scope_id) {
+        if scope_id == SCOPE_RUNBOOKS || !cfg.is_contributor_scope_enabled(scope_id) {
             continue;
         }
         let Some(contributor) = registry.get(scope_id) else {
@@ -1168,6 +1356,10 @@ username = "admin"
         let bundle = seal_vault_bundle(
             &VaultBundleInput {
                 settings: None,
+                hosts: None,
+                keybindings: None,
+                launch_configs: None,
+                runbooks: None,
                 history: None,
                 credentials: &exported_creds,
                 ssh_keys: &[],

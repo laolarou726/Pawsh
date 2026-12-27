@@ -2,7 +2,7 @@
 //! and Create / Join / Edit Team Vault modal (`OVERLAY_TEAM_VAULT_EDITOR`).
 
 use crate::PLUGIN_ID;
-use crate::config::{TeamVaultConfig, TeamVaultRole};
+use crate::config::{TeamMemberRole, TeamVaultConfig, TeamVaultRole};
 use crate::crypto::VaultCipher;
 use crate::i18n::CloudSyncKey;
 use crate::state::{
@@ -121,13 +121,18 @@ fn render_team_vault_card(
     sink: &HostActionSink,
 ) -> AnyElement {
     let comp = &theme.components;
-    let is_read_only = team.role == TeamVaultRole::ReadOnly;
+    let effective_role = team.effective_member_role();
+    let is_read_only = team.role == TeamVaultRole::ReadOnly || !effective_role.can_push();
 
-    let role_badge = if is_read_only {
-        Badge::new(view.msg(CloudSyncKey::TeamRoleReadOnly), comp).tone(Tone::Warning)
-    } else {
-        Badge::new(view.msg(CloudSyncKey::TeamRoleReadWrite), comp).tone(Tone::Success)
+    let (role_label, role_tone) = match team.verified_role {
+        Some(TeamMemberRole::Owner) => (view.msg(CloudSyncKey::TeamRoleOwner), Tone::Accent),
+        Some(TeamMemberRole::Admin) => (view.msg(CloudSyncKey::TeamRoleAdmin), Tone::Success),
+        Some(TeamMemberRole::Editor) => (view.msg(CloudSyncKey::TeamRoleEditor), Tone::Success),
+        Some(TeamMemberRole::Viewer) => (view.msg(CloudSyncKey::TeamRoleViewer), Tone::Warning),
+        None if is_read_only => (view.msg(CloudSyncKey::TeamRoleReadOnly), Tone::Warning),
+        None => (view.msg(CloudSyncKey::TeamRoleReadWrite), Tone::Success),
     };
+    let role_badge = Badge::new(role_label, comp).tone(role_tone);
     let lock_badge = if is_unlocked {
         Badge::new(view.msg(CloudSyncKey::TeamUnlocked), comp).tone(Tone::Accent)
     } else {
@@ -156,6 +161,20 @@ fn render_team_vault_card(
             Badge::new(view.msg(CloudSyncKey::TeamCatCredentials), comp).tone(Tone::Warning),
         );
     }
+    if team.local_signing_key_id.is_some() || team.trusted_manifest_epoch > 0 {
+        cat_badges = cat_badges.child(
+            Badge::new(view.msg(CloudSyncKey::TeamSignedBadge), comp)
+                .tone(Tone::Success)
+                .icon(IconName::ShieldCheck),
+        );
+    }
+    if team.encryption_key_rotation_required {
+        cat_badges = cat_badges.child(
+            Badge::new(view.msg(CloudSyncKey::TeamEncRotationBadge), comp)
+                .tone(Tone::Warning)
+                .icon(IconName::AlertTriangle),
+        );
+    }
     if !synced_items.is_empty() {
         let badge_msg = if is_read_only {
             CloudSyncKey::team_readonly_items_badge(synced_items.len())
@@ -170,6 +189,7 @@ fn render_team_vault_card(
             }));
     }
 
+    let viewer_locked = team.verified_role.is_some_and(|r| !r.can_push());
     let next_role = if is_read_only {
         TeamVaultRole::ReadWrite
     } else {
@@ -217,7 +237,7 @@ fn render_team_vault_card(
             Button::new(("team-role-switch", idx), switch_label, comp)
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Xs)
-                .disabled(busy)
+                .disabled(busy || viewer_locked)
                 .motion(motion)
                 .on_click(dispatch(
                     sink,
@@ -226,6 +246,22 @@ fn render_team_vault_card(
                         role: next_role,
                     },
                 )),
+        )
+        .child(
+            Button::new(
+                ("team-security-audit", idx),
+                view.msg(CloudSyncKey::TeamSecurityAuditBtn),
+                comp,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .icon(IconName::ShieldCheck)
+            .disabled(busy)
+            .motion(motion)
+            .on_click(dispatch(
+                sink,
+                CloudSyncMessage::OpenTeamSecurity(team.vault_id.clone()),
+            )),
         )
         .child(
             Button::new(

@@ -1,9 +1,10 @@
 //! Preferences -> Cloud Sync settings tab UI for `pawsh.cloud_sync`.
 
 use crate::PLUGIN_ID;
-use crate::config::{CloudSyncConfig, ProviderKind, WebDavAuthMode};
+use crate::config::{AUTO_SYNC_DEBOUNCE_PRESETS, CloudSyncConfig, ProviderKind, WebDavAuthMode};
 use crate::crypto::{KdfProfile, PERSONAL_VAULT_ID, VaultCipher};
 use crate::i18n::CloudSyncKey;
+use crate::personal_scopes::{PersonalScopeId, PersonalScopeStatusMap, ScopeSyncStatus};
 use crate::state::{
     CloudSyncInputFocus, CloudSyncInputs, CloudSyncMessage, SavedSecretHints, SyncNotice, SyncOp,
     SyncStatus,
@@ -37,6 +38,7 @@ pub struct SettingsRenderSnapshot {
     pub has_active_conflict: bool,
     pub personal_history_count: usize,
     pub discovered_contributors: Vec<SyncScopeDescriptor>,
+    pub personal_scope_statuses: PersonalScopeStatusMap,
     pub team_unlocked_ids: BTreeSet<String>,
     pub team_statuses: BTreeMap<String, String>,
     pub team_synced_items: BTreeMap<String, Vec<TeamSyncedItemRecord>>,
@@ -713,117 +715,290 @@ pub fn render_settings_tab(
     let s_core = Rc::clone(sink);
     let s_app = Rc::clone(sink);
     let s_plug = Rc::clone(sink);
+    let s_hosts = Rc::clone(sink);
+    let s_kb = Rc::clone(sink);
+    let s_lc = Rc::clone(sink);
+    let s_rb = Rc::clone(sink);
     let s_hist = Rc::clone(sink);
     let s_auto = Rc::clone(sink);
 
-    let scopes_section = div()
+    let scope_short_key = |scope: PersonalScopeId| -> CloudSyncKey {
+        match scope {
+            PersonalScopeId::Hosts => CloudSyncKey::ScopeShortHosts,
+            PersonalScopeId::Keybindings => CloudSyncKey::ScopeShortKeybindings,
+            PersonalScopeId::LaunchConfigs => CloudSyncKey::ScopeShortLaunchConfigs,
+            PersonalScopeId::Runbooks => CloudSyncKey::ScopeShortRunbooks,
+            PersonalScopeId::History => CloudSyncKey::ScopeShortHistory,
+        }
+    };
+    let scope_badge = |scope: PersonalScopeId| -> Option<(SharedString, Tone, Option<String>)> {
+        match snap.personal_scope_statuses.get(&scope) {
+            Some(ScopeSyncStatus::Synced { item_count, .. }) => Some((
+                view.fmt(CloudSyncKey::scope_status_synced(*item_count)),
+                Tone::Success,
+                None,
+            )),
+            Some(ScopeSyncStatus::Skipped { reason }) => Some((
+                view.msg(CloudSyncKey::ScopeStatusSkipped),
+                Tone::Neutral,
+                Some(reason.clone()),
+            )),
+            Some(ScopeSyncStatus::Error { message }) => Some((
+                view.msg(CloudSyncKey::ScopeStatusError),
+                Tone::Danger,
+                Some(message.clone()),
+            )),
+            None | Some(ScopeSyncStatus::Idle) => None,
+        }
+    };
+
+    let mut scopes_group = SettingsGroup::new(comp)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "cloud-sync-scope-core",
+                view.msg(CloudSyncKey::ScopeCore),
+                cfg.scopes.core_terminal,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ScopeCoreDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_core(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeCore),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "cloud-sync-scope-appearance",
+                view.msg(CloudSyncKey::ScopeAppearance),
+                cfg.scopes.appearance,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ScopeAppearanceDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_app(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeAppearance),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "cloud-sync-scope-plugins",
+                view.msg(CloudSyncKey::ScopePlugins),
+                cfg.scopes.plugins,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ScopePluginsDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_plug(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopePlugins),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "cloud-sync-scope-hosts",
+                view.msg(CloudSyncKey::ScopeHosts),
+                cfg.scopes.hosts,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ScopeHostsDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_hosts(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeHosts),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "cloud-sync-scope-keybindings",
+                view.msg(CloudSyncKey::ScopeKeybindings),
+                cfg.scopes.keybindings,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ScopeKeybindingsDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_kb(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeKeybindings),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "cloud-sync-scope-launch-configs",
+                view.msg(CloudSyncKey::ScopeLaunchConfigs),
+                cfg.scopes.launch_configs,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ScopeLaunchConfigsDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_lc(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        CloudSyncMessage::ToggleScopeLaunchConfigs,
+                    ),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "cloud-sync-scope-runbooks",
+                view.msg(CloudSyncKey::ScopeRunbooks),
+                cfg.scopes.runbooks,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ScopeRunbooksDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_rb(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeRunbooks),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "cloud-sync-scope-history",
+                view.msg(CloudSyncKey::ScopeHistory),
+                cfg.scopes.history,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ScopeHistoryDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_hist(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleScopeHistory),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "cloud-sync-toggle-auto",
+                view.msg(CloudSyncKey::ToggleAutoSync),
+                cfg.auto_sync,
+                comp,
+            )
+            .subtitle(view.msg(CloudSyncKey::ToggleAutoSyncDesc))
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                s_auto(
+                    HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleAutoSync),
+                    window,
+                    cx,
+                );
+            }),
+        );
+
+    let density = view.density();
+    if cfg.auto_sync {
+        let mut preset_chips = div().flex().items_center().flex_wrap().gap(ui_rem(6.0));
+        for (idx, secs) in AUTO_SYNC_DEBOUNCE_PRESETS.into_iter().enumerate() {
+            let label = if secs >= 60 && secs.is_multiple_of(60) {
+                view.fmt(CloudSyncKey::auto_sync_interval_mins(secs / 60))
+            } else {
+                view.fmt(CloudSyncKey::auto_sync_interval_secs(secs))
+            };
+            let s_int = Rc::clone(sink);
+            preset_chips = preset_chips.child(
+                Chip::new(
+                    SharedString::from(format!("cloud-sync-debounce-chip-{idx}")),
+                    label,
+                    comp,
+                )
+                .active(cfg.auto_sync_debounce_secs == secs)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    s_int(
+                        HostAction::plugin_message(
+                            PLUGIN_ID,
+                            CloudSyncMessage::SetAutoSyncDebounceSecs(secs),
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+        }
+        scopes_group = scopes_group.child(
+            SettingRow::new(
+                "cloud-sync-debounce-row",
+                view.msg(CloudSyncKey::FieldAutoSyncInterval),
+                comp,
+            )
+            .stacked(true)
+            .control(preset_chips)
+            .motion(motion),
+        );
+    }
+
+    let mut scope_status_strip = div().flex().items_center().flex_wrap().gap(ui_rem(6.0));
+    let mut scope_detail_lines = div().flex().flex_col().gap(ui_rem(3.0));
+    let mut has_any_scope_status = false;
+    let mut has_any_scope_detail = false;
+    for scope in PersonalScopeId::ALL {
+        if let Some((badge_text, tone, detail_opt)) = scope_badge(scope) {
+            has_any_scope_status = true;
+            let short_label = view.msg(scope_short_key(scope));
+            scope_status_strip = scope_status_strip
+                .child(Badge::new(format!("{short_label}: {badge_text}"), comp).tone(tone));
+            if let Some(detail) = detail_opt
+                && !detail.trim().is_empty()
+            {
+                has_any_scope_detail = true;
+                let color = if tone == Tone::Danger {
+                    theme.danger
+                } else {
+                    theme.text_muted
+                };
+                scope_detail_lines = scope_detail_lines.child(
+                    div()
+                        .text_size(ui_rem(10.5))
+                        .text_color(color)
+                        .child(format!("{short_label}: {detail}")),
+                );
+            }
+        }
+    }
+
+    let mut scopes_section = div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(density.form_field_gap))
         .child(SectionHeader::new(
             view.msg(CloudSyncKey::SectionScopes),
             comp,
         ))
-        .child(
-            SettingsGroup::new(comp)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "cloud-sync-scope-core",
-                        view.msg(CloudSyncKey::ScopeCore),
-                        cfg.scopes.core_terminal,
-                        comp,
-                    )
-                    .subtitle(view.msg(CloudSyncKey::ScopeCoreDesc))
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_core(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                CloudSyncMessage::ToggleScopeCore,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "cloud-sync-scope-appearance",
-                        view.msg(CloudSyncKey::ScopeAppearance),
-                        cfg.scopes.appearance,
-                        comp,
-                    )
-                    .subtitle(view.msg(CloudSyncKey::ScopeAppearanceDesc))
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_app(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                CloudSyncMessage::ToggleScopeAppearance,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "cloud-sync-scope-plugins",
-                        view.msg(CloudSyncKey::ScopePlugins),
-                        cfg.scopes.plugins,
-                        comp,
-                    )
-                    .subtitle(view.msg(CloudSyncKey::ScopePluginsDesc))
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_plug(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                CloudSyncMessage::ToggleScopePlugins,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "cloud-sync-scope-history",
-                        view.msg(CloudSyncKey::ScopeHistory),
-                        cfg.scopes.history,
-                        comp,
-                    )
-                    .subtitle(view.msg(CloudSyncKey::ScopeHistoryDesc))
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_hist(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                CloudSyncMessage::ToggleScopeHistory,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "cloud-sync-toggle-auto",
-                        view.msg(CloudSyncKey::ToggleAutoSync),
-                        cfg.auto_sync,
-                        comp,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        s_auto(
-                            HostAction::plugin_message(PLUGIN_ID, CloudSyncMessage::ToggleAutoSync),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
-        );
+        .child(scopes_group);
+    if has_any_scope_status {
+        scopes_section = scopes_section.child(scope_status_strip);
+    }
+    if has_any_scope_detail {
+        scopes_section = scopes_section.child(scope_detail_lines);
+    }
 
     // 5. Opt-In Encrypted Credential & Snippet Vault Section
     let s_vault = Rc::clone(sink);
@@ -1739,6 +1914,7 @@ mod tests {
             has_active_conflict: false,
             personal_history_count: 0,
             discovered_contributors: Vec::new(),
+            personal_scope_statuses: PersonalScopeStatusMap::new(),
             team_unlocked_ids: BTreeSet::new(),
             team_statuses: BTreeMap::new(),
             team_synced_items: BTreeMap::new(),

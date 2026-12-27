@@ -485,12 +485,44 @@ pawsh_core::define_catalog! {
             zh_cn: "主题、亚克力背景、动效、小地图、状态栏与自定义主题。",
         },
         ScopePlugins => "scope.plugins" {
-            en: "Plugins & SSH Host Metadata",
-            zh_cn: "插件与 SSH 主机列表",
+            en: "Plugins & Workspace Settings",
+            zh_cn: "插件与工作区设置",
         },
         ScopePluginsDesc => "scope.plugins_desc" {
-            en: "Enabled plugins, SSH host entries, tab groups, rules, and notifications.",
-            zh_cn: "插件启用状态、SSH 主机配置、标签分组、高亮规则与通知。",
+            en: "Enabled plugins, tab groups, highlighter rules, and notifications.",
+            zh_cn: "插件启用状态、标签分组、高亮规则与通知设置。",
+        },
+        ScopeHosts => "scope.hosts" {
+            en: "SSH Host List (Encrypted Metadata)",
+            zh_cn: "SSH 主机列表（加密元数据）",
+        },
+        ScopeHostsDesc => "scope.hosts_desc" {
+            en: "Non-secret SSH host profiles, nested folders, and TOTP/SSH-config metadata (never passwords, keys, or TOTP secrets).",
+            zh_cn: "仅同步非机密 SSH 主机配置、嵌套文件夹与 TOTP/SSH 配置元数据（绝不导出密码、私钥或 TOTP 密钥）。",
+        },
+        ScopeKeybindings => "scope.keybindings" {
+            en: "Custom Keybindings (Encrypted)",
+            zh_cn: "自定义快捷键（加密）",
+        },
+        ScopeKeybindingsDesc => "scope.keybindings_desc" {
+            en: "User keybinding overrides with atomic persistence and immediate live resync.",
+            zh_cn: "同步用户自定义快捷键覆盖，拉取后原子写入并立即实时生效。",
+        },
+        ScopeLaunchConfigs => "scope.launch_configs" {
+            en: "Named Launch Configs (Encrypted)",
+            zh_cn: "命名启动配置（加密）",
+        },
+        ScopeLaunchConfigsDesc => "scope.launch_configs_desc" {
+            en: "User launch configs with mandatory secret redaction (excludes repo workspaces and workspace trust).",
+            zh_cn: "同步用户命名启动配置并强制脱敏环境变量密钥（严格排除仓库工作区与信任记录）。",
+        },
+        ScopeRunbooks => "scope.runbooks" {
+            en: "Markdown Runbooks (Encrypted)",
+            zh_cn: "Markdown 操作手册（加密）",
+        },
+        ScopeRunbooksDesc => "scope.runbooks_desc" {
+            en: "Syncs your Markdown runbooks library end-to-end encrypted with idempotent merge.",
+            zh_cn: "端到端加密同步 Markdown 操作手册库并支持幂等合并。",
         },
         ScopeHistory => "scope.history" {
             en: "Command History (Encrypted)",
@@ -499,6 +531,38 @@ pawsh_core::define_catalog! {
         ScopeHistoryDesc => "scope.history_desc" {
             en: "Opt-in end-to-end encrypted command history sync with automatic deduplication and secret redaction.",
             zh_cn: "可选的端到端加密命令历史同步，自动去重并在同步前脱敏敏感信息。",
+        },
+        ScopeStatusSynced => "scope.status.synced" (fn scope_status_synced(count)) {
+            en: "Synced · {count}",
+            zh_cn: "已同步 · {count}",
+        },
+        ScopeStatusSkipped => "scope.status.skipped" {
+            en: "Unavailable",
+            zh_cn: "未启用服务",
+        },
+        ScopeStatusError => "scope.status.error" {
+            en: "Sync Error",
+            zh_cn: "同步异常",
+        },
+        ScopeShortHosts => "scope.short.hosts" {
+            en: "Hosts",
+            zh_cn: "主机列表",
+        },
+        ScopeShortKeybindings => "scope.short.keybindings" {
+            en: "Keybindings",
+            zh_cn: "快捷键",
+        },
+        ScopeShortLaunchConfigs => "scope.short.launch_configs" {
+            en: "Launch Configs",
+            zh_cn: "启动配置",
+        },
+        ScopeShortRunbooks => "scope.short.runbooks" {
+            en: "Runbooks",
+            zh_cn: "操作手册",
+        },
+        ScopeShortHistory => "scope.short.history" {
+            en: "History",
+            zh_cn: "命令历史",
         },
         SectionVault => "section.vault" {
             en: "Credential & Snippet Vault",
@@ -529,8 +593,24 @@ pawsh_core::define_catalog! {
             zh_cn: "暂无已注册的插件贡献者",
         },
         ToggleAutoSync => "toggle.auto_sync" {
-            en: "Auto-push on settings change",
-            zh_cn: "配置修改后自动推送",
+            en: "Auto-sync on settings change (Opt-In)",
+            zh_cn: "配置变更后自动防抖同步（可选）",
+        },
+        ToggleAutoSyncDesc => "toggle.auto_sync_desc" {
+            en: "Coalesces rapid edits into a single encrypted push after the debounce interval (zero idle wakeups when off).",
+            zh_cn: "在防抖间隔内合并连续修改为一次加密推送；关闭时零后台唤醒。",
+        },
+        FieldAutoSyncInterval => "field.auto_sync_interval" {
+            en: "Debounce Interval",
+            zh_cn: "防抖间隔",
+        },
+        AutoSyncIntervalSecs => "auto_sync.interval_secs" (fn auto_sync_interval_secs(secs)) {
+            en: "{secs}s",
+            zh_cn: "{secs} 秒",
+        },
+        AutoSyncIntervalMins => "auto_sync.interval_mins" (fn auto_sync_interval_mins(mins)) {
+            en: "{mins}m",
+            zh_cn: "{mins} 分钟",
         },
         ConflictBanner => "conflict.banner" (fn conflict_banner(device, rev, time)) {
             en: "Remote changed on {device} (rev {rev}, {time}).",
@@ -871,6 +951,186 @@ pawsh_core::define_catalog! {
         TeamUnlockPlaceholder => "team.unlock_placeholder" {
             en: "Enter team passphrase…",
             zh_cn: "输入团队保险库口令…",
+        },
+        TeamRoleOwner => "team.role.owner" {
+            en: "Owner",
+            zh_cn: "所有者",
+        },
+        TeamRoleAdmin => "team.role.admin" {
+            en: "Admin",
+            zh_cn: "管理员",
+        },
+        TeamRoleEditor => "team.role.editor" {
+            en: "Editor",
+            zh_cn: "编辑者",
+        },
+        TeamRoleViewer => "team.role.viewer" {
+            en: "Viewer",
+            zh_cn: "只读成员",
+        },
+        TeamSignedBadge => "team.signed_badge" {
+            en: "Ed25519 Verified",
+            zh_cn: "Ed25519 已签名校验",
+        },
+        TeamEncRotationBadge => "team.enc_rotation_badge" {
+            en: "Rotate Vault Key",
+            zh_cn: "建议轮换加密口令",
+        },
+        TeamSecurityAuditBtn => "team.security_audit_btn" {
+            en: "Security & Audit…",
+            zh_cn: "安全与审计…",
+        },
+        TeamSecurityTitle => "team.security.title" {
+            en: "Team Vault Security & Audit Trail",
+            zh_cn: "团队保险库安全与审计日志",
+        },
+        TeamSecuritySubtitle => "team.security.subtitle" (fn team_security_subtitle(name, epoch)) {
+            en: "{name} · Verified Manifest Epoch #{epoch}",
+            zh_cn: "{name} · 已校验成员清单纪元 #{epoch}",
+        },
+        TeamRotationWarningBanner => "team.security.rotation_warning" {
+            en: "A member key was revoked. Rotate the shared team vault passphrase and re-push so revoked members cannot decrypt future snapshots.",
+            zh_cn: "检测到成员密钥已被吊销。请尽快轮换团队保险库共享口令并重新推送，防止已吊销成员解密后续快照。",
+        },
+        TeamRotationAckBtn => "team.security.rotation_ack" {
+            en: "Mark Rotated",
+            zh_cn: "标记已轮换",
+        },
+        TeamSigningSection => "team.security.signing_section" {
+            en: "Ed25519 Signing Identity (OS Keychain Only)",
+            zh_cn: "Ed25519 签名身份（仅存于系统钥匙串）",
+        },
+        TeamSigningKeyActive => "team.security.key_active" (fn team_signing_key_active(key_id)) {
+            en: "Active key in OS keychain: {key_id}",
+            zh_cn: "系统钥匙串中的活动密钥：{key_id}",
+        },
+        TeamSigningKeyMissing => "team.security.key_missing" {
+            en: "No local Ed25519 signing key initialized yet.",
+            zh_cn: "尚未在系统钥匙串中初始化本地 Ed25519 签名密钥。",
+        },
+        TeamSigningKeyInitBtn => "team.security.key_init" {
+            en: "Initialize Ed25519 Key",
+            zh_cn: "初始化 Ed25519 密钥",
+        },
+        TeamSigningKeyRotateBtn => "team.security.key_rotate" {
+            en: "Rotate My Signing Key",
+            zh_cn: "轮换我的签名密钥",
+        },
+        TeamSigningKeyRotateRevokeBtn => "team.security.key_rotate_revoke" {
+            en: "Rotate & Revoke Old Key",
+            zh_cn: "轮换并立即吊销旧密钥",
+        },
+        TeamMembersSection => "team.security.members_section" {
+            en: "Signed Member Manifest",
+            zh_cn: "已签名成员清单",
+        },
+        TeamRevokedKeysSection => "team.security.revoked_section" {
+            en: "Revoked Signing Keys",
+            zh_cn: "已吊销签名密钥",
+        },
+        TeamRevokeKeyBtn => "team.security.revoke_key" {
+            en: "Revoke Key",
+            zh_cn: "吊销密钥",
+        },
+        TeamAuditSection => "team.security.audit_section" {
+            en: "Tamper-Evident Audit Trail",
+            zh_cn: "防篡改审计日志",
+        },
+        TeamAuditChainVerified => "team.security.audit_verified" (fn team_audit_chain_verified(count)) {
+            en: "Hash Chain Verified ({count})",
+            zh_cn: "哈希链校验通过（{count}）",
+        },
+        TeamAuditChainTampered => "team.security.audit_tampered" (fn team_audit_chain_tampered(count)) {
+            en: "Tampering Detected ({count})",
+            zh_cn: "检测到篡改（{count}）",
+        },
+        TeamAuditSearchPlaceholder => "team.security.audit_search_placeholder" {
+            en: "Filter audit trail by member, key ID, or detail…",
+            zh_cn: "按成员、密钥 ID 或详情搜索审计日志…",
+        },
+        TeamAuditFilterAll => "team.security.audit_filter_all" {
+            en: "All",
+            zh_cn: "全部",
+        },
+        TeamAuditFilterPush => "team.security.audit_filter_push" {
+            en: "Pushes",
+            zh_cn: "推送",
+        },
+        TeamAuditFilterManifest => "team.security.audit_filter_manifest" {
+            en: "Manifest",
+            zh_cn: "清单",
+        },
+        TeamAuditFilterKeys => "team.security.audit_filter_keys" {
+            en: "Key Ops",
+            zh_cn: "密钥变更",
+        },
+        TeamAuditFilterRejected => "team.security.audit_filter_rejected" {
+            en: "Rejected",
+            zh_cn: "已拒绝",
+        },
+        TeamAuditBadgeVerified => "team.security.badge_verified" {
+            en: "Verified",
+            zh_cn: "已验证",
+        },
+        TeamAuditBadgeHistorical => "team.security.badge_historical" {
+            en: "Historical Key",
+            zh_cn: "历史密钥",
+        },
+        TeamAuditBadgeUnsigned => "team.security.badge_unsigned" {
+            en: "Hash-Chained",
+            zh_cn: "链式记录",
+        },
+        TeamAuditBadgeTampered => "team.security.badge_tampered" {
+            en: "Tampered",
+            zh_cn: "已篡改",
+        },
+        TeamAuditEmpty => "team.security.audit_empty" {
+            en: "No matching audit events recorded yet.",
+            zh_cn: "暂无匹配的审计事件记录。",
+        },
+        TeamAuditActionPush => "team.security.action.push" {
+            en: "Signed Push",
+            zh_cn: "签名推送",
+        },
+        TeamAuditActionManifest => "team.security.action.manifest" {
+            en: "Manifest Updated",
+            zh_cn: "成员清单变更",
+        },
+        TeamAuditActionMemberAdded => "team.security.action.member_added" {
+            en: "Member Added",
+            zh_cn: "新增成员",
+        },
+        TeamAuditActionRoleChanged => "team.security.action.role_changed" {
+            en: "Role Changed",
+            zh_cn: "角色变更",
+        },
+        TeamAuditActionKeyRotated => "team.security.action.key_rotated" {
+            en: "Key Rotated",
+            zh_cn: "密钥轮换",
+        },
+        TeamAuditActionKeyRevoked => "team.security.action.key_revoked" {
+            en: "Key Revoked",
+            zh_cn: "密钥吊销",
+        },
+        TeamAuditActionRejected => "team.security.action.rejected" {
+            en: "Verification Rejected",
+            zh_cn: "校验拦截",
+        },
+        TeamRevokeReasonUi => "team.security.revoke_reason.ui" {
+            en: "Revoked via Team Security",
+            zh_cn: "通过团队安全面板吊销",
+        },
+        TeamRevokeReasonSelfRotation => "team.security.revoke_reason.self_rotation" {
+            en: "Self key rotation",
+            zh_cn: "自助密钥轮换",
+        },
+        TeamRevokeReasonAdmin => "team.security.revoke_reason.admin" {
+            en: "Revoked by Admin",
+            zh_cn: "由管理员吊销",
+        },
+        TeamViewerSwitchBlocked => "team.security.viewer_switch_blocked" {
+            en: "Verified Viewer role is read-only and cannot switch to Read-Write.",
+            zh_cn: "已校验的只读成员无法切换为读写权限。",
         },
         MetaLastSync => "meta.last_sync" (fn meta_last_sync(time, rev)) {
             en: "Last sync: {time} (rev {rev})",

@@ -2004,6 +2004,22 @@ impl PawshWorkbench {
                 // newly persisted color overrides, or OOBE motion preset with zero plugin coupling.
                 self.set_plugin_enabled_live(plugin_id.clone(), false, &mut follow, window, cx);
                 self.set_plugin_enabled_live(plugin_id, true, &mut follow, window, cx);
+            } else if plugin_id.as_str() == crate::oobe::OOBE_CLOUD_SYNC_PLUGIN_ID
+                && desired
+                && was_active
+                && result.cloud_sync_available
+            {
+                // Notify live `pawsh.cloud_sync` of updated opt-in auto-sync settings without
+                // deactivating or locking an already unlocked vault.
+                if let Some(raw) = self
+                    .state
+                    .config
+                    .plugins
+                    .raw_settings(crate::oobe::OOBE_CLOUD_SYNC_PLUGIN_ID)
+                    .cloned()
+                {
+                    self.plugin_host.notify_config_changed(&plugin_id, &raw);
+                }
             } else if desired != was_active {
                 self.set_plugin_enabled_live(plugin_id, desired, &mut follow, window, cx);
             }

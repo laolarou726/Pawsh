@@ -3,8 +3,9 @@
 //! Vaults, and zero-polling foreground wakeup bridge for `pawsh.cloud_sync`.
 
 use crate::config::{
-    CloudSyncConfig, ProviderKind, ProviderSecrets, TeamSyncCategories, TeamVaultConfig,
-    TeamVaultRole, WebDavAuthMode, sanitize_vault_id,
+    CloudSyncConfig, MAX_AUTO_SYNC_DEBOUNCE_SECS, MIN_AUTO_SYNC_DEBOUNCE_SECS, ProviderKind,
+    ProviderSecrets, TeamSyncCategories, TeamVaultConfig, TeamVaultRole, WebDavAuthMode,
+    sanitize_vault_id,
 };
 use crate::conflict::{
     ConflictCategory, ConflictMeta, ConflictSession, FieldChoice, SyncDocumentSnapshot,
@@ -20,11 +21,14 @@ use crate::history::{
     history_file_path_for,
 };
 use crate::payload::{SyncPayload, export_payload, merge_payload_into_config, write_custom_themes};
-use crate::providers::{SyncError, SyncProvider, build_provider, build_team_provider};
-use crate::team::{
-    TeamPullOutcome, TeamPushOutcome, TeamSyncedItemRecord, execute_team_pull, execute_team_push,
-    export_team_payload,
+use crate::personal_scopes::{
+    IncomingPersonalScopes, PersonalScopeStatusMap, apply_personal_scopes, export_personal_scopes,
 };
+use crate::providers::{SyncError, SyncProvider, build_provider};
+use crate::team::TeamSyncedItemRecord;
+use crate::team_audit::{TeamAuditFilter, TeamAuditFilterCategory, TeamAuditStore};
+use crate::team_crypto::TrustedManifestState;
+use crate::team_ops;
 use crate::vault::{
     EncryptedVaultBundle, VAULT_BUNDLE_FORMAT, VaultBundleInput, VaultBundleSealMeta,
     VaultContributorScopeData, VaultCredentialItem, VaultSshKeyPair, default_ssh_dir,
@@ -37,8 +41,8 @@ use jiff::Timestamp;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
-    AsyncRuntimeService, HostAction, OverlayId, ServiceRegistry, SettingsSnapshotProvider,
-    SyncContributorRegistry, SyncScopeDescriptor,
+    AsyncRuntimeService, HostAction, OverlayId, RunbooksSyncProvider, ServiceRegistry,
+    SettingsSnapshotProvider, SyncContributorRegistry, SyncScopeDescriptor,
 };
 use pawsh_ssh::credentials::{CredentialStore, SystemCredentialStore};
 use pawsh_ui::TextEditState;
@@ -75,6 +79,7 @@ pub enum CloudSyncInputFocus {
     TeamFolderOverride,
     TeamGistOverride,
     TeamUnlockPassphrase,
+    TeamAuditSearch,
 }
 
 impl CloudSyncInputFocus {
@@ -281,6 +286,10 @@ pub enum CloudSyncMessage {
     ToggleScopeCore,
     ToggleScopeAppearance,
     ToggleScopePlugins,
+    ToggleScopeHosts,
+    ToggleScopeKeybindings,
+    ToggleScopeLaunchConfigs,
+    ToggleScopeRunbooks,
     ToggleScopeHistory,
     ToggleScopeEncryptedVault,
     ToggleVaultSshCredentials,
@@ -290,6 +299,7 @@ pub enum CloudSyncMessage {
     SetVaultCipher(VaultCipher),
     SetVaultKdfProfile(KdfProfile),
     ToggleAutoSync,
+    SetAutoSyncDebounceSecs(u64),
     ToggleRememberCreds,
     UnlockVault,
     LockVault,
@@ -343,6 +353,22 @@ pub enum CloudSyncMessage {
         force: bool,
     },
     TeamRemove(String),
+    // --- Team Vault Ed25519 Security, Key Rotation/Revocation & Tamper-Evident Audit Trail ---
+    OpenTeamSecurity(String),
+    CloseTeamSecurity,
+    TeamBootstrapIdentity(String),
+    TeamRotateSigningKey {
+        vault_id: String,
+        revoke_old_immediately: bool,
+    },
+    TeamRevokeKey {
+        vault_id: String,
+        member_id: String,
+        key_id: Option<String>,
+        reason: String,
+    },
+    TeamAcknowledgeKeyRotation(String),
+    TeamAuditSetFilter(TeamAuditFilterCategory),
 }
 
 /// Thread-safe subset of host actions forwarded from `SyncContributor::import_sync_payload`
@@ -524,6 +550,7 @@ pub struct CloudSyncInputs {
     pub team_gist_override: TextEditState,
     pub team_unlock_passphrase: TextEditState,
     pub reveal_team_unlock_passphrase: bool,
+    pub team_audit_search: TextEditState,
 }
 
 impl CloudSyncInputs {
@@ -589,6 +616,7 @@ impl CloudSyncInputs {
             CloudSyncInputFocus::TeamFolderOverride => &self.team_folder_override,
             CloudSyncInputFocus::TeamGistOverride => &self.team_gist_override,
             CloudSyncInputFocus::TeamUnlockPassphrase => &self.team_unlock_passphrase,
+            CloudSyncInputFocus::TeamAuditSearch => &self.team_audit_search,
         }
     }
 
@@ -616,6 +644,7 @@ impl CloudSyncInputs {
             CloudSyncInputFocus::TeamFolderOverride => &mut self.team_folder_override,
             CloudSyncInputFocus::TeamGistOverride => &mut self.team_gist_override,
             CloudSyncInputFocus::TeamUnlockPassphrase => &mut self.team_unlock_passphrase,
+            CloudSyncInputFocus::TeamAuditSearch => &mut self.team_audit_search,
         }
     }
 
@@ -709,8 +738,12 @@ pub struct CloudSyncSharedState {
     pub snapshot_provider: Option<Arc<dyn SettingsSnapshotProvider>>,
     /// Active Wave-1 `SyncContributorRegistry` synced from Core `ServiceRegistry`.
     pub sync_contributors: Option<Arc<SyncContributorRegistry>>,
+    /// Decoupled `RunbooksSyncProvider` published by `pawsh.runbooks` (cleared on deactivate).
+    pub runbooks_provider: Option<Arc<dyn RunbooksSyncProvider>>,
     /// Core Pawsh command history service synced from `ServiceRegistry` (cleared on deactivate).
     pub history_service: Option<Arc<pawsh_core::HistoryService>>,
+    /// Explicit per-scope sync status for the 5 personal scopes.
+    pub personal_scope_statuses: PersonalScopeStatusMap,
     /// Native OS (or injected test) [`CredentialStore`] for zero-disk SSH vault sync.
     pub credential_store: Arc<dyn CredentialStore>,
     /// Optional SSH directory override (defaults to `~/.ssh`).
@@ -733,6 +766,20 @@ pub struct CloudSyncSharedState {
     pub team_synced_items: BTreeMap<String, Vec<TeamSyncedItemRecord>>,
     pub team_editor: Option<TeamVaultEditorState>,
     pub active_team_unlock_id: Option<String>,
+    /// Verified per-team Ed25519 manifest states keyed by `vault_id` (zero private keys!).
+    pub team_manifests: BTreeMap<String, TrustedManifestState>,
+    /// Tamper-evident hash-chained per-team audit trails keyed by `vault_id`.
+    pub team_audit_stores: BTreeMap<String, TeamAuditStore>,
+    /// Team vault IDs currently hydrating manifest/audit files off the UI thread.
+    pub team_security_loading: BTreeSet<String>,
+    /// Team vault IDs whose manifest/audit hydration already completed (prevents spin loops).
+    pub team_security_loaded: BTreeSet<String>,
+    /// Cached existence flag for `credentials.enc` (avoids per-frame `Path::is_file()` on UI thread).
+    pub has_disk_credentials_vault: bool,
+    /// Currently inspected team vault ID inside `OVERLAY_TEAM_SECURITY`.
+    pub active_team_security_vault_id: Option<String>,
+    /// Live search & action filter for the Team Audit Trail viewer.
+    pub team_audit_filter: TeamAuditFilter,
     /// Monotonic counter incremented on every personal vault lock or unlock transition.
     pub vault_epoch: u64,
 }
@@ -755,7 +802,9 @@ impl Default for CloudSyncSharedState {
             runtime: None,
             snapshot_provider: None,
             sync_contributors: None,
+            runbooks_provider: None,
             history_service: None,
+            personal_scope_statuses: PersonalScopeStatusMap::new(),
             credential_store: SystemCredentialStore::default_store(),
             ssh_dir_override: None,
             last_synced_base: None,
@@ -770,6 +819,13 @@ impl Default for CloudSyncSharedState {
             team_synced_items: BTreeMap::new(),
             team_editor: None,
             active_team_unlock_id: None,
+            team_manifests: BTreeMap::new(),
+            team_audit_stores: BTreeMap::new(),
+            team_security_loading: BTreeSet::new(),
+            team_security_loaded: BTreeSet::new(),
+            has_disk_credentials_vault: false,
+            active_team_security_vault_id: None,
+            team_audit_filter: TeamAuditFilter::default(),
             vault_epoch: 0,
         }
     }
@@ -787,8 +843,31 @@ impl CloudSyncSharedState {
         !self.config_root.as_os_str().is_empty() && self.credentials_vault_path().is_file()
     }
 
+    /// Non-blocking cached flag for UI render frames (avoids per-frame `stat()` syscalls).
+    #[inline]
+    #[must_use]
+    pub fn has_encrypted_vault_on_disk_cached(&self) -> bool {
+        !self.config_root.as_os_str().is_empty() && self.has_disk_credentials_vault
+    }
+
     pub fn has_saved_credentials(&self) -> bool {
         self.has_encrypted_vault_on_disk() || self.sealed_session_secrets.is_some()
+    }
+
+    /// Non-blocking cached check for UI render frames.
+    #[inline]
+    #[must_use]
+    pub fn has_saved_credentials_cached(&self) -> bool {
+        self.has_encrypted_vault_on_disk_cached() || self.sealed_session_secrets.is_some()
+    }
+
+    /// Non-blocking cached unsaved-secrets check for UI render frames.
+    #[inline]
+    #[must_use]
+    pub fn has_unsaved_secrets_cached(&self) -> bool {
+        !self.secrets.is_empty()
+            && (self.secrets_gen != self.persisted_secrets_gen
+                || !self.has_encrypted_vault_on_disk_cached())
     }
 
     pub fn has_unsaved_secrets(&self) -> bool {
@@ -1013,6 +1092,7 @@ pub struct CloudSyncCoordinator {
     pub pending_actions: Mutex<Vec<PendingSyncAction>>,
     pub result_notify: Arc<Notify>,
     auto_sync_seq: Arc<AtomicU64>,
+    auto_sync_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Default for CloudSyncCoordinator {
@@ -1022,6 +1102,7 @@ impl Default for CloudSyncCoordinator {
             pending_actions: Mutex::new(Vec::new()),
             result_notify: Arc::new(Notify::new()),
             auto_sync_seq: Arc::new(AtomicU64::new(0)),
+            auto_sync_handle: Mutex::new(None),
         }
     }
 }
@@ -1035,6 +1116,20 @@ impl CloudSyncCoordinator {
     /// Injects an explicit [`pawsh_core::HistoryService`] (useful for deterministic testing).
     pub fn set_history_service(&self, service: Option<Arc<pawsh_core::HistoryService>>) {
         self.inner.write().history_service = service;
+    }
+
+    /// Injects an explicit [`RunbooksSyncProvider`] (useful for deterministic testing).
+    pub fn set_runbooks_provider(&self, provider: Option<Arc<dyn RunbooksSyncProvider>>) {
+        self.inner.write().runbooks_provider = provider;
+    }
+
+    /// Aborts any pending debounced auto-sync timer immediately (zero idle wakeups).
+    pub fn cancel_auto_sync(&self) {
+        self.auto_sync_seq.fetch_add(1, Ordering::AcqRel);
+        let handle = self.auto_sync_handle.lock().take();
+        if let Some(handle) = handle {
+            handle.abort();
+        }
     }
 
     pub fn sync_services(&self, services: &ServiceRegistry) {
@@ -1053,6 +1148,9 @@ impl CloudSyncCoordinator {
         if let Some(reg) = services.get::<SyncContributorRegistry>() {
             st.sync_contributors = Some(reg);
         }
+        st.runbooks_provider = services
+            .get::<Arc<dyn RunbooksSyncProvider>>()
+            .map(|p| Arc::clone(p.as_ref()));
         if let Some(hist) = services.get::<pawsh_core::HistoryService>() {
             st.history_service = Some(hist);
         }
@@ -1325,6 +1423,7 @@ impl CloudSyncCoordinator {
                 secrets: ProviderSecrets,
             },
         }
+        self.cancel_auto_sync();
 
         let (plan, actions, runtime) = {
             let mut st = self.inner.write();
@@ -1353,7 +1452,8 @@ impl CloudSyncCoordinator {
 
             let plan = if secrets.is_empty() {
                 if dirty && remember && has_disk_vault {
-                    let _ = std::fs::remove_file(&vault_path);
+                    spawn_remove_file_if_present(st.runtime.clone(), vault_path);
+                    st.has_disk_credentials_vault = false;
                 }
                 if dirty || !has_disk_vault {
                     st.sealed_session_secrets = None;
@@ -1417,6 +1517,7 @@ impl CloudSyncCoordinator {
                         }
                     };
                     let mut st = coord.inner.write();
+                    st.has_disk_credentials_vault = fallback_seal.is_none();
                     st.saved_secret_hints = hints;
                     st.sealed_session_secrets = fallback_seal;
                     st.persisted_secrets_gen = st.secrets_gen;
@@ -1467,7 +1568,8 @@ impl CloudSyncCoordinator {
     /// Persists any unsaved encrypted credentials when disk persistence is enabled, then wipes all
     /// plaintext and in-memory sealed session secrets on plugin deactivation / shutdown.
     pub fn deactivate_and_lock(&self) {
-        let pending_disk = {
+        self.cancel_auto_sync();
+        let (pending_disk, runtime) = {
             let mut st = self.inner.write();
             let (_, secrets) = st.collect_persistable_secrets();
             let save = if st.config.remember_encrypted_credentials
@@ -1481,19 +1583,35 @@ impl CloudSyncCoordinator {
             } else {
                 None
             };
+            let rt = st.runtime.clone();
             st.active = false;
             st.history_service = None;
+            st.runbooks_provider = None;
+            st.active_team_security_vault_id = None;
+            st.team_editor = None;
+            st.inspected_snapshot = None;
+            st.pending_rollback_id = None;
+            st.inputs.focused = None;
+            st.team_security_loaded.clear();
+            st.team_security_loading.clear();
             st.lock_and_wipe_session();
-            save
+            (save, rt)
         };
-        if let Some((path, secrets, pass)) = pending_disk
-            && let Err(err) = save_encrypted_credentials(&path, &secrets, &pass)
-        {
-            tracing::error!(
-                path = %path.display(),
-                %err,
-                "failed to persist encrypted cloud-sync credentials during deactivation"
-            );
+        if let Some((path, secrets, pass)) = pending_disk {
+            let run = move || {
+                if let Err(err) = save_encrypted_credentials(&path, &secrets, &pass) {
+                    tracing::error!(
+                        path = %path.display(),
+                        %err,
+                        "failed to persist encrypted cloud-sync credentials during deactivation"
+                    );
+                }
+            };
+            if let Some(rt) = runtime {
+                rt.spawn_blocking(run);
+            } else {
+                run();
+            }
         }
     }
 
@@ -1512,7 +1630,8 @@ impl CloudSyncCoordinator {
             let vault_path = st.credentials_vault_path();
             if secrets.is_empty() {
                 if st.has_encrypted_vault_on_disk() {
-                    let _ = std::fs::remove_file(&vault_path);
+                    spawn_remove_file_if_present(st.runtime.clone(), vault_path);
+                    st.has_disk_credentials_vault = false;
                 }
                 st.saved_secret_hints = SavedSecretHints::default();
                 st.persisted_secrets_gen = st.secrets_gen;
@@ -1535,6 +1654,7 @@ impl CloudSyncCoordinator {
         let run = move || match save_encrypted_credentials(&vault_path, &secrets, &pass) {
             Ok(()) => {
                 let mut st = coord.inner.write();
+                st.has_disk_credentials_vault = true;
                 st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
                 st.sealed_session_secrets = None;
                 if st.secrets_gen == gen_at_start {
@@ -1585,9 +1705,10 @@ impl CloudSyncCoordinator {
 
         if !remember {
             if has_config_root {
-                let _ = std::fs::remove_file(&vault_path);
+                spawn_remove_file_if_present(runtime, vault_path);
             }
             let mut st = self.inner.write();
+            st.has_disk_credentials_vault = false;
             st.set_ready_notice(
                 SyncNotice::CredentialsMemoryOnly,
                 "Credentials kept in memory for this session only",
@@ -1614,6 +1735,7 @@ impl CloudSyncCoordinator {
             let mut st = coord.inner.write();
             match res {
                 Ok(()) => {
+                    st.has_disk_credentials_vault = true;
                     st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
                     st.sealed_session_secrets = None;
                     if st.secrets_gen == gen_at_start {
@@ -1717,6 +1839,7 @@ impl CloudSyncCoordinator {
             pass,
             snap_provider,
             contributors,
+            runbooks_provider,
             history_service,
             cred_store,
             ssh_dir,
@@ -1753,6 +1876,7 @@ impl CloudSyncCoordinator {
                 pass,
                 snap_provider,
                 st.sync_contributors.clone(),
+                st.runbooks_provider.clone(),
                 st.history_service.clone(),
                 Arc::clone(&st.credential_store),
                 st.effective_ssh_dir(),
@@ -1787,6 +1911,7 @@ impl CloudSyncCoordinator {
                 &pass,
                 snap_provider.as_ref(),
                 contributors.as_deref(),
+                runbooks_provider.as_deref(),
                 history_service.as_deref(),
                 Some(cred_store.as_ref()),
                 ssh_dir.as_deref(),
@@ -1805,6 +1930,7 @@ impl CloudSyncCoordinator {
                     etag,
                     created_gist_id,
                     pushed_snapshot,
+                    scope_statuses,
                 } => {
                     let saved_creds = if cfg.remember_encrypted_credentials
                         && has_config_root
@@ -1846,6 +1972,7 @@ impl CloudSyncCoordinator {
                     let updated_toml = {
                         let mut st = coord.inner.write();
                         if saved_creds {
+                            st.has_disk_credentials_vault = true;
                             st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
                             st.sealed_session_secrets = None;
                             if st.secrets_gen == secrets_gen {
@@ -1861,6 +1988,7 @@ impl CloudSyncCoordinator {
                         st.config.last_synced_at = Some(updated_at.clone());
                         st.config.last_remote_etag = etag;
                         st.last_synced_base = pushed_snapshot;
+                        st.personal_scope_statuses = scope_statuses;
                         st.active_conflict = None;
                         let msg = format!("Pushed encrypted vault (rev {revision})");
                         st.set_synced_notice(
@@ -1901,6 +2029,13 @@ impl CloudSyncCoordinator {
                     }
                     coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
                 }
+                PushOutcome::ScopeError {
+                    message,
+                    scope_statuses,
+                } => {
+                    coord.inner.write().personal_scope_statuses = scope_statuses;
+                    coord.fail_sync(message);
+                }
                 PushOutcome::Error(err) => {
                     coord.fail_sync(err);
                 }
@@ -1918,6 +2053,7 @@ impl CloudSyncCoordinator {
             pass,
             snap_provider,
             contributors,
+            runbooks_provider,
             history_service,
             cred_store,
             ssh_dir,
@@ -1953,6 +2089,7 @@ impl CloudSyncCoordinator {
                 pass,
                 snap_provider,
                 st.sync_contributors.clone(),
+                st.runbooks_provider.clone(),
                 st.history_service.clone(),
                 Arc::clone(&st.credential_store),
                 st.effective_ssh_dir(),
@@ -1986,6 +2123,7 @@ impl CloudSyncCoordinator {
                 &pass,
                 snap_provider.as_ref(),
                 contributors.as_deref(),
+                runbooks_provider.as_deref(),
                 history_service.as_deref(),
                 Some(cred_store.as_ref()),
                 ssh_dir.as_deref(),
@@ -2007,6 +2145,7 @@ impl CloudSyncCoordinator {
                         .unwrap_or(false);
                         if saved {
                             let mut st = coord.inner.write();
+                            st.has_disk_credentials_vault = true;
                             st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
                             st.sealed_session_secrets = None;
                             if st.secrets_gen == secrets_gen {
@@ -2031,6 +2170,7 @@ impl CloudSyncCoordinator {
                     contributor_actions,
                     pre_pull_snapshot,
                     pulled_snapshot,
+                    scope_statuses,
                 } => {
                     let saved_creds = if cfg.remember_encrypted_credentials
                         && has_config_root
@@ -2071,6 +2211,7 @@ impl CloudSyncCoordinator {
                     let updated_toml = {
                         let mut st = coord.inner.write();
                         if saved_creds {
+                            st.has_disk_credentials_vault = true;
                             st.saved_secret_hints = SavedSecretHints::from_secrets(&secrets);
                             st.sealed_session_secrets = None;
                             if st.secrets_gen == secrets_gen {
@@ -2082,6 +2223,7 @@ impl CloudSyncCoordinator {
                         st.config.last_synced_at = Some(updated_at.clone());
                         st.config.last_remote_etag = etag;
                         st.last_synced_base = pulled_snapshot.map(|s| *s);
+                        st.personal_scope_statuses = scope_statuses;
                         st.active_conflict = None;
                         let msg = format!(
                             "Pulled & applied encrypted vault from {remote_device} (rev {revision})"
@@ -2108,6 +2250,13 @@ impl CloudSyncCoordinator {
                     actions.extend(contributor_actions);
                     actions.push(PendingSyncAction::NotifyPluginUi);
                     coord.push_async_actions(actions);
+                }
+                PullOutcome::ScopeError {
+                    message,
+                    scope_statuses,
+                } => {
+                    coord.inner.write().personal_scope_statuses = scope_statuses;
+                    coord.fail_sync(message);
                 }
                 PullOutcome::Error(err) => {
                     coord.fail_sync(err);
@@ -2633,313 +2782,40 @@ impl CloudSyncCoordinator {
         vec![HostAction::NotifyPluginUi]
     }
 
-    // --- Shared Team Vault Actions ---
+    // --- Shared Team Vault Actions (delegated to modular `team_ops.rs`) ---
 
     pub fn team_pull(self: &Arc<Self>, vault_id: String) -> Vec<HostAction> {
-        let (cfg, secrets, team, team_pass, snap_provider, contributors, cred_store, runtime) = {
-            let mut st = self.inner.write();
-            if st.is_busy() {
-                return Vec::new();
-            }
-            let Some(team) = st.config.find_team_vault(&vault_id).cloned() else {
-                st.set_raw_error(format!("Team vault '{vault_id}' not found"));
-                return vec![HostAction::NotifyPluginUi];
-            };
-            let Some(team_pass) = st.team_passphrases.get(&vault_id).cloned() else {
-                st.active_team_unlock_id = Some(vault_id);
-                st.set_raw_error(format!(
-                    "Unlock team vault '{}' with its passphrase first",
-                    team.name
-                ));
-                return vec![HostAction::NotifyPluginUi];
-            };
-            let (_, sec) = st.collect_persistable_secrets();
-            st.status = SyncStatus::Busy(SyncOp::TeamSyncing);
-            st.status_notice = None;
-            (
-                st.config.clone(),
-                sec,
-                team,
-                team_pass,
-                st.snapshot_provider.clone(),
-                st.sync_contributors.clone(),
-                Arc::clone(&st.credential_store),
-                st.runtime.clone(),
-            )
-        };
-
-        let Some(rt) = runtime else {
-            return vec![HostAction::NotifyPluginUi];
-        };
-
-        let coord = Arc::clone(self);
-        rt.spawn(async move {
-            let provider = match build_team_provider(&cfg, &secrets, &team) {
-                Ok(p) => p,
-                Err(err) => {
-                    coord.fail_sync(err.to_string());
-                    return;
-                }
-            };
-            let local_table = snap_provider
-                .as_ref()
-                .map_or_default(|p| p.current_config_table().1);
-
-            let res = execute_team_pull(
-                provider.as_ref(),
-                &team,
-                &team_pass,
-                &local_table,
-                contributors.as_deref(),
-                Some(cred_store.as_ref()),
-                true,
-            )
-            .await;
-
-            match res {
-                Ok(TeamPullOutcome {
-                    vault_id: vid,
-                    empty: true,
-                    ..
-                }) => {
-                    let mut st = coord.inner.write();
-                    let msg = format!("Team vault '{}' has no remote snapshot yet", team.name);
-                    st.team_statuses.insert(vid, msg.clone());
-                    st.status = SyncStatus::Ready(msg);
-                    drop(st);
-                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
-                }
-                Ok(outcome) => {
-                    let updated_cfg_toml = {
-                        let mut st = coord.inner.write();
-                        if let Some(tv) = st.config.find_team_vault_mut(&outcome.vault_id) {
-                            tv.last_synced_hash.clone_from(&outcome.envelope_hash);
-                            tv.last_synced_revision = outcome.revision;
-                            tv.last_synced_at.clone_from(&outcome.updated_at);
-                            tv.last_remote_etag.clone_from(&outcome.etag);
-                            tv.synced_host_ids.clone_from(&outcome.synced_host_ids);
-                            tv.synced_tunnel_ids.clone_from(&outcome.synced_tunnel_ids);
-                            tv.synced_snippet_ids
-                                .clone_from(&outcome.synced_snippet_ids);
-                        }
-                        st.team_synced_items
-                            .insert(outcome.vault_id.clone(), outcome.synced_items.clone());
-                        let msg = format!(
-                            "Pulled team vault '{}' (rev {}, {} items)",
-                            team.name,
-                            outcome.revision,
-                            outcome.synced_items.len()
-                        );
-                        st.team_statuses
-                            .insert(outcome.vault_id.clone(), msg.clone());
-                        st.status = SyncStatus::Synced {
-                            at: outcome.updated_at.unwrap_or_default(),
-                            revision: outcome.revision,
-                            message: msg,
-                        };
-                        st.config.to_toml()
-                    };
-
-                    let mut actions = Vec::new();
-                    if let Some(merged_cfg) = outcome.merged_config {
-                        actions.push(PendingSyncAction::ApplySyncedConfig {
-                            config: merged_cfg,
-                            reload_custom_themes: false,
-                        });
-                    }
-                    actions.push(PendingSyncAction::SavePluginConfig(updated_cfg_toml));
-                    actions.extend(outcome.contributor_actions);
-                    actions.push(PendingSyncAction::NotifyPluginUi);
-                    coord.push_async_actions(actions);
-                }
-                Err(err) => {
-                    coord
-                        .inner
-                        .write()
-                        .team_statuses
-                        .insert(vault_id, err.to_string());
-                    coord.fail_sync(err.to_string());
-                }
-            }
-        });
-
-        vec![HostAction::NotifyPluginUi]
+        team_ops::run_signed_team_pull(self, vault_id)
     }
 
     pub fn team_push(self: &Arc<Self>, vault_id: String, force: bool) -> Vec<HostAction> {
-        let (cfg, secrets, team, team_pass, snap_provider, contributors, cred_store, runtime) = {
-            let mut st = self.inner.write();
-            if st.is_busy() {
-                return Vec::new();
-            }
-            let Some(team) = st.config.find_team_vault(&vault_id).cloned() else {
-                st.set_raw_error(format!("Team vault '{vault_id}' not found"));
-                return vec![HostAction::NotifyPluginUi];
-            };
-            // Immediate UI-layer ReadOnly policy block (in addition to engine-layer enforcement!)
-            if team.role == TeamVaultRole::ReadOnly {
-                let err_msg = format!(
-                    "Team vault '{}' is Read-Only; remote pushes are blocked by access policy",
-                    team.name
-                );
-                st.team_statuses.insert(vault_id, err_msg.clone());
-                st.set_raw_error(err_msg);
-                return vec![HostAction::NotifyPluginUi];
-            }
-            let Some(team_pass) = st.team_passphrases.get(&vault_id).cloned() else {
-                st.active_team_unlock_id = Some(vault_id);
-                st.set_raw_error(format!(
-                    "Unlock team vault '{}' with its passphrase first",
-                    team.name
-                ));
-                return vec![HostAction::NotifyPluginUi];
-            };
-            let (_, sec) = st.collect_persistable_secrets();
-            st.status = SyncStatus::Busy(SyncOp::TeamSyncing);
-            st.status_notice = None;
-            (
-                st.config.clone(),
-                sec,
-                team,
-                team_pass,
-                st.snapshot_provider.clone(),
-                st.sync_contributors.clone(),
-                Arc::clone(&st.credential_store),
-                st.runtime.clone(),
-            )
-        };
+        team_ops::run_signed_team_push(self, vault_id, force)
+    }
 
-        let Some(rt) = runtime else {
-            return vec![HostAction::NotifyPluginUi];
-        };
+    pub fn ensure_team_security_loaded_async(self: &Arc<Self>, vault_id: String) {
+        team_ops::ensure_team_security_loaded_async(self, vault_id);
+    }
 
-        let coord = Arc::clone(self);
-        rt.spawn(async move {
-            let provider = match build_team_provider(&cfg, &secrets, &team) {
-                Ok(p) => p,
-                Err(err) => {
-                    coord.fail_sync(err.to_string());
-                    return;
-                }
-            };
-            let local_table = snap_provider
-                .as_ref()
-                .map_or_default(|p| p.current_config_table().1);
+    pub fn team_bootstrap_identity(self: &Arc<Self>, vault_id: String) -> Vec<HostAction> {
+        team_ops::bootstrap_team_identity_async(self, vault_id)
+    }
 
-            let shared_creds = if team.categories.shared_credentials {
-                match export_ssh_credentials_in_memory(
-                    cred_store.as_ref(),
-                    &local_table,
-                    &[],
-                    false,
-                )
-                .await
-                {
-                    Ok(creds) => creds,
-                    Err(err) => {
-                        coord
-                            .inner
-                            .write()
-                            .team_statuses
-                            .insert(vault_id, err.clone());
-                        coord.fail_sync(err);
-                        return;
-                    }
-                }
-            } else {
-                Vec::new()
-            };
+    pub fn team_rotate_signing_key(
+        self: &Arc<Self>,
+        vault_id: String,
+        revoke_old_immediately: bool,
+    ) -> Vec<HostAction> {
+        team_ops::rotate_team_signing_key_async(self, vault_id, revoke_old_immediately)
+    }
 
-            let payload = match export_team_payload(
-                &team,
-                &local_table,
-                contributors.as_deref(),
-                shared_creds,
-                cfg.device_name.clone(),
-            ) {
-                Ok(p) => p,
-                Err(err) => {
-                    coord.fail_sync(err.to_string());
-                    return;
-                }
-            };
-
-            let res = execute_team_push(
-                provider.as_ref(),
-                &cfg,
-                &team,
-                &team_pass,
-                &payload,
-                force,
-                team.kdf_profile.params(),
-            )
-            .await;
-
-            match res {
-                Ok(TeamPushOutcome::Pushed {
-                    vault_id: vid,
-                    envelope_hash,
-                    revision,
-                    updated_at,
-                    etag,
-                    ..
-                }) => {
-                    let updated_toml = {
-                        let mut st = coord.inner.write();
-                        if let Some(tv) = st.config.find_team_vault_mut(&vid) {
-                            tv.last_synced_hash = Some(envelope_hash);
-                            tv.last_synced_revision = revision;
-                            tv.last_synced_at = Some(updated_at.clone());
-                            tv.last_remote_etag = etag;
-                        }
-                        let msg = format!("Pushed team vault '{}' (rev {revision})", team.name);
-                        st.team_statuses.insert(vid, msg.clone());
-                        st.status = SyncStatus::Synced {
-                            at: updated_at,
-                            revision,
-                            message: msg,
-                        };
-                        st.config.to_toml()
-                    };
-                    coord.push_async_actions(vec![
-                        PendingSyncAction::SavePluginConfig(updated_toml),
-                        PendingSyncAction::NotifyPluginUi,
-                    ]);
-                }
-                Ok(TeamPushOutcome::Conflict {
-                    vault_id: vid,
-                    remote_device,
-                    remote_updated_at,
-                    remote_revision,
-                    remote_hash,
-                    ..
-                }) => {
-                    let mut st = coord.inner.write();
-                    st.team_statuses.insert(
-                        vid,
-                        format!("Conflict with {remote_device} (rev {remote_revision})"),
-                    );
-                    st.status = SyncStatus::Conflict {
-                        remote_device,
-                        remote_updated_at,
-                        remote_revision,
-                        remote_hash,
-                    };
-                    drop(st);
-                    coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
-                }
-                Err(err) => {
-                    coord
-                        .inner
-                        .write()
-                        .team_statuses
-                        .insert(vault_id, err.to_string());
-                    coord.fail_sync(err.to_string());
-                }
-            }
-        });
-
-        vec![HostAction::NotifyPluginUi]
+    pub fn team_revoke_key(
+        self: &Arc<Self>,
+        vault_id: String,
+        member_id: String,
+        key_id: Option<String>,
+        reason: String,
+    ) -> Vec<HostAction> {
+        team_ops::revoke_team_member_key_async(self, vault_id, member_id, key_id, reason)
     }
 
     /// Saves the currently open Team Vault Editor modal into `config.team_vaults`.
@@ -3099,8 +2975,24 @@ impl CloudSyncCoordinator {
 
     /// Schedules a debounced automatic push when `auto_sync == true`, the vault is unlocked,
     /// scopes are enabled, and the active provider is configured.
+    ///
+    /// Coalesces rapid edits by aborting any prior pending sleep handle so a burst of edits
+    /// triggers a single sync after the debounce window, with **zero** idle wakeups when disabled
+    /// or unconfigured.
     pub fn schedule_auto_sync(self: &Arc<Self>) {
-        let (debounce_secs, runtime) = {
+        let delay = {
+            let st = self.inner.read();
+            Duration::from_secs(
+                st.config
+                    .auto_sync_debounce_secs
+                    .clamp(MIN_AUTO_SYNC_DEBOUNCE_SECS, MAX_AUTO_SYNC_DEBOUNCE_SECS),
+            )
+        };
+        self.schedule_auto_sync_with_delay(delay);
+    }
+
+    pub(crate) fn schedule_auto_sync_with_delay(self: &Arc<Self>, delay: Duration) {
+        let runtime = {
             let st = self.inner.read();
             if !st.active
                 || !st.config.auto_sync
@@ -3114,10 +3006,7 @@ impl CloudSyncCoordinator {
             if matches!(st.status, SyncStatus::Conflict { .. }) {
                 return;
             }
-            (
-                st.config.auto_sync_debounce_secs.clamp(2, 120),
-                st.runtime.clone(),
-            )
+            st.runtime.clone()
         };
         let Some(rt) = runtime else {
             return;
@@ -3129,16 +3018,26 @@ impl CloudSyncCoordinator {
             .wrapping_add(1);
         let seq_ref = Arc::clone(&self.auto_sync_seq);
         let coord = Arc::clone(self);
-        rt.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(debounce_secs)).await;
+        let handle = rt.spawn(async move {
+            tokio::time::sleep(delay).await;
             if seq_ref.load(Ordering::Acquire) != seq {
                 return;
+            }
+            {
+                let st = coord.inner.read();
+                if !st.active || !st.config.auto_sync || !st.is_unlocked() {
+                    return;
+                }
             }
             let actions = coord.push_now(false);
             if !actions.is_empty() {
                 coord.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
             }
         });
+        let mut slot = self.auto_sync_handle.lock();
+        if let Some(prev) = slot.replace(handle) {
+            prev.abort();
+        }
     }
 
     fn fail_sync(&self, err: String) {
@@ -3155,6 +3054,7 @@ pub(crate) enum PushOutcome {
         etag: Option<String>,
         created_gist_id: Option<String>,
         pushed_snapshot: Option<SyncDocumentSnapshot>,
+        scope_statuses: PersonalScopeStatusMap,
     },
     Conflict {
         remote_device: String,
@@ -3162,6 +3062,10 @@ pub(crate) enum PushOutcome {
         remote_revision: u64,
         remote_hash: String,
         conflict_session: Option<Box<ConflictSession>>,
+    },
+    ScopeError {
+        message: String,
+        scope_statuses: PersonalScopeStatusMap,
     },
     Error(String),
 }
@@ -3179,6 +3083,11 @@ pub(crate) enum PullOutcome {
         contributor_actions: Vec<PendingSyncAction>,
         pre_pull_snapshot: Option<Box<SyncDocumentSnapshot>>,
         pulled_snapshot: Option<Box<SyncDocumentSnapshot>>,
+        scope_statuses: PersonalScopeStatusMap,
+    },
+    ScopeError {
+        message: String,
+        scope_statuses: PersonalScopeStatusMap,
     },
     Error(String),
 }
@@ -3334,6 +3243,7 @@ pub(crate) async fn execute_push(
         None,
         None,
         None,
+        None,
         force,
         kdf_params,
         kdf_params == KdfParams::PRODUCTION,
@@ -3343,7 +3253,7 @@ pub(crate) async fn execute_push(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "push orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors/history, and KDF settings"
+    reason = "push orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors/runbooks/history, and KDF settings"
 )]
 pub(crate) async fn execute_push_full(
     provider: &dyn SyncProvider,
@@ -3351,6 +3261,7 @@ pub(crate) async fn execute_push_full(
     passphrase: &Zeroizing<String>,
     snap_provider: &dyn SettingsSnapshotProvider,
     contributors: Option<&SyncContributorRegistry>,
+    runbooks_provider: Option<&dyn RunbooksSyncProvider>,
     history_service: Option<&pawsh_core::HistoryService>,
     cred_store: Option<&dyn CredentialStore>,
     ssh_dir: Option<&Path>,
@@ -3517,32 +3428,35 @@ pub(crate) async fn execute_push_full(
         BTreeMap::new()
     };
 
-    let history_snapshot = if cfg.scopes.history {
-        let Some(svc) = history_service else {
-            return PushOutcome::Error(
-                "command history service is unavailable for encrypted history sync".to_string(),
-            );
-        };
-        match svc
-            .export_sync_snapshot(
-                pawsh_core::MAX_SYNC_HISTORY_RECORDS,
-                pawsh_core::u64_to_i64_sat(pawsh_core::unix_epoch_ms()),
-            )
-            .await
-        {
-            Ok(snap) => Some(snap),
-            Err(err) => {
-                return PushOutcome::Error(format!(
-                    "failed to export command history for sync: {err}"
-                ));
-            }
-        }
-    } else {
-        None
-    };
-
     let scopes = cfg.scopes;
     let updated_at = Timestamp::now().to_string();
+
+    let personal_exported = match export_personal_scopes(
+        scopes,
+        &current_table,
+        &config_root,
+        runbooks_provider,
+        contributors,
+        history_service,
+        &updated_at,
+    )
+    .await
+    {
+        Ok(p) => p,
+        Err((message, scope_statuses)) => {
+            return PushOutcome::ScopeError {
+                message,
+                scope_statuses,
+            };
+        }
+    };
+    let scope_statuses = personal_exported.statuses.clone();
+    let hosts_payload = personal_exported.hosts;
+    let keybindings_payload = personal_exported.keybindings;
+    let launch_configs_payload = personal_exported.launch_configs;
+    let runbooks_payload = personal_exported.runbooks;
+    let history_snapshot = personal_exported.history;
+
     let next_revision = base_revision.saturating_add(1);
     let pass_clone = passphrase.clone();
     let exported_at = updated_at.clone();
@@ -3576,7 +3490,7 @@ pub(crate) async fn execute_push_full(
                 contrib_map.clone(),
             )?;
 
-            if scopes.encrypted_vault || scopes.history {
+            if scopes.uses_v2_bundle() {
                 let meta = VaultBundleSealMeta {
                     vault_id: PERSONAL_VAULT_ID.to_string(),
                     namespace: PERSONAL_NAMESPACE.to_string(),
@@ -3591,6 +3505,10 @@ pub(crate) async fn execute_push_full(
                 let bundle = seal_vault_bundle(
                     &VaultBundleInput {
                         settings: settings_payload.as_ref(),
+                        hosts: hosts_payload.as_ref(),
+                        keybindings: keybindings_payload.as_ref(),
+                        launch_configs: launch_configs_payload.as_ref(),
+                        runbooks: runbooks_payload.as_ref(),
                         history: history_snapshot.as_ref(),
                         credentials: &credentials,
                         ssh_keys: &ssh_keys,
@@ -3653,6 +3571,7 @@ pub(crate) async fn execute_push_full(
             etag: put_res.etag,
             created_gist_id: put_res.created_gist_id,
             pushed_snapshot: Some(pushed_snapshot),
+            scope_statuses,
         },
         Err(err) => PushOutcome::Error(err.to_string()),
     }
@@ -3676,6 +3595,7 @@ pub(crate) async fn execute_pull(
         None,
         None,
         None,
+        None,
         enforce_production_kdf,
     )
     .await
@@ -3688,7 +3608,7 @@ struct DecodedPull {
     revision: u64,
     updated_at: String,
     remote_device: String,
-    history: Option<pawsh_core::HistorySyncSnapshot>,
+    personal: IncomingPersonalScopes,
     credentials: Vec<VaultCredentialItem>,
     ssh_keys: Vec<VaultSshKeyPair>,
     contributors: BTreeMap<String, VaultContributorScopeData>,
@@ -3697,7 +3617,7 @@ struct DecodedPull {
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "pull orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors/history, and KDF policy"
+    reason = "pull orchestration threads provider, config, passphrase, snapshot, optional vaults/contributors/runbooks/history, and KDF policy"
 )]
 pub(crate) async fn execute_pull_full(
     provider: &dyn SyncProvider,
@@ -3705,6 +3625,7 @@ pub(crate) async fn execute_pull_full(
     passphrase: &Zeroizing<String>,
     snap_provider: &dyn SettingsSnapshotProvider,
     contributors: Option<&SyncContributorRegistry>,
+    runbooks_provider: Option<&dyn RunbooksSyncProvider>,
     history_service: Option<&pawsh_core::HistoryService>,
     cred_store: Option<&dyn CredentialStore>,
     ssh_dir: Option<&Path>,
@@ -3771,7 +3692,13 @@ pub(crate) async fn execute_pull_full(
                 reload_themes = reload;
             }
 
-            let history = dec.history.take();
+            let personal = IncomingPersonalScopes {
+                hosts: dec.hosts.take(),
+                keybindings: dec.keybindings.take(),
+                launch_configs: dec.launch_configs.take(),
+                runbooks: dec.runbooks.take(),
+                history: dec.history.take(),
+            };
             let credentials = std::mem::take(&mut dec.credentials);
             let ssh_keys = std::mem::take(&mut dec.ssh_keys);
             let contributors = std::mem::take(&mut dec.contributors);
@@ -3790,7 +3717,7 @@ pub(crate) async fn execute_pull_full(
                 revision,
                 updated_at,
                 remote_device,
-                history,
+                personal,
                 credentials,
                 ssh_keys,
                 contributors,
@@ -3839,7 +3766,7 @@ pub(crate) async fn execute_pull_full(
             revision,
             updated_at,
             remote_device,
-            history: None,
+            personal: IncomingPersonalScopes::default(),
             credentials: Vec::new(),
             ssh_keys: Vec::new(),
             contributors: BTreeMap::new(),
@@ -3848,38 +3775,33 @@ pub(crate) async fn execute_pull_full(
     })
     .await;
 
-    let decoded = match dec_res {
+    let mut decoded = match dec_res {
         Ok(Ok(d)) => d,
         Ok(Err(err)) => return PullOutcome::Error(err),
         Err(err) => return PullOutcome::Error(err.to_string()),
     };
 
-    // Apply opted-in encrypted history scope idempotently AFTER AEAD verification succeeded!
-    if scopes.history
-        && let Some(history_snap) = decoded.history
+    // Apply all enabled Cloud Sync 2.0 encrypted personal scopes deterministically & idempotently
+    // AFTER AEAD authentication succeeded!
+    let (scope_statuses, personal_actions) = match apply_personal_scopes(
+        scopes,
+        decoded.personal,
+        &mut decoded.merged_config,
+        &config_root,
+        runbooks_provider,
+        contributors,
+        history_service,
+    )
+    .await
     {
-        let Some(svc) = history_service else {
-            return PullOutcome::Error(
-                "command history service is unavailable to merge synced history".to_string(),
-            );
-        };
-        match svc.merge_sync_snapshot(history_snap).await {
-            Ok(stats) => {
-                tracing::info!(
-                    incoming = stats.incoming,
-                    inserted = stats.inserted,
-                    deduplicated = stats.deduplicated,
-                    pruned = stats.pruned,
-                    "merged encrypted command history snapshot from cloud sync"
-                );
-            }
-            Err(err) => {
-                return PullOutcome::Error(format!(
-                    "failed to merge synced command history: {err}"
-                ));
-            }
+        Ok(res) => res,
+        Err((message, scope_statuses)) => {
+            return PullOutcome::ScopeError {
+                message,
+                scope_statuses,
+            };
         }
-    }
+    };
 
     // Apply opted-in vault scopes AFTER AEAD verification succeeded!
     if scopes.encrypted_vault
@@ -3900,21 +3822,22 @@ pub(crate) async fn execute_pull_full(
         return PullOutcome::Error(err);
     }
 
-    let contributor_actions = if scopes.encrypted_vault
+    let mut contributor_actions = personal_actions;
+
+    if scopes.encrypted_vault
         && scopes.vault_plugin_scopes
         && !decoded.contributors.is_empty()
         && let Some(reg) = contributors
     {
         match import_contributor_scopes(reg, &decoded.contributors, cfg) {
-            Ok(actions) => actions
-                .into_iter()
-                .filter_map(PendingSyncAction::from_contributor_action)
-                .collect(),
+            Ok(actions) => contributor_actions.extend(
+                actions
+                    .into_iter()
+                    .filter_map(PendingSyncAction::from_contributor_action),
+            ),
             Err(err) => return PullOutcome::Error(err),
         }
-    } else {
-        Vec::new()
-    };
+    }
 
     PullOutcome::Pulled {
         merged_config: decoded.merged_config,
@@ -3927,6 +3850,7 @@ pub(crate) async fn execute_pull_full(
         contributor_actions,
         pre_pull_snapshot: pre_pull_snapshot.map(Box::new),
         pulled_snapshot: Some(Box::new(decoded.pulled_snapshot)),
+        scope_statuses,
     }
 }
 
@@ -3936,6 +3860,50 @@ pub fn credentials_vault_path_for(config_root: &Path) -> PathBuf {
         .join("plugins")
         .join(PLUGIN_ID)
         .join("credentials.enc")
+}
+
+/// Removes a file off the UI thread via `spawn_blocking` when a Tokio runtime is mounted,
+/// logging unexpected I/O errors instead of silently discarding them.
+pub(crate) fn spawn_remove_file_if_present(runtime: Option<tokio::runtime::Handle>, path: PathBuf) {
+    let run = move || {
+        if let Err(err) = std::fs::remove_file(&path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %path.display(), %err, "failed to remove cloud-sync file");
+        }
+    };
+    if let Some(rt) = runtime {
+        rt.spawn_blocking(run);
+    } else {
+        run();
+    }
+}
+
+/// Refreshes `has_disk_credentials_vault` off the UI thread once on activation/config-root change.
+pub(crate) fn refresh_disk_vault_flag_async(coord: &Arc<CloudSyncCoordinator>) {
+    let (path, runtime) = {
+        let st = coord.inner.read();
+        if st.config_root.as_os_str().is_empty() {
+            return;
+        }
+        (st.credentials_vault_path(), st.runtime.clone())
+    };
+    let coord_c = Arc::clone(coord);
+    let run = move || {
+        let exists = path.is_file();
+        let mut st = coord_c.inner.write();
+        let changed = st.has_disk_credentials_vault != exists;
+        st.has_disk_credentials_vault = exists;
+        drop(st);
+        if changed {
+            coord_c.push_async_actions(vec![PendingSyncAction::NotifyPluginUi]);
+        }
+    };
+    if let Some(rt) = runtime {
+        rt.spawn_blocking(run);
+    } else {
+        run();
+    }
 }
 
 /// Helper building overlay IDs for conflict diff / revision history modals.
@@ -4188,6 +4156,7 @@ username = "deploy"
             &snap_a,
             None,
             None,
+            None,
             Some(&cred_store_a),
             None,
             None,
@@ -4220,6 +4189,7 @@ username = "deploy"
             &snap_b,
             None,
             None,
+            None,
             Some(&cred_store_b),
             None,
             false,
@@ -4237,6 +4207,7 @@ username = "deploy"
             &cfg_a,
             &pass,
             &snap_b,
+            None,
             None,
             None,
             Some(&cred_store_b),
@@ -4795,6 +4766,7 @@ username = "deploy"
             &pass,
             &snap_a,
             None,
+            None,
             Some(svc_a.as_ref()),
             None,
             None,
@@ -4823,6 +4795,7 @@ username = "deploy"
             &cfg_b,
             &pass,
             &snap_b,
+            None,
             None,
             Some(svc_b.as_ref()),
             None,
@@ -4853,6 +4826,7 @@ username = "deploy"
             &pass,
             &snap_b,
             None,
+            None,
             Some(svc_b.as_ref()),
             None,
             None,
@@ -4873,6 +4847,7 @@ username = "deploy"
             &pass,
             &snap_b,
             None,
+            None,
             Some(svc_b.as_ref()),
             None,
             None,
@@ -4891,6 +4866,7 @@ username = "deploy"
             &cfg_a,
             &pass,
             &snap_a,
+            None,
             None,
             Some(svc_a.as_ref()),
             None,
@@ -4944,6 +4920,7 @@ username = "deploy"
             &cfg_b,
             &pass,
             &snap_b,
+            None,
             None,
             Some(svc_b.as_ref()),
             None,

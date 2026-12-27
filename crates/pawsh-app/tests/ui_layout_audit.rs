@@ -712,6 +712,7 @@ mod tests {
                     motion_plugin_enabled: true,
                     core_reduce_motion: None,
                     os_reduce_motion: false,
+                    ..OobeLaunchConfig::default()
                 };
                 let win = cx.open_window(size(px(win_w), px(win_h)), move |window, cx| {
                     let cb: OobeFinishCallback = Box::new(|_, _, _| {});
@@ -12738,6 +12739,785 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn p5_5_oobe_cloud_sync_onboarding_layout_audit_matrix(cx: &mut TestAppContext) {
+        use pawsh_app::oobe::state::{OobeThemeOption, full_catalog_plugin_options};
+        use pawsh_core::ThemeColors;
+
+        ensure_oobe_i18n_registered();
+
+        let make_hc_palette = |id: &str,
+                               name: &str,
+                               is_light: bool,
+                               bg: u32,
+                               surface: u32,
+                               elevated: u32,
+                               text: u32,
+                               text_muted: u32,
+                               accent: u32,
+                               border: u32| {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            p
+        };
+
+        let palettes: Vec<(
+            &str,
+            ThemeTone,
+            pawsh_core::SystemHighContrast,
+            ThemePalette,
+        )> = vec![
+            (
+                "dark",
+                ThemeTone::Dark,
+                pawsh_core::SystemHighContrast::inactive(),
+                ThemePalette::core_default(),
+            ),
+            (
+                "light",
+                ThemeTone::Light,
+                pawsh_core::SystemHighContrast::inactive(),
+                ThemePalette::core_light_default(),
+            ),
+            (
+                "hc-dark",
+                ThemeTone::Dark,
+                pawsh_core::SystemHighContrast {
+                    active: true,
+                    preferred_tone: Some(ThemeTone::Dark),
+                },
+                ThemePalette::core_high_contrast_dark(),
+            ),
+            (
+                "hc-light",
+                ThemeTone::Light,
+                pawsh_core::SystemHighContrast {
+                    active: true,
+                    preferred_tone: Some(ThemeTone::Light),
+                },
+                ThemePalette::core_high_contrast_light(),
+            ),
+            (
+                "pawsh-hc-amber",
+                ThemeTone::Dark,
+                pawsh_core::SystemHighContrast {
+                    active: true,
+                    preferred_tone: Some(ThemeTone::Dark),
+                },
+                make_hc_palette(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                ThemeTone::Light,
+                pawsh_core::SystemHighContrast {
+                    active: true,
+                    preferred_tone: Some(ThemeTone::Light),
+                },
+                make_hc_palette(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        for (theme_name, tone, hc, palette) in &palettes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        // 1. With `pawsh.cloud_sync` available: verify non-vacuous layout bounds
+                        //    for Step 3 card (off & on, verifying height growth) and Step 4 row!
+                        let probe: pawsh_app::oobe::OobeBoundsProbeMap =
+                            Rc::new(RefCell::new(HashMap::new()));
+                        let probe_for_view = Rc::clone(&probe);
+                        let launch = OobeLaunchConfig {
+                            initial_locale: Some(locale),
+                            system_tone: *tone,
+                            system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                            system_high_contrast: *hc,
+                            initial_use_system_accent: false,
+                            themes: vec![OobeThemeOption::from_palette(palette.clone())],
+                            plugins: Some(full_catalog_plugin_options()),
+                            initial_cursor_blink_style: CursorBlinkStyle::Solid,
+                            initial_motion_settings: MotionSettings::from_preset(MotionPreset::Off),
+                            motion_plugin_enabled: true,
+                            core_reduce_motion: None,
+                            os_reduce_motion: false,
+                            initial_cloud_sync_auto_sync: false,
+                            initial_cloud_sync_debounce_secs: 60,
+                        };
+                        let win = cx.open_window(
+                            size(px(OOBE_WINDOW_WIDTH), px(OOBE_WINDOW_HEIGHT)),
+                            move |window, cx| {
+                                let cb: OobeFinishCallback = Box::new(|_, _, _| {});
+                                let mut view = OobeWindowView::new(launch, cb, window, cx);
+                                view.set_ui_preferences(ui_scale, compact, cx);
+                                view.attach_bounds_probe(probe_for_view);
+                                view
+                            },
+                        );
+                        let tag = format!(
+                            "[p5.5 oobe {theme_name} scale={ui_scale} compact={compact} {locale:?}]"
+                        );
+
+                        // Step 3 (auto-sync OFF): card must render cleanly within window bounds.
+                        win.update(cx, |v, _, cx| {
+                            v.go_to_step(OobeStep::Plugins, cx);
+                        })
+                        .unwrap();
+                        cx.run_until_parked();
+                        probe.borrow_mut().clear();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+                        let card_off = *probe
+                            .borrow()
+                            .get("s3-cloud-sync-card")
+                            .unwrap_or_else(|| panic!("{tag}: missing s3-cloud-sync-card (off)"));
+                        assert!(
+                            f32::from(card_off.size.width) >= 320.0
+                                && f32::from(card_off.size.height) >= 48.0,
+                            "{tag}: s3-cloud-sync-card (off) collapsed: {card_off:?}"
+                        );
+                        assert!(
+                            f32::from(card_off.origin.x + card_off.size.width)
+                                <= OOBE_WINDOW_WIDTH + 1.0,
+                            "{tag}: s3-cloud-sync-card (off) overflowed viewport: {card_off:?}"
+                        );
+
+                        // Step 3 (auto-sync ON + 300s): card height MUST strictly increase for interval chips!
+                        win.update(cx, |v, _, cx| {
+                            v.toggle_cloud_sync_auto_sync(cx);
+                            v.set_cloud_sync_debounce_secs(300, cx);
+                        })
+                        .unwrap();
+                        cx.run_until_parked();
+                        probe.borrow_mut().clear();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+                        let card_on = *probe
+                            .borrow()
+                            .get("s3-cloud-sync-card")
+                            .unwrap_or_else(|| panic!("{tag}: missing s3-cloud-sync-card (on)"));
+                        assert!(
+                            f32::from(card_on.size.height) > f32::from(card_off.size.height) + 20.0,
+                            "{tag}: s3-cloud-sync-card height must grow when interval chips open (off={card_off:?}, on={card_on:?})"
+                        );
+                        assert!(
+                            f32::from(card_on.origin.x + card_on.size.width)
+                                <= OOBE_WINDOW_WIDTH + 1.0,
+                            "{tag}: s3-cloud-sync-card (on) overflowed viewport: {card_on:?}"
+                        );
+
+                        // Step 4: summary row MUST render cleanly inside viewport!
+                        win.update(cx, |v, _, cx| {
+                            v.go_to_step(OobeStep::Ready, cx);
+                        })
+                        .unwrap();
+                        cx.run_until_parked();
+                        probe.borrow_mut().clear();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .unwrap();
+                        let row_s4 = *probe
+                            .borrow()
+                            .get("s4-row-cloud-sync")
+                            .unwrap_or_else(|| panic!("{tag}: missing s4-row-cloud-sync"));
+                        assert!(
+                            f32::from(row_s4.size.width) >= 320.0
+                                && f32::from(row_s4.size.height) >= 32.0,
+                            "{tag}: s4-row-cloud-sync collapsed: {row_s4:?}"
+                        );
+                        assert!(
+                            f32::from(row_s4.origin.x + row_s4.size.width)
+                                <= OOBE_WINDOW_WIDTH + 1.0,
+                            "{tag}: s4-row-cloud-sync overflowed viewport: {row_s4:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. Core-only (`--no-default-features` / empty plugin catalog) cleanly hides Cloud Sync onboarding!
+        for locale in [Locale::En, Locale::ZhCn] {
+            let probe: pawsh_app::oobe::OobeBoundsProbeMap = Rc::new(RefCell::new(HashMap::new()));
+            let probe_for_view = Rc::clone(&probe);
+            let launch = OobeLaunchConfig {
+                initial_locale: Some(locale),
+                plugins: Some(Vec::new()),
+                initial_motion_settings: MotionSettings::from_preset(MotionPreset::Off),
+                motion_plugin_enabled: false,
+                ..OobeLaunchConfig::default()
+            };
+            let win = cx.open_window(
+                size(px(OOBE_WINDOW_WIDTH), px(OOBE_WINDOW_HEIGHT)),
+                move |window, cx| {
+                    let cb: OobeFinishCallback = Box::new(|_, _, _| {});
+                    let mut view = OobeWindowView::new(launch, cb, window, cx);
+                    view.attach_bounds_probe(probe_for_view);
+                    view
+                },
+            );
+            for step in [OobeStep::Plugins, OobeStep::Ready] {
+                win.update(cx, |v, _, cx| v.go_to_step(step, cx)).unwrap();
+                cx.run_until_parked();
+                probe.borrow_mut().clear();
+                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .unwrap();
+                let map = probe.borrow();
+                assert!(
+                    !map.contains_key("s3-cloud-sync-card"),
+                    "Core-only OOBE MUST NOT render s3-cloud-sync-card ({locale:?}, {step:?})"
+                );
+                assert!(
+                    !map.contains_key("s4-row-cloud-sync"),
+                    "Core-only OOBE MUST NOT render s4-row-cloud-sync ({locale:?}, {step:?})"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "plugin-cloud-sync")]
+    #[gpui_kit::test]
+    fn p5_5_cloud_sync_v2_settings_and_team_security_modal_layout_audit_and_hot_disable(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_api::{OverlayId, ServiceRegistry};
+        use pawsh_plugin_cloud_sync::i18n::BUNDLES as CS_BUNDLES;
+        use pawsh_plugin_cloud_sync::team_audit::{
+            MAX_TEAM_AUDIT_ENTRIES, NewAuditEvent, TeamAuditAction, TeamAuditStore,
+        };
+        use pawsh_plugin_cloud_sync::team_crypto::{
+            MEMBER_MANIFEST_FORMAT, MEMBER_MANIFEST_VERSION, MemberManifestBody, MemberPublicKey,
+            RevokedKeyRecord, SignedMemberManifest, TeamMemberRecord, TrustedManifestState,
+        };
+        use pawsh_plugin_cloud_sync::{
+            CloudSyncCoordinator, CloudSyncUiPlugin, OVERLAY_CONFLICT_DIFF,
+            OVERLAY_REVISION_HISTORY, OVERLAY_TEAM_SECURITY, OVERLAY_TEAM_VAULT_EDITOR, PLUGIN_ID,
+            PersonalScopeId, ScopeSyncStatus, TAB_CLOUD_SYNC, TeamMemberRole, TeamVaultConfig,
+            TeamVaultRole,
+        };
+        use pawsh_ui::UiPlugin;
+        use ring::rand::SystemRandom;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+
+        struct CloudSyncV2Harness {
+            ui: CloudSyncUiPlugin,
+            theme: Arc<ResolvedTheme>,
+            locale: Locale,
+            ui_scale: f32,
+            render_overlay: bool,
+            deactivated: bool,
+            term_cfg: TerminalSettings,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            captured: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            rendered_any: Rc<RefCell<bool>>,
+            hot_disable_all_clear: Rc<RefCell<bool>>,
+        }
+
+        impl Render for CloudSyncV2Harness {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let reg = pawsh_core::I18nRegistry::with_core_bundles(self.locale);
+                reg.register_bundles(&PluginId::new(PLUGIN_ID), CS_BUNDLES);
+                let i18n = reg.snapshot();
+                let motion = MotionPolicy::instant();
+                let sink = host_action_sink(|_, _, _| {});
+                let overlay_id = OverlayId::new(OVERLAY_TEAM_SECURITY);
+
+                if self.deactivated {
+                    self.ui.on_deactivate(window, cx);
+                }
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &self.term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(1280.0), px(820.0)),
+                    active_overlay: self.render_overlay.then_some(&overlay_id),
+                    active_popover: None,
+                    settings_open: !self.render_overlay,
+                    active_settings_tab: (!self.render_overlay).then_some(TAB_CLOUD_SYNC),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                if self.deactivated {
+                    let tab_none = self
+                        .ui
+                        .render_settings_tab(TAB_CLOUD_SYNC, &view, &sink)
+                        .is_none();
+                    let overlays_none = [
+                        OVERLAY_TEAM_SECURITY,
+                        OVERLAY_CONFLICT_DIFF,
+                        OVERLAY_REVISION_HISTORY,
+                        OVERLAY_TEAM_VAULT_EDITOR,
+                    ]
+                    .into_iter()
+                    .all(|oid| {
+                        self.ui
+                            .render_overlay(&OverlayId::new(oid), &view, &sink)
+                            .is_none()
+                    });
+                    let input_clear = !self.ui.wants_input(&view);
+                    *self.hot_disable_all_clear.borrow_mut() =
+                        tab_none && overlays_none && input_clear;
+                }
+
+                let el = if self.render_overlay {
+                    self.ui.render_overlay(&overlay_id, &view, &sink)
+                } else {
+                    self.ui.render_settings_tab(TAB_CLOUD_SYNC, &view, &sink)
+                };
+                *self.rendered_any.borrow_mut() = el.is_some();
+
+                // Measure the ACTUAL laid-out plugin child element (settings tab via child canvas;
+                // modal overlay card via `VisualTestContext::debug_bounds("pawsh-modal-card")`).
+                let slot = Rc::clone(&self.captured);
+                let mut root = div()
+                    .relative()
+                    .w(px(1280.0))
+                    .h(px(820.0))
+                    .flex()
+                    .flex_col()
+                    .items_start();
+                if let Some(child) = el {
+                    if self.render_overlay {
+                        root = root.child(div().relative().size_full().child(child));
+                    } else {
+                        root = root.child(
+                            div().relative().w_full().child(child).child(
+                                canvas(
+                                    move |b, _, _| *slot.borrow_mut() = Some(b),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                        );
+                    }
+                }
+                root
+            }
+        }
+
+        // Build a real Ed25519-signed genesis manifest + hash-chained audit trail for the modal!
+        let b64_encode = |src: &[u8]| -> String {
+            const TABLE: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::with_capacity(src.len().div_ceil(3) * 4);
+            for chunk in src.chunks(3) {
+                let b0 = u32::from(chunk[0]);
+                let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+                let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(TABLE[((n >> 18) & 63) as usize] as char);
+                out.push(TABLE[((n >> 12) & 63) as usize] as char);
+                out.push(if chunk.len() > 1 {
+                    TABLE[((n >> 6) & 63) as usize] as char
+                } else {
+                    '='
+                });
+                out.push(if chunk.len() > 2 {
+                    TABLE[(n & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+            out
+        };
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("ed25519 keygen");
+        let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("parse pkcs8");
+        let pub_b64 = b64_encode(kp.public_key().as_ref());
+
+        let body = MemberManifestBody {
+            format: MEMBER_MANIFEST_FORMAT.to_string(),
+            version: MEMBER_MANIFEST_VERSION,
+            vault_id: "sre-prod".to_string(),
+            manifest_epoch: 1,
+            prev_manifest_hash: None,
+            updated_at: "2026-12-27T17:30:00Z".to_string(),
+            encryption_key_epoch: 2,
+            members: vec![
+                TeamMemberRecord {
+                    member_id: "alice".to_string(),
+                    display_name: "Alice Owner".to_string(),
+                    role: TeamMemberRole::Owner,
+                    public_keys: vec![MemberPublicKey {
+                        key_id: "k-alice-active".to_string(),
+                        public_key_b64: pub_b64.clone(),
+                        created_at: "2026-12-27T17:00:00Z".to_string(),
+                    }],
+                },
+                TeamMemberRecord {
+                    member_id: "bob".to_string(),
+                    display_name: "Bob Editor".to_string(),
+                    role: TeamMemberRole::Editor,
+                    public_keys: Vec::new(),
+                },
+            ],
+            revoked_keys: vec![RevokedKeyRecord {
+                key_id: "k-bob-old".to_string(),
+                member_id: "bob".to_string(),
+                revoked_at: "2026-12-27T17:20:00Z".to_string(),
+                reason: "key_rotated".to_string(),
+                revoked_by: "alice".to_string(),
+            }],
+        };
+        let manifest_sig = b64_encode(kp.sign(&body.canonical_signing_bytes()).as_ref());
+        let signed_manifest = SignedMemberManifest {
+            body,
+            signer_member_id: "alice".to_string(),
+            signer_key_id: "k-alice-active".to_string(),
+            signature_b64: manifest_sig,
+        };
+        let trusted = TrustedManifestState::from_genesis(signed_manifest, Some(pub_b64))
+            .expect("valid genesis manifest");
+
+        let mut audit = TeamAuditStore::new("sre-prod", MAX_TEAM_AUDIT_ENTRIES);
+        let e1 = audit.append_entry(
+            NewAuditEvent {
+                action: TeamAuditAction::Push,
+                actor_member_id: "alice".to_string(),
+                actor_key_id: "k-alice-active".to_string(),
+                target_member_id: None,
+                target_key_id: None,
+                revision: Some(3),
+                manifest_epoch: Some(1),
+                detail: "Verified Ed25519 push rev 3".to_string(),
+            },
+            None,
+        );
+        let sig1 = b64_encode(kp.sign(e1.entry_hash.as_bytes()).as_ref());
+        audit.entries[0].signature_b64 = Some(sig1);
+        audit.append_entry(
+            NewAuditEvent {
+                action: TeamAuditAction::RejectedVerification,
+                actor_member_id: "carol".to_string(),
+                actor_key_id: "k-carol".to_string(),
+                target_member_id: Some("carol".to_string()),
+                target_key_id: None,
+                revision: Some(4),
+                manifest_epoch: Some(1),
+                detail: "Rejected Viewer push".to_string(),
+            },
+            None,
+        );
+
+        let coord = Arc::new(CloudSyncCoordinator::default());
+        {
+            let mut st = coord.inner.write();
+            st.active = true;
+            st.config.auto_sync = true;
+            st.config.auto_sync_debounce_secs = 60;
+            st.config.scopes.hosts = true;
+            st.config.scopes.keybindings = true;
+            st.config.scopes.launch_configs = true;
+            st.config.scopes.runbooks = true;
+            st.config.scopes.history = true;
+            st.personal_scope_statuses.insert(
+                PersonalScopeId::Hosts,
+                ScopeSyncStatus::Synced {
+                    item_count: 14,
+                    updated_at: "2026-12-27T17:30:00Z".to_string(),
+                },
+            );
+            st.personal_scope_statuses.insert(
+                PersonalScopeId::Keybindings,
+                ScopeSyncStatus::Synced {
+                    item_count: 8,
+                    updated_at: "2026-12-27T17:30:00Z".to_string(),
+                },
+            );
+            st.personal_scope_statuses.insert(
+                PersonalScopeId::LaunchConfigs,
+                ScopeSyncStatus::Synced {
+                    item_count: 4,
+                    updated_at: "2026-12-27T17:30:00Z".to_string(),
+                },
+            );
+            st.personal_scope_statuses.insert(
+                PersonalScopeId::Runbooks,
+                ScopeSyncStatus::Synced {
+                    item_count: 6,
+                    updated_at: "2026-12-27T17:30:00Z".to_string(),
+                },
+            );
+            st.personal_scope_statuses.insert(
+                PersonalScopeId::History,
+                ScopeSyncStatus::Error {
+                    message: "corrupted history payload".to_string(),
+                },
+            );
+            st.config.team_vaults.push(TeamVaultConfig {
+                vault_id: "sre-prod".to_string(),
+                name: "SRE Production".to_string(),
+                role: TeamVaultRole::ReadWrite,
+                local_member_id: "alice".to_string(),
+                local_display_name: "Alice Owner".to_string(),
+                local_signing_key_id: Some("k-alice-active".to_string()),
+                trusted_manifest_epoch: 1,
+                verified_role: Some(TeamMemberRole::Owner),
+                encryption_key_rotation_required: true,
+                ..TeamVaultConfig::default()
+            });
+            st.team_manifests.insert("sre-prod".to_string(), trusted);
+            st.team_audit_stores.insert("sre-prod".to_string(), audit);
+            st.active_team_security_vault_id = Some("sre-prod".to_string());
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32| {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            ("hc-dark", make_hc_dark_theme()),
+            ("hc-light", make_hc_light_theme()),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for render_overlay in [false, true] {
+                            let captured = Rc::new(RefCell::new(None));
+                            let rendered_any = Rc::new(RefCell::new(false));
+                            let hot_disable_all_clear = Rc::new(RefCell::new(false));
+                            let win = cx.open_window(size(px(1280.0), px(820.0)), {
+                                let coord = Arc::clone(&coord);
+                                let theme = Arc::clone(&theme);
+                                let captured = Rc::clone(&captured);
+                                let rendered_any = Rc::clone(&rendered_any);
+                                let hot_disable_all_clear = Rc::clone(&hot_disable_all_clear);
+                                move |_, _| CloudSyncV2Harness {
+                                    ui: CloudSyncUiPlugin::new(coord),
+                                    theme,
+                                    locale,
+                                    ui_scale,
+                                    render_overlay,
+                                    deactivated: false,
+                                    term_cfg: TerminalSettings::default(),
+                                    commands: CommandRegistry::new(),
+                                    services: ServiceRegistry::new(),
+                                    captured,
+                                    rendered_any,
+                                    hot_disable_all_clear,
+                                }
+                            });
+                            let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+                            cx.run_until_parked();
+                            cx.update_window(win.into(), |_, window, cx| {
+                                window.draw(cx).clear(cx);
+                            })
+                            .expect("draw cloud sync v2 audit");
+                            assert!(
+                                *rendered_any.borrow(),
+                                "[p5.5 {theme_name} scale={ui_scale} compact={compact} {locale:?} overlay={render_overlay}] expected UI rendered"
+                            );
+                            if render_overlay {
+                                let card = vcx
+                                    .debug_bounds("pawsh-modal-card")
+                                    .unwrap_or_else(|| {
+                                        panic!(
+                                            "[p5.5 {theme_name} scale={ui_scale} compact={compact} {locale:?}] missing pawsh-modal-card bounds"
+                                        )
+                                    });
+                                let card_w = f32::from(card.size.width);
+                                let card_h = f32::from(card.size.height);
+                                let expected_w = 640.0 * ui_scale;
+                                assert!(
+                                    (card_w - expected_w).abs() <= 4.0,
+                                    "[p5.5 {theme_name} scale={ui_scale} compact={compact} {locale:?}] expected modal card width ~{expected_w}, got {card_w}"
+                                );
+                                assert!(
+                                    (240.0..=821.0).contains(&card_h),
+                                    "[p5.5 {theme_name} scale={ui_scale} compact={compact} {locale:?}] modal card height out of bounds: {card_h}"
+                                );
+                            } else {
+                                let bounds =
+                                    captured.borrow().expect("settings child bounds captured");
+                                assert!(
+                                    f32::from(bounds.size.width) >= 500.0
+                                        && f32::from(bounds.size.height) >= 400.0,
+                                    "[p5.5 {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid settings child bounds: {bounds:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Verify hot-disable cleanly unmounts settings tab, ALL 4 overlays, and releases wants_input!
+        for render_overlay in [false, true] {
+            let captured = Rc::new(RefCell::new(None));
+            let rendered_any = Rc::new(RefCell::new(false));
+            let hot_disable_all_clear = Rc::new(RefCell::new(false));
+            let win = cx.open_window(size(px(1280.0), px(820.0)), {
+                let coord = Arc::clone(&coord);
+                let captured = Rc::clone(&captured);
+                let rendered_any = Rc::clone(&rendered_any);
+                let hot_disable_all_clear = Rc::clone(&hot_disable_all_clear);
+                move |_, _| CloudSyncV2Harness {
+                    ui: CloudSyncUiPlugin::new(coord),
+                    theme: make_dark_acrylic_theme(),
+                    locale: Locale::En,
+                    ui_scale: 1.0,
+                    render_overlay,
+                    deactivated: true,
+                    term_cfg: TerminalSettings::default(),
+                    commands: CommandRegistry::new(),
+                    services: ServiceRegistry::new(),
+                    captured,
+                    rendered_any,
+                    hot_disable_all_clear,
+                }
+            });
+            let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .expect("draw after hot-disable");
+            assert!(
+                !*rendered_any.borrow(),
+                "hot-disabled pawsh.cloud_sync MUST return None for overlay={render_overlay}"
+            );
+            assert!(
+                captured.borrow().is_none() && vcx.debug_bounds("pawsh-modal-card").is_none(),
+                "hot-disabled pawsh.cloud_sync MUST render zero child or modal card bounds"
+            );
+            assert!(
+                *hot_disable_all_clear.borrow(),
+                "hot-disabled pawsh.cloud_sync MUST return None for settings tab + all 4 overlays AND wants_input == false"
+            );
+            // Re-activate for second iteration
+            coord.inner.write().active = true;
+            coord.inner.write().active_team_security_vault_id = Some("sre-prod".to_string());
         }
     }
 }

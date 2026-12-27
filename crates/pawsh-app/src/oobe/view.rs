@@ -5,33 +5,31 @@
 use crate::i18n::{WorkbenchKey, plugins_meta};
 use crate::oobe::i18n::{OobeKey, ensure_oobe_i18n_registered};
 use crate::oobe::state::{
-    OOBE_ACCENT_SWATCHES, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS, OOBE_MOTION_PRESETS,
-    OobeAppearanceMode, OobeExitGuard, OobeLaunchConfig, OobePluginCategory, OobePluginOption,
-    OobePresetBundle, OobeResult, OobeState, OobeStep, OobeThemeOption, dependency_label_msg,
-    oobe_exit_duration, oobe_motion_preset_label_msg,
+    OOBE_ACCENT_SWATCHES, OOBE_AUTO_SYNC_INTERVAL_PRESETS, OOBE_BG_PRESETS, OOBE_CURSOR_PRESETS,
+    OOBE_MOTION_PRESETS, OobeAppearanceMode, OobeExitGuard, OobeLaunchConfig, OobePluginCategory,
+    OobePluginOption, OobePresetBundle, OobeResult, OobeState, OobeStep, OobeThemeOption,
+    dependency_label_msg, oobe_exit_duration, oobe_motion_preset_label_msg,
 };
 use crate::terminal_pane::font_plan::{font_from_plan, resolve_window_font_plan};
 use crate::workspace_hub::AppSharedContext;
 #[cfg(test)]
-use gpui_kit::canvas;
+use gpui_kit::WindowHandle;
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, Focusable, Font,
     FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowControlArea, WindowOptions, div, point, px, rgba,
-    size,
+    Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowControlArea, WindowOptions, canvas,
+    div, point, px, rgba, size,
 };
-#[cfg(test)]
-use gpui_kit::{Pixels, WindowHandle};
 use pawsh_config::default_font_fallbacks;
 use pawsh_core::{
     BackdropMode, CursorBlinkStyle, I18nSnapshot, Locale, RgbColor, ThemePalette, ThemeTone,
     global_i18n,
 };
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, CardRow, ControlSize, EmptyState, Icon, SectionHeader,
+    Badge, Button, ButtonVariant, CardRow, Chip, ControlSize, EmptyState, Icon, SectionHeader,
     SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup, StepItem,
-    Stepper, SwatchPill, Switch, Tone,
+    Stepper, SwatchPill, Switch, ToggleRow, Tone,
 };
 use pawsh_ui::icons::{ICON_INLINE, ICON_SM, IconName, render_icon};
 #[cfg(not(test))]
@@ -55,11 +53,8 @@ use pawsh_ui::{
     I18nUiExt, SystemAccentWatcher, UiScale, ViewportScaleMetrics, WhenExt, detect_system_accent,
     ui_rem,
 };
-#[cfg(test)]
 use std::cell::RefCell;
-#[cfg(test)]
 use std::collections::HashMap;
-#[cfg(test)]
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -81,8 +76,11 @@ const OOBE_STEP_SLIDE_PX: f32 = 32.0;
 const OOBE_EXIT_LIFT_PX: f32 = 10.0;
 const PREVIEW_BLEND_BASE_MS: u64 = 180;
 
+/// Shared map recording laid-out element bounds during headless GPUI layout audits.
+pub type OobeBoundsProbeMap = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
+
 #[cfg(test)]
-type BoundsProbeMap = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
+type BoundsProbeMap = OobeBoundsProbeMap;
 
 /// Callback invoked once when the user completes (`Launch Pawsh`) or skips (`Skip`) OOBE.
 pub type OobeFinishCallback = Box<dyn FnMut(OobeResult, &mut Window, &mut App)>;
@@ -358,8 +356,9 @@ pub struct OobeWindowView {
     _activation_sub: Subscription,
     _system_accent_task: Task<()>,
     _system_accent_watcher: Option<SystemAccentWatcher>,
-    #[cfg(test)]
-    bounds_probe: Option<BoundsProbeMap>,
+    ui_scale_override: Option<UiScale>,
+    compact_density: bool,
+    bounds_probe: Option<OobeBoundsProbeMap>,
 }
 
 impl OobeWindowView {
@@ -537,7 +536,8 @@ impl OobeWindowView {
             _activation_sub: activation_sub,
             _system_accent_task: system_accent_task,
             _system_accent_watcher: system_accent_watcher,
-            #[cfg(test)]
+            ui_scale_override: None,
+            compact_density: false,
             bounds_probe: None,
         };
         view.sync_preview_blink_timer(cx);
@@ -601,20 +601,20 @@ impl OobeWindowView {
         cx.notify();
     }
 
-    #[cfg(test)]
-    fn attach_bounds_probe(&mut self, probe: BoundsProbeMap) {
+    /// Attaches a layout bounds probe map (used by headless GPUI layout audits; zero-cost when unset).
+    pub fn attach_bounds_probe(&mut self, probe: OobeBoundsProbeMap) {
         self.bounds_probe = Some(probe);
     }
 
-    #[cfg_attr(
-        not(test),
-        allow(
-            clippy::unused_self,
-            reason = "self.bounds_probe is read only in test builds"
-        )
-    )]
+    /// Applies explicit UI scale & density preferences (used by layout audits and density previews).
+    pub fn set_ui_preferences(&mut self, ui_scale: f32, compact: bool, cx: &mut Context<Self>) {
+        self.ui_scale_override = Some(UiScale::new(ui_scale));
+        self.compact_density = compact;
+        self.refresh_theme(cx);
+        cx.notify();
+    }
+
     fn probe_layer(&self, key: &'static str) -> Option<AnyElement> {
-        #[cfg(test)]
         if let Some(ref map) = self.bounds_probe {
             let map = Rc::clone(map);
             return Some(
@@ -629,7 +629,6 @@ impl OobeWindowView {
                 .into_any_element(),
             );
         }
-        let _ = key;
         None
     }
 
@@ -646,7 +645,17 @@ impl OobeWindowView {
     }
 
     fn refresh_theme(&mut self, cx: &mut Context<Self>) {
-        self.theme = self.state.resolve_preview_theme();
+        let base = self.state.resolve_preview_theme();
+        self.theme = if self.ui_scale_override.is_some() || self.compact_density {
+            let scale = self.ui_scale_override.unwrap_or_default().factor();
+            Arc::new(
+                (*base)
+                    .clone()
+                    .with_ui_preferences(scale, self.compact_density),
+            )
+        } else {
+            base
+        };
         pawsh_ui::sync_gpui_kit_theme(&self.theme, Some(self.motion), cx);
         let now = cx.background_executor().now();
         self.preview_blend
@@ -760,6 +769,22 @@ impl OobeWindowView {
             return;
         }
         self.customize_plugins_open = !self.customize_plugins_open;
+        cx.notify();
+    }
+
+    pub fn toggle_cloud_sync_auto_sync(&mut self, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() || !self.state.show_cloud_sync_onboarding() {
+            return;
+        }
+        self.state.toggle_cloud_sync_auto_sync();
+        cx.notify();
+    }
+
+    pub fn set_cloud_sync_debounce_secs(&mut self, secs: u64, cx: &mut Context<Self>) {
+        if self.exit_guard.is_exiting_or_done() || !self.state.show_cloud_sync_onboarding() {
+            return;
+        }
+        self.state.set_cloud_sync_debounce_secs(secs);
         cx.notify();
     }
 
@@ -2567,7 +2592,7 @@ impl OobeWindowView {
             ));
         }
 
-        div()
+        let mut step_col = div()
             .w_full()
             .flex()
             .flex_col()
@@ -2579,8 +2604,106 @@ impl OobeWindowView {
                     .w_full()
                     .when_some(self.probe_layer("s3-profiles"), ParentElement::child)
                     .child(profiles_row),
+            );
+
+        if self.state.show_cloud_sync_onboarding() {
+            step_col =
+                step_col.child(self.render_cloud_sync_onboarding_card(ctx.interactive, i18n, cx));
+        }
+
+        step_col.child(customize_section).into_any_element()
+    }
+
+    fn format_oobe_debounce_interval(secs: u64, i18n: &I18nSnapshot) -> SharedString {
+        if secs >= 60 && secs.is_multiple_of(60) {
+            i18n.fmt_shared(OobeKey::cloud_sync_interval_mins(secs / 60))
+        } else {
+            i18n.fmt_shared(OobeKey::cloud_sync_interval_secs(secs))
+        }
+    }
+
+    fn render_cloud_sync_onboarding_card(
+        &self,
+        interactive: bool,
+        i18n: &I18nSnapshot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme.as_ref();
+        let ct = &theme.components;
+        let policy = self.motion;
+        let auto_on = self.state.cloud_sync_auto_sync;
+        let debounce_secs = self.state.cloud_sync_debounce_secs;
+
+        let mut toggle_row = ToggleRow::new(
+            "oobe-cloud-sync-auto-toggle",
+            i18n.msg_shared(OobeKey::CloudSyncAutoToggleTitle),
+            auto_on,
+            ct,
+        )
+        .subtitle(i18n.msg_shared(OobeKey::CloudSyncAutoToggleDesc))
+        .motion(policy);
+        if interactive {
+            let weak = cx.weak_entity();
+            toggle_row = toggle_row.on_toggle(move |_, cx| {
+                let _ = weak.update(cx, Self::toggle_cloud_sync_auto_sync);
+            });
+        }
+
+        let mut group = SettingsGroup::new(ct).motion(policy).child(toggle_row);
+
+        if auto_on {
+            let mut chips = div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_wrap()
+                .gap(ui_rem(6.0));
+            for (idx, preset_secs) in OOBE_AUTO_SYNC_INTERVAL_PRESETS.into_iter().enumerate() {
+                let label = Self::format_oobe_debounce_interval(preset_secs, i18n);
+                let mut chip = Chip::new(
+                    SharedString::from(format!("oobe-cloud-sync-interval-{idx}")),
+                    label,
+                    ct,
+                )
+                .active(debounce_secs == preset_secs)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(policy);
+                if interactive {
+                    let weak = cx.weak_entity();
+                    chip = chip.on_click(move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.set_cloud_sync_debounce_secs(preset_secs, cx);
+                        });
+                    });
+                }
+                chips = chips.child(chip);
+            }
+            group = group.child(
+                SettingRow::new(
+                    "oobe-cloud-sync-interval-row",
+                    i18n.msg_shared(OobeKey::CloudSyncIntervalLabel),
+                    ct,
+                )
+                .stacked(true)
+                .control(chips)
+                .motion(policy),
+            );
+        }
+
+        div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .when_some(self.probe_layer("s3-cloud-sync-card"), ParentElement::child)
+            .child(
+                SectionHeader::new(i18n.msg_shared(OobeKey::CloudSyncSectionTitle), ct)
+                    .icon(IconName::CloudSync),
             )
-            .child(customize_section)
+            .child(group)
             .into_any_element()
     }
 
@@ -2987,6 +3110,39 @@ impl OobeWindowView {
                         open_appearance_customize: true,
                     },
                     ctx.interactive,
+                    change_label.clone(),
+                    cx,
+                ),
+            );
+        }
+
+        if self.state.show_cloud_sync_onboarding() {
+            let cs_value = if self.state.cloud_sync_auto_sync {
+                let interval =
+                    Self::format_oobe_debounce_interval(self.state.cloud_sync_debounce_secs, i18n);
+                i18n.fmt_shared(OobeKey::summary_cloud_sync_on(interval.as_ref()))
+            } else {
+                i18n.msg_shared(OobeKey::SummaryCloudSyncOff)
+            };
+            summary_group = summary_group.child(
+                self.render_summary_row(
+                    SummaryRowSpec {
+                        id: "oobe-summary-edit-cloud-sync",
+                        probe_key: "s4-row-cloud-sync",
+                        icon: IconName::CloudSync,
+                        label: i18n.msg_shared(OobeKey::SummaryCloudSyncTitle),
+                        value: div()
+                            .text_size(ui_rem(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(cs_value)
+                            .into_any_element(),
+                        target_step: OobeStep::Plugins,
+                        open_appearance_customize: false,
+                    },
+                    ctx.interactive,
                     change_label,
                     cx,
                 ),
@@ -3134,9 +3290,10 @@ impl Focusable for OobeWindowView {
 
 impl Render for OobeWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui_scale = cx
-            .try_global::<AppSharedContext>()
-            .map_or_else(UiScale::default, AppSharedContext::ui_scale);
+        let ui_scale = self.ui_scale_override.unwrap_or_else(|| {
+            cx.try_global::<AppSharedContext>()
+                .map_or_else(UiScale::default, AppSharedContext::ui_scale)
+        });
         ui_scale.apply_to_window(window);
         let policy = self.motion;
         let i18n = global_i18n().snapshot();
@@ -3649,6 +3806,7 @@ mod tests {
             motion_plugin_enabled: true,
             core_reduce_motion: None,
             os_reduce_motion: false,
+            ..OobeLaunchConfig::default()
         };
 
         let win = cx.open_window(size(px(OOBE_WINDOW_WIDTH), px(OOBE_WINDOW_HEIGHT)), {
@@ -3804,6 +3962,9 @@ mod tests {
                     motion_plugin_enabled: true,
                     core_reduce_motion: None,
                     os_reduce_motion: false,
+                    initial_cloud_sync_auto_sync: false,
+                    initial_cloud_sync_debounce_secs:
+                        crate::oobe::state::OOBE_AUTO_SYNC_DEFAULT_SECS,
                 };
                 let probe_for_view = Rc::clone(&probe);
                 let win = cx.open_window(size(px(win_w), px(win_h)), move |window, cx| {

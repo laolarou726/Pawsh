@@ -15,17 +15,29 @@ pub mod crypto;
 pub mod history;
 pub mod history_ui;
 pub mod i18n;
+#[cfg(test)]
+mod p55_regression_tests;
+#[cfg(test)]
+mod p55_tests;
 pub mod payload;
+pub mod personal_scopes;
 pub mod providers;
 pub mod settings;
 pub mod state;
 pub mod team;
+pub mod team_audit;
+pub mod team_crypto;
+pub mod team_manifest;
+pub mod team_ops;
+pub mod team_security_ui;
 pub mod team_ui;
 pub mod vault;
 
 pub use config::{
-    CloudSyncConfig, ProviderKind, ProviderSecrets, SyncScopes, TeamSyncCategories,
-    TeamVaultConfig, TeamVaultRole, WebDavAuthMode, is_valid_vault_id, sanitize_vault_id,
+    AUTO_SYNC_DEBOUNCE_PRESETS, CloudSyncConfig, DEFAULT_AUTO_SYNC_DEBOUNCE_SECS,
+    MAX_AUTO_SYNC_DEBOUNCE_SECS, MIN_AUTO_SYNC_DEBOUNCE_SECS, ProviderKind, ProviderSecrets,
+    SyncScopes, TeamMemberRole, TeamSyncCategories, TeamVaultConfig, TeamVaultRole, WebDavAuthMode,
+    is_valid_vault_id, sanitize_vault_id,
 };
 pub use conflict::{
     ConflictCategory, ConflictMeta, ConflictSession, DiffSideKind, FieldChoice, FieldConflict,
@@ -43,13 +55,36 @@ pub use history::{
     RollbackResult, SnapshotItemSummary, SnapshotReason, history_file_path_for,
 };
 pub use payload::{SyncPayload, export_payload, merge_payload_into_config, write_custom_themes};
+pub use personal_scopes::{
+    HostsScopePayload, KeybindingsScopePayload, LaunchConfigsScopePayload, PersonalScopeId,
+    PersonalScopeStatusMap, RunbooksScopePayload, SCOPE_HOSTS, SCOPE_KEYBINDINGS,
+    SCOPE_LAUNCH_CONFIGS, SCOPE_RUNBOOKS, ScopeSyncStatus, export_hosts_scope,
+    export_keybindings_scope, export_launch_configs_scope, export_runbooks_scope,
+    import_runbooks_scope, merge_hosts_into_config, merge_keybindings_into_config,
+    merge_launch_configs_on_disk,
+};
 pub use state::{
     CloudSyncCoordinator, CloudSyncInputFocus, CloudSyncMessage, SavedSecretHints,
     SnapshotInspectionView, SyncNotice, SyncOp, SyncStatus, TeamCategoryKind, TeamVaultEditorState,
 };
 pub use team::{
-    TeamPullOutcome, TeamPushOutcome, TeamSyncError, TeamSyncedItemRecord, TeamVaultPayload,
+    TeamPullOutcome, TeamPullRequest, TeamPullVerifyContext, TeamPushOutcome, TeamPushRequest,
+    TeamPushSigningContext, TeamSyncError, TeamSyncedItemRecord, TeamVaultPayload,
     execute_team_pull, execute_team_push, export_team_payload, team_namespace,
+};
+pub use team_audit::{
+    AuditChainReport, AuditSignatureStatus, MAX_TEAM_AUDIT_ENTRIES, NewAuditEvent, TeamAuditAction,
+    TeamAuditEntry, TeamAuditError, TeamAuditFilter, TeamAuditFilterCategory, TeamAuditStore,
+    team_audit_file_path,
+};
+pub use team_crypto::{
+    GeneratedSigningKey, KeyRevocationOutcome, KeyRotationOutcome, MemberManifestBody,
+    MemberPublicKey, RevokedKeyRecord, SignedMemberManifest, SignedTeamPushEnvelope,
+    SignedTeamPushMetadata, TeamCryptoError, TeamMemberRecord, TrustedManifestState,
+    VerifiedTeamPush, bootstrap_team_owner_manifest, generate_and_store_signing_key,
+    revoke_member_keys, rotate_own_signing_key, sign_team_push_envelope,
+    signing_key_credential_key, team_manifest_cache_path, upsert_member_and_sign_manifest,
+    verify_manifest_chain, verify_manifest_transition, verify_signed_team_push,
 };
 pub use vault::{
     DecryptedVaultBundle, EncryptedVaultBundle, SCOPE_HISTORY, VAULT_HISTORY_SCHEMA_VERSION,
@@ -82,6 +117,7 @@ pub const TAB_CLOUD_SYNC: &str = "cloud_sync";
 pub const OVERLAY_CONFLICT_DIFF: &str = "pawsh.cloud_sync.conflict_diff";
 pub const OVERLAY_REVISION_HISTORY: &str = "pawsh.cloud_sync.revision_history";
 pub const OVERLAY_TEAM_VAULT_EDITOR: &str = "pawsh.cloud_sync.team_vault_editor";
+pub const OVERLAY_TEAM_SECURITY: &str = "pawsh.cloud_sync.team_security";
 
 pub const CMD_PUSH: &str = "cloud_sync.push";
 pub const CMD_PULL: &str = "cloud_sync.pull";
@@ -190,6 +226,7 @@ impl PawshPlugin for CloudSyncPlugin {
             }
         }
         self.coordinator.sync_services(ctx.services());
+        state::refresh_disk_vault_flag_async(&self.coordinator);
 
         let vault_key_provider: Arc<dyn LocalVaultKeyProvider> =
             Arc::new(CloudSyncVaultKeyProvider {
@@ -257,18 +294,25 @@ impl PawshPlugin for CloudSyncPlugin {
     }
 
     fn on_config_changed(&mut self, config: &toml::Value) {
-        let mut st = self.coordinator.inner.write();
-        match CloudSyncConfig::try_from_toml(Some(config)) {
-            Ok(cfg) => {
-                st.config = cfg.clone();
-                if st.inputs.focused.is_none() {
-                    st.inputs.sync_from_config(&cfg);
+        let mut cancel_timer = false;
+        {
+            let mut st = self.coordinator.inner.write();
+            match CloudSyncConfig::try_from_toml(Some(config)) {
+                Ok(cfg) => {
+                    cancel_timer = !cfg.auto_sync;
+                    st.config = cfg.clone();
+                    if st.inputs.focused.is_none() {
+                        st.inputs.sync_from_config(&cfg);
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(%err, "ignoring corrupted pawsh.cloud_sync config reload");
+                    st.set_raw_error(err);
                 }
             }
-            Err(err) => {
-                tracing::error!(%err, "ignoring corrupted pawsh.cloud_sync config reload");
-                st.set_raw_error(err);
-            }
+        }
+        if cancel_timer {
+            self.coordinator.cancel_auto_sync();
         }
     }
 
@@ -357,7 +401,10 @@ impl CloudSyncUiPlugin {
         view.active_overlay.is_some_and(|id| {
             matches!(
                 id.as_str(),
-                OVERLAY_CONFLICT_DIFF | OVERLAY_REVISION_HISTORY | OVERLAY_TEAM_VAULT_EDITOR
+                OVERLAY_CONFLICT_DIFF
+                    | OVERLAY_REVISION_HISTORY
+                    | OVERLAY_TEAM_VAULT_EDITOR
+                    | OVERLAY_TEAM_SECURITY
             )
         })
     }
@@ -431,6 +478,30 @@ impl CloudSyncUiPlugin {
                 let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
+            CloudSyncMessage::ToggleScopeHosts => {
+                let mut st = self.coordinator.inner.write();
+                st.config.scopes.hosts = !st.config.scopes.hosts;
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            CloudSyncMessage::ToggleScopeKeybindings => {
+                let mut st = self.coordinator.inner.write();
+                st.config.scopes.keybindings = !st.config.scopes.keybindings;
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            CloudSyncMessage::ToggleScopeLaunchConfigs => {
+                let mut st = self.coordinator.inner.write();
+                st.config.scopes.launch_configs = !st.config.scopes.launch_configs;
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            CloudSyncMessage::ToggleScopeRunbooks => {
+                let mut st = self.coordinator.inner.write();
+                st.config.scopes.runbooks = !st.config.scopes.runbooks;
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
+                vec![save, HostAction::NotifyPluginUi]
+            }
             CloudSyncMessage::ToggleScopeHistory => {
                 let mut st = self.coordinator.inner.write();
                 st.config.scopes.history = !st.config.scopes.history;
@@ -489,8 +560,23 @@ impl CloudSyncUiPlugin {
                 vec![save, HostAction::NotifyPluginUi]
             }
             CloudSyncMessage::ToggleAutoSync => {
+                let (save, turned_off) = {
+                    let mut st = self.coordinator.inner.write();
+                    st.config.auto_sync = !st.config.auto_sync;
+                    (
+                        HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml()),
+                        !st.config.auto_sync,
+                    )
+                };
+                if turned_off {
+                    self.coordinator.cancel_auto_sync();
+                }
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            CloudSyncMessage::SetAutoSyncDebounceSecs(secs) => {
                 let mut st = self.coordinator.inner.write();
-                st.config.auto_sync = !st.config.auto_sync;
+                st.config.auto_sync_debounce_secs =
+                    secs.clamp(MIN_AUTO_SYNC_DEBOUNCE_SECS, MAX_AUTO_SYNC_DEBOUNCE_SECS);
                 let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
                 vec![save, HostAction::NotifyPluginUi]
             }
@@ -521,15 +607,19 @@ impl CloudSyncUiPlugin {
                     )
                 };
                 if !enabled_now {
+                    let rt = {
+                        let mut st = self.coordinator.inner.write();
+                        st.has_disk_credentials_vault = false;
+                        if st.is_unlocked() {
+                            st.set_ready_notice(
+                                SyncNotice::CredentialsMemoryOnly,
+                                "Credentials kept in memory for this session only",
+                            );
+                        }
+                        st.runtime.clone()
+                    };
                     if has_root {
-                        let _ = std::fs::remove_file(&vault_path);
-                    }
-                    let mut st = self.coordinator.inner.write();
-                    if st.is_unlocked() {
-                        st.set_ready_notice(
-                            SyncNotice::CredentialsMemoryOnly,
-                            "Credentials kept in memory for this session only",
-                        );
+                        state::spawn_remove_file_if_present(rt, vault_path);
                     }
                     return vec![save, HostAction::NotifyPluginUi];
                 }
@@ -783,6 +873,18 @@ impl CloudSyncUiPlugin {
             CloudSyncMessage::TeamSwitchRole { vault_id, role } => {
                 let mut st = self.coordinator.inner.write();
                 if let Some(tv) = st.config.find_team_vault_mut(&vault_id) {
+                    // Cryptographic role enforcement: NEVER allow a verified Viewer to flip to ReadWrite!
+                    if tv.verified_role.is_some_and(|r| !r.can_push())
+                        && role == TeamVaultRole::ReadWrite
+                    {
+                        tv.role = TeamVaultRole::ReadOnly;
+                        let msg =
+                            "Verified Viewer role is read-only and cannot switch to Read-Write"
+                                .to_string();
+                        st.team_statuses.insert(vault_id, msg.clone());
+                        st.set_raw_error(msg);
+                        return vec![HostAction::NotifyPluginUi];
+                    }
                     tv.role = role;
                 }
                 if let Some(items) = st.team_synced_items.get_mut(&vault_id) {
@@ -809,9 +911,16 @@ impl CloudSyncUiPlugin {
                     }
                     st.team_statuses.remove(&vault_id);
                     st.team_synced_items.remove(&vault_id);
+                    st.team_manifests.remove(&vault_id);
+                    st.team_audit_stores.remove(&vault_id);
+                    st.team_security_loaded.remove(&vault_id);
+                    st.team_security_loading.remove(&vault_id);
                     st.history_stores.remove(&vault_id);
                     if st.active_team_unlock_id.as_deref() == Some(vault_id.as_str()) {
                         st.active_team_unlock_id = None;
+                    }
+                    if st.active_team_security_vault_id.as_deref() == Some(vault_id.as_str()) {
+                        st.active_team_security_vault_id = None;
                     }
                     let persist = removed_pass
                         && st.is_unlocked()
@@ -826,10 +935,75 @@ impl CloudSyncUiPlugin {
                 }
                 vec![save, HostAction::NotifyPluginUi]
             }
+            CloudSyncMessage::OpenTeamSecurity(vault_id) => {
+                {
+                    let mut st = self.coordinator.inner.write();
+                    st.active_team_security_vault_id = Some(vault_id.clone());
+                    st.inputs.team_audit_search.clear();
+                    st.inputs.focused = Some(CloudSyncInputFocus::TeamAuditSearch);
+                    st.team_audit_filter = TeamAuditFilter::default();
+                }
+                self.coordinator.ensure_team_security_loaded_async(vault_id);
+                vec![
+                    HostAction::OpenOverlay(OverlayId::from(OVERLAY_TEAM_SECURITY)),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            CloudSyncMessage::CloseTeamSecurity => {
+                {
+                    let mut st = self.coordinator.inner.write();
+                    st.active_team_security_vault_id = None;
+                    if st.inputs.focused == Some(CloudSyncInputFocus::TeamAuditSearch) {
+                        st.inputs.focused = None;
+                    }
+                }
+                vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
+            }
+            CloudSyncMessage::TeamBootstrapIdentity(vault_id) => {
+                self.coordinator.team_bootstrap_identity(vault_id)
+            }
+            CloudSyncMessage::TeamRotateSigningKey {
+                vault_id,
+                revoke_old_immediately,
+            } => self
+                .coordinator
+                .team_rotate_signing_key(vault_id, revoke_old_immediately),
+            CloudSyncMessage::TeamRevokeKey {
+                vault_id,
+                member_id,
+                key_id,
+                reason,
+            } => self
+                .coordinator
+                .team_revoke_key(vault_id, member_id, key_id, reason),
+            CloudSyncMessage::TeamAcknowledgeKeyRotation(vault_id) => {
+                let mut st = self.coordinator.inner.write();
+                let manifest_enc_epoch = st
+                    .team_manifests
+                    .get(&vault_id)
+                    .map(|m| m.current.body.encryption_key_epoch);
+                if let Some(tv) = st.config.find_team_vault_mut(&vault_id) {
+                    tv.encryption_key_rotation_required = false;
+                    if let Some(ep) = manifest_enc_epoch {
+                        tv.acknowledged_encryption_key_epoch = ep;
+                    }
+                }
+                let save = HostAction::save_plugin_config(PLUGIN_ID, st.config.to_toml());
+                vec![save, HostAction::NotifyPluginUi]
+            }
+            CloudSyncMessage::TeamAuditSetFilter(category) => {
+                self.coordinator.inner.write().team_audit_filter.category = category;
+                vec![HostAction::NotifyPluginUi]
+            }
         }
     }
 
     fn flush_focused_edit(&self, focus: CloudSyncInputFocus) -> Vec<HostAction> {
+        if focus == CloudSyncInputFocus::TeamAuditSearch {
+            let mut st = self.coordinator.inner.write();
+            st.team_audit_filter.query = st.inputs.team_audit_search.text().to_string();
+            return vec![HostAction::NotifyPluginUi];
+        }
         if focus.is_team_editor_field() || focus == CloudSyncInputFocus::TeamUnlockPassphrase {
             return vec![HostAction::NotifyPluginUi];
         }
@@ -871,6 +1045,9 @@ impl UiPlugin for CloudSyncUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if !self.coordinator.inner.read().active {
+            return false;
+        }
         if Self::is_our_overlay_active(view) {
             return true;
         }
@@ -895,6 +1072,7 @@ impl UiPlugin for CloudSyncUiPlugin {
             }
         }
         self.ensure_wakeup_task(window, cx);
+        state::refresh_disk_vault_flag_async(&self.coordinator);
         self.coordinator.drain_pending_actions()
     }
 
@@ -928,6 +1106,9 @@ impl UiPlugin for CloudSyncUiPlugin {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<HostAction> {
+        if !self.coordinator.inner.read().active {
+            return Vec::new();
+        }
         self.coordinator.sync_services(view.services);
         self.ensure_wakeup_task(window, cx);
         let mut actions = self.coordinator.drain_pending_actions();
@@ -951,6 +1132,9 @@ impl UiPlugin for CloudSyncUiPlugin {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<HostAction> {
+        if !self.coordinator.inner.read().active {
+            return Vec::new();
+        }
         self.ensure_wakeup_task(window, cx);
         let mut actions = self.coordinator.drain_pending_actions();
         if let Ok(action) = msg.downcast::<CloudSyncMessage>() {
@@ -966,6 +1150,9 @@ impl UiPlugin for CloudSyncUiPlugin {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Vec<HostAction>> {
+        if !self.coordinator.inner.read().active {
+            return None;
+        }
         let our_overlay = Self::is_our_overlay_active(view);
         if !our_overlay && !Self::is_settings_tab_active(view) {
             return None;
@@ -983,6 +1170,8 @@ impl UiPlugin for CloudSyncUiPlugin {
                 st.inputs.focused = None;
                 st.team_editor = None;
                 st.pending_rollback_id = None;
+                st.inspected_snapshot = None;
+                st.active_team_security_vault_id = None;
                 return Some(vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]);
             }
             if self.coordinator.inner.read().inputs.focused.is_some() {
@@ -1028,7 +1217,9 @@ impl UiPlugin for CloudSyncUiPlugin {
     }
 
     fn handle_copy(&self, view: &WorkspaceRenderView<'_>) -> Option<String> {
-        if !Self::is_our_overlay_active(view) && !Self::is_settings_tab_active(view) {
+        if !self.coordinator.inner.read().active
+            || (!Self::is_our_overlay_active(view) && !Self::is_settings_tab_active(view))
+        {
             return None;
         }
         let st = self.coordinator.inner.read();
@@ -1047,7 +1238,9 @@ impl UiPlugin for CloudSyncUiPlugin {
         text: &str,
         view: &WorkspaceRenderView<'_>,
     ) -> Option<Vec<HostAction>> {
-        if !Self::is_our_overlay_active(view) && !Self::is_settings_tab_active(view) {
+        if !self.coordinator.inner.read().active
+            || (!Self::is_our_overlay_active(view) && !Self::is_settings_tab_active(view))
+        {
             return None;
         }
         let focused = {
@@ -1065,6 +1258,9 @@ impl UiPlugin for CloudSyncUiPlugin {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
+        if !self.coordinator.inner.read().active {
+            return None;
+        }
         self.coordinator.sync_services(view.services);
         self.attach_sink(sink);
 
@@ -1130,6 +1326,60 @@ impl UiPlugin for CloudSyncUiPlugin {
                     sink,
                 ))
             }
+            OVERLAY_TEAM_SECURITY => {
+                let (vid, needs_load) = {
+                    let st = self.coordinator.inner.read();
+                    let vid = st.active_team_security_vault_id.clone();
+                    let needs = vid.as_ref().is_some_and(|v| {
+                        !st.team_security_loaded.contains(v)
+                            && !st.team_security_loading.contains(v)
+                    });
+                    (vid, needs)
+                };
+                if needs_load && let Some(ref v) = vid {
+                    self.coordinator
+                        .ensure_team_security_loaded_async(v.clone());
+                }
+                let st = self.coordinator.inner.read();
+                let team = vid
+                    .as_deref()
+                    .and_then(|v| st.config.find_team_vault(v))
+                    .cloned();
+                let manifest = vid
+                    .as_deref()
+                    .and_then(|v| st.team_manifests.get(v))
+                    .cloned();
+                let audit_store = vid
+                    .as_deref()
+                    .and_then(|v| st.team_audit_stores.get(v))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        TeamAuditStore::new(
+                            vid.as_deref().unwrap_or("team"),
+                            MAX_TEAM_AUDIT_ENTRIES,
+                        )
+                    });
+                let filter = st.team_audit_filter.clone();
+                let inputs = st.inputs.clone();
+                let busy = st.is_busy();
+                drop(st);
+
+                let snap = team
+                    .as_ref()
+                    .map(|t| team_security_ui::TeamSecurityRenderSnapshot {
+                        team: t,
+                        manifest: manifest.as_ref(),
+                        audit_store: &audit_store,
+                        audit_filter: &filter,
+                        inputs: &inputs,
+                        busy,
+                    });
+                Some(team_security_ui::render_team_security_modal(
+                    snap.as_ref(),
+                    view,
+                    sink,
+                ))
+            }
             _ => None,
         }
     }
@@ -1180,9 +1430,19 @@ impl UiPlugin for CloudSyncUiPlugin {
                 K::ScopeCore.key(),
                 K::ScopeAppearance.key(),
                 K::ScopePlugins.key(),
+                K::ScopeHosts.key(),
+                K::ScopeKeybindings.key(),
+                K::ScopeLaunchConfigs.key(),
+                K::ScopeRunbooks.key(),
                 K::ScopeHistory.key(),
                 K::ToggleAutoSync.key(),
+                K::FieldAutoSyncInterval.key(),
+                "hosts",
+                "keybindings",
+                "launch configs",
+                "runbooks",
                 "command history",
+                "debounce",
             ]),
             SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionVault.key()).with_keywords([
                 K::ScopeEncryptedVault.key(),
@@ -1192,8 +1452,16 @@ impl UiPlugin for CloudSyncUiPlugin {
             ]),
             SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionHistory.key())
                 .with_keywords([K::ActionOpenHistory.key(), K::ActionCreateCheckpoint.key()]),
-            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionTeamVaults.key())
-                .with_keywords(["team", "shared vault"]),
+            SettingsSearchItem::new(TAB_CLOUD_SYNC, K::SectionTeamVaults.key()).with_keywords([
+                K::TeamSecurityAuditBtn.key(),
+                K::TeamSigningSection.key(),
+                K::TeamAuditSection.key(),
+                "team",
+                "shared vault",
+                "ed25519",
+                "audit",
+                "revoke",
+            ]),
         ]
     }
 
@@ -1203,7 +1471,7 @@ impl UiPlugin for CloudSyncUiPlugin {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
-        if tab_id != TAB_CLOUD_SYNC {
+        if tab_id != TAB_CLOUD_SYNC || !self.coordinator.inner.read().active {
             return None;
         }
         self.coordinator.sync_services(view.services);
@@ -1231,14 +1499,15 @@ impl UiPlugin for CloudSyncUiPlugin {
                 status: st.status.clone(),
                 status_notice: st.status_notice.clone(),
                 unlocked: st.is_unlocked(),
-                has_vault_on_disk: st.has_encrypted_vault_on_disk(),
+                has_vault_on_disk: st.has_encrypted_vault_on_disk_cached(),
                 has_sealed_session_secrets: st.sealed_session_secrets.is_some(),
                 has_ram_secrets: !st.secrets.is_empty(),
-                secrets_dirty: st.has_unsaved_secrets(),
+                secrets_dirty: st.has_unsaved_secrets_cached(),
                 saved_secret_hints: st.saved_secret_hints.clone(),
                 has_active_conflict: st.active_conflict.is_some(),
                 personal_history_count: st.personal_history_count(),
                 discovered_contributors: st.discovered_contributors(),
+                personal_scope_statuses: st.personal_scope_statuses.clone(),
                 team_unlocked_ids,
                 team_statuses: st.team_statuses.clone(),
                 team_synced_items: st.team_synced_items.clone(),

@@ -1174,6 +1174,35 @@ impl PawshWorkbench {
         self.sessions
             .set_ambiguous_width_all(self.state.config.terminal.ambiguous_width);
         self.sync_panel_dock_commands();
+        // Live-resync user keybindings & Quake global hotkey immediately on synced pull!
+        self.resync_keybindings(cx);
+        if self.state.config.window.quake.enabled {
+            let _ = self.sync_quake_global_hotkey(window, cx);
+        }
+        // Live-reload user launch_configs.toml off the UI thread (preserving local workspace_trust.json!).
+        let lc_store =
+            pawsh_config::LaunchConfigStore::in_config_dir(self.state.config_store.root_dir());
+        let bg_load = cx
+            .background_executor()
+            .spawn(async move { lc_store.load() });
+        cx.spawn(async move |this, cx| {
+            let load_res = bg_load.await;
+            let _ = this.update(cx, |this, cx| match load_res {
+                Ok(reloaded_lc) => {
+                    {
+                        let mut guard = this.launch_configs_state.write();
+                        guard.user_file = reloaded_lc;
+                        guard.revision = guard.revision.saturating_add(1);
+                    }
+                    this.sync_launch_config_commands();
+                    cx.notify();
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "failed to reload synced launch_configs.toml");
+                }
+            });
+        })
+        .detach();
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);

@@ -10,6 +10,9 @@
 
 ### 新增
 
+- **云端同步 2.0 个人端到端加密同步项（`pawsh.cloud_sync`、`pawsh-app`）**：新增可独立开关的 5 大个人端到端加密同步范围——**SSH 主机列表**（仅同步非机密元数据、嵌套文件夹与 TOTP/SSH 配置元数据，绝不导出密码、私钥或 TOTP 密钥）、**自定义快捷键**（原子持久化并立即实时生效）、**命名启动配置**（仅同步用户 `launch_configs.toml` 并强制脱敏敏感环境变量与命令，严格排除 `.pawsh/workspace.toml` 与 `workspace_trust.json`）、**Markdown 操作手册**（通过 `RunbooksSyncProvider` 解耦同步）以及加固后的**命令历史**（导出与导入双向脱敏、8 MiB 容量上限保护与幂等去重合并），并显式展示各同步项状态与错误信息。
+- **首次引导可选防抖自动同步开关（`pawsh-app`、`pawsh.cloud_sync`）**：在 OOBE 首次引导与**偏好设置 → 云端同步**中新增默认关闭的可选自动同步开关及防抖间隔设置（`15 秒`–`1 小时`，默认 `60 秒`），可将高频编辑合并为单次加密推送；未启用或保险库锁定时零后台唤醒，在纯核心构建（`--no-default-features`）下自动隐藏。
+- **共享团队保险库 Ed25519 签名校验、密钥吊销与防篡改审计日志（`pawsh.cloud_sync`）**：采用仅存于系统钥匙串的每成员纯 Rust `ring` Ed25519 密钥对每次团队推送进行签名，并引入单调纪元哈希链式 `SignedMemberManifest` 在拉取解密前执行密码学角色校验（彻底拦截只读成员伪造推送、载荷篡改、已吊销密钥、越权提权与清单回滚攻击）；支持自助轮换签名密钥、管理员吊销密钥并提示轮换共享加密口令，以及可搜索的防篡改哈希链团队审计日志面板。
 - **插件侧边栏左右停靠位置可配置（`pawsh-config`、`pawsh-plugin-api`、`pawsh-ui`、`pawsh-app`）**：新增全局插件侧边栏/抽屉左右停靠能力（覆盖 SSH 主机、容器、标签页、命令历史、操作手册、代码片段、SFTP、AI 助手及后续侧边栏插件），持久化于 `ui.plugin_panel_docks`，支持面板顶部一键左右切换、**偏好设置 → 工作区与窗口 → 侧边栏位置（左侧 / 右侧）** 分段切换器、命令面板快捷移动以及准确的毛玻璃背景与窗口拖拽区域同步。
 - **命令历史侧边栏插件（`pawsh.history`）**：新增可热启停的内置命令历史侧边栏（`⌘⌥H` / `Ctrl+Alt+H`），基于 Layer-0 `HistoryService` 同时支持本地与远程会话，提供本地/远程/当前主机/当前目录/失败命令与时间范围筛选、实时模糊搜索、安全插入终端、经环境隔离守卫校验的一键执行、一键左右停靠，以及有界异步远程 SSH Shell 历史导入（支持 `zsh`/`bash`/`fish`，2 MiB 上限与 10 秒超时、强制 P1.5 敏感信息脱敏与幂等去重）。
 - **智能补全 — 外部 Fig/withfig JSON 补全规范加载（`pawsh.intellisense`）**：支持在后台线程从 `<config>/completions/` 有界加载外部 Fig/withfig `.json` 补全规范（上限 1,000 个文件、单文件 1 MiB、最大嵌套深度 16），完整解析别名、递归子命令、`isRequired`/`isRepeatable`/`exclusiveOn`/`dependsOn` 选项、静态建议与安全内置模板（`filepaths`/`folders`/`history`/`help`），并严格拦截不可信的 `generators.script` 任意脚本执行；内置 Rust 规范始终优先于外部 JSON 规范。

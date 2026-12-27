@@ -6700,6 +6700,7 @@ dependencies = [
  "hex",
  "jiff 1.1.1",
  "parking_lot 0.13.0",
+ "pawsh-config",
  "pawsh-core",
  "pawsh-plugin-api",
  "pawsh-ssh",

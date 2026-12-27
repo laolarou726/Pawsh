@@ -1,15 +1,21 @@
 //! Shared Team Vaults engine: isolated encrypted remote namespaces (`team/<vault_id>/...`),
-//! independent Argon2id key derivation, selectable team sync categories (shared hosts,
-//! `PROD`/`STAGING`/`DEV` environment tags, SSH tunnels, snippets, opt-in credentials), and
-//! strict **`ReadOnly` vs `ReadWrite`** role/access policy enforcement.
+//! independent Argon2id key derivation, per-member Ed25519 push signing & verification,
+//! hash-chained [`crate::team_crypto::SignedMemberManifest`] cryptographic role enforcement,
+//! key rotation/revocation, and selectable team sync categories.
 
-use crate::config::{CloudSyncConfig, TeamVaultConfig, TeamVaultRole, is_valid_vault_id};
+use crate::config::{
+    CloudSyncConfig, TeamMemberRole, TeamVaultConfig, TeamVaultRole, is_valid_vault_id,
+};
 use crate::crypto::{
     CryptoError, KdfParams, VaultAadContext, VaultEncryptedEnvelope,
     decrypt_vault_envelope_checked, encrypt_vault_envelope_with_kdf,
 };
 use crate::providers::{SyncError, SyncProvider};
 use crate::state::PendingSyncAction;
+use crate::team_crypto::{
+    SignedMemberManifest, SignedTeamPushEnvelope, TeamCryptoError, TrustedManifestState,
+    VerifiedTeamPush, sign_team_push_envelope, verify_signed_team_push,
+};
 use crate::vault::{VaultCredentialItem, import_ssh_credentials_in_memory};
 use jiff::Timestamp;
 use pawsh_plugin_api::SyncContributorRegistry;
@@ -43,6 +49,8 @@ pub enum TeamSyncError {
     NoCategoriesSelected,
     #[error("team vault crypto error: {0}")]
     Crypto(#[from] CryptoError),
+    #[error("team vault signature/manifest verification failed: {0}")]
+    Signature(#[from] TeamCryptoError),
     #[error("team vault provider error: {0}")]
     Provider(#[from] SyncError),
     #[error("team vault payload error: {0}")]
@@ -124,7 +132,7 @@ pub struct TeamSyncedItemRecord {
     pub read_only: bool,
 }
 
-/// Outcome of pushing a `ReadWrite` Shared Team Vault.
+/// Outcome of pushing a signed Shared Team Vault.
 pub enum TeamPushOutcome {
     Pushed {
         vault_id: String,
@@ -133,6 +141,9 @@ pub enum TeamPushOutcome {
         revision_id: String,
         updated_at: String,
         etag: Option<String>,
+        author_member_id: String,
+        author_key_id: String,
+        manifest_epoch: u64,
     },
     Conflict {
         vault_id: String,
@@ -144,7 +155,22 @@ pub enum TeamPushOutcome {
     },
 }
 
-/// Outcome of pulling a Shared Team Vault (allowed for both `ReadOnly` and `ReadWrite`).
+/// Cryptographic signing inputs required to publish an authenticated team-vault push.
+pub struct TeamPushSigningContext<'a> {
+    pub credential_store: &'a dyn CredentialStore,
+    pub trusted_manifest: &'a TrustedManifestState,
+    pub author_member_id: &'a str,
+    pub author_key_id: &'a str,
+}
+
+/// Cryptographic verification anchor required on every team-vault pull/apply.
+pub struct TeamPullVerifyContext<'a> {
+    pub trusted_manifest: Option<&'a SignedMemberManifest>,
+    pub pinned_root_owner_pubkey_b64: Option<&'a str>,
+    pub acknowledged_encryption_key_epoch: u64,
+}
+
+/// Outcome of pulling a cryptographically verified Shared Team Vault.
 pub struct TeamPullOutcome {
     pub vault_id: String,
     pub empty: bool,
@@ -161,6 +187,8 @@ pub struct TeamPullOutcome {
     pub etag: Option<String>,
     pub remote_device: Option<String>,
     pub payload: Option<TeamVaultPayload>,
+    pub verified: Option<VerifiedTeamPush>,
+    pub manifest_chain: Vec<SignedMemberManifest>,
 }
 
 /// Exports selected team categories from `local_config` and optional `SyncContributorRegistry`.
@@ -280,24 +308,55 @@ pub fn export_team_payload(
     Ok(payload)
 }
 
-/// Pushes an encrypted Team Vault payload into isolated namespace `team/<vault_id>/...`.
+/// Parameters bundled for [`execute_team_push`].
+pub struct TeamPushRequest<'a> {
+    pub cfg: &'a CloudSyncConfig,
+    pub team: &'a TeamVaultConfig,
+    pub team_passphrase: &'a Zeroizing<String>,
+    pub payload: &'a TeamVaultPayload,
+    pub signing: TeamPushSigningContext<'a>,
+    pub force: bool,
+    pub kdf_params: KdfParams,
+}
+
+/// Pushes an Ed25519-signed encrypted Team Vault payload into isolated namespace
+/// `team/<vault_id>/...`.
 ///
-/// **Strict Policy Enforcement**: Immediately rejects [`TeamVaultRole::ReadOnly`] with
-/// [`TeamSyncError::ReadOnlyPolicyBlocked`] before touching remote storage!
-#[allow(
-    clippy::too_many_arguments,
-    reason = "team push requires provider, global/team configs, passphrase, payload, force flag, and KDF params"
-)]
+/// **Cryptographic & Policy Enforcement**:
+/// 1. Verifies the pushing member's cryptographic role inside `trusted_manifest` (rejecting
+///    `Viewer`s and revoked/unknown keys BEFORE any encryption or network mutation!).
+/// 2. Rejects local `ReadOnly` vaults with [`TeamSyncError::ReadOnlyPolicyBlocked`].
+/// 3. Wraps the AEAD-encrypted [`VaultEncryptedEnvelope`] inside a canonical
+///    [`SignedTeamPushEnvelope`] signed with the author's OS-keychain Ed25519 key.
 pub async fn execute_team_push(
     provider: &dyn SyncProvider,
-    cfg: &CloudSyncConfig,
-    team: &TeamVaultConfig,
-    team_passphrase: &Zeroizing<String>,
-    payload: &TeamVaultPayload,
-    force: bool,
-    kdf_params: KdfParams,
+    req: TeamPushRequest<'_>,
 ) -> Result<TeamPushOutcome, TeamSyncError> {
-    // 1. STRICT ROLE ENFORCEMENT: ReadOnly vaults can NEVER push!
+    let TeamPushRequest {
+        cfg,
+        team,
+        team_passphrase,
+        payload,
+        signing,
+        force,
+        kdf_params,
+    } = req;
+
+    // 1. CRYPTOGRAPHIC ROLE ENFORCEMENT: verify active key + push permission in trusted manifest!
+    let (member, _) = signing
+        .trusted_manifest
+        .current
+        .body
+        .resolve_active_key(signing.author_member_id, signing.author_key_id)?;
+    if !member.role.can_push() {
+        return Err(TeamSyncError::Signature(
+            TeamCryptoError::ViewerPushForbidden {
+                member_id: member.member_id.clone(),
+            },
+        ));
+    }
+
+    // Secondary defense: honor local ReadOnly safety toggle as well.
     if team.role == TeamVaultRole::ReadOnly {
         return Err(TeamSyncError::ReadOnlyPolicyBlocked {
             vault_id: team.vault_id.clone(),
@@ -307,41 +366,47 @@ pub async fn execute_team_push(
 
     let namespace = team_namespace(&team.vault_id)?;
 
-    // 2. Check remote envelope for zero-knowledge conflict detection.
+    // 2. Check remote signed envelope for zero-knowledge conflict detection & parent hash chaining.
     let remote_existing = provider.fetch_envelope().await?;
     let mut base_revision = team.last_synced_revision;
+    let mut parent_hash = team
+        .last_synced_hash
+        .clone()
+        .unwrap_or_else(|| "genesis".to_string());
+
     if let Some(remote) = remote_existing {
-        match serde_json::from_slice::<VaultEncryptedEnvelope>(&remote.envelope_json) {
-            Ok(remote_env) => {
-                let remote_hash = remote_env.envelope_hash();
-                base_revision = base_revision.max(remote_env.revision);
+        match serde_json::from_slice::<SignedTeamPushEnvelope>(&remote.envelope_json) {
+            Ok(remote_signed) => {
+                let remote_hash = remote_signed.signed_envelope_hash();
+                base_revision = base_revision.max(remote_signed.encrypted_envelope.revision);
                 if !force && team.last_synced_hash.as_deref() != Some(remote_hash.as_str()) {
                     return Ok(TeamPushOutcome::Conflict {
                         vault_id: team.vault_id.clone(),
-                        remote_device: remote_env.device_name.clone(),
-                        remote_updated_at: remote_env.updated_at.clone(),
-                        remote_revision: remote_env.revision,
+                        remote_device: remote_signed.encrypted_envelope.device_name.clone(),
+                        remote_updated_at: remote_signed.encrypted_envelope.updated_at.clone(),
+                        remote_revision: remote_signed.encrypted_envelope.revision,
                         remote_hash,
-                        remote_envelope: Box::new(remote_env),
+                        remote_envelope: Box::new(remote_signed.encrypted_envelope),
                     });
                 }
+                parent_hash = remote_hash;
             }
             Err(err) if !force => {
                 return Err(TeamSyncError::Payload(format!(
-                    "remote team vault payload is corrupted or unrecognized (use Force Push only to overwrite): {err}"
+                    "remote team vault payload is unsigned, corrupted, or unrecognized (use Force Push only to overwrite): {err}"
                 )));
             }
             Err(err) => {
                 tracing::warn!(
                     vault_id = %team.vault_id,
                     %err,
-                    "force-overwriting corrupted remote team vault payload"
+                    "force-overwriting corrupted/legacy remote team vault payload with signed envelope"
                 );
             }
         }
     }
 
-    // 3. Encrypt payload with independent team passphrase + namespace AAD binding.
+    // 3. Encrypt payload with independent team passphrase + namespace AAD binding on blocking pool.
     let next_revision = base_revision.saturating_add(1);
     let revision_id = Uuid::new_v4().to_string();
     let updated_at = Timestamp::now().to_string();
@@ -360,21 +425,33 @@ pub async fn execute_team_push(
     let pass_clone = team_passphrase.clone();
     let payload_clone = payload.clone();
 
-    let (envelope_hash, envelope_json) =
-        tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), TeamSyncError> {
+    let encrypted_env =
+        tokio::task::spawn_blocking(move || -> Result<VaultEncryptedEnvelope, TeamSyncError> {
             let plain = Zeroizing::new(
                 serde_json::to_vec(&payload_clone)
                     .map_err(|e| TeamSyncError::Payload(e.to_string()))?,
             );
             let env =
                 encrypt_vault_envelope_with_kdf(&plain, &pass_clone, ctx, cipher, kdf_params)?;
-            let hash = env.envelope_hash();
-            let json_bytes = serde_json::to_vec_pretty(&env)
-                .map_err(|e| TeamSyncError::Payload(e.to_string()))?;
-            Ok((hash, json_bytes))
+            Ok(env)
         })
         .await
         .map_err(|e| TeamSyncError::Payload(e.to_string()))??;
+
+    // 4. Sign push envelope with member's Ed25519 key in OS keychain!
+    let signed_envelope = sign_team_push_envelope(
+        signing.credential_store,
+        signing.trusted_manifest,
+        signing.author_member_id,
+        signing.author_key_id,
+        parent_hash,
+        encrypted_env,
+    )
+    .await?;
+    let envelope_hash = signed_envelope.signed_envelope_hash();
+    let manifest_epoch = signed_envelope.manifest.body.manifest_epoch;
+    let envelope_json = serde_json::to_vec_pretty(&signed_envelope)
+        .map_err(|e| TeamSyncError::Payload(e.to_string()))?;
 
     let put_res = provider.put_envelope(&envelope_json).await?;
     Ok(TeamPushOutcome::Pushed {
@@ -384,26 +461,42 @@ pub async fn execute_team_push(
         revision_id,
         updated_at,
         etag: put_res.etag,
+        author_member_id: signing.author_member_id.to_string(),
+        author_key_id: signing.author_key_id.to_string(),
+        manifest_epoch,
     })
 }
 
-/// Pulls, verifies namespace/vault AAD, decrypts, and merges a Shared Team Vault into local config
-/// and optional contributors/credential store.
+/// Parameters bundled for [`execute_team_pull`].
+pub struct TeamPullRequest<'a> {
+    pub team: &'a TeamVaultConfig,
+    pub team_passphrase: &'a Zeroizing<String>,
+    pub local_config: &'a toml::Table,
+    pub verify: TeamPullVerifyContext<'a>,
+    pub contributors: Option<&'a SyncContributorRegistry>,
+    pub credential_store: Option<&'a dyn CredentialStore>,
+    pub enforce_production_kdf: bool,
+}
+
+/// Pulls, cryptographically verifies Ed25519 manifest chain & push signature + role authorization,
+/// verifies namespace/vault AAD, decrypts, and merges a Shared Team Vault into local config.
 ///
-/// Marks every synced team item `read_only = (team.role == TeamVaultRole::ReadOnly)`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "team pull requires provider, team config, passphrase, local config, optional contributors/credentials, and KDF policy"
-)]
+/// **NEVER decrypts or applies any payload whose Ed25519 signature, manifest chain, rollback
+/// epoch, revoked-key check, or cryptographic push role (`Viewer` rejected!) fails!**
 pub async fn execute_team_pull(
     provider: &dyn SyncProvider,
-    team: &TeamVaultConfig,
-    team_passphrase: &Zeroizing<String>,
-    local_config: &toml::Table,
-    contributors: Option<&SyncContributorRegistry>,
-    credential_store: Option<&dyn CredentialStore>,
-    enforce_production_kdf: bool,
+    req: TeamPullRequest<'_>,
 ) -> Result<TeamPullOutcome, TeamSyncError> {
+    let TeamPullRequest {
+        team,
+        team_passphrase,
+        local_config,
+        verify,
+        contributors,
+        credential_store,
+        enforce_production_kdf,
+    } = req;
+
     let namespace = team_namespace(&team.vault_id)?;
     let Some(fetched) = provider.fetch_envelope().await? else {
         return Ok(TeamPullOutcome {
@@ -422,6 +515,8 @@ pub async fn execute_team_pull(
             etag: None,
             remote_device: None,
             payload: None,
+            verified: None,
+            manifest_chain: Vec::new(),
         });
     };
 
@@ -429,19 +524,51 @@ pub async fn execute_team_pull(
     let pass_clone = team_passphrase.clone();
     let raw_bytes = fetched.envelope_json;
     let etag = fetched.etag;
+    let trusted_manifest_clone = verify.trusted_manifest.cloned();
+    let pinned_root_clone = verify.pinned_root_owner_pubkey_b64.map(ToOwned::to_owned);
+    let ack_enc_epoch = verify.acknowledged_encryption_key_epoch;
 
-    let (payload, envelope_hash, revision, updated_at, remote_device) =
+    let (payload, envelope_hash, revision, updated_at, remote_device, verified, manifest_chain) =
         tokio::task::spawn_blocking(
-            move || -> Result<(TeamVaultPayload, String, u64, String, String), TeamSyncError> {
-                let env: VaultEncryptedEnvelope = serde_json::from_slice(&raw_bytes)
-                    .map_err(|e| TeamSyncError::Payload(format!("invalid team envelope: {e}")))?;
-                let hash = env.envelope_hash();
-                let rev = env.revision;
-                let ts = env.updated_at.clone();
-                let dev = env.device_name.clone();
+            move || -> Result<
+                (
+                    TeamVaultPayload,
+                    String,
+                    u64,
+                    String,
+                    String,
+                    VerifiedTeamPush,
+                    Vec<SignedMemberManifest>,
+                ),
+                TeamSyncError,
+            > {
+                let signed: SignedTeamPushEnvelope =
+                    serde_json::from_slice(&raw_bytes).map_err(|e| {
+                        TeamSyncError::Payload(format!(
+                            "invalid or unsigned team envelope (Ed25519 signature required): {e}"
+                        ))
+                    })?;
 
+                // 1. CRYPTOGRAPHIC VERIFICATION BEFORE DECRYPTION!
+                let verified = verify_signed_team_push(
+                    &signed,
+                    &vault_id,
+                    &namespace,
+                    TEAM_VAULT_SCOPE,
+                    trusted_manifest_clone.as_ref(),
+                    pinned_root_clone.as_deref(),
+                    ack_enc_epoch,
+                )?;
+
+                let hash = signed.signed_envelope_hash();
+                let rev = signed.encrypted_envelope.revision;
+                let ts = signed.encrypted_envelope.updated_at.clone();
+                let dev = signed.encrypted_envelope.device_name.clone();
+                let chain = signed.manifest_chain.clone();
+
+                // 2. Decrypt AEAD payload ONLY after Ed25519 + manifest + role checks passed!
                 let plain = decrypt_vault_envelope_checked(
-                    &env,
+                    &signed.encrypted_envelope,
                     &pass_clone,
                     Some(&vault_id),
                     Some(&namespace),
@@ -461,13 +588,22 @@ pub async fn execute_team_pull(
                         "team payload vault_id mismatch".to_string(),
                     )));
                 }
-                Ok((parsed, hash, rev, ts, dev))
+                Ok((parsed, hash, rev, ts, dev, verified, chain))
             },
         )
         .await
         .map_err(|e| TeamSyncError::Payload(e.to_string()))??;
 
-    let read_only = team.role == TeamVaultRole::ReadOnly;
+    // Derive read_only strictly from the cryptographically verified manifest role when present!
+    let verified_local_role = verified
+        .verified_manifest
+        .body
+        .find_member(&team.local_member_id)
+        .map(|m| m.role);
+    let read_only = match verified_local_role {
+        Some(TeamMemberRole::Viewer) => true,
+        Some(_) | None => team.role == TeamVaultRole::ReadOnly,
+    };
     let mut synced_items = Vec::new();
     let mut synced_host_ids = Vec::new();
     let mut synced_tunnel_ids = Vec::new();
@@ -568,6 +704,8 @@ pub async fn execute_team_pull(
         etag,
         remote_device: Some(remote_device),
         payload: Some(payload),
+        verified: Some(verified),
+        manifest_chain,
     })
 }
 
@@ -760,10 +898,46 @@ mod tests {
     use super::*;
     use crate::config::{ProviderKind, ProviderSecrets, TeamSyncCategories};
     use crate::providers::build_team_provider;
+    use crate::team_crypto::{
+        MemberPublicKey, TeamMemberRecord, bootstrap_team_owner_manifest,
+        generate_and_store_signing_key, upsert_member_and_sign_manifest,
+    };
+    use pawsh_ssh::credentials::InMemoryCredentialStore;
 
     #[tokio::test]
     async fn team_vault_enforces_namespace_isolation_and_readonly_vs_readwrite_policy() {
         let sync_dir = std::env::temp_dir().join(format!("pawsh-team-sync-{}", Uuid::new_v4()));
+        let creds = InMemoryCredentialStore::new();
+        let (owner_key, mut trusted_a) =
+            bootstrap_team_owner_manifest(&creds, "sre-prod", "alice", "Alice SRE")
+                .await
+                .expect("bootstrap team A owner");
+        let viewer_key = generate_and_store_signing_key(&creds, "sre-prod", "viewer-carol")
+            .await
+            .expect("viewer key");
+        let epoch2 = upsert_member_and_sign_manifest(
+            &creds,
+            &trusted_a,
+            "alice",
+            &owner_key.key_id,
+            TeamMemberRecord {
+                member_id: "viewer-carol".to_string(),
+                display_name: "Carol Viewer".to_string(),
+                role: TeamMemberRole::Viewer,
+                public_keys: vec![MemberPublicKey {
+                    key_id: viewer_key.key_id.clone(),
+                    public_key_b64: viewer_key.public_key_b64.clone(),
+                    created_at: viewer_key.created_at.clone(),
+                }],
+            },
+        )
+        .await
+        .expect("add viewer");
+        trusted_a
+            .advance_with_verified(&[], epoch2)
+            .expect("advance epoch 2");
+        let root_pin_a = owner_key.public_key_b64.clone();
+
         let mut cfg = CloudSyncConfig {
             provider: ProviderKind::LocalFolder,
             folder_path: sync_dir.to_string_lossy().into_owned(),
@@ -777,11 +951,22 @@ mod tests {
             vault_id: "sre-prod".to_string(),
             name: "SRE Production".to_string(),
             role: TeamVaultRole::ReadWrite,
+            local_member_id: "alice".to_string(),
+            local_signing_key_id: Some(owner_key.key_id.clone()),
+            pinned_root_owner_pubkey_b64: Some(root_pin_a.clone()),
             categories: TeamSyncCategories::default(),
             ..TeamVaultConfig::default()
         };
+        // Even if Viewer spoofs local `role = ReadWrite`, cryptographic manifest check blocks push!
+        let team_a_spoofed_viewer = TeamVaultConfig {
+            role: TeamVaultRole::ReadWrite,
+            local_member_id: "viewer-carol".to_string(),
+            local_signing_key_id: Some(viewer_key.key_id.clone()),
+            ..team_a_rw.clone()
+        };
         let team_a_ro = TeamVaultConfig {
             role: TeamVaultRole::ReadOnly,
+            local_member_id: "viewer-carol".to_string(),
             ..team_a_rw.clone()
         };
         let team_b_rw = TeamVaultConfig {
@@ -824,37 +1009,54 @@ enabled = true
         assert_eq!(payload.shared_hosts.len(), 1);
         assert!(payload.environment_tags.contains_key("host:prod-bastion"));
 
-        // 1. ReadOnly member MUST be blocked from pushing BEFORE any remote mutation!
+        // 1. Viewer with SPOOFED client ReadWrite flag MUST be cryptographically rejected!
         let prov_a = build_team_provider(&cfg, &secrets, &team_a_ro).unwrap();
-        let blocked = execute_team_push(
+        let blocked_viewer = execute_team_push(
             prov_a.as_ref(),
-            &cfg,
-            &team_a_ro,
-            &team_a_pass,
-            &payload,
-            false,
-            KdfParams::TEST_FAST,
+            TeamPushRequest {
+                cfg: &cfg,
+                team: &team_a_spoofed_viewer,
+                team_passphrase: &team_a_pass,
+                payload: &payload,
+                signing: TeamPushSigningContext {
+                    credential_store: &creds,
+                    trusted_manifest: &trusted_a,
+                    author_member_id: "viewer-carol",
+                    author_key_id: &viewer_key.key_id,
+                },
+                force: false,
+                kdf_params: KdfParams::TEST_FAST,
+            },
         )
         .await;
         assert!(matches!(
-            blocked,
-            Err(TeamSyncError::ReadOnlyPolicyBlocked { ref vault_id, .. }) if vault_id == "sre-prod"
+            blocked_viewer,
+            Err(TeamSyncError::Signature(
+                TeamCryptoError::ViewerPushForbidden { .. }
+            ))
         ));
-        // Nothing written to remote namespace!
         assert!(prov_a.fetch_envelope().await.unwrap().is_none());
 
-        // 2. ReadWrite member pushes cleanly into isolated namespace `team/sre-prod/vault.json`!
+        // 2. Authorized Owner pushes cleanly into isolated namespace `team/sre-prod/vault.json`!
         let pushed = execute_team_push(
             prov_a.as_ref(),
-            &cfg,
-            &team_a_rw,
-            &team_a_pass,
-            &payload,
-            false,
-            KdfParams::TEST_FAST,
+            TeamPushRequest {
+                cfg: &cfg,
+                team: &team_a_rw,
+                team_passphrase: &team_a_pass,
+                payload: &payload,
+                signing: TeamPushSigningContext {
+                    credential_store: &creds,
+                    trusted_manifest: &trusted_a,
+                    author_member_id: "alice",
+                    author_key_id: &owner_key.key_id,
+                },
+                force: false,
+                kdf_params: KdfParams::TEST_FAST,
+            },
         )
         .await
-        .expect("ReadWrite push succeeds");
+        .expect("Owner signed push succeeds");
         assert!(matches!(
             pushed,
             TeamPushOutcome::Pushed { revision: 1, .. }
@@ -871,8 +1073,7 @@ enabled = true
         let prov_b = build_team_provider(&cfg, &secrets, &team_b_rw).unwrap();
         assert!(prov_b.fetch_envelope().await.unwrap().is_none());
 
-        // 4. Attempting to decrypt Team A's envelope under Team B's namespace MUST fail AAD/HKDF auth
-        // even if someone copies the raw ciphertext into Team B's directory with the SAME passphrase!
+        // 4. Copying Team A's signed envelope into Team B MUST fail vault_id/namespace verification!
         let raw_a =
             std::fs::read(sync_dir.join("team").join("sre-prod").join("vault.json")).unwrap();
         std::fs::create_dir_all(sync_dir.join("team").join("data-eng")).unwrap();
@@ -883,21 +1084,31 @@ enabled = true
         .unwrap();
         let cross_ns = execute_team_pull(
             prov_b.as_ref(),
-            &team_b_rw,
-            &team_a_pass, // even with Team A's exact passphrase!
-            &toml::Table::new(),
-            None,
-            None,
-            false,
+            TeamPullRequest {
+                team: &team_b_rw,
+                team_passphrase: &team_a_pass,
+                local_config: &toml::Table::new(),
+                verify: TeamPullVerifyContext {
+                    trusted_manifest: None,
+                    pinned_root_owner_pubkey_b64: None,
+                    acknowledged_encryption_key_epoch: 1,
+                },
+                contributors: None,
+                credential_store: None,
+                enforce_production_kdf: false,
+            },
         )
         .await;
         assert!(matches!(
             cross_ns,
-            Err(TeamSyncError::Crypto(CryptoError::AuthenticationFailed(_)))
+            Err(TeamSyncError::Signature(TeamCryptoError::MetadataMismatch(
+                _
+            )))
         ));
         let _ = team_b_pass;
 
-        // 5. ReadOnly member pulls from Team A cleanly: personal hosts preserved, team hosts marked read-only!
+        // 5. Viewer pulls from Team A cleanly: verified manifest marks team hosts read-only
+        //    EVEN IF the local team config had role = ReadWrite!
         let personal_tbl: toml::Table = toml::from_str(
             r#"
 [[plugins.settings."pawsh.ssh".hosts]]
@@ -911,26 +1122,37 @@ username = "me"
         .unwrap();
         let pulled = execute_team_pull(
             prov_a.as_ref(),
-            &team_a_ro,
-            &team_a_pass,
-            &personal_tbl,
-            None,
-            None,
-            false,
+            TeamPullRequest {
+                team: &team_a_spoofed_viewer,
+                team_passphrase: &team_a_pass,
+                local_config: &personal_tbl,
+                verify: TeamPullVerifyContext {
+                    trusted_manifest: None,
+                    pinned_root_owner_pubkey_b64: Some(&root_pin_a),
+                    acknowledged_encryption_key_epoch: 1,
+                },
+                contributors: None,
+                credential_store: None,
+                enforce_production_kdf: false,
+            },
         )
         .await
-        .expect("ReadOnly pull succeeds");
+        .expect("Viewer pull succeeds and verifies Ed25519 signature");
         assert!(!pulled.empty);
         assert_eq!(pulled.revision, 1);
         assert_eq!(pulled.synced_items.len(), 1);
         assert!(pulled.synced_items[0].read_only);
         assert_eq!(pulled.synced_items[0].env_tag.as_deref(), Some("PROD"));
+        assert_eq!(
+            pulled.verified.as_ref().map(|v| v.author_role),
+            Some(TeamMemberRole::Owner)
+        );
 
         let merged = pulled.merged_config.expect("merged config");
         let hosts = merged["plugins"]["settings"]["pawsh.ssh"]["hosts"]
             .as_array()
             .unwrap();
-        assert_eq!(hosts.len(), 2); // Personal host preserved + team host added!
+        assert_eq!(hosts.len(), 2);
         let team_host = hosts
             .iter()
             .find(|h| h["id"].as_str() == Some("prod-bastion"))
@@ -970,7 +1192,6 @@ username = "me"
             "team--sre-prod--vault.json"
         );
 
-        // Path traversal / invalid vault IDs MUST fail cleanly!
         team_namespace("../escape").unwrap_err();
         team_namespace("a/b").unwrap_err();
         team_namespace("").unwrap_err();
@@ -984,6 +1205,12 @@ username = "me"
         let remote_path = sync_dir.join("team-corrupt.enc.json");
         std::fs::write(&remote_path, b"not-json-at-all").unwrap();
 
+        let creds = InMemoryCredentialStore::new();
+        let (owner_key, trusted) =
+            bootstrap_team_owner_manifest(&creds, "ops-corrupt", "alice", "Alice")
+                .await
+                .expect("bootstrap");
+
         let provider = crate::providers::folder::LocalFolderProvider::new(
             &sync_dir.to_string_lossy(),
             "team-corrupt.enc.json",
@@ -994,6 +1221,8 @@ username = "me"
             vault_id: "ops-corrupt".to_string(),
             name: "Ops Corrupt".to_string(),
             role: TeamVaultRole::ReadWrite,
+            local_member_id: "alice".to_string(),
+            local_signing_key_id: Some(owner_key.key_id.clone()),
             ..TeamVaultConfig::default()
         };
         let pass = Zeroizing::new("team-corrupt-passphrase-123".to_string());
@@ -1003,24 +1232,47 @@ username = "me"
 
         let push_err = execute_team_push(
             &provider,
-            &cfg,
-            &team,
-            &pass,
-            &payload,
-            false,
-            KdfParams::TEST_FAST,
+            TeamPushRequest {
+                cfg: &cfg,
+                team: &team,
+                team_passphrase: &pass,
+                payload: &payload,
+                signing: TeamPushSigningContext {
+                    credential_store: &creds,
+                    trusted_manifest: &trusted,
+                    author_member_id: "alice",
+                    author_key_id: &owner_key.key_id,
+                },
+                force: false,
+                kdf_params: KdfParams::TEST_FAST,
+            },
         )
         .await
         .err()
         .expect("non-forced team push must reject corrupted remote envelope");
         assert!(matches!(push_err, TeamSyncError::Payload(ref m) if m.contains("corrupted")));
 
-        let pull_err = execute_team_pull(&provider, &team, &pass, &local_tbl, None, None, false)
-            .await
-            .err()
-            .expect("team pull must reject corrupted remote envelope");
+        let pull_err = execute_team_pull(
+            &provider,
+            TeamPullRequest {
+                team: &team,
+                team_passphrase: &pass,
+                local_config: &local_tbl,
+                verify: TeamPullVerifyContext {
+                    trusted_manifest: Some(&trusted.current),
+                    pinned_root_owner_pubkey_b64: trusted.pinned_root_owner_pubkey_b64.as_deref(),
+                    acknowledged_encryption_key_epoch: 1,
+                },
+                contributors: None,
+                credential_store: None,
+                enforce_production_kdf: false,
+            },
+        )
+        .await
+        .err()
+        .expect("team pull must reject corrupted remote envelope");
         assert!(
-            matches!(pull_err, TeamSyncError::Payload(ref m) if m.contains("invalid team envelope"))
+            matches!(pull_err, TeamSyncError::Payload(ref m) if m.contains("invalid or unsigned team envelope"))
         );
 
         let _ = std::fs::remove_dir_all(&sync_dir);

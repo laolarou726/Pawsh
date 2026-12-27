@@ -127,7 +127,15 @@ pub fn export_payload(
                 if pid == PLUGIN_ID || APPEARANCE_PLUGIN_IDS.contains(&pid.as_str()) {
                     continue;
                 }
-                other_map.insert(pid.clone(), toml_to_json(val)?);
+                let mut json_val = toml_to_json(val)?;
+                // SSH host profiles are owned exclusively by the sanitized `hosts` personal scope
+                // so toggling `hosts = false` never leaks or overwrites SSH host lists.
+                if pid == "pawsh.ssh"
+                    && let Some(obj) = json_val.as_object_mut()
+                {
+                    obj.remove("hosts");
+                }
+                other_map.insert(pid.clone(), json_val);
             }
         }
         payload.other_plugin_settings = Some(other_map);
@@ -232,6 +240,14 @@ pub fn merge_payload_into_config(
     if scopes.plugins
         && let Some(other_map) = &payload.other_plugin_settings
     {
+        // Preserve local `pawsh.ssh.hosts` when merging general plugin settings; host profiles
+        // are merged explicitly and idempotently by the dedicated `hosts` personal scope.
+        let preserved_ssh_hosts = settings_tbl
+            .get("pawsh.ssh")
+            .and_then(toml::Value::as_table)
+            .and_then(|ssh| ssh.get("hosts"))
+            .cloned();
+
         let keys_to_remove: Vec<String> = settings_tbl
             .keys()
             .filter(|k| k.as_str() != PLUGIN_ID && !APPEARANCE_PLUGIN_IDS.contains(&k.as_str()))
@@ -244,7 +260,24 @@ pub fn merge_payload_into_config(
             if pid == PLUGIN_ID || APPEARANCE_PLUGIN_IDS.contains(&pid.as_str()) {
                 continue;
             }
-            settings_tbl.insert(pid.clone(), json_to_toml(val)?);
+            let mut converted = json_to_toml(val)?;
+            if pid == "pawsh.ssh"
+                && let Some(tbl) = converted.as_table_mut()
+            {
+                tbl.remove("hosts");
+            }
+            settings_tbl.insert(pid.clone(), converted);
+        }
+        if let Some(local_hosts) = preserved_ssh_hosts {
+            let ssh_entry = settings_tbl
+                .entry("pawsh.ssh".to_string())
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+            if !ssh_entry.is_table() {
+                *ssh_entry = toml::Value::Table(toml::Table::new());
+            }
+            if let Some(ssh_tbl) = ssh_entry.as_table_mut() {
+                ssh_tbl.insert("hosts".to_string(), local_hosts);
+            }
         }
     }
 

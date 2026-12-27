@@ -2460,4 +2460,111 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a11y_wiring_supports_p55_oobe_cloud_sync_and_team_security_modal_in_en_and_zh_cn() {
+        use pawsh_app::oobe::i18n::{OOBE_BUNDLES, OOBE_I18N_OWNER, OobeKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(&PluginId::new(OOBE_I18N_OWNER), OOBE_BUNDLES);
+
+        // OOBE Cloud Sync onboarding keys resolve cleanly in BOTH locales (including --no-default-features!).
+        for locale in [Locale::En, Locale::ZhCn] {
+            reg.set_locale(locale);
+            for key in [
+                OobeKey::CloudSyncSectionTitle,
+                OobeKey::CloudSyncAutoToggleTitle,
+                OobeKey::CloudSyncAutoToggleDesc,
+                OobeKey::CloudSyncIntervalLabel,
+                OobeKey::SummaryCloudSyncTitle,
+                OobeKey::SummaryCloudSyncOff,
+            ] {
+                let text = reg.msg(key);
+                assert!(
+                    !text.is_empty() && text.as_ref() != key.key(),
+                    "missing OOBE Cloud Sync translation for {key:?} in {locale:?}"
+                );
+            }
+            let secs = reg.fmt(OobeKey::cloud_sync_interval_secs(60u64));
+            let mins = reg.fmt(OobeKey::cloud_sync_interval_mins(5u64));
+            let summary_on = reg.fmt(OobeKey::summary_cloud_sync_on("60s"));
+            assert!(!secs.is_empty() && !mins.is_empty() && summary_on.contains("60s"));
+        }
+
+        #[cfg(feature = "plugin-cloud-sync")]
+        {
+            use pawsh_plugin_cloud_sync::i18n::{BUNDLES as CS_BUNDLES, CloudSyncKey};
+
+            reg.register_bundles(
+                &PluginId::new(pawsh_plugin_cloud_sync::PLUGIN_ID),
+                CS_BUNDLES,
+            );
+            for locale in [Locale::En, Locale::ZhCn] {
+                reg.set_locale(locale);
+                for key in [
+                    CloudSyncKey::ScopeHosts,
+                    CloudSyncKey::ScopeKeybindings,
+                    CloudSyncKey::ScopeLaunchConfigs,
+                    CloudSyncKey::ScopeRunbooks,
+                    CloudSyncKey::ScopeHistory,
+                    CloudSyncKey::TeamSignedBadge,
+                    CloudSyncKey::TeamEncRotationBadge,
+                    CloudSyncKey::TeamSecurityTitle,
+                    CloudSyncKey::TeamSigningKeyRotateBtn,
+                    CloudSyncKey::TeamRevokeKeyBtn,
+                    CloudSyncKey::TeamAuditSection,
+                    CloudSyncKey::TeamAuditBadgeVerified,
+                    CloudSyncKey::TeamAuditBadgeTampered,
+                ] {
+                    let text = reg.msg(key);
+                    assert!(
+                        !text.is_empty() && text.as_ref() != key.key(),
+                        "missing Cloud Sync 2.0 translation for {key:?} in {locale:?}"
+                    );
+                }
+
+                // Team Security & Audit modal focus trap push/pop & exact terminal focus restoration.
+                let probe = Arc::new(TestA11yBridge::new());
+                let mut ctrl = A11yController::with_bridge(
+                    "Pawsh",
+                    locale,
+                    Box::new(SharedTestBridge(Arc::clone(&probe))),
+                );
+                let pane_id = PaneId::new();
+                let term_node_id = pane_a11y_node_id(pane_id);
+                sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("sre-prod — ssh"), locale);
+
+                let modal_title = reg.msg(CloudSyncKey::TeamSecurityTitle).into_owned();
+                assert_eq!(
+                    push_plugin_overlay_modal_scope(&mut ctrl, &modal_title, locale),
+                    Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+                );
+                assert!(ctrl.focus_manager().is_trapped());
+                assert_eq!(
+                    ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                    FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_LIST)
+                );
+                assert_eq!(
+                    ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                    FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_CLOSE)
+                );
+                ctrl.tree()
+                    .validate()
+                    .expect("A11yTree valid with Team Security & Audit modal mounted");
+                assert_eq!(
+                    pop_modal_scope_with_nodes(
+                        &mut ctrl,
+                        FOCUS_SCOPE_PLUGIN_OVERLAY,
+                        A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+                    ),
+                    Some(term_node_id)
+                );
+                assert!(!ctrl.focus_manager().is_trapped());
+                assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+                ctrl.tree()
+                    .validate()
+                    .expect("A11yTree valid after closing Team Security & Audit modal");
+            }
+        }
+    }
 }
