@@ -2,7 +2,7 @@
   #error "AppVersion define is required"
 #endif
 #ifndef AppNumericVersion
-  #define AppNumericVersion "1.11.0.0"
+  #define AppNumericVersion "1.12.0.0"
 #endif
 #ifndef AppArch
   #define AppArch "x86_64"

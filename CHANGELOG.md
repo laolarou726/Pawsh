@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-28
+
+### Highlights
+
+Delivers Phase 5 — **Productivity & Workflows** across workspaces, runbooks, snippets, triggers, notifications, cloud/team sync, IntelliSense, and customizable side panels: introduces reusable **Named Launch Configs** (`pawsh cli launch`, OS Jump List / Dock / `.desktop` quicklists) and SHA-256-pinned **`.pawsh/workspace.toml` Project Workspace Trust**; launches an interactive **Markdown & Warp YAML Workflows / Runbooks** drawer (`pawsh.runbooks`) powered by a shared parameterized template engine (`pawsh_core::template`); upgrades **Snippets 2.0 & Triggers 2.0** with YAML/JSON import/export, choice variables, guarded SSH host-group execution, confirmation-gated scripts, keychain webhooks, lock-free WCAG-AAA inline highlighting, and an iTerm2-style Captured Output panel; expands **Notifications 2.0** with zero-idle-wakeup Silence & Background Activity alerts plus keychain-backed ntfy/Webhook/Slack/Telegram push channels; hardens **Cloud Sync 2.0** with 5 encrypted personal scopes, opt-in onboarding debounced auto-sync, and Ed25519-signed Team Vault manifests with cryptographic role enforcement, key revocation, and a tamper-evident audit trail; adds bounded **Fig/withfig JSON IntelliSense specs** and a SHA-256-verified Community Spec Pack; and introduces **configurable Left/Right side-panel docking** across all plugins alongside a new **Local & Remote History side-panel plugin** (`pawsh.history`).
+
 ### Added
 
 - **Cloud Sync 2.0 Encrypted Personal Scopes (`pawsh.cloud_sync`, `pawsh-app`)**: Added individually toggleable, end-to-end encrypted personal sync scopes for **SSH Host List** (non-secret metadata only, preserving nested folders and TOTP/SSH-config metadata without passwords, keys, or TOTP secrets), **Custom Keybindings** (atomic persistence with immediate live resync), **Named Launch Configs** (user `launch_configs.toml` with mandatory P1.5 secret redaction, strictly excluding `.pawsh/workspace.toml` and `workspace_trust.json`), **Markdown Runbooks** (decoupled via `RunbooksSyncProvider`), and hardened **Command History** (export/import secret redaction, 8 MiB payload cap, idempotent deduplicating merge), with explicit per-scope sync status and error reporting.
