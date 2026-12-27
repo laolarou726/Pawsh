@@ -1888,6 +1888,112 @@ pawsh_core::define_catalog! {
             en: "Right",
             zh_cn: "右侧",
         },
+
+        // About / Advanced: Settings Export, Import Preview Diff, and Reset All Settings (P6.4)
+        AboutSettingsBundleSection => "about.settings_bundle.section" {
+            en: "BACKUP & RESET",
+            zh_cn: "备份与重置",
+        },
+        AboutSettingsBundleTitle => "about.settings_bundle.title" {
+            en: "Settings Backup & Portability",
+            zh_cn: "配置备份与迁移",
+        },
+        AboutSettingsBundleDesc => "about.settings_bundle.desc" {
+            en: "Export or import settings bundles (.zip) with secrets excluded, or reset config.toml to defaults with automatic backup.",
+            zh_cn: "导出或导入不含敏感凭据的配置包（.zip），或自动备份后将 config.toml 重置为默认配置。",
+        },
+        AboutSettingsBundleExport => "about.settings_bundle.export" {
+            en: "Export Settings…",
+            zh_cn: "导出配置…",
+        },
+        AboutSettingsBundleImport => "about.settings_bundle.import" {
+            en: "Import Settings…",
+            zh_cn: "导入配置…",
+        },
+        AboutSettingsBundleReset => "about.settings_bundle.reset" {
+            en: "Reset All Settings…",
+            zh_cn: "重置所有设置…",
+        },
+        AboutSettingsBundleImportModalTitle => "about.settings_bundle.import_modal.title" {
+            en: "Import Settings Preview",
+            zh_cn: "导入配置预览",
+        },
+        AboutSettingsBundleImportModalMeta => "about.settings_bundle.import_modal.meta" (fn about_settings_bundle_import_modal_meta(version, exported_at)) {
+            en: "Exported from Pawsh v{version} · {exported_at}",
+            zh_cn: "导出自 Pawsh v{version} · {exported_at}",
+        },
+        AboutSettingsBundleImportModalFilesHeading => "about.settings_bundle.import_modal.files_heading" {
+            en: "FILES IN BUNDLE",
+            zh_cn: "配置包内文件",
+        },
+        AboutSettingsBundleImportModalChangesHeading => "about.settings_bundle.import_modal.changes_heading" {
+            en: "CONFIG.TOML CHANGES",
+            zh_cn: "CONFIG.TOML 变更详情",
+        },
+        AboutSettingsBundleImportModalNoChanges => "about.settings_bundle.import_modal.no_changes" {
+            en: "No config.toml value differences detected.",
+            zh_cn: "未检测到 config.toml 配置值差异。",
+        },
+        AboutSettingsBundleImportModalBackupNote => "about.settings_bundle.import_modal.backup_note" {
+            en: "A timestamped backup of your current settings will be saved automatically before applying.",
+            zh_cn: "应用导入前将自动保存当前配置的时间戳备份。",
+        },
+        AboutSettingsBundleImportModalApply => "about.settings_bundle.import_modal.apply" {
+            en: "Apply Import",
+            zh_cn: "确认导入",
+        },
+        AboutSettingsBundleImportModalFileAdded => "about.settings_bundle.import_modal.file_added" {
+            en: "Added",
+            zh_cn: "新增",
+        },
+        AboutSettingsBundleImportModalFileModified => "about.settings_bundle.import_modal.file_modified" {
+            en: "Modified",
+            zh_cn: "修改",
+        },
+        AboutSettingsBundleImportModalFileUnchanged => "about.settings_bundle.import_modal.file_unchanged" {
+            en: "Unchanged",
+            zh_cn: "无变化",
+        },
+        AboutSettingsBundleImportModalDiffAdded => "about.settings_bundle.import_modal.diff_added" {
+            en: "Added",
+            zh_cn: "新增",
+        },
+        AboutSettingsBundleImportModalDiffChanged => "about.settings_bundle.import_modal.diff_changed" {
+            en: "Changed",
+            zh_cn: "变更",
+        },
+        AboutSettingsBundleImportModalDiffRemoved => "about.settings_bundle.import_modal.diff_removed" {
+            en: "Removed",
+            zh_cn: "移除",
+        },
+        AboutSettingsBundleImportWarningUnknown => "about.settings_bundle.import_modal.warn_unknown" (fn about_settings_bundle_import_warning_unknown(count, keys)) {
+            en: "{count, plural, one {# unknown key} other {# unknown keys}} will be ignored: {keys}",
+            zh_cn: "将忽略 {count} 个未知配置项：{keys}",
+        },
+        AboutSettingsBundleImportWarningMigration => "about.settings_bundle.import_modal.warn_migration" (fn about_settings_bundle_import_warning_migration(from_ver, to_ver)) {
+            en: "Config schema will be upgraded automatically from v{from_ver} to v{to_ver}.",
+            zh_cn: "配置架构将自动从 v{from_ver} 升级至 v{to_ver}。",
+        },
+        AboutSettingsBundleImportWarningFuture => "about.settings_bundle.import_modal.warn_future" (fn about_settings_bundle_import_warning_future(file_ver, supported_ver)) {
+            en: "Bundle uses newer config schema v{file_ver} (supported: v{supported_ver}); loaded best-effort.",
+            zh_cn: "配置包使用更新的架构版本 v{file_ver}（当前支持 v{supported_ver}），将尽力加载。",
+        },
+        AboutSettingsBundleImportWarningRedacted => "about.settings_bundle.import_modal.warn_redacted" (fn about_settings_bundle_import_warning_redacted(count)) {
+            en: "Bundle contains {count, plural, one {# redacted placeholder} other {# redacted placeholders}} where secrets were excluded on export.",
+            zh_cn: "配置包包含 {count} 处导出时自动脱敏的占位符，导入后请按需重新填写凭据。",
+        },
+        AboutSettingsBundleResetModalTitle => "about.settings_bundle.reset_modal.title" {
+            en: "Reset All Settings?",
+            zh_cn: "重置所有设置？",
+        },
+        AboutSettingsBundleResetModalBody => "about.settings_bundle.reset_modal.body" {
+            en: "This restores config.toml to clean Pawsh defaults (schema v2). A timestamped backup of your current config.toml will be created automatically before resetting.",
+            zh_cn: "此操作会将 config.toml 恢复为干净的 Pawsh 默认配置（架构 v2）。重置前将自动为当前的 config.toml 创建时间戳备份。",
+        },
+        AboutSettingsBundleResetModalConfirm => "about.settings_bundle.reset_modal.confirm" {
+            en: "Reset to Defaults",
+            zh_cn: "恢复默认设置",
+        },
     }
 }
 

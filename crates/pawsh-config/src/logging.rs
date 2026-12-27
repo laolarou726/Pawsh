@@ -3,6 +3,7 @@
 use pawsh_core::{
     DEFAULT_LOG_CHANNEL_CAPACITY, LogLevel, LogRotationConfig, expand_tilde_with_home,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -41,13 +42,14 @@ where
 }
 
 /// Persisted configuration for Pawsh's non-blocking rotating file logger.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct LogConfig {
     /// Master switch for writing application logs to rotating files on disk.
     #[serde(default = "default_logging_enabled")]
     pub enabled: bool,
     /// Active log verbosity level (`error`, `warn`, `info`, `debug`, `trace`).
+    #[schemars(with = "crate::schema::LogLevelSchema")]
     pub level: LogLevel,
     /// Maximum size of a single log file in MiB before rolling (`1..=100`, default `10`).
     #[serde(default = "default_max_file_size_mb")]

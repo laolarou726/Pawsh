@@ -2,22 +2,32 @@ use crate::appearance::ProfileAppearancesConfig;
 use crate::history::HistorySettings;
 use crate::keybindings::KeybindingsConfig;
 use crate::logging::LogConfig;
+use crate::migrations::{CURRENT_CONFIG_VERSION, default_config_version};
 use crate::plugins::PluginsConfig;
 use crate::terminal::TerminalSettings;
 use crate::ui::UiSettings;
 use crate::update::UpdateSettings;
 use crate::window::WindowSettings;
 use crate::workspace::WorkspaceSettings;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Top-level persisted Pawsh configuration (`config.toml`).
 ///
-/// Core owns `[terminal]`, `[ui]`, `[window]`, `[workspace]`, `[logging]`, `[update]`,
-/// `[keybindings]`, and `[plugins]`; all non-core feature settings (SSH hosts, active theme,
-/// acrylic backdrop, status bar visibility, etc.) live inside `[plugins.settings.*]`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Core owns `config_version`, `[terminal]`, `[ui]`, `[window]`, `[workspace]`, `[history]`,
+/// `[logging]`, `[update]`, `[keybindings]`, `[profile_appearances]`, and `[plugins]`;
+/// all non-core feature settings (SSH hosts, active theme, acrylic backdrop, status bar
+/// visibility, etc.) live inside `[plugins.settings.*]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
+#[schemars(title = "Pawsh Configuration")]
 pub struct AppConfig {
+    /// Persisted configuration schema version (`CURRENT_CONFIG_VERSION = 2`).
+    ///
+    /// Legacy unversioned `1.x` configs are migrated automatically through the versioned
+    /// migration pipeline (`v0 -> v1 -> v2`) with an atomic pre-migration backup.
+    #[serde(default = "default_config_version")]
+    pub config_version: u32,
     pub terminal: TerminalSettings,
     #[serde(default)]
     pub ui: UiSettings,
@@ -38,10 +48,29 @@ pub struct AppConfig {
     pub plugins: PluginsConfig,
 }
 
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            config_version: CURRENT_CONFIG_VERSION,
+            terminal: TerminalSettings::default(),
+            ui: UiSettings::default(),
+            window: WindowSettings::default(),
+            workspace: WorkspaceSettings::default(),
+            history: HistorySettings::default(),
+            logging: LogConfig::default(),
+            update: UpdateSettings::default(),
+            keybindings: KeybindingsConfig::default(),
+            profile_appearances: ProfileAppearancesConfig::default(),
+            plugins: PluginsConfig::default(),
+        }
+    }
+}
+
 impl AppConfig {
     /// Returns a clamped copy with all numeric bounds and overrides sanitized.
     pub fn clamped(&self) -> Self {
         Self {
+            config_version: self.config_version.max(CURRENT_CONFIG_VERSION),
             terminal: self.terminal.clamped(),
             ui: self.ui.clamped(),
             window: self.window.clamped(),

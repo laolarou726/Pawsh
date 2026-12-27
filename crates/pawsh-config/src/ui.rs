@@ -2,11 +2,12 @@
 
 use crate::app_config::AppConfig;
 use pawsh_core::Locale;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Horizontal workspace edge where a collapsible plugin side panel is docked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SidePanelDock {
     #[default]
@@ -68,7 +69,7 @@ impl SidePanelDock {
 }
 
 /// Behavior when closing a Pawsh window that still has active terminal sessions.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowCloseBehavior {
     /// Prompt with a confirmation dialog when active sessions exist in the window.
@@ -79,7 +80,7 @@ pub enum WindowCloseBehavior {
 }
 
 /// Controls where active sessions/tabs are displayed in the workbench chrome.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActiveSessionsDisplay {
     /// Show active sessions only in the top titlebar tab strip (default).
@@ -138,7 +139,7 @@ impl ActiveSessionsDisplay {
 }
 
 /// Overall chrome and control spacing density style (`Comfortable` vs `Compact`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UiDensity {
     /// Standard spacious chrome and control padding (default).
@@ -200,10 +201,11 @@ const fn default_ui_scale() -> f32 {
 }
 
 /// Persisted core UI preferences (always active even in pure Core mode).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UiSettings {
     /// Explicit UI language override (`Some(Locale::En)` / `Some(Locale::ZhCn)`), or `None` to follow OS locale.
+    #[schemars(with = "Option<crate::schema::LocaleSchema>")]
     pub locale: Option<Locale>,
     /// Whether the Out-of-Box Experience (OOBE) first-run setup wizard has been completed or skipped.
     ///

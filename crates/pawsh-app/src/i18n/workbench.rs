@@ -1130,6 +1130,90 @@ pawsh_core::define_catalog! {
             en: "Dismiss",
             zh_cn: "知道了",
         },
+
+        // Unknown-keys & future-config-version non-fatal warning banner (P6.4)
+        ConfigUnknownKeysTitle => "config_unknown_keys.title" {
+            en: "Unknown keys in config.toml",
+            zh_cn: "config.toml 包含未知配置项",
+        },
+        ConfigUnknownKeysFutureTitle => "config_unknown_keys.future_title" {
+            en: "config.toml was saved by a newer version of Pawsh",
+            zh_cn: "config.toml 由更新版本的 Pawsh 保存",
+        },
+        ConfigUnknownKeysCountBadge => "config_unknown_keys.count_badge" (fn config_unknown_keys_count_badge(count)) {
+            en: "{count, plural, one {# unknown key} other {# unknown keys}}",
+            zh_cn: "{count} 个未知配置项",
+        },
+        ConfigUnknownKeysFutureBadge => "config_unknown_keys.future_badge" (fn config_unknown_keys_future_badge(file_ver, supported_ver)) {
+            en: "v{file_ver} > v{supported_ver}",
+            zh_cn: "v{file_ver} > v{supported_ver}",
+        },
+        ConfigUnknownKeysDetail => "config_unknown_keys.detail" (fn config_unknown_keys_detail(keys)) {
+            en: "Ignored for compatibility: {keys}",
+            zh_cn: "已为兼容性忽略：{keys}",
+        },
+        ConfigUnknownKeysDetailMore => "config_unknown_keys.detail_more" (fn config_unknown_keys_detail_more(keys, remaining)) {
+            en: "Ignored for compatibility: {keys} (+{remaining} more)",
+            zh_cn: "已为兼容性忽略：{keys}（另有 {remaining} 项）",
+        },
+        ConfigUnknownKeysFutureDetail => "config_unknown_keys.future_detail" (fn config_unknown_keys_future_detail(file_ver, supported_ver)) {
+            en: "Schema v{file_ver} exceeds v{supported_ver}; loaded best-effort without downgrading.",
+            zh_cn: "配置版本 v{file_ver} 高于当前支持的 v{supported_ver}，已尽力加载且不会降级覆盖。",
+        },
+        ConfigUnknownKeysOpenConfig => "config_unknown_keys.open_config" {
+            en: "Open config.toml",
+            zh_cn: "打开 config.toml",
+        },
+        ConfigUnknownKeysDismiss => "config_unknown_keys.dismiss" {
+            en: "Dismiss",
+            zh_cn: "忽略",
+        },
+        ConfigUnknownKeysBannerA11y => "config_unknown_keys.banner_a11y" (fn config_unknown_keys_banner_a11y(detail)) {
+            en: "Configuration warning: {detail}",
+            zh_cn: "配置警告：{detail}",
+        },
+
+        // Settings bundle Export / Import / Reset feedback & file picker prompts (P6.4)
+        SettingsBundleExportSuccess => "settings_bundle.export.success" (fn settings_bundle_export_success(path)) {
+            en: "Settings exported to {path} (secrets excluded)",
+            zh_cn: "配置已导出至 {path}（已排除敏感凭据）",
+        },
+        SettingsBundleExportSuccessRedacted => "settings_bundle.export.success_redacted" (fn settings_bundle_export_success_redacted(path, count)) {
+            en: "Settings exported to {path} ({count, plural, one {# secret scrubbed} other {# secrets scrubbed}})",
+            zh_cn: "配置已导出至 {path}（已脱敏 {count} 处敏感信息）",
+        },
+        SettingsBundleExportFailed => "settings_bundle.export.failed" (fn settings_bundle_export_failed(error)) {
+            en: "Failed to export settings: {error}",
+            zh_cn: "导出配置失败：{error}",
+        },
+        SettingsBundleImportPickerPrompt => "settings_bundle.import.picker_prompt" {
+            en: "Select a Pawsh settings bundle (.zip) to import",
+            zh_cn: "选择要导入的 Pawsh 配置包（.zip）",
+        },
+        SettingsBundleImportInspectFailed => "settings_bundle.import.inspect_failed" (fn settings_bundle_import_inspect_failed(error)) {
+            en: "Invalid settings bundle: {error}",
+            zh_cn: "无效的配置包：{error}",
+        },
+        SettingsBundleImportSuccess => "settings_bundle.import.success" (fn settings_bundle_import_success(count, backup)) {
+            en: "Imported {count, plural, one {# file} other {# files}} · Backup saved to {backup}",
+            zh_cn: "已导入 {count} 个配置文件 · 备份已保存至 {backup}",
+        },
+        SettingsBundleImportFailed => "settings_bundle.import.failed" (fn settings_bundle_import_failed(error)) {
+            en: "Failed to import settings: {error}",
+            zh_cn: "导入配置失败：{error}",
+        },
+        SettingsBundleResetSuccessWithBackup => "settings_bundle.reset.success_with_backup" (fn settings_bundle_reset_success_with_backup(backup)) {
+            en: "All settings reset to defaults · Backup saved to {backup}",
+            zh_cn: "所有设置已重置为默认值 · 备份已保存至 {backup}",
+        },
+        SettingsBundleResetSuccess => "settings_bundle.reset.success" {
+            en: "All settings reset to defaults",
+            zh_cn: "所有设置已重置为默认值",
+        },
+        SettingsBundleResetFailed => "settings_bundle.reset.failed" (fn settings_bundle_reset_failed(error)) {
+            en: "Failed to reset settings: {error}",
+            zh_cn: "重置设置失败：{error}",
+        },
     }
 }
 

@@ -1,0 +1,1584 @@
+{
+  "$defs": {
+    "ActiveSessionsDisplay": {
+      "description": "Controls where active sessions/tabs are displayed in the workbench chrome.",
+      "oneOf": [
+        {
+          "const": "top_tab",
+          "description": "Show active sessions only in the top titlebar tab strip (default).",
+          "type": "string"
+        },
+        {
+          "const": "left_list",
+          "description": "Show active sessions only in the left sidebar list (hides the top tab strip).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Show active sessions in both the top tab strip and the left sidebar list.",
+          "type": "string"
+        }
+      ]
+    },
+    "AmbiguousWidth": {
+      "description": "JSON Schema proxy matching [`pawsh_core::AmbiguousWidth`] serde representation.",
+      "enum": [
+        "narrow",
+        "wide"
+      ],
+      "type": "string"
+    },
+    "AppearanceOverrides": {
+      "additionalProperties": false,
+      "description": "JSON Schema proxy matching [`pawsh_core::AppearanceOverrides`] fields.",
+      "properties": {
+        "background_image": {
+          "default": null,
+          "description": "Optional pane background image file path (supports leading `~` expansion).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "background_image_fit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundImageFit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional pane background image scaling mode (`cover`, `contain`, `fill`, `tile`, `center`)."
+        },
+        "background_image_opacity": {
+          "default": null,
+          "description": "Optional pane background image opacity (`0.0..=1.0`; defaults to `0.35` when image is set).",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cursor_blink": {
+          "default": null,
+          "description": "Optional cursor blink toggle override.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cursor_shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CursorShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional cursor shape override (`block`, `beam`, `underline`, `hollow_block`, `hidden`)."
+        },
+        "font_family": {
+          "description": "Optional primary terminal font family override (prepended ahead of global fallbacks).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "font_size": {
+          "default": null,
+          "description": "Optional terminal font size override in points (`9.0..=32.0`).",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "line_height": {
+          "default": null,
+          "description": "Optional terminal line height multiplier override (`1.00..=1.80`).",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "opacity": {
+          "default": null,
+          "description": "Optional terminal canvas opacity override (`0.0..=1.0`, forced to `1.0` under High Contrast).",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "theme": {
+          "default": null,
+          "description": "Optional theme ID or display name override (e.g. `\"tokyo-night\"`, `\"dracula\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "AudioBellMode": {
+      "description": "Audible bell feedback played when a terminal receives BEL (`0x07`).",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Disable audio bell (default).",
+          "type": "string"
+        },
+        {
+          "const": "system",
+          "description": "Play the operating system's standard alert sound.",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Play a custom audio file from disk.",
+          "properties": {
+            "custom": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "custom"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "BackgroundImageFit": {
+      "description": "JSON Schema proxy matching [`pawsh_core::BackgroundImageFit`] serde representation.",
+      "enum": [
+        "cover",
+        "contain",
+        "fill",
+        "tile",
+        "center"
+      ],
+      "type": "string"
+    },
+    "ClickToMoveCursorMode": {
+      "description": "Controls how mouse clicks move the terminal cursor along the active command line.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Disable click-to-move cursor.",
+          "type": "string"
+        },
+        {
+          "const": "alt_click",
+          "description": "Move the cursor when `Alt+Click` (`Option+Click` on macOS) is released without dragging.",
+          "type": "string"
+        },
+        {
+          "const": "click",
+          "description": "Move the cursor when a plain left-click (or `Alt+Click`) on the active command line is\nreleased without dragging (default).",
+          "type": "string"
+        }
+      ]
+    },
+    "ClipboardReadPolicy": {
+      "description": "Security policy governing OSC 52 clipboard read queries (`OSC 52 ; c ; ?`).",
+      "oneOf": [
+        {
+          "const": "disabled",
+          "description": "Never respond to OSC 52 clipboard read requests (safe-by-default).",
+          "type": "string"
+        },
+        {
+          "const": "prompt",
+          "description": "Prompt the user for explicit approval before sending clipboard contents back to the PTY.",
+          "type": "string"
+        },
+        {
+          "const": "allow",
+          "description": "Allow terminal applications to read the system clipboard via OSC 52 automatically.",
+          "type": "string"
+        }
+      ]
+    },
+    "CtrlRMode": {
+      "description": "Controls how Pawsh handles `Ctrl+R` inside primary-screen terminal panes.",
+      "oneOf": [
+        {
+          "const": "intercept",
+          "description": "Intercept `Ctrl+R` on the primary screen to open Pawsh's fuzzy History Search overlay\n(default). Never intercepts inside alternate-screen TUIs (`vim`, `less`, `htop`).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Pass `Ctrl+R` straight through to the underlying shell / PTY (e.g. bash/zsh/atuin).",
+          "type": "string"
+        }
+      ]
+    },
+    "CursorBlinkStyle": {
+      "description": "JSON Schema proxy matching [`pawsh_core::CursorBlinkStyle`] serde representation.",
+      "enum": [
+        "solid",
+        "step_blink",
+        "smooth_fade",
+        "pulse"
+      ],
+      "type": "string"
+    },
+    "CursorShape": {
+      "description": "JSON Schema proxy matching [`pawsh_core::CursorShape`] serde representation.",
+      "enum": [
+        "block",
+        "beam",
+        "underline",
+        "hollow_block",
+        "hidden"
+      ],
+      "type": "string"
+    },
+    "HistorySettings": {
+      "additionalProperties": false,
+      "description": "Core command history preferences persisted under `[history]` in `config.toml`.",
+      "properties": {
+        "ctrl_r_mode": {
+          "$ref": "#/$defs/CtrlRMode",
+          "default": "intercept",
+          "description": "Controls whether `Ctrl+R` opens Pawsh's fuzzy history overlay (`\"intercept\"`) or passes\ndirectly through to the shell (`\"off\"`)."
+        },
+        "enabled": {
+          "default": true,
+          "description": "Enable automatic OSC 133 command recording into Pawsh's local `redb` history store.",
+          "type": "boolean"
+        },
+        "exclude_patterns": {
+          "default": [],
+          "description": "User-configurable regex patterns; matching commands are never recorded.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ghost_text_enabled": {
+          "default": true,
+          "description": "Enable fish-style inline dimmed ghost text autosuggestions at the shell prompt.",
+          "type": "boolean"
+        },
+        "ignore_space_prefix": {
+          "default": true,
+          "description": "Skip recording commands whose raw input starts with an ASCII space `' '` (default `true`).",
+          "type": "boolean"
+        },
+        "max_entries": {
+          "default": 100000,
+          "description": "Maximum history entries retained in `history.redb` before pruning oldest entries\n(`100..=1_000_000`, default `100_000`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "KeybindingOverride": {
+      "description": "Keybinding chord override: a single chord string (e.g. \"ctrl-t\"), an array of chords, \"none\"/\"unbound\", or null to unbind.",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "KeybindingsConfig": {
+      "additionalProperties": {
+        "$ref": "#/$defs/KeybindingOverride"
+      },
+      "description": "User keybinding override map persisted under `[keybindings]` in `config.toml`.\n\nKeys are stable Core action IDs (e.g. `\"core.new_tab\"`, `\"core.copy_selection\"`) or\nplugin `CommandId` strings (e.g. `\"command_palette.open\"`, `\"split.right\"`).",
+      "type": "object"
+    },
+    "Locale": {
+      "description": "JSON Schema proxy matching [`pawsh_core::Locale`] serde representation (`\"en\"`, `\"zh-CN\"`).",
+      "oneOf": [
+        {
+          "const": "en",
+          "description": "English UI locale.",
+          "type": "string"
+        },
+        {
+          "const": "zh-CN",
+          "description": "Simplified Chinese UI locale.",
+          "type": "string"
+        }
+      ]
+    },
+    "LogConfig": {
+      "additionalProperties": false,
+      "description": "Persisted configuration for Pawsh's non-blocking rotating file logger.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Master switch for writing application logs to rotating files on disk.",
+          "type": "boolean"
+        },
+        "level": {
+          "$ref": "#/$defs/LogLevel",
+          "default": "info",
+          "description": "Active log verbosity level (`error`, `warn`, `info`, `debug`, `trace`)."
+        },
+        "log_dir": {
+          "description": "Optional custom log directory; `None` resolves to `<config_root>/logs`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_file_size_mb": {
+          "default": 10,
+          "description": "Maximum size of a single log file in MiB before rolling (`1..=100`, default `10`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_rotated_files": {
+          "default": 7,
+          "description": "Maximum number of rotated + active log files retained (`1..=30`, default `7`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stderr_enabled": {
+          "default": false,
+          "description": "Whether to mirror formatted logs to stderr (defaults to `false`; release builds write\nexclusively to rotating log files unless `PAWSH_LOG_STDERR=1` is set).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LogLevel": {
+      "description": "JSON Schema proxy matching [`pawsh_core::LogLevel`] serde representation.",
+      "enum": [
+        "error",
+        "warn",
+        "info",
+        "debug",
+        "trace"
+      ],
+      "type": "string"
+    },
+    "MiddleClickAction": {
+      "description": "Action taken when middle-clicking inside a terminal pane (when terminal mouse reporting\nis inactive or bypassed by holding `Shift`).",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Do nothing on middle-click.",
+          "type": "string"
+        },
+        {
+          "const": "paste",
+          "description": "Paste clipboard on middle-click (default, matching legacy `middle_click_paste = true`).",
+          "type": "string"
+        },
+        {
+          "const": "context_menu",
+          "description": "Show the terminal context menu (Copy, Paste, Select All, Find, Clear).",
+          "type": "string"
+        }
+      ]
+    },
+    "NewSessionWorkingDirMode": {
+      "description": "Strategy controlling the starting working folder when creating a new local terminal session.",
+      "oneOf": [
+        {
+          "const": "profile_default",
+          "description": "Use the selected terminal profile's starting directory or shell default (default).",
+          "type": "string"
+        },
+        {
+          "const": "reuse_current",
+          "description": "Reuse the currently active local terminal tab's working directory when available,\nfalling back to the profile/shell default otherwise.",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "Always launch new local terminal sessions in [`TerminalSettings::default_working_dir`],\nfalling back to the profile/shell default if unset or missing.",
+          "type": "string"
+        },
+        {
+          "const": "ask_every_time",
+          "description": "Prompt with the native OS folder picker before creating each new local terminal session.",
+          "type": "string"
+        }
+      ]
+    },
+    "OptionAsAlt": {
+      "description": "Controls how the macOS `Option` (`⌥`) key is interpreted in terminal sessions.\n\nOn macOS, `Option` normally composes layout-specific characters (`@`, `€`, `{`, `}`, `[`, `]`,\n`\\`, `|`, `~`, dead-key accents) on non-US keyboard layouts. Setting `option_as_alt` to `left`,\n`right`, or `both` sends Meta/Alt escape sequences (`ESC + key` or Kitty CSI u Alt modifiers)\nfor the selected key(s) while letting unselected Option key(s) compose characters normally.\n\nSerialized and preserved in `config.toml` on all platforms, and gracefully ignored on Windows\nand Linux where `Alt` always acts as Alt (with AltGr handled via OS character composition).",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Never treat Option as Alt; always emit OS-composed characters (default).",
+          "type": "string"
+        },
+        {
+          "const": "left",
+          "description": "Treat only the left Option key as Alt; right Option composes layout characters.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "Treat only the right Option key as Alt; left Option composes layout characters.",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "Treat both left and right Option keys as Alt/Meta.",
+          "type": "string"
+        }
+      ]
+    },
+    "PasteSafetySettings": {
+      "additionalProperties": false,
+      "description": "Multi-line paste safety confirmation settings persisted under `[terminal.paste_safety]`.",
+      "properties": {
+        "always_confirm_in_protected_env": {
+          "default": true,
+          "description": "Always confirm multi-line pastes in protected environments (e.g. `prod`/`staging`),\noverriding [`Self::skip_when_bracketed_paste`] (default `true`).",
+          "type": "boolean"
+        },
+        "confirm_multiline": {
+          "default": true,
+          "description": "Prompt before pasting text that spans at least [`Self::multiline_threshold`] lines\n(default `true`).",
+          "type": "boolean"
+        },
+        "multiline_threshold": {
+          "default": 2,
+          "description": "Minimum line count (1-based; `2` means any paste containing a newline) that triggers\nconfirmation (`2..=1000`, default `2`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "skip_when_bracketed_paste": {
+          "default": false,
+          "description": "Skip confirmation when DECSET 2004 bracketed paste mode is active in the target PTY\n(default `false`).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "PluginSettingsMap": {
+      "additionalProperties": {
+        "additionalProperties": true,
+        "description": "Arbitrary third-party or external plugin configuration table.",
+        "type": "object"
+      },
+      "description": "Per-plugin namespaced configuration tables keyed by plugin ID (e.g. \"pawsh.themes\", \"pawsh.ssh\", or third-party plugin IDs). Each plugin validates its own keys.",
+      "properties": {
+        "pawsh.ai": {
+          "additionalProperties": true,
+          "description": "AI assistant provider, model, privacy redaction, and context settings.",
+          "type": "object"
+        },
+        "pawsh.broadcast": {
+          "additionalProperties": true,
+          "description": "Multi-pane input broadcast mode and target pane settings.",
+          "type": "object"
+        },
+        "pawsh.cloud_sync": {
+          "additionalProperties": true,
+          "description": "Encrypted cloud settings sync backend, interval, and conflict policy.",
+          "type": "object"
+        },
+        "pawsh.command_blocks": {
+          "additionalProperties": true,
+          "description": "OSC 133 command block visual cards, actions, and duration thresholds.",
+          "type": "object"
+        },
+        "pawsh.command_palette": {
+          "additionalProperties": true,
+          "description": "Fuzzy command palette behavior and recent command weighting.",
+          "type": "object"
+        },
+        "pawsh.containers": {
+          "additionalProperties": true,
+          "description": "Docker / Podman / Kubernetes container attach settings.",
+          "type": "object"
+        },
+        "pawsh.env_isolation": {
+          "additionalProperties": true,
+          "description": "Visual environment isolation rules (PROD / STAGING / DEV borders and guards).",
+          "type": "object"
+        },
+        "pawsh.highlighter": {
+          "additionalProperties": true,
+          "description": "Regex terminal output highlighting rules and severity styles.",
+          "type": "object"
+        },
+        "pawsh.history": {
+          "additionalProperties": true,
+          "description": "Command history drawer panel preferences.",
+          "type": "object"
+        },
+        "pawsh.intellisense": {
+          "additionalProperties": true,
+          "description": "Inline shell autocomplete popup and trigger settings.",
+          "type": "object"
+        },
+        "pawsh.minimap": {
+          "additionalProperties": true,
+          "description": "Terminal scrollback overview minimap width and rendering options.",
+          "type": "object"
+        },
+        "pawsh.mosh": {
+          "additionalProperties": true,
+          "description": "Mosh roaming SSH transport binary path and UDP port settings.",
+          "type": "object"
+        },
+        "pawsh.motion": {
+          "additionalProperties": true,
+          "description": "UI motion, reduced-motion, and transition duration preferences.",
+          "type": "object"
+        },
+        "pawsh.mux": {
+          "additionalProperties": true,
+          "description": "Multiplexer (`tmux` / `zellij`) integration settings.",
+          "type": "object"
+        },
+        "pawsh.notifications": {
+          "additionalProperties": true,
+          "description": "Desktop notification bell/OSC 9/777 thresholds and focus rules.",
+          "type": "object"
+        },
+        "pawsh.quick_launch": {
+          "additionalProperties": true,
+          "description": "Quick launch bar pinned commands and favorite profiles.",
+          "type": "object"
+        },
+        "pawsh.rdp": {
+          "additionalProperties": true,
+          "description": "Remote Desktop (RDP) session quality, scaling, and clipboard settings.",
+          "type": "object"
+        },
+        "pawsh.recorder": {
+          "additionalProperties": true,
+          "description": "Asciicast v2 terminal session recording and secret redaction settings.",
+          "type": "object"
+        },
+        "pawsh.runbooks": {
+          "additionalProperties": true,
+          "description": "Interactive Markdown runbook library and execution policy.",
+          "type": "object"
+        },
+        "pawsh.scp": {
+          "additionalProperties": true,
+          "description": "SCP file transfer defaults and concurrency limits.",
+          "type": "object"
+        },
+        "pawsh.search": {
+          "additionalProperties": true,
+          "description": "Terminal scrollback search case-sensitivity, regex, and wrap behavior.",
+          "type": "object"
+        },
+        "pawsh.serial": {
+          "additionalProperties": true,
+          "description": "Serial port baud rate, parity, and flow control defaults.",
+          "type": "object"
+        },
+        "pawsh.sftp": {
+          "additionalProperties": true,
+          "description": "SFTP browser panel layout, hidden-file visibility, and transfer queue settings.",
+          "type": "object"
+        },
+        "pawsh.shortcuts_hud": {
+          "additionalProperties": true,
+          "description": "On-screen keyboard shortcut cheat-sheet overlay settings.",
+          "type": "object"
+        },
+        "pawsh.snippets": {
+          "additionalProperties": true,
+          "description": "Reusable command snippet templates and variable prompts.",
+          "type": "object"
+        },
+        "pawsh.split_panes": {
+          "additionalProperties": true,
+          "description": "Split-pane dividers, inactive pane dimming, and navigation settings.",
+          "type": "object"
+        },
+        "pawsh.ssh": {
+          "additionalProperties": true,
+          "description": "SSH host inventory, jump hosts, keepalive, and sidebar state.",
+          "type": "object"
+        },
+        "pawsh.ssh_tunnels": {
+          "additionalProperties": true,
+          "description": "SSH local/remote/SOCKS5 port forwarding tunnel definitions.",
+          "type": "object"
+        },
+        "pawsh.status_bar": {
+          "additionalProperties": true,
+          "description": "Bottom status bar visibility and widget layout.",
+          "type": "object"
+        },
+        "pawsh.tabs": {
+          "additionalProperties": true,
+          "description": "Tab bar groups, coloring, pinning, and overflow behavior.",
+          "type": "object"
+        },
+        "pawsh.telemetry": {
+          "additionalProperties": true,
+          "description": "Remote host CPU, memory, disk, and network telemetry polling interval.",
+          "type": "object"
+        },
+        "pawsh.telnet": {
+          "additionalProperties": true,
+          "description": "Telnet legacy transport connection defaults.",
+          "type": "object"
+        },
+        "pawsh.themes": {
+          "additionalProperties": true,
+          "description": "Active theme ID, light/dark sync mode, and custom theme preferences.",
+          "type": "object"
+        },
+        "pawsh.triggers": {
+          "additionalProperties": true,
+          "description": "Automated regex output triggers and action bindings.",
+          "type": "object"
+        },
+        "pawsh.vnc": {
+          "additionalProperties": true,
+          "description": "VNC remote desktop session encoding and scaling preferences.",
+          "type": "object"
+        },
+        "pawsh.window_effects": {
+          "additionalProperties": true,
+          "description": "Window opacity, acrylic/mica backdrop blur, and surface material settings.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "PluginsConfig": {
+      "additionalProperties": false,
+      "description": "Persisted enable/disable states and namespaced plugin settings tables in `config.toml`.\n\nCore treats every plugin's settings entry as an opaque `toml::Value`; each plugin owns\nserialization and validation of its own schema under `[plugins.settings.\"<plugin-id>\"]`.",
+      "properties": {
+        "enabled": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "default": {},
+          "description": "Per-plugin enable/disable overrides keyed by `PluginId` string (e.g. `\"pawsh.ssh\"`).\nAbsence of an entry defers to the plugin manifest's `enabled_by_default`.",
+          "type": "object"
+        },
+        "settings": {
+          "$ref": "#/$defs/PluginSettingsMap",
+          "default": {},
+          "description": "Per-plugin namespaced configuration tables keyed by `PluginId` string."
+        }
+      },
+      "type": "object"
+    },
+    "ProfileAppearancesConfig": {
+      "additionalProperties": {
+        "$ref": "#/$defs/AppearanceOverrides"
+      },
+      "description": "Persisted map of per-local-profile appearance overrides stored under\n`[profile_appearances.\"<profile-id>\"]` in `config.toml`.\n\nOnly profiles with at least one active override are persisted; resetting a profile to\n\"Inherit global\" removes its entry cleanly so `config.toml` stays minimal.",
+      "type": "object"
+    },
+    "QuakeEdge": {
+      "description": "Screen edge from which the Quake drop-down terminal window appears.",
+      "enum": [
+        "top",
+        "bottom",
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "QuakeLayoutSettings": {
+      "additionalProperties": false,
+      "description": "Customizable UI chrome layout overrides applied strictly while Quake visor mode is active.",
+      "properties": {
+        "compact_bars": {
+          "default": false,
+          "description": "Use compact bar heights (`30px` tab bar / `22px` status bar) inside Quake mode.",
+          "type": "boolean"
+        },
+        "hide_accessory_bars": {
+          "default": false,
+          "description": "Hide top and bottom terminal accessory bars (e.g. telemetry, broadcast) while in Quake mode.",
+          "type": "boolean"
+        },
+        "hide_sidebars": {
+          "default": false,
+          "description": "Hide left sidebars and right drawers while in Quake mode.",
+          "type": "boolean"
+        },
+        "hide_toolbar_actions": {
+          "default": false,
+          "description": "Hide non-essential titlebar toolbar actions (left/right plugin buttons, update pill, etc.).",
+          "type": "boolean"
+        },
+        "hide_window_controls": {
+          "default": false,
+          "description": "Hide OS window control buttons and brand emblem in the Quake titlebar.",
+          "type": "boolean"
+        },
+        "status_bar_mode": {
+          "$ref": "#/$defs/QuakeStatusBarMode",
+          "default": "full",
+          "description": "Controls whether the status bar shows full info, minimal info, or is hidden."
+        },
+        "swap_bars": {
+          "default": false,
+          "description": "Swap the tab bar / titlebar and status bar positions (status bar on top, tabs on bottom).",
+          "type": "boolean"
+        },
+        "tab_bar_mode": {
+          "$ref": "#/$defs/QuakeTabBarMode",
+          "default": "always",
+          "description": "Controls whether the tab bar is always shown, shown only with 2+ tabs, or hidden."
+        }
+      },
+      "type": "object"
+    },
+    "QuakeMonitor": {
+      "description": "Target monitor for Quake drop-down window: \"active\", \"primary\", a non-negative monitor index, or an OS display name.",
+      "oneOf": [
+        {
+          "enum": [
+            "active",
+            "primary"
+          ],
+          "type": "string"
+        },
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "minLength": 1,
+          "type": "string"
+        }
+      ]
+    },
+    "QuakeSettings": {
+      "additionalProperties": false,
+      "description": "Configuration for the Quake-style global hotkey drop-down terminal (`[window.quake]`).",
+      "properties": {
+        "edge": {
+          "$ref": "#/$defs/QuakeEdge",
+          "default": "top",
+          "description": "Screen edge from which the drop-down window slides in (default [`QuakeEdge::Top`])."
+        },
+        "edge_margin_px": {
+          "default": 0,
+          "description": "Inset margin in logical pixels from the monitor work area edges (`0..=48`, default `0`).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": false,
+          "description": "Enable the global Quake drop-down window mode (default `false`).",
+          "type": "boolean"
+        },
+        "height_percent": {
+          "default": 45,
+          "description": "Window span percentage along the drop-down axis (`15..=100`, default `45`).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hide_on_blur": {
+          "default": true,
+          "description": "Automatically hide the Quake window when it loses OS focus (default `true`).",
+          "type": "boolean"
+        },
+        "hotkey": {
+          "default": "ctrl-`",
+          "description": "Global shortcut chord toggling the drop-down window (default `\"ctrl-`\"`).",
+          "type": "string"
+        },
+        "layout": {
+          "$ref": "#/$defs/QuakeLayoutSettings",
+          "default": {
+            "compact_bars": false,
+            "hide_accessory_bars": false,
+            "hide_sidebars": false,
+            "hide_toolbar_actions": false,
+            "hide_window_controls": false,
+            "status_bar_mode": "full",
+            "swap_bars": false,
+            "tab_bar_mode": "always"
+          },
+          "description": "UI chrome layout overrides applied while this window is in Quake visor mode."
+        },
+        "monitor": {
+          "$ref": "#/$defs/QuakeMonitor",
+          "default": "active",
+          "description": "Target monitor (`\"active\"`, `\"primary\"`, monitor index, or OS display name)."
+        },
+        "width_percent": {
+          "default": 100,
+          "description": "Window span percentage along the cross-axis, centered (`30..=100`, default `100`).",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "QuakeStatusBarMode": {
+      "description": "Controls how much detail the status bar displays while Quake visor mode is active.",
+      "oneOf": [
+        {
+          "const": "full",
+          "description": "Display full session details, dimensions, and plugin status segments (default).",
+          "type": "string"
+        },
+        {
+          "const": "minimal",
+          "description": "Compact status bar hiding dimensions, detail text, and plugin status segments.",
+          "type": "string"
+        },
+        {
+          "const": "hidden",
+          "description": "Hide the status bar completely.",
+          "type": "string"
+        }
+      ]
+    },
+    "QuakeTabBarMode": {
+      "description": "Controls when the tab bar / titlebar is visible while Quake visor mode is active.",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Always display the tab bar / titlebar (default).",
+          "type": "string"
+        },
+        {
+          "const": "multiple_tabs",
+          "description": "Show the tab bar only when two or more tabs are open.",
+          "type": "string"
+        },
+        {
+          "const": "hidden",
+          "description": "Always hide the tab bar for maximum terminal space.",
+          "type": "string"
+        }
+      ]
+    },
+    "RightClickAction": {
+      "description": "Action taken when right-clicking inside a terminal pane (when terminal mouse reporting\nis inactive or bypassed by holding `Shift`).",
+      "oneOf": [
+        {
+          "const": "context_menu",
+          "description": "Show the terminal context menu (Copy, Paste, Select All, Find, Clear).",
+          "type": "string"
+        },
+        {
+          "const": "quick_copy_paste",
+          "description": "Copy active selection (and clear it) when non-empty; otherwise paste clipboard.",
+          "type": "string"
+        },
+        {
+          "const": "paste",
+          "description": "Always paste clipboard on right-click.",
+          "type": "string"
+        }
+      ]
+    },
+    "ShellIntegrationMode": {
+      "description": "Controls how Pawsh injects OSC 133 semantic prompt marks, OSC 7 CWD reporting,\nand OSC 1337 user-variable helpers into local interactive shells.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Automatically inject shell integration at PTY spawn time without modifying user rc files (default).",
+          "type": "string"
+        },
+        {
+          "const": "manual",
+          "description": "Skip automatic PTY injection and rely on manual user rc-file configuration.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Disable automatic shell-integration injection completely.",
+          "type": "string"
+        }
+      ]
+    },
+    "SidePanelDock": {
+      "description": "Horizontal workspace edge where a collapsible plugin side panel is docked.",
+      "enum": [
+        "left",
+        "right"
+      ],
+      "type": "string"
+    },
+    "TerminalSettings": {
+      "additionalProperties": false,
+      "description": "Core terminal typography, cursor, scrollback, and emulation preferences.\n\nAlways active in Core even when every plugin is disabled.",
+      "properties": {
+        "ambiguous_width": {
+          "$ref": "#/$defs/AmbiguousWidth",
+          "default": "narrow",
+          "description": "Column width for Unicode East Asian Ambiguous characters (`\"narrow\"` or `\"wide\"`, default `\"narrow\"`)."
+        },
+        "audio_bell": {
+          "$ref": "#/$defs/AudioBellMode",
+          "default": "off",
+          "description": "Audible bell mode (`off`, `system`, or `{ custom = \"<path>\" }`).\n\nPlaced after scalar fields so TOML table serialization stays valid when `Custom` is set."
+        },
+        "bold_as_bright": {
+          "default": true,
+          "type": "boolean"
+        },
+        "click_to_move_cursor": {
+          "$ref": "#/$defs/ClickToMoveCursorMode",
+          "default": "click",
+          "description": "Move the terminal cursor to the clicked character along the active command line."
+        },
+        "clipboard_read_policy": {
+          "$ref": "#/$defs/ClipboardReadPolicy",
+          "default": "disabled",
+          "description": "Security policy governing OSC 52 clipboard read queries (`disabled`, `prompt`, `allow`)."
+        },
+        "copy_on_select": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ctrl_v_paste": {
+          "default": true,
+          "description": "On Windows/Linux, `Ctrl+V` pastes clipboard when not in alternate-screen mode\n(preserving `Ctrl+V` visual-block mode inside TUIs such as `vim`/`nvim`).",
+          "type": "boolean"
+        },
+        "cursor_blink": {
+          "default": true,
+          "description": "Legacy boolean blink toggle kept automatically synchronized with [`Self::cursor_blink_style`].",
+          "type": "boolean"
+        },
+        "cursor_blink_rate_ms": {
+          "default": 530,
+          "description": "Cursor blink half-period in milliseconds (`200..=1500`, default `530`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cursor_blink_style": {
+          "$ref": "#/$defs/CursorBlinkStyle",
+          "default": "step_blink",
+          "description": "Configurable cursor animation curve (`solid`, `step_blink`, `smooth_fade`, `pulse`)."
+        },
+        "cursor_style": {
+          "$ref": "#/$defs/CursorShape",
+          "default": "block"
+        },
+        "default_profile": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_shell": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default_working_dir": {
+          "description": "Optional custom starting working folder used when `new_session_working_dir_mode` is\n[`NewSessionWorkingDirMode::Custom`].",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "experimental_bidi": {
+          "default": false,
+          "description": "Opt-in experimental per-row Unicode Bidi (UAX #9) visual reordering for RTL scripts (default `false`).",
+          "type": "boolean"
+        },
+        "font_fallbacks": {
+          "description": "Ordered secondary fallback fonts checked after [`Self::font_family`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "font_family": {
+          "description": "Primary font family (index `0` of [`Self::font_chain`]).",
+          "type": "string"
+        },
+        "font_features": {
+          "default": [],
+          "description": "Explicit OpenType font feature tags (e.g. `[\"calt\", \"liga\", \"ss01\", \"zero\"]`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "font_ligatures": {
+          "default": false,
+          "description": "Enable OpenType programming font ligatures (`calt`/`liga`) when supported by the active font.",
+          "type": "boolean"
+        },
+        "font_size": {
+          "default": 13.5,
+          "format": "float",
+          "type": "number"
+        },
+        "line_height": {
+          "default": 1.28,
+          "format": "float",
+          "type": "number"
+        },
+        "middle_click_action": {
+          "$ref": "#/$defs/MiddleClickAction",
+          "default": "paste",
+          "description": "Behavior when middle-clicking inside a terminal pane."
+        },
+        "middle_click_paste": {
+          "default": true,
+          "description": "Legacy boolean toggle kept automatically synchronized with [`Self::middle_click_action`].",
+          "type": "boolean"
+        },
+        "minimum_contrast": {
+          "default": 1.0,
+          "description": "Minimum WCAG 2.1 luminance contrast ratio between cell foreground and background (`1.0..=21.0`,\nwhere `1.0` disables automatic contrast adjustment, `4.5` = AA, `7.0` = AAA).",
+          "format": "float",
+          "type": "number"
+        },
+        "new_session_working_dir_mode": {
+          "$ref": "#/$defs/NewSessionWorkingDirMode",
+          "default": "profile_default",
+          "description": "Strategy controlling the working folder when creating a new local terminal session."
+        },
+        "option_as_alt": {
+          "$ref": "#/$defs/OptionAsAlt",
+          "default": "none",
+          "description": "On macOS, controls whether the left, right, or both `Option` keys send Meta/Alt escape\nsequences instead of OS-composed layout characters (`none`, `left`, `right`, `both`)."
+        },
+        "osc52_clipboard": {
+          "default": true,
+          "description": "Allow terminal applications (e.g. `tmux`, `vim` over local PTY or SSH) to write the\nsystem clipboard via OSC 52 sequences.",
+          "type": "boolean"
+        },
+        "paste_safety": {
+          "$ref": "#/$defs/PasteSafetySettings",
+          "default": {
+            "always_confirm_in_protected_env": true,
+            "confirm_multiline": true,
+            "multiline_threshold": 2,
+            "skip_when_bracketed_paste": false
+          },
+          "description": "Multi-line paste safety confirmation guards (`[terminal.paste_safety]`)."
+        },
+        "right_click_action": {
+          "$ref": "#/$defs/RightClickAction",
+          "default": "context_menu",
+          "description": "Behavior when right-clicking inside a terminal pane."
+        },
+        "scrollback_lines": {
+          "default": 10000,
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shell_integration": {
+          "$ref": "#/$defs/ShellIntegrationMode",
+          "default": "auto",
+          "description": "Automatic shell-integration injection mode (`auto`, `manual`, or `off`; default `auto`)."
+        },
+        "show_running_command_in_title": {
+          "default": true,
+          "description": "Show the currently executing foreground command in tab, pane, and window titles.",
+          "type": "boolean"
+        },
+        "smart_ctrl_c": {
+          "default": true,
+          "description": "On Windows/Linux, `Ctrl+C` copies & clears selection when text is selected, and sends\n`SIGINT` (`0x03`) when no text is selected.",
+          "type": "boolean"
+        },
+        "term": {
+          "default": "xterm-256color",
+          "description": "Configurable `TERM` value advertised to local PTYs and SSH sessions (default `\"xterm-256color\"`).\nSet to `\"pawsh\"` to advertise Pawsh's embedded terminfo capabilities (`Tc`, `Smulx`, `Setulc`, `Sync`, `Ms`).",
+          "type": "string"
+        },
+        "visual_bell": {
+          "default": true,
+          "description": "Flash a brief, motion-aware perimeter highlight on the terminal pane receiving BEL (`0x07`).\nRespects reduced motion (static non-flickering border) and High-Contrast WCAG AAA themes.",
+          "type": "boolean"
+        },
+        "word_separators": {
+          "default": ",│`|:\"' ()[]{}<>\t",
+          "description": "Characters treated as word boundaries during double-click semantic selection.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "UiDensity": {
+      "description": "Overall chrome and control spacing density style (`Comfortable` vs `Compact`).",
+      "oneOf": [
+        {
+          "const": "comfortable",
+          "description": "Standard spacious chrome and control padding (default).",
+          "type": "string"
+        },
+        {
+          "const": "compact",
+          "description": "Tighter high-density chrome bars, rows, and controls for extra terminal viewport area.",
+          "type": "string"
+        }
+      ]
+    },
+    "UiSettings": {
+      "additionalProperties": false,
+      "description": "Persisted core UI preferences (always active even in pure Core mode).",
+      "properties": {
+        "active_sessions_display": {
+          "$ref": "#/$defs/ActiveSessionsDisplay",
+          "default": "top_tab",
+          "description": "Controls whether active sessions are displayed in the top tab area, left list, or both."
+        },
+        "hidden_titlebar_buttons": {
+          "description": "Stable IDs of titlebar toolbar buttons explicitly hidden by the user\n(e.g. `\"core.new_window\"`, `\"core.always_on_top\"`, `\"pawsh.ai.toggle\"`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "locale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Locale"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Explicit UI language override (`Some(Locale::En)` / `Some(Locale::ZhCn)`), or `None` to follow OS locale."
+        },
+        "oobe_completed": {
+          "default": false,
+          "description": "Whether the Out-of-Box Experience (OOBE) first-run setup wizard has been completed or skipped.\n\nDefaults to `false` for backward compatibility with older `config.toml` files;\nstartup launch orchestration can combine [`AppConfig::is_first_run`] with config\nfile existence and `--oobe` / `--skip-oobe` CLI switches.",
+          "type": "boolean"
+        },
+        "plugin_panel_docks": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SidePanelDock"
+          },
+          "description": "Per-plugin horizontal side-panel docking edge overrides (`\"left\"` or `\"right\"`),\nkeyed by plugin ID (e.g. `\"pawsh.ssh\"`, `\"pawsh.history\"`, `\"pawsh.sftp\"`).",
+          "type": "object"
+        },
+        "reduce_motion": {
+          "default": null,
+          "description": "Optional Core-level reduced-motion override (`Some(true)` forces reduced motion even\nwithout plugins, `Some(false)` explicitly opts out, `None` defers to OS / `pawsh.motion`).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ui_density": {
+          "$ref": "#/$defs/UiDensity",
+          "default": "comfortable",
+          "description": "Chrome and control spacing density (`comfortable` vs `compact`)."
+        },
+        "ui_scale": {
+          "default": 1.0,
+          "description": "Overall UI scale factor (`0.75..=2.0`, default `1.0`) scaling chrome, settings, status\nbar, tooltips, and terminal command block pills independently of terminal font size.",
+          "format": "float",
+          "type": "number"
+        },
+        "window_close_behavior": {
+          "$ref": "#/$defs/WindowCloseBehavior",
+          "default": "confirm_when_active",
+          "description": "Behavior when closing a window with active running terminal sessions."
+        }
+      },
+      "type": "object"
+    },
+    "UpdateChannel": {
+      "description": "Release track checked by the GitHub Releases auto-updater.",
+      "enum": [
+        "stable",
+        "prerelease"
+      ],
+      "type": "string"
+    },
+    "UpdateSettings": {
+      "additionalProperties": false,
+      "description": "Core auto-update settings persisted in `config.toml` under `[update]`.",
+      "properties": {
+        "auto_check": {
+          "default": true,
+          "description": "Whether Pawsh checks for updates automatically in the background.",
+          "type": "boolean"
+        },
+        "channel": {
+          "$ref": "#/$defs/UpdateChannel",
+          "default": "stable",
+          "description": "Release channel to follow (`stable` or `prerelease`)."
+        },
+        "check_interval_hours": {
+          "default": 24,
+          "description": "Minimum hours between automatic background update checks (clamped to `1..=720`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "last_checked_epoch_secs": {
+          "default": null,
+          "description": "Unix epoch seconds of the most recent completed update check.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "skipped_version": {
+          "default": null,
+          "description": "Optional version string dismissed by the user (e.g. `\"0.2.0\"`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "WindowCloseBehavior": {
+      "description": "Behavior when closing a Pawsh window that still has active terminal sessions.",
+      "oneOf": [
+        {
+          "const": "confirm_when_active",
+          "description": "Prompt with a confirmation dialog when active sessions exist in the window.",
+          "type": "string"
+        },
+        {
+          "const": "exit_immediately",
+          "description": "Close immediately without showing a confirmation prompt.",
+          "type": "string"
+        }
+      ]
+    },
+    "WindowSettings": {
+      "additionalProperties": false,
+      "description": "Persisted core window management settings (`[window]` in `config.toml`).",
+      "properties": {
+        "always_on_top": {
+          "default": false,
+          "description": "Keep Pawsh windows pinned above regular desktop windows (default `false`).",
+          "type": "boolean"
+        },
+        "minimize_to_tray": {
+          "default": false,
+          "description": "Hide/minimize Pawsh to the OS system tray or menu bar instead of taskbar (default `false`).",
+          "type": "boolean"
+        },
+        "quake": {
+          "$ref": "#/$defs/QuakeSettings",
+          "default": {
+            "edge": "top",
+            "edge_margin_px": 0,
+            "enabled": false,
+            "height_percent": 45,
+            "hide_on_blur": true,
+            "hotkey": "ctrl-`",
+            "layout": {
+              "compact_bars": false,
+              "hide_accessory_bars": false,
+              "hide_sidebars": false,
+              "hide_toolbar_actions": false,
+              "hide_window_controls": false,
+              "status_bar_mode": "full",
+              "swap_bars": false,
+              "tab_bar_mode": "always"
+            },
+            "monitor": "active",
+            "width_percent": 100
+          },
+          "description": "Global hotkey Quake drop-down window settings (`[window.quake]`)."
+        },
+        "remembered_height": {
+          "description": "Automatically memorized last normal window height in logical pixels.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "remembered_maximized": {
+          "description": "Automatically memorized maximized state from the last session.",
+          "type": "boolean"
+        },
+        "remembered_width": {
+          "description": "Automatically memorized last normal window width in logical pixels.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "startup_height": {
+          "default": 780,
+          "description": "Customized starting window height in logical pixels (`480..=4320`, default `780`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "startup_size_mode": {
+          "$ref": "#/$defs/WindowStartupSizeMode",
+          "default": "remember_last",
+          "description": "Strategy for determining the initial window size on launch\n(`remember_last`, `custom`, or `maximized`; default `remember_last`)."
+        },
+        "startup_width": {
+          "default": 1240,
+          "description": "Customized starting window width in logical pixels (`720..=7680`, default `1240`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "WindowStartupSizeMode": {
+      "description": "Strategy used to determine the initial window size when launching Pawsh.",
+      "oneOf": [
+        {
+          "const": "remember_last",
+          "description": "Memorize and reuse the last normal window size (and maximized state) across launches,\nfalling back to `startup_width` × `startup_height` until a size is recorded.",
+          "type": "string"
+        },
+        {
+          "const": "custom",
+          "description": "Always open at the customized `startup_width` × `startup_height` logical dimensions.",
+          "type": "string"
+        },
+        {
+          "const": "maximized",
+          "description": "Always open maximized (using `startup_width` × `startup_height` as the restore size).",
+          "type": "string"
+        }
+      ]
+    },
+    "WorkspaceSettings": {
+      "additionalProperties": false,
+      "description": "Core workspace persistence settings under `[workspace]` in `config.toml`.",
+      "properties": {
+        "encrypt_scrollback": {
+          "default": false,
+          "description": "Encrypt persisted scrollback snapshots at rest using AEAD (AES-256-GCM) with a random\nkey stored exclusively in the OS keychain (default `false`).",
+          "type": "boolean"
+        },
+        "max_closed_tab_history": {
+          "default": 20,
+          "description": "Maximum number of recently closed tabs kept for `Reopen Closed Tab` (`0..=100`, default `20`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "persist_scrollback": {
+          "default": false,
+          "description": "Opt-in persistence of compressed per-pane scrollback history on workspace save/restore\n(default `false` for privacy and zero disk writes unless explicitly enabled).",
+          "type": "boolean"
+        },
+        "restore_window_bounds": {
+          "default": true,
+          "description": "Restore window bounds (position, dimensions, maximized state) when restoring workspace\n(default `true`).",
+          "type": "boolean"
+        },
+        "restore_workspace": {
+          "default": false,
+          "description": "Opt-in restoration of open tabs, split layouts, CWDs, and session targets on startup\n(default `false` so fresh launches start clean unless the user opts in).",
+          "type": "boolean"
+        },
+        "scrollback_max_lines": {
+          "default": 10000,
+          "description": "Maximum number of scrollback lines persisted per pane (`100..=100_000`, default `10_000`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$id": "https://raw.githubusercontent.com/laolarou726/Pawsh/main/assets/schema/config.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Top-level persisted Pawsh configuration (`config.toml`).\n\nCore owns `config_version`, `[terminal]`, `[ui]`, `[window]`, `[workspace]`, `[history]`,\n`[logging]`, `[update]`, `[keybindings]`, `[profile_appearances]`, and `[plugins]`;\nall non-core feature settings (SSH hosts, active theme, acrylic backdrop, status bar\nvisibility, etc.) live inside `[plugins.settings.*]`.",
+  "properties": {
+    "config_version": {
+      "default": 2,
+      "description": "Persisted configuration schema version (`CURRENT_CONFIG_VERSION = 2`).\n\nLegacy unversioned `1.x` configs are migrated automatically through the versioned\nmigration pipeline (`v0 -> v1 -> v2`) with an atomic pre-migration backup.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "history": {
+      "$ref": "#/$defs/HistorySettings",
+      "default": {
+        "ctrl_r_mode": "intercept",
+        "enabled": true,
+        "exclude_patterns": [],
+        "ghost_text_enabled": true,
+        "ignore_space_prefix": true,
+        "max_entries": 100000
+      }
+    },
+    "keybindings": {
+      "$ref": "#/$defs/KeybindingsConfig"
+    },
+    "logging": {
+      "$ref": "#/$defs/LogConfig",
+      "default": {
+        "enabled": true,
+        "level": "info",
+        "max_file_size_mb": 10,
+        "max_rotated_files": 7,
+        "stderr_enabled": false
+      }
+    },
+    "plugins": {
+      "$ref": "#/$defs/PluginsConfig",
+      "default": {
+        "enabled": {},
+        "settings": {}
+      }
+    },
+    "profile_appearances": {
+      "$ref": "#/$defs/ProfileAppearancesConfig"
+    },
+    "terminal": {
+      "$ref": "#/$defs/TerminalSettings",
+      "default": {
+        "ambiguous_width": "narrow",
+        "audio_bell": "off",
+        "bold_as_bright": true,
+        "click_to_move_cursor": "click",
+        "clipboard_read_policy": "disabled",
+        "copy_on_select": false,
+        "ctrl_v_paste": true,
+        "cursor_blink": true,
+        "cursor_blink_rate_ms": 530,
+        "cursor_blink_style": "step_blink",
+        "cursor_style": "block",
+        "default_profile": null,
+        "default_shell": null,
+        "experimental_bidi": false,
+        "font_features": [],
+        "font_ligatures": false,
+        "font_size": 13.5,
+        "line_height": 1.28,
+        "middle_click_action": "paste",
+        "middle_click_paste": true,
+        "minimum_contrast": 1.0,
+        "new_session_working_dir_mode": "profile_default",
+        "option_as_alt": "none",
+        "osc52_clipboard": true,
+        "paste_safety": {
+          "always_confirm_in_protected_env": true,
+          "confirm_multiline": true,
+          "multiline_threshold": 2,
+          "skip_when_bracketed_paste": false
+        },
+        "right_click_action": "context_menu",
+        "scrollback_lines": 10000,
+        "shell_integration": "auto",
+        "show_running_command_in_title": true,
+        "smart_ctrl_c": true,
+        "term": "xterm-256color",
+        "visual_bell": true,
+        "word_separators": ",│`|:\"' ()[]{}<>\t"
+      }
+    },
+    "ui": {
+      "$ref": "#/$defs/UiSettings",
+      "default": {
+        "active_sessions_display": "top_tab",
+        "locale": null,
+        "oobe_completed": false,
+        "reduce_motion": null,
+        "ui_density": "comfortable",
+        "ui_scale": 1.0,
+        "window_close_behavior": "confirm_when_active"
+      }
+    },
+    "update": {
+      "$ref": "#/$defs/UpdateSettings",
+      "default": {
+        "auto_check": true,
+        "channel": "stable",
+        "check_interval_hours": 24,
+        "last_checked_epoch_secs": null,
+        "skipped_version": null
+      }
+    },
+    "window": {
+      "$ref": "#/$defs/WindowSettings",
+      "default": {
+        "always_on_top": false,
+        "minimize_to_tray": false,
+        "quake": {
+          "edge": "top",
+          "edge_margin_px": 0,
+          "enabled": false,
+          "height_percent": 45,
+          "hide_on_blur": true,
+          "hotkey": "ctrl-`",
+          "layout": {
+            "compact_bars": false,
+            "hide_accessory_bars": false,
+            "hide_sidebars": false,
+            "hide_toolbar_actions": false,
+            "hide_window_controls": false,
+            "status_bar_mode": "full",
+            "swap_bars": false,
+            "tab_bar_mode": "always"
+          },
+          "monitor": "active",
+          "width_percent": 100
+        },
+        "startup_height": 780,
+        "startup_size_mode": "remember_last",
+        "startup_width": 1240
+      }
+    },
+    "workspace": {
+      "$ref": "#/$defs/WorkspaceSettings",
+      "default": {
+        "encrypt_scrollback": false,
+        "max_closed_tab_history": 20,
+        "persist_scrollback": false,
+        "restore_window_bounds": true,
+        "restore_workspace": false,
+        "scrollback_max_lines": 10000
+      }
+    }
+  },
+  "title": "Pawsh Configuration",
+  "type": "object"
+}

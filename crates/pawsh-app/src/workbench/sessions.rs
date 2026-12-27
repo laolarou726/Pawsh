@@ -1075,7 +1075,8 @@ impl PawshWorkbench {
             || self.active_transfer.is_some()
             || self.has_blocking_launch_modal()
             || self.history_overlay.is_some()
-            || self.clear_history_confirm_open;
+            || self.clear_history_confirm_open
+            || self.settings_bundle_ui.has_blocking_modal();
         for pane in self.pane_views.values() {
             pane.update(cx, |pane, _cx| {
                 pane.set_suppress_scroll(suppress);

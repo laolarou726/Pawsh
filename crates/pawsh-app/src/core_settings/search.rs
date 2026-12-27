@@ -1835,6 +1835,28 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
     );
     push_about(
         &mut out,
+        "settings_management",
+        Some(AppSettingsKey::AboutSettingsBundleSection),
+        AppSettingsKey::AboutSettingsBundleTitle,
+        vec![
+            AppSettingsKey::AboutSettingsBundleDesc.key().to_string(),
+            AppSettingsKey::AboutSettingsBundleExport.key().to_string(),
+            AppSettingsKey::AboutSettingsBundleImport.key().to_string(),
+            AppSettingsKey::AboutSettingsBundleReset.key().to_string(),
+            "export".to_string(),
+            "import".to_string(),
+            "backup".to_string(),
+            "reset".to_string(),
+            "zip".to_string(),
+            "schema".to_string(),
+            "导出".to_string(),
+            "导入".to_string(),
+            "备份".to_string(),
+            "重置".to_string(),
+        ],
+    );
+    push_about(
+        &mut out,
         "links",
         None,
         AppSettingsKey::AboutLinkGithub,

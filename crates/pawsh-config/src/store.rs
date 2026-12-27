@@ -1,12 +1,17 @@
-use crate::app_config::{AppConfig, migrate_legacy_v0_table};
+use crate::app_config::AppConfig;
 use crate::launch_configs::{
     LAUNCH_CONFIGS_FILENAME, LaunchConfigStore, LaunchConfigsFile, WORKSPACE_TRUST_FILENAME,
     WorkspaceTrustFile, WorkspaceTrustStore,
+};
+use crate::migrations::{
+    CURRENT_CONFIG_VERSION, MigrationOutcome, backup_pre_migration_bytes, migrate_config_table,
 };
 use crate::recent_workspaces::{RecentWorkspacesState, RecentWorkspacesStore};
 use crate::recovery::{
     ConfigRecoveryState, RecoveryTracker, extract_toml_error_details, extract_utf8_error_details,
 };
+use crate::schema::{ensure_schema_directive, extract_schema_directive};
+use crate::unknown_keys::{ConfigLoadReport, UnknownKeysReport, detect_unknown_keys};
 use crate::workspace::{WorkspaceState, WorkspaceStore};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -135,6 +140,7 @@ pub struct ConfigStore {
     root_dir: PathBuf,
     self_writes: Arc<Mutex<SelfWriteTracker>>,
     recovery: RecoveryTracker,
+    last_load_report: Arc<RwLock<ConfigLoadReport>>,
 }
 
 impl ConfigStore {
@@ -147,6 +153,10 @@ impl ConfigStore {
             root_dir: base.join("pawsh"),
             self_writes: Arc::new(Mutex::new(SelfWriteTracker::default())),
             recovery: RecoveryTracker::default(),
+            last_load_report: Arc::new(RwLock::new(ConfigLoadReport {
+                loaded_config_version: CURRENT_CONFIG_VERSION,
+                ..ConfigLoadReport::default()
+            })),
         }
     }
 
@@ -156,7 +166,36 @@ impl ConfigStore {
             root_dir: root_dir.into(),
             self_writes: Arc::new(Mutex::new(SelfWriteTracker::default())),
             recovery: RecoveryTracker::default(),
+            last_load_report: Arc::new(RwLock::new(ConfigLoadReport {
+                loaded_config_version: CURRENT_CONFIG_VERSION,
+                ..ConfigLoadReport::default()
+            })),
         }
+    }
+
+    /// Returns the most recent non-fatal diagnostics (unknown keys, migrations, future version)
+    /// observed while loading or hot-reloading `config.toml`.
+    #[must_use]
+    pub fn last_load_report(&self) -> ConfigLoadReport {
+        match self.last_load_report.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Returns the unknown keys discovered during the most recent successful `config.toml` load.
+    #[must_use]
+    pub fn unknown_keys(&self) -> UnknownKeysReport {
+        self.last_load_report().unknown_keys
+    }
+
+    /// Updates the stored [`ConfigLoadReport`] after a successful load/reload/import/reset.
+    pub(crate) fn set_last_load_report(&self, report: ConfigLoadReport) {
+        let mut guard = match self.last_load_report.write() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = report;
     }
 
     /// Returns the active read-only recovery diagnostic state if `config.toml` failed to load.
@@ -315,14 +354,23 @@ impl ConfigStore {
         self.root_dir.join("plugins").join(safe)
     }
 
-    /// Loads `config.toml` if present, automatically migrating any legacy v0 top-level fields
-    /// into `[plugins.settings.*]`. If missing (and not in recovery mode), initializes it cleanly
-    /// with [`AppConfig::default()`].
+    /// Loads `config.toml` if present, automatically migrating legacy configs through the
+    /// versioned migration pipeline (`v0 -> v1 -> v2`) with an atomic pre-migration backup, and
+    /// inspecting unknown keys against Pawsh's JSON Schema without failing forward-compatible files.
+    ///
+    /// If missing (and not in recovery mode), initializes it cleanly with [`AppConfig::default()`]
+    /// and a `#:schema` hint header.
     ///
     /// On a parse or UTF-8 failure, copies the broken file to `config.toml.broken-<UTC>`
     /// (retaining the latest 5 backups) and places this store into read-only recovery mode so
     /// subsequent [`Self::save_config`] calls refuse to clobber the user's file.
     pub fn load_config(&self) -> Result<AppConfig, ConfigError> {
+        self.load_config_with_report().map(|(cfg, _)| cfg)
+    }
+
+    /// Variant of [`Self::load_config`] returning both the clamped [`AppConfig`] and its
+    /// [`ConfigLoadReport`] (unknown keys, migration metadata, future-version warning).
+    pub fn load_config_with_report(&self) -> Result<(AppConfig, ConfigLoadReport), ConfigError> {
         let path = self.config_path();
         if !path.exists() {
             if self.is_in_recovery() {
@@ -349,7 +397,12 @@ impl ConfigStore {
                     );
                 }
             }
-            return Ok(defaults);
+            let clean_report = ConfigLoadReport {
+                loaded_config_version: defaults.config_version,
+                ..ConfigLoadReport::default()
+            };
+            self.set_last_load_report(clean_report.clone());
+            return Ok((defaults, clean_report));
         }
 
         self.load_existing_config_with_recovery(&path, false)
@@ -363,14 +416,20 @@ impl ConfigStore {
     pub fn reload_after_fix(&self) -> Result<AppConfig, ConfigError> {
         let path = self.config_path();
         self.load_existing_config_with_recovery(&path, true)
+            .map(|(cfg, _)| cfg)
     }
 
-    /// Explicitly resets `config.toml` to clean [`AppConfig::default()`] via atomic write,
-    /// exits read-only recovery mode, and preserves all `config.toml.broken-*` backup files.
+    /// Explicitly resets `config.toml` to clean [`AppConfig::default()`] via atomic write
+    /// (with `CURRENT_CONFIG_VERSION` and canonical `#:schema` header), exits read-only recovery
+    /// mode, clears any unknown-key report, and preserves all `config.toml.broken-*` backup files.
     pub fn reset_to_defaults(&self) -> Result<AppConfig, ConfigError> {
         let defaults = AppConfig::default();
-        self.write_config_unchecked(&defaults)?;
+        self.write_config_unchecked(&defaults, false)?;
         self.clear_recovery_state();
+        self.set_last_load_report(ConfigLoadReport {
+            loaded_config_version: defaults.config_version,
+            ..ConfigLoadReport::default()
+        });
         tracing::info!(
             path = %self.config_path().display(),
             "reset config.toml to defaults and exited recovery mode"
@@ -382,7 +441,7 @@ impl ConfigStore {
         &self,
         path: &Path,
         sync_watcher_on_success: bool,
-    ) -> Result<AppConfig, ConfigError> {
+    ) -> Result<(AppConfig, ConfigLoadReport), ConfigError> {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(source) => {
@@ -406,21 +465,57 @@ impl ConfigStore {
             }
         };
 
-        match parse_config_str(raw) {
-            Ok((clamped, migrated)) => {
+        match parse_config_str_detailed(raw) {
+            Ok((clamped, mut report, migration)) => {
                 self.clear_recovery_state();
-                if migrated {
-                    tracing::info!(
-                        path = %path.display(),
-                        "migrated legacy v0 config.toml keys into [plugins.settings.*]"
-                    );
-                    if let Err(err) = self.save_config(&clamped) {
-                        tracing::warn!(?err, "failed to persist migrated config.toml");
+                log_config_load_warnings(path, &report);
+
+                if let MigrationOutcome::Migrated {
+                    from_version,
+                    to_version,
+                    steps_applied,
+                    ..
+                } = migration
+                {
+                    match backup_pre_migration_bytes(
+                        &self.root_dir,
+                        &bytes,
+                        from_version,
+                        to_version,
+                        SystemTime::now(),
+                    ) {
+                        Ok(backup_path) => {
+                            report.pre_migration_backup = Some(backup_path);
+                            tracing::info!(
+                                path = %path.display(),
+                                from_version,
+                                to_version,
+                                steps = ?steps_applied,
+                                "migrated config.toml schema version"
+                            );
+                            if let Err(err) = self.save_config(&clamped) {
+                                tracing::warn!(?err, "failed to persist migrated config.toml");
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                ?err,
+                                path = %path.display(),
+                                from_version,
+                                to_version,
+                                "failed to create pre-migration config.toml backup; keeping migrated config in memory without modifying config.toml on disk"
+                            );
+                            if sync_watcher_on_success {
+                                self.record_internal_config_bytes(&bytes);
+                            }
+                        }
                     }
                 } else if sync_watcher_on_success {
                     self.record_internal_config_bytes(&bytes);
                 }
-                Ok(clamped)
+
+                self.set_last_load_report(report.clone());
+                Ok((clamped, report))
             }
             Err(ConfigError::TomlDeserialize(toml_err)) => {
                 let (msg, line, col) = extract_toml_error_details(raw, &toml_err);
@@ -439,7 +534,9 @@ impl ConfigStore {
     /// Used by the hot-reload watcher so inspecting external edits never writes back to disk.
     pub fn load_config_readonly(&self) -> Result<AppConfig, ConfigError> {
         let path = self.config_path();
-        let (clamped, _) = parse_config_file(&path)?;
+        let (clamped, report, _) = parse_config_file_detailed(&path)?;
+        log_config_load_warnings(&path, &report);
+        self.set_last_load_report(report);
         Ok(clamped)
     }
 
@@ -458,8 +555,9 @@ impl ConfigStore {
         }
     }
 
-    /// Atomically persists `config.toml` using write-temp-and-rename and records the content
-    /// SHA-256 hash so any active hot-reload watcher ignores Pawsh's own write.
+    /// Atomically persists `config.toml` using write-temp-and-rename (prepending a `#:schema`
+    /// hint header for editor autocomplete/validation) and records the content SHA-256 hash so
+    /// any active hot-reload watcher ignores Pawsh's own write.
     ///
     /// Returns [`ConfigError::ReadOnlyRecovery`] without modifying disk while this store is in
     /// read-only recovery mode.
@@ -471,13 +569,25 @@ impl ConfigStore {
                 reason: state.error_message,
             });
         }
-        self.write_config_unchecked(config)
+        self.write_config_unchecked(config, true)
     }
 
-    fn write_config_unchecked(&self, config: &AppConfig) -> Result<(), ConfigError> {
+    fn write_config_unchecked(
+        &self,
+        config: &AppConfig,
+        preserve_existing_schema_directive: bool,
+    ) -> Result<(), ConfigError> {
         let path = self.config_path();
+        let existing_directive = if preserve_existing_schema_directive {
+            std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| extract_schema_directive(&raw).map(str::to_string))
+        } else {
+            None
+        };
         let sanitized = config.clamped();
-        let serialized = toml::to_string_pretty(&sanitized)?;
+        let raw_toml = toml::to_string_pretty(&sanitized)?;
+        let serialized = ensure_schema_directive(&raw_toml, existing_directive.as_deref());
         let bytes = serialized.as_bytes();
         let digest = sha256_bytes(bytes);
 
@@ -604,23 +714,82 @@ impl ConfigStore {
     }
 }
 
-fn parse_config_file(path: &Path) -> Result<(AppConfig, bool), ConfigError> {
+fn parse_config_file_detailed(
+    path: &Path,
+) -> Result<(AppConfig, ConfigLoadReport, MigrationOutcome), ConfigError> {
     let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
         path: path.to_path_buf(),
         source,
     })?;
-    parse_config_str(&raw)
+    parse_config_str_detailed(&raw)
 }
 
-fn parse_config_str(raw: &str) -> Result<(AppConfig, bool), ConfigError> {
+pub(crate) fn parse_config_str_detailed(
+    raw: &str,
+) -> Result<(AppConfig, ConfigLoadReport, MigrationOutcome), ConfigError> {
     let mut table: toml::Table = toml::from_str(raw)?;
-    let migrated = migrate_legacy_v0_table(&mut table);
-    let cfg: AppConfig = if migrated {
-        toml::Value::Table(table).try_into()?
+    let migration = migrate_config_table(&mut table);
+    let unknown_keys = detect_unknown_keys(&table);
+
+    let cfg: AppConfig = if migration.was_migrated() {
+        match toml::Value::Table(table).try_into::<AppConfig>() {
+            Ok(cfg) => cfg,
+            Err(migrated_err) => {
+                // `toml::Value::try_into` drops original source byte spans; if direct parsing of
+                // `raw` also fails with an exact span, surface that error so recovery mode points
+                // the user to the exact 1-indexed line & column in `config.toml`.
+                if migrated_err.span().is_none()
+                    && let Err(raw_err) = toml::from_str::<AppConfig>(raw)
+                    && raw_err.span().is_some()
+                {
+                    return Err(ConfigError::TomlDeserialize(raw_err));
+                }
+                return Err(ConfigError::TomlDeserialize(migrated_err));
+            }
+        }
     } else {
         toml::from_str(raw)?
     };
-    Ok((cfg.clamped(), migrated))
+    let clamped = cfg.clamped();
+
+    let (migrated_from_version, migrated_to_version) = match &migration {
+        MigrationOutcome::Migrated {
+            from_version,
+            to_version,
+            ..
+        } => (Some(*from_version), Some(*to_version)),
+        _ => (None, None),
+    };
+
+    let report = ConfigLoadReport {
+        unknown_keys,
+        migrated_from_version,
+        migrated_to_version,
+        pre_migration_backup: None,
+        future_config_version: migration.future_version(),
+        loaded_config_version: clamped.config_version,
+    };
+
+    Ok((clamped, report, migration))
+}
+
+fn log_config_load_warnings(path: &Path, report: &ConfigLoadReport) {
+    if !report.unknown_keys.is_empty() {
+        tracing::warn!(
+            path = %path.display(),
+            unknown_keys = ?report.unknown_keys.keys,
+            total_unknown_keys = report.unknown_keys.total_count,
+            "detected unknown keys in config.toml; ignoring for forward compatibility"
+        );
+    }
+    if let Some(file_ver) = report.future_config_version {
+        tracing::warn!(
+            path = %path.display(),
+            file_version = file_ver,
+            supported_version = CURRENT_CONFIG_VERSION,
+            "config.toml was saved by a newer version of Pawsh; loading best-effort without downgrading"
+        );
+    }
 }
 
 /// Deterministic, synchronous polling & debounce state machine backing external hot-reload.
@@ -815,13 +984,15 @@ impl ConfigWatchState {
 
         if let Some(bytes) = current_bytes {
             match std::str::from_utf8(&bytes) {
-                Ok(raw) => match parse_config_str(raw) {
-                    Ok((cfg, _)) => {
+                Ok(raw) => match parse_config_str_detailed(raw) {
+                    Ok((cfg, report, _)) => {
                         tracing::info!(
                             path = %path.display(),
                             "detected external config.toml change; reloading"
                         );
+                        log_config_load_warnings(&path, &report);
                         self.store.clear_recovery_state();
+                        self.store.set_last_load_report(report);
                         self.last_known_good = cfg.clone();
                         self.last_known_good_revision =
                             self.last_known_good_revision.wrapping_add(1);
@@ -907,8 +1078,9 @@ impl ConfigWatchState {
             self.pending_config = None;
             if let Some(bytes) = current_bytes
                 && let Ok(raw) = std::str::from_utf8(bytes)
-                && let Ok((cfg, _)) = parse_config_str(raw)
+                && let Ok((cfg, report, _)) = parse_config_str_detailed(raw)
             {
+                self.store.set_last_load_report(report);
                 self.last_known_good = cfg;
                 self.last_known_good_revision = self.last_known_good_revision.wrapping_add(1);
             }
@@ -1869,6 +2041,44 @@ font_size = 13.5
             stop_started.elapsed() < Duration::from_secs(1),
             "Condvar stop took unexpectedly long: {:?}",
             stop_started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn migration_backup_failure_preserves_original_config_on_disk() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TempDir::new().unwrap();
+        let store = ConfigStore::at_dir(dir.path());
+        let legacy_raw = "config_version = 1\n[terminal]\nfont_size = 18.0\noption_as_alt = true\n";
+        std::fs::write(store.config_path(), legacy_raw).unwrap();
+
+        // Make config directory read-only so atomic pre-migration backup creation fails.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        // Skip if running as root where mode 0o555 still permits creating files.
+        let probe = dir.path().join(".readonly_probe");
+        let is_read_only = std::fs::write(&probe, b"x").is_err();
+        let _ = std::fs::remove_file(&probe);
+
+        let result = store.load_config_with_report();
+        // Restore permissions immediately so TempDir cleanup always succeeds.
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        if !is_read_only {
+            return;
+        }
+
+        let (cfg, report) = result.expect("in-memory migration must still succeed");
+        assert_eq!(cfg.config_version, CURRENT_CONFIG_VERSION);
+        assert!((cfg.terminal.font_size - 18.0).abs() < f32::EPSILON);
+        assert_eq!(cfg.terminal.option_as_alt, crate::OptionAsAlt::Both);
+        assert!(report.pre_migration_backup.is_none());
+        // Original v1 config.toml on disk MUST NOT be clobbered when backup creation failed.
+        assert_eq!(
+            std::fs::read_to_string(store.config_path()).unwrap(),
+            legacy_raw
         );
     }
 }

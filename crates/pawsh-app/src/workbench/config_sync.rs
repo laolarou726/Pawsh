@@ -268,7 +268,7 @@ impl PawshWorkbench {
         }
     }
 
-    fn publish_config_watch_event_to_siblings(
+    pub(super) fn publish_config_watch_event_to_siblings(
         &mut self,
         event: ConfigWatchEvent,
         cx: &mut Context<Self>,
@@ -472,6 +472,10 @@ impl PawshWorkbench {
                 self.config_recovery = self.state.config_store.recovery_state();
                 self.apply_reloaded_config(config.as_ref(), *revision, window, cx);
                 self.sync_config_recovery_a11y();
+                self.refresh_config_load_report();
+                if self.should_show_unknown_keys_banner() {
+                    self.announce_unknown_keys_warning();
+                }
                 if was_in_recovery && self.config_recovery.is_none() {
                     let i18n = self.i18n_snapshot();
                     let msg = i18n.msg(WorkbenchKey::ConfigRecoveryReloadSuccess);
@@ -619,6 +623,7 @@ impl PawshWorkbench {
                                     let rev = wb.last_seen_config_watch_rev.saturating_add(1);
                                     wb.apply_reloaded_config(&cfg, rev, window, cx);
                                     wb.sync_config_recovery_a11y();
+                                    wb.refresh_config_load_report();
                                     wb.publish_config_watch_event_to_siblings(
                                         ConfigWatchEvent::ConfigReloaded(cfg),
                                         cx,
@@ -721,6 +726,7 @@ impl PawshWorkbench {
                                     let rev = wb.last_seen_config_watch_rev.saturating_add(1);
                                     wb.apply_reloaded_config(&defaults, rev, window, cx);
                                     wb.sync_config_recovery_a11y();
+                                    wb.refresh_config_load_report();
                                     wb.publish_config_watch_event_to_siblings(
                                         ConfigWatchEvent::ConfigReloaded(defaults),
                                         cx,

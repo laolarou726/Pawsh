@@ -4,6 +4,7 @@
 
 use crate::store::ConfigError;
 use pawsh_core::{LayoutNode, SessionTarget, SplitDirection};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -31,7 +32,7 @@ const fn default_schema_version() -> u32 {
 }
 
 /// Core workspace persistence settings under `[workspace]` in `config.toml`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WorkspaceSettings {
     /// Opt-in restoration of open tabs, split layouts, CWDs, and session targets on startup

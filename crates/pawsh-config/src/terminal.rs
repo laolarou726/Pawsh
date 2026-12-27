@@ -1,4 +1,5 @@
 use pawsh_core::{CursorBlinkStyle, CursorShape};
+use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -6,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub type CursorStyle = CursorShape;
 
 /// Security policy governing OSC 52 clipboard read queries (`OSC 52 ; c ; ?`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipboardReadPolicy {
     /// Never respond to OSC 52 clipboard read requests (safe-by-default).
@@ -19,7 +20,7 @@ pub enum ClipboardReadPolicy {
 }
 
 /// Audible bell feedback played when a terminal receives BEL (`0x07`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AudioBellMode {
     /// Disable audio bell (default).
@@ -62,7 +63,7 @@ const fn default_always_confirm_in_protected_env() -> bool {
 }
 
 /// Multi-line paste safety confirmation settings persisted under `[terminal.paste_safety]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct PasteSafetySettings {
     /// Prompt before pasting text that spans at least [`Self::multiline_threshold`] lines
@@ -164,7 +165,7 @@ impl PasteSafetySettings {
 
 /// Action taken when right-clicking inside a terminal pane (when terminal mouse reporting
 /// is inactive or bypassed by holding `Shift`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RightClickAction {
     /// Show the terminal context menu (Copy, Paste, Select All, Find, Clear).
@@ -178,7 +179,7 @@ pub enum RightClickAction {
 
 /// Action taken when middle-clicking inside a terminal pane (when terminal mouse reporting
 /// is inactive or bypassed by holding `Shift`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MiddleClickAction {
     /// Do nothing on middle-click.
@@ -218,7 +219,7 @@ impl MiddleClickAction {
 }
 
 /// Controls how mouse clicks move the terminal cursor along the active command line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ClickToMoveCursorMode {
     /// Disable click-to-move cursor.
@@ -262,7 +263,7 @@ impl ClickToMoveCursorMode {
 ///
 /// Serialized and preserved in `config.toml` on all platforms, and gracefully ignored on Windows
 /// and Linux where `Alt` always acts as Alt (with AltGr handled via OS character composition).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OptionAsAlt {
     /// Never treat Option as Alt; always emit OS-composed characters (default).
@@ -325,7 +326,7 @@ impl OptionAsAlt {
 
 /// Controls how Pawsh injects OSC 133 semantic prompt marks, OSC 7 CWD reporting,
 /// and OSC 1337 user-variable helpers into local interactive shells.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ShellIntegrationMode {
     /// Automatically inject shell integration at PTY spawn time without modifying user rc files (default).
@@ -376,7 +377,7 @@ impl ShellIntegrationMode {
 }
 
 /// Strategy controlling the starting working folder when creating a new local terminal session.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NewSessionWorkingDirMode {
     /// Use the selected terminal profile's starting directory or shell default (default).
@@ -439,7 +440,8 @@ use pawsh_core::{
 /// Core terminal typography, cursor, scrollback, and emulation preferences.
 ///
 /// Always active in Core even when every plugin is disabled.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[schemars(default)]
 pub struct TerminalSettings {
     /// Primary font family (index `0` of [`Self::font_chain`]).
     pub font_family: String,
@@ -447,10 +449,12 @@ pub struct TerminalSettings {
     pub font_fallbacks: Vec<String>,
     pub font_size: f32,
     pub line_height: f32,
+    #[schemars(with = "crate::schema::CursorShapeSchema")]
     pub cursor_style: CursorStyle,
     /// Legacy boolean blink toggle kept automatically synchronized with [`Self::cursor_blink_style`].
     pub cursor_blink: bool,
     /// Configurable cursor animation curve (`solid`, `step_blink`, `smooth_fade`, `pulse`).
+    #[schemars(with = "crate::schema::CursorBlinkStyleSchema")]
     pub cursor_blink_style: CursorBlinkStyle,
     /// Cursor blink half-period in milliseconds (`200..=1500`, default `530`).
     pub cursor_blink_rate_ms: u32,
@@ -509,6 +513,7 @@ pub struct TerminalSettings {
     pub word_separators: String,
     /// Column width for Unicode East Asian Ambiguous characters (`"narrow"` or `"wide"`, default `"narrow"`).
     #[serde(default)]
+    #[schemars(with = "crate::schema::AmbiguousWidthSchema")]
     pub ambiguous_width: AmbiguousWidth,
     /// Minimum WCAG 2.1 luminance contrast ratio between cell foreground and background (`1.0..=21.0`,
     /// where `1.0` disables automatic contrast adjustment, `4.5` = AA, `7.0` = AAA).

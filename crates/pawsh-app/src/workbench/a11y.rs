@@ -34,7 +34,13 @@ pub const A11Y_NODE_CONFIG_RECOVERY_OPEN: A11yNodeId = A11yNodeId(21);
 pub const A11Y_NODE_CONFIG_RECOVERY_RELOAD: A11yNodeId = A11yNodeId(22);
 pub const A11Y_NODE_CONFIG_RECOVERY_RESET: A11yNodeId = A11yNodeId(23);
 
-// --- Deterministic post-update rollback notice banner node IDs ---
+// --- Deterministic dismissible unknown-keys warning banner node IDs (P6.4) ---
+
+pub const A11Y_NODE_UNKNOWN_KEYS_BANNER: A11yNodeId = A11yNodeId(25);
+pub const A11Y_NODE_UNKNOWN_KEYS_OPEN: A11yNodeId = A11yNodeId(26);
+pub const A11Y_NODE_UNKNOWN_KEYS_DISMISS: A11yNodeId = A11yNodeId(27);
+
+// --- Deterministic post-update rollback notice banner node IDs (P6.2) ---
 
 pub const A11Y_NODE_UPDATE_ROLLBACK_BANNER: A11yNodeId = A11yNodeId(30);
 pub const A11Y_NODE_UPDATE_ROLLBACK_RELEASES: A11yNodeId = A11yNodeId(31);
@@ -122,6 +128,16 @@ pub const FOCUS_SCOPE_MANAGE_LAUNCH_CONFIGS: FocusScopeId = FocusScopeId::new(13
 pub const A11Y_NODE_MANAGE_LAUNCH_DIALOG: A11yNodeId = A11yNodeId(1300);
 pub const A11Y_NODE_MANAGE_LAUNCH_SAVE: A11yNodeId = A11yNodeId(1301);
 pub const A11Y_NODE_MANAGE_LAUNCH_CLOSE: A11yNodeId = A11yNodeId(1302);
+
+pub const FOCUS_SCOPE_SETTINGS_IMPORT: FocusScopeId = FocusScopeId::new(1400);
+pub const A11Y_NODE_SETTINGS_IMPORT_DIALOG: A11yNodeId = A11yNodeId(1400);
+pub const A11Y_NODE_SETTINGS_IMPORT_CANCEL: A11yNodeId = A11yNodeId(1401);
+pub const A11Y_NODE_SETTINGS_IMPORT_APPLY: A11yNodeId = A11yNodeId(1402);
+
+pub const FOCUS_SCOPE_SETTINGS_RESET: FocusScopeId = FocusScopeId::new(1500);
+pub const A11Y_NODE_SETTINGS_RESET_DIALOG: A11yNodeId = A11yNodeId(1500);
+pub const A11Y_NODE_SETTINGS_RESET_CANCEL: A11yNodeId = A11yNodeId(1501);
+pub const A11Y_NODE_SETTINGS_RESET_CONFIRM: A11yNodeId = A11yNodeId(1502);
 
 /// High-bit namespace separating dynamically allocated [`PaneId`] accessibility nodes from static
 /// chrome/modal IDs (`0x1000_0000_0000_0000 | pane_id`).
@@ -337,6 +353,122 @@ pub fn announce_config_recovery(ctrl: &A11yController, message: &str, assertive:
         timestamp_ms: pawsh_core::unix_epoch_ms(),
     };
     ctrl.bridge().announce(&announcement);
+}
+
+/// Accessible label set for the dismissible unknown-keys / future-version warning banner (`P6.4`).
+#[derive(Clone, Copy, Debug)]
+pub struct UnknownKeysA11yLabels<'a> {
+    pub banner: &'a str,
+    pub open_config: &'a str,
+    pub dismiss: &'a str,
+}
+
+/// Synchronizes the dismissible unknown-keys warning banner (`A11yRole::Alert`) and its action
+/// buttons into `ctrl`'s accessibility tree, or removes the subtree when cleared/dismissed.
+pub fn sync_unknown_keys_a11y(
+    ctrl: &mut A11yController,
+    labels: Option<UnknownKeysA11yLabels<'_>>,
+) {
+    let Some(labels) = labels else {
+        if ctrl.tree().node(A11Y_NODE_UNKNOWN_KEYS_BANNER).is_some() {
+            let _ = ctrl
+                .tree_mut()
+                .remove_subtree(A11Y_NODE_UNKNOWN_KEYS_BANNER);
+        }
+        return;
+    };
+
+    let banner = A11yNode::new(
+        A11Y_NODE_UNKNOWN_KEYS_BANNER,
+        A11yRole::Alert,
+        labels.banner,
+    );
+    let _ = ctrl
+        .tree_mut()
+        .upsert_node(A11Y_NODE_ROOT_PARENT_ID, banner);
+    let open_btn = A11yNode::new(
+        A11Y_NODE_UNKNOWN_KEYS_OPEN,
+        A11yRole::Button,
+        labels.open_config,
+    );
+    let dismiss_btn = A11yNode::new(
+        A11Y_NODE_UNKNOWN_KEYS_DISMISS,
+        A11yRole::Button,
+        labels.dismiss,
+    );
+    for child in [open_btn, dismiss_btn] {
+        let _ = ctrl
+            .tree_mut()
+            .upsert_node(A11Y_NODE_UNKNOWN_KEYS_BANNER, child);
+    }
+
+    if ctrl.is_active() {
+        ctrl.bridge()
+            .notify_name_changed(A11Y_NODE_UNKNOWN_KEYS_BANNER, labels.banner);
+    }
+}
+
+const A11Y_NODE_ROOT_PARENT_ID: A11yNodeId = A11yNodeId::ROOT;
+
+/// Politely announces an unknown-keys or settings-bundle status update when AT is active.
+pub fn announce_unknown_keys(ctrl: &A11yController, message: &str) {
+    announce_config_recovery(ctrl, message, false);
+}
+
+/// Pushes a blocking Settings Import Preview Diff modal focus trap onto `ctrl` (`P6.4`).
+pub fn push_settings_import_modal_scope(
+    ctrl: &mut A11yController,
+    title: &str,
+    cancel_label: &str,
+    apply_label: &str,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(A11Y_NODE_SETTINGS_IMPORT_DIALOG, A11yRole::Dialog, title)
+        .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(
+            A11Y_NODE_SETTINGS_IMPORT_CANCEL,
+            A11yRole::Button,
+            cancel_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_SETTINGS_IMPORT_APPLY,
+            A11yRole::Button,
+            apply_label,
+        ),
+    ];
+    let entries = vec![
+        FocusEntry::new(A11Y_NODE_SETTINGS_IMPORT_CANCEL, 0, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_SETTINGS_IMPORT_APPLY, 1, A11yRole::Button),
+    ];
+    push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_SETTINGS_IMPORT, dialog, children, entries)
+}
+
+/// Pushes a blocking Reset All Settings confirmation modal focus trap onto `ctrl` (`P6.4`).
+pub fn push_settings_reset_modal_scope(
+    ctrl: &mut A11yController,
+    title: &str,
+    cancel_label: &str,
+    confirm_label: &str,
+) -> Option<A11yNodeId> {
+    let dialog = A11yNode::new(A11Y_NODE_SETTINGS_RESET_DIALOG, A11yRole::Dialog, title)
+        .with_state(A11yState::new().with_modal(true));
+    let children = vec![
+        A11yNode::new(
+            A11Y_NODE_SETTINGS_RESET_CANCEL,
+            A11yRole::Button,
+            cancel_label,
+        ),
+        A11yNode::new(
+            A11Y_NODE_SETTINGS_RESET_CONFIRM,
+            A11yRole::Button,
+            confirm_label,
+        ),
+    ];
+    let entries = vec![
+        FocusEntry::new(A11Y_NODE_SETTINGS_RESET_CANCEL, 0, A11yRole::Button),
+        FocusEntry::new(A11Y_NODE_SETTINGS_RESET_CONFIRM, 1, A11yRole::Button),
+    ];
+    push_modal_scope_with_nodes(ctrl, FOCUS_SCOPE_SETTINGS_RESET, dialog, children, entries)
 }
 
 /// Formats a concise bilingual-safe summary for [`pawsh_ui::a11y::TerminalA11yAdapter::announce_danger_confirmation`].

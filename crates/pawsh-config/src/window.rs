@@ -1,11 +1,13 @@
 //! Core window management and Quake drop-down settings persisted under `[window]` in `config.toml`.
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 use std::fmt;
 
 /// Screen edge from which the Quake drop-down terminal window appears.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QuakeEdge {
     #[default]
@@ -31,7 +33,7 @@ impl QuakeEdge {
 }
 
 /// Controls when the tab bar / titlebar is visible while Quake visor mode is active.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QuakeTabBarMode {
     /// Always display the tab bar / titlebar (default).
@@ -75,7 +77,7 @@ impl QuakeTabBarMode {
 }
 
 /// Controls how much detail the status bar displays while Quake visor mode is active.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum QuakeStatusBarMode {
     /// Display full session details, dimensions, and plugin status segments (default).
@@ -180,7 +182,7 @@ impl QuakeLayoutPreset {
 }
 
 /// Customizable UI chrome layout overrides applied strictly while Quake visor mode is active.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct QuakeLayoutSettings {
     /// Swap the tab bar / titlebar and status bar positions (status bar on top, tabs on bottom).
@@ -309,8 +311,38 @@ impl<'de> Deserialize<'de> for QuakeMonitor {
     }
 }
 
+impl JsonSchema for QuakeMonitor {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("QuakeMonitor")
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        Cow::Borrowed(concat!(module_path!(), "::QuakeMonitor"))
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Target monitor for Quake drop-down window: \"active\", \"primary\", a non-negative monitor index, or an OS display name.",
+            "oneOf": [
+                {
+                    "type": "string",
+                    "enum": ["active", "primary"]
+                },
+                {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                {
+                    "type": "string",
+                    "minLength": 1
+                }
+            ]
+        })
+    }
+}
+
 /// Configuration for the Quake-style global hotkey drop-down terminal (`[window.quake]`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct QuakeSettings {
     /// Enable the global Quake drop-down window mode (default `false`).
@@ -386,7 +418,7 @@ impl QuakeSettings {
 }
 
 /// Strategy used to determine the initial window size when launching Pawsh.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowStartupSizeMode {
     /// Memorize and reuse the last normal window size (and maximized state) across launches,
@@ -430,7 +462,7 @@ const fn default_startup_height() -> u16 {
 }
 
 /// Persisted core window management settings (`[window]` in `config.toml`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WindowSettings {
     /// Strategy for determining the initial window size on launch

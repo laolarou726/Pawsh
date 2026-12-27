@@ -1,9 +1,10 @@
 //! Persisted auto-update preferences under `[update]` in `config.toml`.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Release track checked by the GitHub Releases auto-updater.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateChannel {
     #[default]
@@ -17,7 +18,7 @@ impl UpdateChannel {
 }
 
 /// Core auto-update settings persisted in `config.toml` under `[update]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UpdateSettings {
     /// Whether Pawsh checks for updates automatically in the background.

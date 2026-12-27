@@ -1,8 +1,10 @@
 //! User-customizable keybinding overrides (`[keybindings]` in `config.toml`),
 //! platform-aware chord normalization, and inter-action conflict detection.
 
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -195,6 +197,30 @@ impl<'de> Deserialize<'de> for KeybindingOverride {
         }
 
         deserializer.deserialize_any(OverrideVisitor)
+    }
+}
+
+impl JsonSchema for KeybindingOverride {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("KeybindingOverride")
+    }
+
+    fn schema_id() -> Cow<'static, str> {
+        Cow::Borrowed(concat!(module_path!(), "::KeybindingOverride"))
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Keybinding chord override: a single chord string (e.g. \"ctrl-t\"), an array of chords, \"none\"/\"unbound\", or null to unbind.",
+            "oneOf": [
+                { "type": "string" },
+                {
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                { "type": "null" }
+            ]
+        })
     }
 }
 
@@ -516,7 +542,7 @@ fn contexts_overlap(a: Option<&str>, b: Option<&str>) -> bool {
 ///
 /// Keys are stable Core action IDs (e.g. `"core.new_tab"`, `"core.copy_selection"`) or
 /// plugin `CommandId` strings (e.g. `"command_palette.open"`, `"split.right"`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct KeybindingsConfig {
     pub bindings: BTreeMap<String, KeybindingOverride>,

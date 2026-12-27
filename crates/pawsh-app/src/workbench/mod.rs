@@ -25,9 +25,11 @@ pub mod pane_appearance;
 pub mod plugin_window;
 pub mod quake_hotkey;
 pub mod scrollback_persistence;
+pub mod settings_bundle;
 pub mod state;
 pub mod titlebar;
 pub mod transfer_modal;
+pub mod unknown_keys_banner;
 pub mod update_rollback_banner;
 pub mod window_drag;
 pub mod window_modes;
@@ -321,6 +323,10 @@ pub struct PawshWorkbench {
     pub(super) config_recovery: Option<pawsh_config::ConfigRecoveryState>,
     pub(super) config_recovery_busy: bool,
     config_recovery_task: Option<Task<()>>,
+    pub(super) config_load_report: pawsh_config::ConfigLoadReport,
+    pub(super) unknown_keys_dismissed_sig: Option<String>,
+    pub(super) settings_bundle_ui: crate::core_settings::CoreSettingsBundleUiState,
+    settings_bundle_task: Option<Task<()>>,
     save_debounce_task: Option<Task<()>>,
     window_size_save_task: Option<Task<()>>,
     window_size_dirty: bool,
@@ -656,6 +662,7 @@ impl PawshWorkbench {
             global_i18n().locale(),
         );
         self.sync_config_recovery_a11y();
+        self.sync_unknown_keys_a11y();
     }
 
     /// Synchronizes the currently active terminal pane's snapshot, cursor, selection, interactive

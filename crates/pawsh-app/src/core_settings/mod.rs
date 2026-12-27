@@ -13,6 +13,7 @@ pub mod panel_positions_section;
 pub mod plugins_tab;
 pub mod profile_editor;
 pub mod search;
+pub mod settings_bundle_ui;
 mod shell_integration_section;
 pub mod terminal_emulation_section;
 pub mod terminal_tab;
@@ -57,6 +58,12 @@ use rustc_hash::FxHasher;
 pub use search::{
     CoreSettingsSearchAction, CoreSettingsSearchCallback, CoreSettingsSearchUiState,
     SettingsHighlightTarget, SettingsSearchJumpTarget, SettingsSearchKind, SettingsSearchScope,
+};
+pub use settings_bundle_ui::{
+    CoreSettingsBundleAction, CoreSettingsBundleCallback, CoreSettingsBundleUiState,
+    SettingsBundleStatusBanner, SettingsImportPreviewModalProps, SettingsResetConfirmModalProps,
+    render_settings_bundle_section, render_settings_import_preview_modal,
+    render_settings_reset_confirm_modal,
 };
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -261,6 +268,7 @@ pub fn render_core_settings_modal(
     keybindings_ui: &CoreKeybindingsUiState,
     plugins_ui: &CorePluginsUiState,
     workspace_ui: &CoreWorkspaceUiState,
+    settings_bundle_ui: &CoreSettingsBundleUiState,
     current_window_size: (u16, u16),
     keybindings_cfg: &KeybindingsConfig,
     keybinding_conflicts: &[KeybindingConflict],
@@ -281,6 +289,7 @@ pub fn render_core_settings_modal(
     on_plugins_action: &CorePluginsCallback,
     on_workspace_action: &CoreWorkspaceCallback,
     on_update_action: &CoreUpdateCallback,
+    on_settings_bundle_action: &CoreSettingsBundleCallback,
 ) -> AnyElement {
     if !modal_motion.presence_phase.is_mounted() {
         return div().into_any_element();
@@ -710,10 +719,12 @@ pub fn render_core_settings_modal(
                 update_settings,
                 active_plugins,
                 view.plugin_descriptors.len(),
+                settings_bundle_ui,
                 i18n,
                 theme,
                 &motion,
                 on_update_action,
+                on_settings_bundle_action,
                 anchor,
                 scroll_opt,
                 vp_opt,
@@ -1074,6 +1085,7 @@ pub fn render_core_settings_drawer(
     keybindings_ui: &CoreKeybindingsUiState,
     plugins_ui: &CorePluginsUiState,
     workspace_ui: &CoreWorkspaceUiState,
+    settings_bundle_ui: &CoreSettingsBundleUiState,
     current_window_size: (u16, u16),
     keybindings_cfg: &KeybindingsConfig,
     keybinding_conflicts: &[KeybindingConflict],
@@ -1094,6 +1106,7 @@ pub fn render_core_settings_drawer(
     on_plugins_action: &CorePluginsCallback,
     on_workspace_action: &CoreWorkspaceCallback,
     on_update_action: &CoreUpdateCallback,
+    on_settings_bundle_action: &CoreSettingsBundleCallback,
 ) -> AnyElement {
     render_core_settings_modal(
         active_tab,
@@ -1103,6 +1116,7 @@ pub fn render_core_settings_drawer(
         keybindings_ui,
         plugins_ui,
         workspace_ui,
+        settings_bundle_ui,
         current_window_size,
         keybindings_cfg,
         keybinding_conflicts,
@@ -1123,6 +1137,7 @@ pub fn render_core_settings_drawer(
         on_plugins_action,
         on_workspace_action,
         on_update_action,
+        on_settings_bundle_action,
     )
 }
 

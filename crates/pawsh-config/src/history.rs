@@ -4,10 +4,11 @@
 use pawsh_core::{
     DEFAULT_MAX_HISTORY_ENTRIES, HistoryPrivacyPolicy, MAX_HISTORY_ENTRIES, MIN_HISTORY_ENTRIES,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Controls how Pawsh handles `Ctrl+R` inside primary-screen terminal panes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CtrlRMode {
     /// Intercept `Ctrl+R` on the primary screen to open Pawsh's fuzzy History Search overlay
@@ -58,7 +59,7 @@ const fn default_max_entries() -> usize {
 }
 
 /// Core command history preferences persisted under `[history]` in `config.toml`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct HistorySettings {
     /// Enable automatic OSC 133 command recording into Pawsh's local `redb` history store.

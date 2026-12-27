@@ -1,6 +1,9 @@
 //! Core built-in `About` preferences tab featuring app identity, version + Check for Updates
 //! button, inline GitHub Releases auto-updater controls, build info, and project links.
 
+use crate::core_settings::settings_bundle_ui::{
+    CoreSettingsBundleCallback, CoreSettingsBundleUiState, render_settings_bundle_section,
+};
 use crate::i18n::AppSettingsKey;
 use crate::release_notes::{
     InlineSpan, ReleaseNoteBlock, current_release_date, current_release_notes,
@@ -94,15 +97,19 @@ pub fn render_about_tab(
     motion: &MotionPolicy,
     on_action: &CoreUpdateCallback,
 ) -> AnyElement {
+    let default_bundle_ui = CoreSettingsBundleUiState::default();
+    let noop_bundle_cb: CoreSettingsBundleCallback = Rc::new(|_, _, _| {});
     render_about_tab_with_highlight(
         snapshot,
         settings,
         active_plugins,
         total_plugins,
+        &default_bundle_ui,
         i18n,
         theme,
         motion,
         on_action,
+        &noop_bundle_cb,
         None,
         None,
         None,
@@ -120,10 +127,12 @@ pub(crate) fn render_about_tab_with_highlight(
     settings: &UpdateSettings,
     active_plugins: usize,
     total_plugins: usize,
+    bundle_ui: &CoreSettingsBundleUiState,
     i18n: &I18nSnapshot,
     theme: &ResolvedTheme,
     motion: &MotionPolicy,
     on_action: &CoreUpdateCallback,
+    on_bundle_action: &CoreSettingsBundleCallback,
     highlight_anchor: Option<&str>,
     content_scroll: Option<&ScrollHandle>,
     viewport_bounds: Option<&Rc<Cell<Option<Bounds<Pixels>>>>>,
@@ -182,6 +191,11 @@ pub(crate) fn render_about_tab_with_highlight(
                 motion,
                 on_action,
             ),
+        ))
+        .child(Divider::horizontal(comp))
+        .child(wrap(
+            "settings_management",
+            render_settings_bundle_section(bundle_ui, i18n, theme, motion, on_bundle_action),
         ))
         .child(Divider::horizontal(comp))
         .child(wrap(

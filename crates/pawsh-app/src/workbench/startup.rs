@@ -1447,6 +1447,7 @@ impl PawshWorkbench {
         let cached_i18n = global_i18n().snapshot();
 
         let initial_config_recovery = state.config_store.recovery_state();
+        let initial_config_load_report = state.config_store.last_load_report();
         let mut wb = Self {
             state,
             sessions,
@@ -1561,6 +1562,10 @@ impl PawshWorkbench {
             config_recovery: initial_config_recovery,
             config_recovery_busy: false,
             config_recovery_task: None,
+            config_load_report: initial_config_load_report,
+            unknown_keys_dismissed_sig: None,
+            settings_bundle_ui: crate::core_settings::CoreSettingsBundleUiState::default(),
+            settings_bundle_task: None,
             save_debounce_task: None,
             window_size_save_task: None,
             window_size_dirty: false,
@@ -1926,6 +1931,8 @@ impl PawshWorkbench {
         wb.sync_update_rollback_a11y();
         if wb.config_recovery.is_some() {
             wb.announce_config_recovery_alert();
+        } else if wb.should_show_unknown_keys_banner() {
+            wb.announce_unknown_keys_warning();
         }
         if wb.state.settings_open {
             a11y::push_settings_modal_scope(&mut wb.a11y, wb.cached_i18n.locale());

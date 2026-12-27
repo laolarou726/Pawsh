@@ -524,6 +524,9 @@ mod tests {
                 let ws_ui =
                     pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&self.win_cfg);
                 let search_ui = pawsh_app::core_settings::CoreSettingsSearchUiState::default();
+                let bundle_ui = pawsh_app::core_settings::CoreSettingsBundleUiState::default();
+                let on_bundle: pawsh_app::core_settings::CoreSettingsBundleCallback =
+                    Rc::new(|_, _, _| {});
                 let el = render_core_settings_modal(
                     &self.active_tab,
                     &modal_motion,
@@ -532,6 +535,7 @@ mod tests {
                     &self.kb_ui,
                     &self.plugins_ui,
                     &ws_ui,
+                    &bundle_ui,
                     (1240, 780),
                     &self.kb_cfg,
                     &[],
@@ -552,6 +556,7 @@ mod tests {
                     &on_plugins,
                     &on_ws,
                     &on_upd,
+                    &on_bundle,
                 );
                 let rb = Rc::clone(&self.root_bounds);
                 div()
@@ -1903,6 +1908,9 @@ mod tests {
                 let plugins_ui = CorePluginsUiState::default();
                 let ws_ui =
                     pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&self.win_cfg);
+                let bundle_ui = pawsh_app::core_settings::CoreSettingsBundleUiState::default();
+                let on_bundle: pawsh_app::core_settings::CoreSettingsBundleCallback =
+                    Rc::new(|_, _, _| {});
                 render_core_settings_modal(
                     &self.active_tab,
                     &modal_motion,
@@ -1911,6 +1919,7 @@ mod tests {
                     &kb_ui,
                     &plugins_ui,
                     &ws_ui,
+                    &bundle_ui,
                     (1240, 780),
                     &self.kb_cfg,
                     &[],
@@ -1931,6 +1940,7 @@ mod tests {
                     &on_plugins,
                     &on_ws,
                     &on_upd,
+                    &on_bundle,
                 )
             }
         }
@@ -13766,5 +13776,391 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn p6_4_unknown_keys_banner_and_settings_bundle_ui_audit_across_themes_scales_densities_and_locales(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_app::core_settings::{
+            CoreSettingsBundleCallback, CoreSettingsBundleUiState, SettingsBundleStatusBanner,
+            SettingsImportPreviewModalProps, SettingsResetConfirmModalProps,
+            render_settings_bundle_section, render_settings_import_preview_modal,
+            render_settings_reset_confirm_modal,
+        };
+        use pawsh_app::workbench::unknown_keys_banner::{
+            UnknownKeysBannerCallback, UnknownKeysBannerProps, render_unknown_keys_banner,
+        };
+        use pawsh_components::Tone;
+        use pawsh_config::{
+            AppConfig, ConfigLoadReport, ConfigStore, UnknownKeysReport, export_settings_bundle,
+            inspect_settings_bundle,
+        };
+        use pawsh_core::{RgbColor, ThemeColors};
+        use pawsh_ui::{UiScale, ViewportScaleMetrics};
+
+        struct P64AuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            vp_w: f32,
+            vp_h: f32,
+            ui_scale: f32,
+            report: ConfigLoadReport,
+            bundle_ui: CoreSettingsBundleUiState,
+            preview: pawsh_config::ImportBundlePreview,
+            config_path: PathBuf,
+            banner_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            section_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            import_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            reset_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P64AuditHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let on_banner: UnknownKeysBannerCallback = Rc::new(|_, _, _| {});
+                let on_bundle: CoreSettingsBundleCallback = Rc::new(|_, _, _| {});
+                let vp_metrics = ViewportScaleMetrics::new(
+                    size(px(self.vp_w), px(self.vp_h)),
+                    UiScale::new(self.ui_scale),
+                );
+
+                let banner = render_unknown_keys_banner(
+                    &UnknownKeysBannerProps {
+                        report: &self.report,
+                        config_path: &self.config_path,
+                        focused_a11y_node: None,
+                        i18n: &i18n,
+                        theme: &self.theme,
+                        motion,
+                    },
+                    &on_banner,
+                );
+                let section = render_settings_bundle_section(
+                    &self.bundle_ui,
+                    &i18n,
+                    &self.theme,
+                    &motion,
+                    &on_bundle,
+                );
+                let import_modal = render_settings_import_preview_modal(
+                    &SettingsImportPreviewModalProps {
+                        preview: &self.preview,
+                        busy: false,
+                        focused_a11y_node: None,
+                        viewport_metrics: vp_metrics,
+                        i18n: &i18n,
+                        theme: &self.theme,
+                        motion,
+                    },
+                    &on_bundle,
+                );
+                let reset_modal = render_settings_reset_confirm_modal(
+                    &SettingsResetConfirmModalProps {
+                        config_path: &self.config_path,
+                        busy: false,
+                        focused_a11y_node: None,
+                        viewport_metrics: vp_metrics,
+                        i18n: &i18n,
+                        theme: &self.theme,
+                        motion,
+                    },
+                    &on_bundle,
+                );
+
+                let b_slot = Rc::clone(&self.banner_bounds);
+                let s_slot = Rc::clone(&self.section_bounds);
+                let i_slot = Rc::clone(&self.import_bounds);
+                let r_slot = Rc::clone(&self.reset_bounds);
+
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div().relative().w_full().child(banner).child(
+                            canvas(
+                                move |bounds, _, _| *b_slot.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(580.0_f32.min(self.vp_w)))
+                            .child(section)
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| *s_slot.borrow_mut() = Some(bounds),
+                                    |_, (), _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    )
+                    .child(
+                        div().absolute().inset_0().child(import_modal).child(
+                            canvas(
+                                move |bounds, _, _| *i_slot.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    )
+                    .child(
+                        div().absolute().inset_0().child(reset_modal).child(
+                            canvas(
+                                move |bounds, _, _| *r_slot.borrow_mut() = Some(bounds),
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    )
+            }
+        }
+
+        // Build a real validated ImportBundlePreview from a temporary ConfigStore.
+        let src_dir = temp_config_dir("p64-src");
+        let dst_dir = temp_config_dir("p64-dst");
+        let src_store = ConfigStore::at_dir(&src_dir);
+        let dst_store = ConfigStore::at_dir(&dst_dir);
+        let mut src_cfg = AppConfig::default();
+        src_cfg.terminal.font_size = 16.0;
+        src_cfg.ui.ui_density = pawsh_config::UiDensity::Compact;
+        src_store.save_config(&src_cfg).expect("save src cfg");
+        src_store
+            .save_theme_file("custom.toml", b"id = \"custom\"\n")
+            .expect("save theme");
+        let zip_path = src_dir.join("bundle.zip");
+        export_settings_bundle(&src_store, &zip_path).expect("export bundle");
+        let preview = inspect_settings_bundle(&dst_store, &zip_path).expect("inspect bundle");
+
+        let report = ConfigLoadReport {
+            unknown_keys: UnknownKeysReport {
+                keys: vec![
+                    "terminal.typo_font_size".to_string(),
+                    "ui.bogus_flag".to_string(),
+                    "window.legacy_extra".to_string(),
+                ],
+                total_count: 3,
+            },
+            future_config_version: None,
+            loaded_config_version: pawsh_config::CURRENT_CONFIG_VERSION,
+            ..ConfigLoadReport::default()
+        };
+        let bundle_ui = CoreSettingsBundleUiState {
+            busy: false,
+            status_banner: Some(SettingsBundleStatusBanner {
+                tone: Tone::Success,
+                message: "Settings exported cleanly (secrets excluded)".to_string(),
+            }),
+            import_preview: None,
+            reset_confirm_open: false,
+        };
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        // Dark, Light, and ALL 4 High-Contrast themes!
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0xFFE600,
+                    0xFFFFFF,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0033CC,
+                    0x000000,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0xFFD400,
+                    0x00E5FF,
+                    0xFFD400,
+                ),
+            ),
+            (
+                "hc-slate",
+                make_hc(
+                    "pawsh-hc-slate",
+                    "High Contrast Cyan",
+                    false,
+                    0x05080F,
+                    0xF8FAFC,
+                    0x38BDF8,
+                    0xE2E8F0,
+                ),
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let vp_w = if ui_scale > 1.2 {
+                            1280.0_f32
+                        } else {
+                            960.0_f32
+                        };
+                        let vp_h = if ui_scale > 1.2 { 860.0_f32 } else { 680.0_f32 };
+                        let banner_bounds = Rc::new(RefCell::new(None));
+                        let section_bounds = Rc::new(RefCell::new(None));
+                        let import_bounds = Rc::new(RefCell::new(None));
+                        let reset_bounds = Rc::new(RefCell::new(None));
+
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let theme = Arc::clone(&theme);
+                            let report = report.clone();
+                            let bundle_ui = bundle_ui.clone();
+                            let preview = preview.clone();
+                            let config_path = dst_store.config_path();
+                            let banner_bounds = Rc::clone(&banner_bounds);
+                            let section_bounds = Rc::clone(&section_bounds);
+                            let import_bounds = Rc::clone(&import_bounds);
+                            let reset_bounds = Rc::clone(&reset_bounds);
+                            move |_, _| P64AuditHarness {
+                                locale,
+                                theme,
+                                vp_w,
+                                vp_h,
+                                ui_scale,
+                                report,
+                                bundle_ui,
+                                preview,
+                                config_path,
+                                banner_bounds,
+                                section_bounds,
+                                import_bounds,
+                                reset_bounds,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                            .expect("draw P6.4 audit harness");
+
+                        let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+                        let import_card = vcx
+                            .debug_bounds("pawsh-settings-import-preview-modal")
+                            .expect("import preview modal card debug bounds");
+                        let reset_card = vcx
+                            .debug_bounds("pawsh-settings-reset-confirm-modal")
+                            .expect("reset confirm modal card debug bounds");
+
+                        let b = banner_bounds
+                            .borrow()
+                            .expect("unknown-keys banner prepainted");
+                        assert!(
+                            f32::from(b.size.width) <= vp_w + 1.0
+                                && f32::from(b.size.height) >= 28.0
+                                && f32::from(b.size.height) <= 140.0 * ui_scale,
+                            "[{theme_name} scale={ui_scale} compact={compact} {locale:?}] banner bounds out of range: {:.1}x{:.1}",
+                            f32::from(b.size.width),
+                            f32::from(b.size.height)
+                        );
+
+                        let s = section_bounds
+                            .borrow()
+                            .expect("settings bundle section prepainted");
+                        assert!(
+                            f32::from(s.size.width) <= vp_w + 1.0
+                                && f32::from(s.size.height) >= 80.0,
+                            "[{theme_name} scale={ui_scale} compact={compact} {locale:?}] settings bundle section bounds invalid: {:.1}x{:.1}",
+                            f32::from(s.size.width),
+                            f32::from(s.size.height)
+                        );
+
+                        let im = import_bounds
+                            .borrow()
+                            .expect("import preview modal prepainted");
+                        let ic_w = f32::from(import_card.size.width);
+                        let ic_h = f32::from(import_card.size.height);
+                        assert!(
+                            f32::from(im.size.width) <= vp_w + 1.0
+                                && f32::from(im.size.height) <= vp_h + 1.0
+                                && ic_w >= 420.0 * ui_scale - 1.0
+                                && ic_w <= (620.0 * ui_scale).min(vp_w) + 1.0
+                                && ic_h >= 180.0
+                                && ic_h <= vp_h + 1.0,
+                            "[{theme_name} scale={ui_scale} compact={compact} {locale:?}] import preview card bounds invalid: {ic_w:.1}x{ic_h:.1} (vp={vp_w}x{vp_h})"
+                        );
+
+                        let rm = reset_bounds
+                            .borrow()
+                            .expect("reset confirm modal prepainted");
+                        let rc_w = f32::from(reset_card.size.width);
+                        let rc_h = f32::from(reset_card.size.height);
+                        assert!(
+                            f32::from(rm.size.width) <= vp_w + 1.0
+                                && f32::from(rm.size.height) <= vp_h + 1.0
+                                && rc_w >= 340.0 * ui_scale - 1.0
+                                && rc_w <= (460.0 * ui_scale).min(vp_w) + 1.0
+                                && rc_h >= 120.0
+                                && rc_h <= vp_h + 1.0,
+                            "[{theme_name} scale={ui_scale} compact={compact} {locale:?}] reset confirm card bounds invalid: {rc_w:.1}x{rc_h:.1} (vp={vp_w}x{vp_h})"
+                        );
+                    }
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
     }
 }

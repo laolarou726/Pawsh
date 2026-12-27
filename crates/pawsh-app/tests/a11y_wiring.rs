@@ -2668,4 +2668,175 @@ mod tests {
             .validate()
             .expect("A11yTree valid after dismissing update rollback banner");
     }
+
+    #[test]
+    fn a11y_wiring_unknown_keys_banner_and_settings_bundle_modals_traps_and_bilingual_labels() {
+        use pawsh_app::i18n::{AppSettingsKey, WorkbenchKey};
+        use pawsh_app::workbench::a11y::{
+            A11Y_NODE_SETTINGS_IMPORT_APPLY, A11Y_NODE_SETTINGS_IMPORT_CANCEL,
+            A11Y_NODE_SETTINGS_IMPORT_DIALOG, A11Y_NODE_SETTINGS_RESET_CANCEL,
+            A11Y_NODE_SETTINGS_RESET_CONFIRM, A11Y_NODE_SETTINGS_RESET_DIALOG,
+            A11Y_NODE_UNKNOWN_KEYS_BANNER, A11Y_NODE_UNKNOWN_KEYS_DISMISS,
+            A11Y_NODE_UNKNOWN_KEYS_OPEN, FOCUS_SCOPE_SETTINGS_IMPORT, FOCUS_SCOPE_SETTINGS_RESET,
+            UnknownKeysA11yLabels, announce_unknown_keys, push_settings_import_modal_scope,
+            push_settings_reset_modal_scope, sync_unknown_keys_a11y,
+        };
+        use pawsh_ui::a11y::{A11yRole, FocusKeyEvent};
+
+        ensure_a11y_i18n_registered();
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh P6.4 A11y Test",
+            Locale::En,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let pane_node = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("zsh"), Locale::En);
+        assert_eq!(ctrl.focus_manager().focused(), Some(pane_node));
+
+        // 1. Unknown-keys warning banner registers Alert + Open & Dismiss buttons + polite announcement.
+        probe.clear();
+        sync_unknown_keys_a11y(
+            &mut ctrl,
+            Some(UnknownKeysA11yLabels {
+                banner: "Configuration warning: terminal.typo_font_size",
+                open_config: "Open config.toml",
+                dismiss: "Dismiss",
+            }),
+        );
+        announce_unknown_keys(&ctrl, "Configuration warning: terminal.typo_font_size");
+
+        let banner = ctrl
+            .tree()
+            .node(A11Y_NODE_UNKNOWN_KEYS_BANNER)
+            .expect("unknown-keys alert node registered");
+        assert_eq!(banner.role, A11yRole::Alert);
+        assert!(banner.label.contains("terminal.typo_font_size"));
+        assert!(ctrl.tree().node(A11Y_NODE_UNKNOWN_KEYS_OPEN).is_some());
+        assert!(ctrl.tree().node(A11Y_NODE_UNKNOWN_KEYS_DISMISS).is_some());
+        assert!(probe.announcements().iter().any(|a| {
+            a.politeness == A11yLivePoliteness::Polite
+                && a.message.contains("terminal.typo_font_size")
+        }));
+        ctrl.tree()
+            .validate()
+            .expect("tree valid with unknown-keys banner");
+
+        // Dismissing / fixing removes the alert banner subtree cleanly.
+        sync_unknown_keys_a11y(&mut ctrl, None);
+        assert!(ctrl.tree().node(A11Y_NODE_UNKNOWN_KEYS_BANNER).is_none());
+        assert!(ctrl.tree().node(A11Y_NODE_UNKNOWN_KEYS_OPEN).is_none());
+        assert!(ctrl.tree().node(A11Y_NODE_UNKNOWN_KEYS_DISMISS).is_none());
+        ctrl.tree()
+            .validate()
+            .expect("tree valid after clearing unknown-keys banner");
+
+        // 2. Settings Import Preview Diff modal traps focus across Cancel <-> Apply and restores pane focus.
+        let initial_import_focus = push_settings_import_modal_scope(
+            &mut ctrl,
+            "Import Settings Preview",
+            "Cancel",
+            "Apply Import",
+        );
+        assert_eq!(initial_import_focus, Some(A11Y_NODE_SETTINGS_IMPORT_CANCEL));
+        assert!(ctrl.focus_manager().is_trapped());
+        assert_eq!(
+            ctrl.tree()
+                .node(A11Y_NODE_SETTINGS_IMPORT_DIALOG)
+                .expect("import modal dialog")
+                .role,
+            A11yRole::Dialog
+        );
+        let _ = ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false });
+        assert_eq!(
+            ctrl.focus_manager().focused(),
+            Some(A11Y_NODE_SETTINGS_IMPORT_APPLY)
+        );
+        let _ = ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false });
+        assert_eq!(
+            ctrl.focus_manager().focused(),
+            Some(A11Y_NODE_SETTINGS_IMPORT_CANCEL)
+        );
+        pop_modal_scope_with_nodes(
+            &mut ctrl,
+            FOCUS_SCOPE_SETTINGS_IMPORT,
+            A11Y_NODE_SETTINGS_IMPORT_DIALOG,
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.focus_manager().focused(), Some(pane_node));
+        assert!(ctrl.tree().node(A11Y_NODE_SETTINGS_IMPORT_DIALOG).is_none());
+        ctrl.tree()
+            .validate()
+            .expect("tree valid after closing import preview modal");
+
+        // 3. Reset All Settings confirmation modal traps focus across Cancel <-> Reset and restores pane focus.
+        let initial_reset_focus = push_settings_reset_modal_scope(
+            &mut ctrl,
+            "Reset All Settings?",
+            "Cancel",
+            "Reset to Defaults",
+        );
+        assert_eq!(initial_reset_focus, Some(A11Y_NODE_SETTINGS_RESET_CANCEL));
+        assert!(ctrl.focus_manager().is_trapped());
+        let _ = ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false });
+        assert_eq!(
+            ctrl.focus_manager().focused(),
+            Some(A11Y_NODE_SETTINGS_RESET_CONFIRM)
+        );
+        pop_modal_scope_with_nodes(
+            &mut ctrl,
+            FOCUS_SCOPE_SETTINGS_RESET,
+            A11Y_NODE_SETTINGS_RESET_DIALOG,
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.focus_manager().focused(), Some(pane_node));
+        assert!(ctrl.tree().node(A11Y_NODE_SETTINGS_RESET_DIALOG).is_none());
+        ctrl.tree()
+            .validate()
+            .expect("tree valid after closing reset confirmation modal");
+
+        // 4. Bilingual i18n coverage (`en` + `zh-CN`) for P6.4 labels (isolated registry).
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_app::i18n::APP_I18N_OWNER),
+            pawsh_app::i18n::APP_BUNDLES,
+        );
+        let en = reg.snapshot();
+        assert_eq!(
+            en.msg(AppSettingsKey::AboutSettingsBundleExport),
+            "Export Settings…"
+        );
+        assert_eq!(
+            en.msg(AppSettingsKey::AboutSettingsBundleImport),
+            "Import Settings…"
+        );
+        assert_eq!(
+            en.msg(AppSettingsKey::AboutSettingsBundleReset),
+            "Reset All Settings…"
+        );
+        assert_eq!(
+            en.msg(WorkbenchKey::ConfigUnknownKeysOpenConfig),
+            "Open config.toml"
+        );
+
+        reg.set_locale(Locale::ZhCn);
+        let zh = reg.snapshot();
+        assert_eq!(
+            zh.msg(AppSettingsKey::AboutSettingsBundleExport),
+            "导出配置…"
+        );
+        assert_eq!(
+            zh.msg(AppSettingsKey::AboutSettingsBundleImport),
+            "导入配置…"
+        );
+        assert_eq!(
+            zh.msg(AppSettingsKey::AboutSettingsBundleReset),
+            "重置所有设置…"
+        );
+        assert_eq!(
+            zh.msg(WorkbenchKey::ConfigUnknownKeysOpenConfig),
+            "打开 config.toml"
+        );
+    }
 }

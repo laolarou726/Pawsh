@@ -10,6 +10,7 @@ use crate::terminal::TerminalSettings;
 pub use pawsh_core::{
     AppearanceOverrides, BackgroundImageFit, GlobalAppearanceBaseline, ResolvedAppearance,
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -18,9 +19,10 @@ use std::collections::BTreeMap;
 ///
 /// Only profiles with at least one active override are persisted; resetting a profile to
 /// "Inherit global" removes its entry cleanly so `config.toml` stays minimal.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct ProfileAppearancesConfig {
+    #[schemars(with = "BTreeMap<String, crate::schema::AppearanceOverridesSchema>")]
     pub profiles: BTreeMap<String, AppearanceOverrides>,
 }
 

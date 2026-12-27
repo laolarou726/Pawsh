@@ -343,6 +343,16 @@ impl PawshWorkbench {
             return;
         }
 
+        // -1.55 Blocking Settings Import Preview / Reset All Settings confirmation modals (`P6.4`)
+        if self.settings_bundle_ui.import_preview.is_some() {
+            self.handle_settings_import_modal_key_down(event, window, cx);
+            return;
+        }
+        if self.settings_bundle_ui.reset_confirm_open {
+            self.handle_settings_reset_modal_key_down(event, window, cx);
+            return;
+        }
+
         // -1.5 Blocking Clear Command History confirmation modal
         if self.clear_history_confirm_open {
             self.handle_clear_history_confirm_key_down(event, window, cx);
@@ -1227,6 +1237,7 @@ impl PawshWorkbench {
             || self.has_blocking_launch_modal()
             || self.history_overlay.is_some()
             || self.clear_history_confirm_open
+            || self.settings_bundle_ui.has_blocking_modal()
             || self.close_confirm_open
             || self.profile_editor.is_some()
             || self.state.settings_open
@@ -1289,6 +1300,7 @@ impl PawshWorkbench {
         if text.is_empty()
             || self.close_confirm_open
             || self.clear_history_confirm_open
+            || self.settings_bundle_ui.has_blocking_modal()
             || self.workspace_trust_modal.is_some()
             || self.manage_launch_configs_open
         {

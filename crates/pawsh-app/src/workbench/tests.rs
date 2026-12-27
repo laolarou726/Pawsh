@@ -187,6 +187,8 @@ impl Render for AppChromeHarnessView {
         );
 
         if settings_phase.is_mounted() {
+            let bundle_ui = crate::core_settings::CoreSettingsBundleUiState::default();
+            let bundle_cb: crate::core_settings::CoreSettingsBundleCallback = Rc::new(|_, _, _| {});
             let modal_motion = SettingsModalMotion {
                 presence_phase: settings_phase,
                 presence_progress: settings_progress,
@@ -200,6 +202,7 @@ impl Render for AppChromeHarnessView {
                 &kb_ui,
                 &plugins_ui,
                 &ws_ui,
+                &bundle_ui,
                 (1240, 780),
                 &kb_cfg,
                 &[],
@@ -220,6 +223,7 @@ impl Render for AppChromeHarnessView {
                 &plugins_cb,
                 &ws_cb,
                 &upd_cb,
+                &bundle_cb,
             ));
         }
 
@@ -611,6 +615,10 @@ impl PawshWorkbench {
             config_recovery: initial_config_recovery,
             config_recovery_busy: false,
             config_recovery_task: None,
+            config_load_report: pawsh_config::ConfigLoadReport::default(),
+            unknown_keys_dismissed_sig: None,
+            settings_bundle_ui: crate::core_settings::CoreSettingsBundleUiState::default(),
+            settings_bundle_task: None,
             save_debounce_task: None,
             window_size_save_task: None,
             window_size_dirty: false,
@@ -1412,6 +1420,10 @@ impl PawshWorkbench {
             config_recovery: initial_config_recovery,
             config_recovery_busy: false,
             config_recovery_task: None,
+            config_load_report: pawsh_config::ConfigLoadReport::default(),
+            unknown_keys_dismissed_sig: None,
+            settings_bundle_ui: crate::core_settings::CoreSettingsBundleUiState::default(),
+            settings_bundle_task: None,
             save_debounce_task: None,
             window_size_save_task: None,
             window_size_dirty: false,
@@ -4825,4 +4837,173 @@ fn reset_plugin_panel_docks_restores_history_to_right_consistently(
         wb.sessions.close_all();
     })
     .expect("reset plugin panel docks consistency assertions");
+}
+
+#[gpui_kit::test]
+fn workbench_unknown_keys_banner_dismisses_and_clears_on_hot_reload(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use super::unknown_keys_banner::UnknownKeysBannerAction;
+    use crate::workspace_hub::SharedConfigWatchEvent;
+    use std::fs;
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("pawsh-wb-unknown-keys-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+    let store = ConfigStore::at_dir(&tmp_dir);
+    fs::write(
+        store.config_path(),
+        "config_version = 2\n[terminal]\nfont_size = 15.0\ntypo_unknown_key = true\n",
+    )
+    .expect("write config with unknown key");
+    let loaded = store.load_config().expect("load config with unknown key");
+    assert!(!store.unknown_keys().is_empty());
+
+    let win = cx.open_window(size(px(1080.0), px(720.0)), move |window, cx| {
+        let (mut wb, _, _, _, _) = PawshWorkbench::new_split_for_test(window, cx);
+        wb.state.config_store = store;
+        wb.state.config = loaded;
+        wb.state.base_font_size = wb.state.config.terminal.font_size;
+        wb.refresh_config_load_report();
+        wb.focus_handle.focus(window, cx);
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        wb.refresh_config_load_report();
+        assert!(wb.should_show_unknown_keys_banner());
+
+        // Dismiss hides the banner for this exact warning signature.
+        wb.handle_unknown_keys_banner_action(UnknownKeysBannerAction::Dismiss, window, cx);
+        assert!(!wb.should_show_unknown_keys_banner());
+
+        // Fixing the typo on disk and receiving a hot-reload clears warnings and dismissal cleanly.
+        let fixed_store = wb.state.config_store.clone();
+        fs::write(
+            fixed_store.config_path(),
+            "config_version = 2\n[terminal]\nfont_size = 16.0\n",
+        )
+        .expect("write clean config");
+        let clean_cfg = fixed_store
+            .load_config_readonly()
+            .expect("load clean config");
+        let ev = SharedConfigWatchEvent::ConfigReloaded {
+            revision: 1,
+            config: Box::new(clean_cfg),
+        };
+        wb.apply_external_config_watch_event(&ev, window, cx);
+        assert!(!wb.config_load_report.has_warnings());
+        assert!(!wb.should_show_unknown_keys_banner());
+        assert!(wb.unknown_keys_dismissed_sig.is_none());
+
+        wb.sessions.close_all();
+    })
+    .expect("unknown-keys banner hot-reload assertions");
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn workbench_settings_bundle_import_preview_and_reset_all_settings_flow(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::core_settings::CoreSettingsBundleAction;
+    use pawsh_config::{export_settings_bundle, inspect_settings_bundle};
+    use std::fs;
+
+    let base = std::env::temp_dir().join(format!(
+        "pawsh-wb-bundle-test-{}-{}",
+        std::process::id(),
+        pawsh_core::unix_epoch_ms()
+    ));
+    let src_dir = base.join("src");
+    let dst_dir = base.join("dst");
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&src_dir).expect("src dir");
+    fs::create_dir_all(&dst_dir).expect("dst dir");
+
+    // Export a valid bundle with font_size = 18.5
+    let src_store = ConfigStore::at_dir(&src_dir);
+    let mut src_cfg = AppConfig::default();
+    src_cfg.terminal.font_size = 18.5;
+    src_store.save_config(&src_cfg).expect("save src config");
+    let zip_path = base.join("bundle.zip");
+    export_settings_bundle(&src_store, &zip_path).expect("export bundle");
+
+    // Prepare destination workbench with font_size = 14.0
+    let dst_store = ConfigStore::at_dir(&dst_dir);
+    let mut dst_cfg = AppConfig::default();
+    dst_cfg.terminal.font_size = 14.0;
+    dst_store.save_config(&dst_cfg).expect("save dst config");
+
+    let preview = inspect_settings_bundle(&dst_store, &zip_path).expect("inspect bundle");
+    assert!(preview.includes_config());
+
+    let win = cx.open_window(size(px(1080.0), px(720.0)), move |window, cx| {
+        let (mut wb, _, _, _, _) = PawshWorkbench::new_split_for_test(window, cx);
+        wb.state.config_store = dst_store;
+        wb.state.config = dst_cfg;
+        wb.state.base_font_size = wb.state.config.terminal.font_size;
+        wb.focus_handle.focus(window, cx);
+        wb
+    });
+    cx.run_until_parked();
+
+    // 1. Open preview modal (calling twice must NOT duplicate the modal focus scope), then confirm
+    // import -> applies 18.5 live + creates pre-import backup!
+    win.update(cx, |wb, window, cx| {
+        wb.open_settings_import_preview(preview.clone(), window, cx);
+        wb.open_settings_import_preview(preview, window, cx);
+        assert!(wb.settings_bundle_ui.import_preview.is_some());
+        assert!(wb.a11y.focus_manager().is_trapped());
+        wb.handle_settings_bundle_action(CoreSettingsBundleAction::ConfirmImport, window, cx);
+    })
+    .expect("confirm import");
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        assert!(!wb.settings_bundle_ui.busy);
+        assert!(wb.settings_bundle_ui.import_preview.is_none());
+        assert!(!wb.a11y.focus_manager().is_trapped());
+        assert!((wb.state.config.terminal.font_size - 18.5).abs() < f32::EPSILON);
+        assert!(wb.settings_bundle_ui.status_banner.is_some());
+
+        // 2. Request Reset All Settings -> opens confirmation modal -> ConfirmResetAll restores defaults!
+        wb.handle_settings_bundle_action(CoreSettingsBundleAction::RequestResetAll, window, cx);
+        assert!(wb.settings_bundle_ui.reset_confirm_open);
+        assert!(wb.a11y.focus_manager().is_trapped());
+        wb.handle_settings_bundle_action(CoreSettingsBundleAction::ConfirmResetAll, window, cx);
+    })
+    .expect("confirm reset");
+    cx.run_until_parked();
+
+    win.update(cx, |wb, _, _| {
+        assert!(!wb.settings_bundle_ui.busy);
+        assert!(!wb.settings_bundle_ui.reset_confirm_open);
+        assert!(!wb.a11y.focus_manager().is_trapped());
+        assert!(
+            (wb.state.config.terminal.font_size - AppConfig::default().terminal.font_size).abs()
+                < f32::EPSILON
+        );
+        let backups_dir = wb
+            .state
+            .config_store
+            .root_dir()
+            .join(pawsh_config::SETTINGS_BACKUPS_DIRNAME);
+        let backup_count = fs::read_dir(&backups_dir)
+            .expect("backups dir exists")
+            .flatten()
+            .count();
+        assert!(
+            backup_count >= 2,
+            "expected pre-import + pre-reset backups, found {backup_count}"
+        );
+        wb.sessions.close_all();
+    })
+    .expect("verify reset and backups");
+
+    let _ = fs::remove_dir_all(&base);
 }

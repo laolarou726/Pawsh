@@ -21,13 +21,16 @@ use super::mcp_approval::{McpApprovalRenderProps, render_mcp_approval_modal};
 use super::services::resolve_titlebar_update_badge;
 use super::side_panel_frame::frame_docked_side_panel;
 use super::transfer_modal::{TransferModalRenderProps, render_transfer_progress_modal};
+use super::unknown_keys_banner::{UnknownKeysBannerProps, render_unknown_keys_banner};
 use super::update_rollback_banner::{
     UpdateRollbackBannerAction, UpdateRollbackBannerCallback, UpdateRollbackBannerProps,
     render_update_rollback_banner,
 };
 use super::{PawshWorkbench, backdrop_blur, input, titlebar, window_drag, window_modes};
 use crate::core_settings::{
-    SettingsModalMotion, TAB_ABOUT, render_core_settings_modal, resolve_active_settings_tab,
+    SettingsImportPreviewModalProps, SettingsModalMotion, SettingsResetConfirmModalProps,
+    TAB_ABOUT, render_core_settings_modal, render_settings_import_preview_modal,
+    render_settings_reset_confirm_modal, resolve_active_settings_tab,
 };
 use crate::desktop_pane::toolbar::{DesktopToolbarProps, render_live_settings_drawer};
 use crate::i18n::{AppSettingsKey, WorkbenchKey};
@@ -538,6 +541,7 @@ impl Render for PawshWorkbench {
         } else {
             &[]
         };
+        let bundle_cb = Self::make_settings_bundle_callback(cx);
         let settings_modal = settings_phase.is_mounted().then(|| {
             let modal_motion = SettingsModalMotion {
                 presence_phase: settings_phase,
@@ -552,6 +556,7 @@ impl Render for PawshWorkbench {
                 &self.state.keybindings_ui,
                 &self.state.plugins_ui,
                 &self.state.workspace_ui,
+                &self.settings_bundle_ui,
                 self.last_normal_window_size,
                 &self.state.config.keybindings,
                 keybinding_conflicts,
@@ -572,6 +577,7 @@ impl Render for PawshWorkbench {
                 &plugins_cb,
                 &ws_cb,
                 &update_cb,
+                &bundle_cb,
             )
         });
 
@@ -597,6 +603,7 @@ impl Render for PawshWorkbench {
             || (transfer_modal_phase.is_mounted() && self.active_transfer.is_some())
             || (history_overlay_phase.is_mounted() && self.history_overlay.is_some())
             || clear_history_phase.is_mounted()
+            || self.settings_bundle_ui.has_blocking_modal()
             || (save_launch_phase.is_mounted() && self.save_launch_config_modal.is_some())
             || (workspace_trust_phase.is_mounted() && self.workspace_trust_modal.is_some())
             || (manage_launch_phase.is_mounted() && self.manage_launch_configs_open)
@@ -642,6 +649,7 @@ impl Render for PawshWorkbench {
                 && !history_overlay_phase.is_exiting()
                 && self.history_overlay.is_some())
             || (clear_history_phase.is_mounted() && !clear_history_phase.is_exiting())
+            || self.settings_bundle_ui.has_blocking_modal()
             || (save_launch_phase.is_mounted()
                 && !save_launch_phase.is_exiting()
                 && self.save_launch_config_modal.is_some())
@@ -765,6 +773,48 @@ impl Render for PawshWorkbench {
                 motion: self.motion,
             };
             render_update_rollback_banner(&props, &cb)
+        });
+        let unknown_keys_banner = self.should_show_unknown_keys_banner().then(|| {
+            let cb = Self::make_unknown_keys_banner_callback(cx);
+            let cfg_path = self.state.config_store.config_path();
+            let props = UnknownKeysBannerProps {
+                report: &self.config_load_report,
+                config_path: &cfg_path,
+                focused_a11y_node,
+                i18n,
+                theme: &self.theme,
+                motion: self.motion,
+            };
+            render_unknown_keys_banner(&props, &cb)
+        });
+        let settings_import_preview_modal =
+            self.settings_bundle_ui
+                .import_preview
+                .as_ref()
+                .map(|preview| {
+                    let props = SettingsImportPreviewModalProps {
+                        preview,
+                        busy: self.settings_bundle_ui.busy,
+                        focused_a11y_node,
+                        viewport_metrics: view.viewport_metrics(),
+                        i18n,
+                        theme: &self.theme,
+                        motion: self.motion,
+                    };
+                    render_settings_import_preview_modal(&props, &bundle_cb)
+                });
+        let settings_reset_confirm_modal = self.settings_bundle_ui.reset_confirm_open.then(|| {
+            let cfg_path = self.state.config_store.config_path();
+            let props = SettingsResetConfirmModalProps {
+                config_path: &cfg_path,
+                busy: self.settings_bundle_ui.busy,
+                focused_a11y_node,
+                viewport_metrics: view.viewport_metrics(),
+                i18n,
+                theme: &self.theme,
+                motion: self.motion,
+            };
+            render_settings_reset_confirm_modal(&props, &bundle_cb)
         });
         // Match CSS `:focus-visible` for button/checkbox confirmation dialogs so opening the modal
         // via mouse click does not immediately draw a keyboard focus ring on the first control.
@@ -1275,6 +1325,8 @@ impl Render for PawshWorkbench {
             }
             if let Some(banner) = config_recovery_banner {
                 root = root.child(banner);
+            } else if let Some(banner) = unknown_keys_banner {
+                root = root.child(banner);
             }
             if let Some(banner) = update_rollback_banner {
                 root = root.child(banner);
@@ -1288,6 +1340,8 @@ impl Render for PawshWorkbench {
                 root = root.child(tb);
             }
             if let Some(banner) = config_recovery_banner {
+                root = root.child(banner);
+            } else if let Some(banner) = unknown_keys_banner {
                 root = root.child(banner);
             }
             if let Some(banner) = update_rollback_banner {
@@ -1402,6 +1456,14 @@ impl Render for PawshWorkbench {
             root = root.child(modal);
         }
 
+        if let Some(modal) = settings_import_preview_modal {
+            root = root.child(modal);
+        }
+
+        if let Some(modal) = settings_reset_confirm_modal {
+            root = root.child(modal);
+        }
+
         if let Some(modal) = profile_editor_modal {
             root = root.child(modal);
         }
@@ -1484,6 +1546,7 @@ impl Render for PawshWorkbench {
                 && self.state.active_overlay.is_none()
                 && self.history_overlay.is_none()
                 && !self.clear_history_confirm_open
+                && !self.settings_bundle_ui.has_blocking_modal()
                 && !self.close_confirm_open
                 && self.command_guard_pending.is_none()
                 && self.mcp_approval_pending.is_none()

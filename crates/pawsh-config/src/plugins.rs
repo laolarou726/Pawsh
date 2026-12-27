@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -5,7 +6,7 @@ use std::collections::BTreeMap;
 ///
 /// Core treats every plugin's settings entry as an opaque `toml::Value`; each plugin owns
 /// serialization and validation of its own schema under `[plugins.settings."<plugin-id>"]`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct PluginsConfig {
     /// Per-plugin enable/disable overrides keyed by `PluginId` string (e.g. `"pawsh.ssh"`).
@@ -14,6 +15,7 @@ pub struct PluginsConfig {
     pub enabled: BTreeMap<String, bool>,
     /// Per-plugin namespaced configuration tables keyed by `PluginId` string.
     #[serde(default)]
+    #[schemars(with = "crate::schema::PluginSettingsMapSchema")]
     pub settings: BTreeMap<String, toml::Value>,
 }
 

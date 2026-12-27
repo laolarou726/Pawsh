@@ -6582,7 +6582,9 @@ name = "pawsh-config"
 version = "1.12.0"
 dependencies = [
  "dirs 7.0.0",
+ "flate2",
  "pawsh-core",
+ "schemars",
  "serde",
  "serde_json",
  "sha2",
@@ -6590,6 +6592,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "zip",
 ]
 
 [[package]]
