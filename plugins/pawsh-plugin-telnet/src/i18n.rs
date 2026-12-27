@@ -9,6 +9,10 @@ pawsh_core::define_catalog! {
             en: "Telnet & Raw TCP Connection",
             zh_cn: "Telnet 与 Raw TCP 连接",
         },
+        DialogTitleEdit => "dialog.title_edit" {
+            en: "Edit Telnet / Raw TCP Connection",
+            zh_cn: "编辑 Telnet / 原始 TCP 连接",
+        },
         DialogModeTelnet => "dialog.mode_telnet" {
             en: "Telnet",
             zh_cn: "Telnet",
@@ -88,6 +92,14 @@ pawsh_core::define_catalog! {
         DialogBtnSave => "dialog.btn_save" {
             en: "Save Host",
             zh_cn: "保存主机",
+        },
+        DialogBtnUpdate => "dialog.btn_update" {
+            en: "Save Changes",
+            zh_cn: "保存修改",
+        },
+        DialogBtnNew => "dialog.btn_new" {
+            en: "New",
+            zh_cn: "新建",
         },
         DialogBtnConnect => "dialog.btn_connect" {
             en: "Connect",

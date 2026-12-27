@@ -5,11 +5,15 @@ use crate::argv::MoshEnvironmentStatus;
 use crate::i18n::MoshKey;
 use crate::model::{MoshPluginConfig, MoshPredictMode};
 use crate::ui_plugin::MoshUiMsg;
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
+    div, px,
+};
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Card, ControlSize, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, Card, ControlSize, IconButton, ListRow, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -252,6 +256,103 @@ pub fn render_mosh_settings_tab(
 
     let wsl_sink = Rc::clone(sink);
 
+    let mut profiles_col = div().w_full().flex().flex_col().gap(px(4.0));
+    if config.profiles.is_empty() {
+        profiles_col = profiles_col.child(
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(MoshKey::ModalNoSaved)),
+        );
+    } else {
+        for (idx, profile) in config.profiles.iter().enumerate() {
+            let p_row = profile.id.clone();
+            let p_edit = profile.id.clone();
+            let p_del = profile.id.clone();
+            let r_sink = Rc::clone(sink);
+            let e_sink = Rc::clone(sink);
+            let d_sink = Rc::clone(sink);
+            profiles_col = profiles_col.child(
+                ListRow::new(("mosh-settings-profile-row", idx), profile.display_name(), ct)
+                    .subtitle(format!(
+                        "{} · UDP {}",
+                        profile.display_address(),
+                        profile.udp_port_range
+                    ))
+                    .icon(IconName::Wifi)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        r_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                MoshUiMsg::OpenEditModal(p_row.clone()),
+                            ),
+                            w,
+                            cx,
+                        );
+                    })
+                    .trailing(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Badge::new(view.msg(profile.predict.message_key()), ct)
+                                    .tone(Tone::Neutral),
+                            )
+                            .child(
+                                IconButton::new(
+                                    ("mosh-settings-profile-edit", idx),
+                                    IconName::Edit,
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .box_size(22.0)
+                                .icon_size(13.0)
+                                .tooltip(view.msg(CoreKey::CommonEdit))
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    cx.stop_propagation();
+                                    e_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            MoshUiMsg::OpenEditModal(p_edit.clone()),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                IconButton::new(
+                                    ("mosh-settings-profile-del", idx),
+                                    IconName::Trash,
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .danger_hover(true)
+                                .box_size(22.0)
+                                .icon_size(13.0)
+                                .tooltip(view.msg(CoreKey::CommonDelete))
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    cx.stop_propagation();
+                                    d_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            MoshUiMsg::DeleteProfile(p_del.clone()),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+            );
+        }
+    }
+
     div()
         .w_full()
         .flex()
@@ -262,6 +363,11 @@ pub fn render_mosh_settings_tab(
             ct,
         ))
         .child(env_card)
+        .child(
+            SectionHeader::new(view.msg(MoshKey::ModalSectionSaved), ct)
+                .trailing(config.profiles.len().to_string()),
+        )
+        .child(profiles_col)
         .child(SectionHeader::new(
             view.msg(MoshKey::SettingsSecDefaults),
             ct,

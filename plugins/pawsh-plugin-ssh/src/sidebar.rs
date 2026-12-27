@@ -21,7 +21,7 @@ use gpui_kit::{
     IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, Window, div,
 };
-use pawsh_core::{LOCAL_TRANSPORT_ID, TabId};
+use pawsh_core::{CoreKey, LOCAL_TRANSPORT_ID, TabId};
 use pawsh_plugin_api::{
     CommandId, ConnectionCreateAction, ConnectionProviderMeta, HostAction, QuickConnectEntry,
     QuickConnectProvider, TabDragPayload, TabDragVisualMode, TabDropIndicator, TabGroupSnapshot,
@@ -354,6 +354,8 @@ pub fn collect_direct_connect_entries_from(
                 favorite: false,
                 is_direct: true,
                 target: profile.to_session_target(),
+                edit_command: None,
+                delete_command: None,
             }];
         }
     }
@@ -2114,7 +2116,15 @@ fn render_quick_connect_row(
     }
 
     let peers = SidebarPeerVisibility::from_view(view);
-    let has_hover_actions = peers.show_split || meta.primary_create_command.is_some();
+    let fallback_manage_cmd = if entry.edit_command.is_none() && !entry.is_direct {
+        meta.primary_create_command.as_ref()
+    } else {
+        None
+    };
+    let has_hover_actions = peers.show_split
+        || entry.edit_command.is_some()
+        || entry.delete_command.is_some()
+        || fallback_manage_cmd.is_some();
     let actions = has_hover_actions.then(|| {
         let mut action_pill = div()
             .px(ui_rem(2.0))
@@ -2151,11 +2161,26 @@ fn render_quick_connect_row(
             );
         }
 
-        if let Some(ref manage_cmd) = meta.primary_create_command {
+        if let Some(ref edit_cmd) = entry.edit_command {
+            let edit_sink = Rc::clone(sink);
+            let cmd = edit_cmd.clone();
+            action_pill = action_pill.child(
+                IconButton::new(("conn-qc-edit", key), IconName::Edit, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .box_size(21.0)
+                    .icon_size(13.0)
+                    .tooltip(view.msg(CoreKey::CommonEdit))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        edit_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
+                    }),
+            );
+        } else if let Some(manage_cmd) = fallback_manage_cmd {
             let manage_sink = Rc::clone(sink);
             let cmd = manage_cmd.clone();
             action_pill = action_pill.child(
-                IconButton::new(("conn-qc-manage", key), IconName::Edit, ct)
+                IconButton::new(("conn-qc-manage", key), IconName::Sliders, ct)
                     .variant(ButtonVariant::Ghost)
                     .box_size(21.0)
                     .icon_size(13.0)
@@ -2164,6 +2189,24 @@ fn render_quick_connect_row(
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
                         manage_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
+                    }),
+            );
+        }
+
+        if let Some(ref del_cmd) = entry.delete_command {
+            let del_sink = Rc::clone(sink);
+            let cmd = del_cmd.clone();
+            action_pill = action_pill.child(
+                IconButton::new(("conn-qc-del", key), IconName::Trash, ct)
+                    .variant(ButtonVariant::Ghost)
+                    .danger_hover(true)
+                    .box_size(21.0)
+                    .icon_size(13.0)
+                    .tooltip(view.msg(CoreKey::CommonDelete))
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        cx.stop_propagation();
+                        del_sink(HostAction::InvokeCommand(cmd.clone()), window, cx);
                     }),
             );
         }
@@ -4009,6 +4052,8 @@ mod tests {
             favorite: false,
             is_direct: false,
             target,
+            edit_command: None,
+            delete_command: None,
         }
     }
 
@@ -4360,5 +4405,130 @@ mod tests {
         );
         assert!(g_scaled.list_max_h.0 * BASE_UI_REM_PX < 300.0);
         assert!(f32::from(g_scaled.left) >= 8.0);
+    }
+
+    #[gpui_kit::test]
+    fn quick_connect_row_dispatches_per_entry_edit_and_delete_or_fallback_manage(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{Render, px, size};
+        use pawsh_plugin_api::{CommandRegistry, ServiceRegistry};
+        use pawsh_ui::{
+            ActiveSessionsDisplay, ChromeLayoutState, MotionPolicy, TerminalSettings,
+        };
+        use std::cell::RefCell;
+
+        struct QcRowHarness {
+            dispatched: Rc<RefCell<Vec<String>>>,
+        }
+
+        impl Render for QcRowHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ResolvedTheme::core_default();
+                let motion = MotionPolicy::instant();
+                let i18n =
+                    pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+                let term = TerminalSettings::default();
+                let commands = CommandRegistry::new();
+                let services = ServiceRegistry::new();
+                let view = WorkspaceRenderView {
+                    window_id: pawsh_core::WindowId::new(),
+                    theme: &theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: pawsh_core::ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &term,
+                    active_sessions_display: ActiveSessionsDisplay::default(),
+                    chrome_layout: ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(320.0), px(200.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &services,
+                };
+                let dispatched = Rc::clone(&self.dispatched);
+                let sink: HostActionSink = Rc::new(move |action, _, _| {
+                    if let HostAction::InvokeCommand(cmd) = action {
+                        dispatched.borrow_mut().push(cmd.as_str().to_string());
+                    }
+                });
+                let meta = ConnectionProviderMeta {
+                    provider_id: "rdp".to_string(),
+                    display_name: "RDP".to_string(),
+                    short_name: "RDP".to_string(),
+                    icon_path: None,
+                    transport_schemes: vec!["rdp".to_string()],
+                    primary_create_command: Some(CommandId::new("pawsh.rdp.open_connect")),
+                    refresh_command: None,
+                    priority: 26,
+                    show_when_empty_in_filter: true,
+                };
+                let mut entry_with_cmds =
+                    make_entry("rdp", "rdp", "Prod Win", "rdp://win:3389", Some("RDP"));
+                entry_with_cmds.edit_command = Some(CommandId::new("pawsh.rdp:edit:p1"));
+                entry_with_cmds.delete_command = Some(CommandId::new("pawsh.rdp:delete:p1"));
+                let entry_fallback =
+                    make_entry("rdp", "rdp", "Fallback", "rdp://fb:3389", Some("RDP"));
+
+                div()
+                    .w(px(300.0))
+                    .flex()
+                    .flex_col()
+                    .child(render_quick_connect_row(
+                        &entry_with_cmds,
+                        &meta,
+                        "RDP",
+                        "RDP",
+                        true,
+                        &view,
+                        &theme,
+                        motion,
+                        &sink,
+                    ))
+                    .child(render_quick_connect_row(
+                        &entry_fallback,
+                        &meta,
+                        "RDP",
+                        "RDP",
+                        true,
+                        &view,
+                        &theme,
+                        motion,
+                        &sink,
+                    ))
+            }
+        }
+
+        let dispatched = Rc::new(RefCell::new(Vec::new()));
+        let win = cx.open_window(size(px(320.0), px(200.0)), {
+            let dispatched = Rc::clone(&dispatched);
+            move |_, _| QcRowHarness { dispatched }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        assert!(dispatched.borrow().is_empty());
     }
 }

@@ -4,7 +4,7 @@
 use crate::config::{RdpProfile, parse_rdp_uri};
 use crate::i18n::RdpKey;
 use crate::plugin::RdpSharedState;
-use crate::{CMD_OPEN_CONNECT, SCHEME_RDP};
+use crate::{CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, CMD_OPEN_CONNECT, SCHEME_RDP};
 use parking_lot::RwLock;
 use pawsh_plugin_api::{
     CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
@@ -80,6 +80,8 @@ impl QuickConnectProvider for RdpQuickConnectProvider {
             favorite: false,
             is_direct: true,
             target: profile.to_session_target(),
+            edit_command: None,
+            delete_command: None,
         })
     }
 
@@ -135,6 +137,14 @@ impl QuickConnectProvider for RdpQuickConnectProvider {
                 favorite: profile.favorite,
                 is_direct: false,
                 target: profile.to_session_target(),
+                edit_command: Some(CommandId::new(format!(
+                    "{CMD_EDIT_PROFILE_PREFIX}{}",
+                    profile.id
+                ))),
+                delete_command: Some(CommandId::new(format!(
+                    "{CMD_DELETE_PROFILE_PREFIX}{}",
+                    profile.id
+                ))),
             })
             .collect()
     }

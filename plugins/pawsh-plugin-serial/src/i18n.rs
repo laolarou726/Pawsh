@@ -9,6 +9,10 @@ pawsh_core::define_catalog! {
             en: "Serial Port Connection",
             zh_cn: "串口连接",
         },
+        PanelTitleEdit => "panel.title_edit" {
+            en: "Edit Serial Port Profile",
+            zh_cn: "编辑串口配置",
+        },
         PanelSecDiscovered => "panel.sec_discovered" {
             en: "DISCOVERED PORTS",
             zh_cn: "已发现的串口",
@@ -124,6 +128,14 @@ pawsh_core::define_catalog! {
         PanelBtnSave => "panel.btn_save" {
             en: "Save Profile",
             zh_cn: "保存配置",
+        },
+        PanelBtnUpdate => "panel.btn_update" {
+            en: "Save Changes",
+            zh_cn: "保存修改",
+        },
+        PanelBtnNew => "panel.btn_new" {
+            en: "New",
+            zh_cn: "新建",
         },
         PanelBtnConnect => "panel.btn_connect" {
             en: "Connect",

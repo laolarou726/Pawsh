@@ -6,7 +6,10 @@ use crate::config::{
 };
 use crate::i18n::TelnetKey;
 use crate::plugin::TelnetSharedState;
-use crate::{CMD_CONNECT, CMD_CONNECT_RAW_TCP, ICON_TELNET_PATH};
+use crate::{
+    CMD_CONNECT, CMD_CONNECT_RAW_TCP, CMD_DELETE_HOST_PREFIX, CMD_EDIT_HOST_PREFIX,
+    ICON_TELNET_PATH,
+};
 use parking_lot::RwLock;
 use pawsh_plugin_api::{
     CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
@@ -100,6 +103,8 @@ impl QuickConnectProvider for TelnetQuickConnectProvider {
             favorite: false,
             is_direct: true,
             target: profile.to_session_target(),
+            edit_command: None,
+            delete_command: None,
         })
     }
 
@@ -153,6 +158,14 @@ impl QuickConnectProvider for TelnetQuickConnectProvider {
                     favorite: host.favorite,
                     is_direct: false,
                     target: host.to_session_target(),
+                    edit_command: Some(CommandId::new(format!(
+                        "{CMD_EDIT_HOST_PREFIX}{}",
+                        host.id
+                    ))),
+                    delete_command: Some(CommandId::new(format!(
+                        "{CMD_DELETE_HOST_PREFIX}{}",
+                        host.id
+                    ))),
                 }
             })
             .collect()

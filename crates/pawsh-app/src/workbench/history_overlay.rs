@@ -560,16 +560,27 @@ pub fn render_history_search_overlay(
                         .child(age),
                 )
                 .child(
-                    IconButton::new(("history-row-del", record_id), IconName::Trash, ct)
-                        .size(ControlSize::Xs)
-                        .variant(ButtonVariant::Ghost)
-                        .tooltip(i18n.msg_shared(WorkbenchKey::HistoryActionDelete))
-                        .a11y_label(i18n.msg_shared(WorkbenchKey::HistoryActionDelete))
-                        .disabled(exiting)
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            del_row_cb(HistoryOverlayAction::DeleteById(record_id), window, cx);
-                        }),
+                    div()
+                        .flex_shrink_0()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            IconButton::new(("history-row-del", record_id), IconName::Trash, ct)
+                                .size(ControlSize::Xs)
+                                .variant(ButtonVariant::Ghost)
+                                .danger_hover(true)
+                                .tooltip(i18n.msg_shared(WorkbenchKey::HistoryActionDelete))
+                                .a11y_label(i18n.msg_shared(WorkbenchKey::HistoryActionDelete))
+                                .disabled(exiting)
+                                .motion(motion)
+                                .on_click(move |window, cx| {
+                                    cx.stop_propagation();
+                                    del_row_cb(
+                                        HistoryOverlayAction::DeleteById(record_id),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        ),
                 );
 
             let row = div()

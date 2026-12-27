@@ -2,7 +2,7 @@
 //! and `vnc host[:display|:port]` quick-connect parsing to Pawsh's Command Palette and unified
 //! connections sidebar with zero cross-plugin coupling.
 
-use crate::CMD_OPEN_CONNECT;
+use crate::{CMD_DELETE_HOST_PREFIX, CMD_EDIT_HOST_PREFIX, CMD_OPEN_CONNECT};
 use crate::config::{
     VNC_TRANSPORT_ID, VNCS_TRANSPORT_ID, VncProfile, VncSecurityMode, parse_vnc_uri,
 };
@@ -94,6 +94,8 @@ impl QuickConnectProvider for VncQuickConnectProvider {
             favorite: false,
             is_direct: true,
             target: profile.to_session_target(),
+            edit_command: None,
+            delete_command: None,
         })
     }
 
@@ -152,6 +154,14 @@ impl QuickConnectProvider for VncQuickConnectProvider {
                     favorite: host.favorite,
                     is_direct: false,
                     target: host.to_session_target(),
+                    edit_command: Some(CommandId::new(format!(
+                        "{CMD_EDIT_HOST_PREFIX}{}",
+                        host.id
+                    ))),
+                    delete_command: Some(CommandId::new(format!(
+                        "{CMD_DELETE_HOST_PREFIX}{}",
+                        host.id
+                    ))),
                 }
             })
             .collect()

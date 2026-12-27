@@ -350,6 +350,8 @@ impl QuickConnectProvider for ExternalQuickConnectProvider {
                     env_tag: None,
                     payload: item.payload,
                 },
+                edit_command: None,
+                delete_command: None,
             })
             .collect()
     }

@@ -47,6 +47,12 @@ pub struct QuickConnectEntry {
     /// `true` for dynamically parsed direct connection strings (e.g. `ubuntu@10.0.1.42`).
     pub is_direct: bool,
     pub target: SessionTarget,
+    /// Optional command invoked to open an editor pre-populated with this specific entry
+    /// (e.g. `"pawsh.rdp:edit:<profile_id>"`).
+    pub edit_command: Option<CommandId>,
+    /// Optional command invoked to delete this specific saved entry
+    /// (e.g. `"pawsh.rdp:delete:<profile_id>"`).
+    pub delete_command: Option<CommandId>,
 }
 
 /// Descriptor for a "New Connection" action contributed by an active transport plugin to

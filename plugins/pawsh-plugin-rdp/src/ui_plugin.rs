@@ -23,8 +23,8 @@ use crate::prompt_modal::render_rdp_prompt_modal;
 use crate::rdp::tls::TlsTrustDecision;
 use crate::settings_tab::render_rdp_settings_tab;
 use crate::{
-    CMD_OPEN_CONNECT, CMD_SETTINGS, OVERLAY_RDP_CONNECT, OVERLAY_RDP_PROMPT, PLUGIN_ID, SCHEME_RDP,
-    TAB_RDP,
+    CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, CMD_OPEN_CONNECT, CMD_SETTINGS,
+    OVERLAY_RDP_CONNECT, OVERLAY_RDP_PROMPT, PLUGIN_ID, SCHEME_RDP, TAB_RDP,
 };
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement, Styled,
@@ -365,11 +365,18 @@ impl RdpProfileDraft {
             (!t.is_empty()).then(|| t.to_string())
         };
 
-        let mut profile = defaults.new_profile_from_defaults(host, port);
+        let mut profile = self
+            .editing_id
+            .as_deref()
+            .and_then(|id| defaults.profiles.iter().find(|p| p.id == id))
+            .cloned()
+            .unwrap_or_else(|| defaults.new_profile_from_defaults(host.clone(), port));
         profile.id = self
             .editing_id
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
+        profile.host = host;
+        profile.port = port;
         profile.name = self.name.text().trim().to_string();
         profile.username = opt_str(&self.username);
         profile.domain = opt_str(&self.domain);
@@ -424,6 +431,7 @@ impl Drop for RdpPromptInputState {
 #[derive(Clone, Debug)]
 pub enum RdpUiMsg {
     OpenConnectModal,
+    OpenEditModal(String),
     CloseConnectModal,
     ResetDraft,
     FocusInput(Option<RdpInputFocus>),
@@ -593,6 +601,26 @@ impl RdpUiPlugin {
                     HostAction::NotifyPluginUi,
                 ]
             }
+            RdpUiMsg::OpenEditModal(id) => {
+                let found = self
+                    .shared
+                    .read()
+                    .config
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == id)
+                    .cloned();
+                if let Some(profile) = found {
+                    self.draft.load_profile(&profile);
+                    self.focused_input = Some(RdpInputFocus::DraftHost);
+                    vec![
+                        ACTIONS.open_overlay(OVERLAY_RDP_CONNECT),
+                        HostAction::NotifyPluginUi,
+                    ]
+                } else {
+                    self.process_message(RdpUiMsg::OpenConnectModal)
+                }
+            }
             RdpUiMsg::CloseConnectModal => {
                 self.draft.clear_secret();
                 self.focused_input = None;
@@ -754,6 +782,7 @@ impl RdpUiPlugin {
                         self.focused_input = None;
                         vec![
                             HostAction::CloseOverlay,
+                            HostAction::CloseSettings,
                             HostAction::OpenTab(profile.to_session_target()),
                             HostAction::NotifyPluginUi,
                         ]
@@ -767,20 +796,24 @@ impl RdpUiPlugin {
                     Ok(profile) => {
                         let target = profile.to_session_target();
                         let ep = profile.endpoint_string();
+                        let saved_id = profile.id.clone();
                         if connect && let Some(creds) = self.draft.take_launch_credentials() {
                             self.shared.read().launch_secrets.lock().push(&ep, creds);
                         } else {
                             self.draft.clear_secret();
                         }
                         self.shared.write().upsert_profile(profile);
-                        let cfg = self.shared.read().config.clone();
-                        self.draft = RdpProfileDraft::from_defaults(&cfg);
                         let mut actions =
                             vec![ACTIONS.save_config(self.shared.read().config.to_toml_value())];
                         if connect {
+                            let cfg = self.shared.read().config.clone();
+                            self.draft = RdpProfileDraft::from_defaults(&cfg);
                             self.focused_input = None;
                             actions.push(HostAction::CloseOverlay);
+                            actions.push(HostAction::CloseSettings);
                             actions.push(HostAction::OpenTab(target));
+                        } else {
+                            self.draft.editing_id = Some(saved_id);
                         }
                         actions.push(HostAction::NotifyPluginUi);
                         actions
@@ -793,6 +826,7 @@ impl RdpUiPlugin {
                 self.focused_input = None;
                 vec![
                     HostAction::CloseOverlay,
+                    HostAction::CloseSettings,
                     HostAction::OpenTab(profile.to_session_target()),
                     HostAction::NotifyPluginUi,
                 ]
@@ -1062,7 +1096,15 @@ impl UiPlugin for RdpUiPlugin {
         match command_id.as_str() {
             CMD_OPEN_CONNECT => self.process_message(RdpUiMsg::OpenConnectModal),
             CMD_SETTINGS => vec![HostAction::open_settings_tab(TAB_RDP)],
-            _ => Vec::new(),
+            other => {
+                if let Some(id) = other.strip_prefix(CMD_EDIT_PROFILE_PREFIX) {
+                    self.process_message(RdpUiMsg::OpenEditModal(id.to_string()))
+                } else if let Some(id) = other.strip_prefix(CMD_DELETE_PROFILE_PREFIX) {
+                    self.process_message(RdpUiMsg::DeleteProfile(id.to_string()))
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 
@@ -1473,6 +1515,98 @@ mod tests {
     }
 
     #[test]
+    fn rdp_edit_command_preserves_metadata_prevents_duplicates_and_delete_command_cleans_up() {
+        use crate::quick_connect::RdpQuickConnectProvider;
+        use pawsh_plugin_api::QuickConnectProvider;
+
+        let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let mut prof = RdpProfile::new("rdp-prod.corp.local", 3390);
+        prof.name = "Prod Desktop".to_string();
+        prof.username = Some("admin".to_string());
+        prof.domain = Some("CORP".to_string());
+        prof.favorite = true;
+        prof.color_tag = Some("#22C55E".to_string());
+        prof.env_tag = Some("prod".to_string());
+        prof.client_name = Some("PAWSHBOX".to_string());
+        prof.scaling_mode = pawsh_core::DesktopScalingMode::ActualSize;
+        prof.reconnect_policy = RdpReconnectPolicy::Manual;
+        let pid = prof.id.clone();
+        {
+            let mut st = shared.write();
+            st.active = true;
+            st.upsert_profile(prof);
+        }
+
+        // 1. QuickConnectProvider exposes per-entry edit_command and delete_command for saved
+        //    profiles and None for direct targets.
+        let qc = RdpQuickConnectProvider::new(Arc::clone(&shared));
+        let direct = qc
+            .parse_direct_target("rdp://10.0.0.1:3389")
+            .expect("direct target");
+        assert!(direct.edit_command.is_none());
+        assert!(direct.delete_command.is_none());
+
+        let entries = qc.search_entries("");
+        assert_eq!(entries.len(), 1);
+        let edit_cmd = entries[0].edit_command.clone().expect("edit_command");
+        let del_cmd = entries[0].delete_command.clone().expect("delete_command");
+        assert_eq!(edit_cmd.as_str(), format!("{CMD_EDIT_PROFILE_PREFIX}{pid}"));
+        assert_eq!(
+            del_cmd.as_str(),
+            format!("{CMD_DELETE_PROFILE_PREFIX}{pid}")
+        );
+
+        // 2. OpenEditModal loads ALL saved fields into draft (never empty!).
+        let mut ui = RdpUiPlugin::new(Arc::clone(&shared));
+        let open_actions = ui.process_message(RdpUiMsg::OpenEditModal(pid.clone()));
+        assert!(open_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_RDP_CONNECT
+        )));
+        assert_eq!(ui.draft.editing_id.as_deref(), Some(pid.as_str()));
+        assert_eq!(ui.draft.name.text(), "Prod Desktop");
+        assert_eq!(ui.draft.host.text(), "rdp-prod.corp.local");
+        assert_eq!(ui.draft.port.text(), "3390");
+        assert_eq!(ui.draft.username.text(), "admin");
+        assert_eq!(ui.draft.domain.text(), "CORP");
+
+        // 3. Double SaveDraft{connect:false} updates in-place (no duplicates) and preserves
+        //    unedited metadata fields.
+        ui.draft.name.set_text("Prod Desktop v2".to_string());
+        let _ = ui.process_message(RdpUiMsg::SaveDraft { connect: false });
+        assert_eq!(ui.draft.editing_id.as_deref(), Some(pid.as_str()));
+        let _ = ui.process_message(RdpUiMsg::SaveDraft { connect: false });
+        assert_eq!(shared.read().config.profiles.len(), 1);
+        let updated = shared.read().config.profiles[0].clone();
+        assert_eq!(updated.id, pid);
+        assert_eq!(updated.name, "Prod Desktop v2");
+        assert!(updated.favorite);
+        assert_eq!(updated.color_tag.as_deref(), Some("#22C55E"));
+        assert_eq!(updated.env_tag.as_deref(), Some("prod"));
+        assert_eq!(updated.client_name.as_deref(), Some("PAWSHBOX"));
+        assert_eq!(
+            updated.scaling_mode,
+            pawsh_core::DesktopScalingMode::ActualSize
+        );
+        assert_eq!(updated.reconnect_policy, RdpReconnectPolicy::Manual);
+
+        // 4. DeleteProfile removes profile, resets draft.editing_id, and persists config.
+        let del_actions = ui.process_message(RdpUiMsg::DeleteProfile(pid));
+        assert!(
+            del_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert!(
+            del_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+        assert_eq!(shared.read().config.profiles.len(), 0);
+        assert!(ui.draft.editing_id.is_none());
+    }
+
+    #[test]
     fn live_extra_patch_prompts_and_known_host_revocation() {
         let shared = Arc::new(RwLock::new(RdpSharedState::new()));
         let mut ui = RdpUiPlugin::new(Arc::clone(&shared));
@@ -1659,6 +1793,99 @@ mod tests {
                 cx.read_from_clipboard().and_then(|c| c.text()),
                 Some("sentinel".to_string())
             );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn rdp_handle_command_routes_per_entry_edit_and_delete(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext, Render, px, size};
+
+        struct EmptyView;
+        impl Render for EmptyView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let shared = Arc::new(RwLock::new(RdpSharedState::new()));
+        let mut prof = RdpProfile::new("rdp-e2e.corp.lan", 3391);
+        prof.name = "E2E Win Box".to_string();
+        prof.username = Some("e2euser".to_string());
+        prof.domain = Some("E2EDOM".to_string());
+        let pid = prof.id.clone();
+        shared.write().upsert_profile(prof);
+
+        let mut ui = RdpUiPlugin::new(Arc::clone(&shared));
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::MotionPolicy::instant();
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let edit_cmd = CommandId::new(format!("{CMD_EDIT_PROFILE_PREFIX}{pid}"));
+        let del_cmd = CommandId::new(format!("{CMD_DELETE_PROFILE_PREFIX}{pid}"));
+
+        let win = cx.open_window(size(px(320.0), px(120.0)), |_, _| EmptyView);
+        cx.update_window(win.into(), |_, window, cx| {
+            // 1. Edit command opens overlay with populated draft fields (not empty).
+            let edit_actions = ui.handle_command(&edit_cmd, &view, window, cx);
+            assert!(edit_actions.iter().any(|a| matches!(
+                a,
+                HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_RDP_CONNECT
+            )));
+            assert_eq!(ui.draft.editing_id.as_deref(), Some(pid.as_str()));
+            assert_eq!(ui.draft.name.text(), "E2E Win Box");
+            assert_eq!(ui.draft.host.text(), "rdp-e2e.corp.lan");
+            assert_eq!(ui.draft.port.text(), "3391");
+            assert_eq!(ui.draft.username.text(), "e2euser");
+            assert_eq!(ui.draft.domain.text(), "E2EDOM");
+
+            // 2. Delete command removes the profile, clears editing_id, and persists config.
+            let del_actions = ui.handle_command(&del_cmd, &view, window, cx);
+            assert!(
+                del_actions
+                    .iter()
+                    .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+            );
+            assert_eq!(shared.read().config.profiles.len(), 0);
+            assert!(ui.draft.editing_id.is_none());
         })
         .unwrap();
     }

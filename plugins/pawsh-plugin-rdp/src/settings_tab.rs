@@ -9,11 +9,15 @@ use crate::config::{
 use crate::i18n::RdpKey;
 use crate::rdp::tls::format_fingerprint_display;
 use crate::ui_plugin::RdpUiMsg;
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
+    div, px,
+};
+use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Button, ButtonVariant, Card, Chip, ControlSize, ListRow, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, ToggleRow,
+    Badge, Button, ButtonVariant, Card, Chip, ControlSize, IconButton, ListRow, SectionHeader,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -309,6 +313,100 @@ pub fn render_rdp_settings_tab(
         );
     });
 
+    // Saved RDP profiles list
+    let mut profiles_col = div().w_full().flex().flex_col().gap(px(4.0));
+    if config.profiles.is_empty() {
+        profiles_col = profiles_col.child(
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(RdpKey::DialogNoSaved)),
+        );
+    } else {
+        for (idx, profile) in config.profiles.iter().enumerate() {
+            let p_row = profile.id.clone();
+            let p_edit = profile.id.clone();
+            let p_del = profile.id.clone();
+            let r_sink = Rc::clone(sink);
+            let e_sink = Rc::clone(sink);
+            let d_sink = Rc::clone(sink);
+            profiles_col = profiles_col.child(
+                ListRow::new(("rdp-settings-profile-row", idx), profile.display_name(), ct)
+                    .subtitle(profile.display_subtitle())
+                    .icon(IconName::Monitor.asset_path())
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        r_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                RdpUiMsg::OpenEditModal(p_row.clone()),
+                            ),
+                            w,
+                            cx,
+                        );
+                    })
+                    .trailing(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(ui_rem(4.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                Badge::new(view.msg(profile.security_protocol.message_key()), ct)
+                                    .tone(Tone::Neutral),
+                            )
+                            .child(
+                                IconButton::new(
+                                    ("rdp-settings-profile-edit", idx),
+                                    IconName::Edit,
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .box_size(22.0)
+                                .icon_size(13.0)
+                                .tooltip(view.msg(CoreKey::CommonEdit))
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    cx.stop_propagation();
+                                    e_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            RdpUiMsg::OpenEditModal(p_edit.clone()),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(
+                                IconButton::new(
+                                    ("rdp-settings-profile-del", idx),
+                                    IconName::Trash,
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Ghost)
+                                .danger_hover(true)
+                                .box_size(22.0)
+                                .icon_size(13.0)
+                                .tooltip(view.msg(CoreKey::CommonDelete))
+                                .motion(motion)
+                                .on_click(move |w, cx| {
+                                    cx.stop_propagation();
+                                    d_sink(
+                                        HostAction::plugin_message(
+                                            PLUGIN_ID,
+                                            RdpUiMsg::DeleteProfile(p_del.clone()),
+                                        ),
+                                        w,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+            );
+        }
+    }
+
     // Trusted TOFU certificates list
     let mut certs_col = div().w_full().flex().flex_col().gap(px(4.0));
     if config.known_hosts.is_empty() {
@@ -382,6 +480,11 @@ pub fn render_rdp_settings_tab(
         .flex_col()
         .gap(px(14.0))
         .child(summary_card)
+        .child(
+            SectionHeader::new(view.msg(RdpKey::DialogSecSaved), ct)
+                .trailing(config.profiles.len().to_string()),
+        )
+        .child(profiles_col)
         .child(SectionHeader::new(
             view.msg(RdpKey::SettingsSecDefaults),
             ct,

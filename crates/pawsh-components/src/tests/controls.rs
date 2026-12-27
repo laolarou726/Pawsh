@@ -2129,3 +2129,169 @@ fn segmented_and_tab_hover_animates_on_ultra_and_snaps_with_zero_frames_on_low_e
         }
     }
 }
+
+#[gpui_kit::test]
+fn list_row_trailing_buttons_stop_mouse_down_and_click_propagation(cx: &mut TestAppContext) {
+    use gpui_kit::{Bounds, Pixels, canvas, point};
+
+    struct RowButtonHarness {
+        row_clicks: Rc<Cell<usize>>,
+        edit_clicks: Rc<Cell<usize>>,
+        btn_clicks: Rc<Cell<usize>>,
+        row_bounds: Rc<Cell<Bounds<Pixels>>>,
+        edit_bounds: Rc<Cell<Bounds<Pixels>>>,
+        btn_bounds: Rc<Cell<Bounds<Pixels>>>,
+    }
+
+    impl Render for RowButtonHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = ComponentTheme::dark_default();
+            let policy = MotionPolicy::instant();
+            let row_clicks = Rc::clone(&self.row_clicks);
+            let edit_clicks = Rc::clone(&self.edit_clicks);
+            let btn_clicks = Rc::clone(&self.btn_clicks);
+            let row_bounds = Rc::clone(&self.row_bounds);
+            let edit_bounds = Rc::clone(&self.edit_bounds);
+            let btn_bounds = Rc::clone(&self.btn_bounds);
+
+            let track = |cell: Rc<Cell<Bounds<Pixels>>>| {
+                canvas(move |b, _, _| cell.set(b), |_, (), _, _| {})
+                .absolute()
+                .inset_0()
+            };
+
+            div().w(px(480.0)).h(px(160.0)).p(px(12.0)).child(
+                div()
+                    .relative()
+                    .w(px(420.0))
+                    .child(track(row_bounds))
+                    .child(
+                        ListRow::new("prop-row", "RDP Server", &theme)
+                            .subtitle("rdp://10.0.0.1:3389")
+                            .motion(policy)
+                            .on_click(move |_, _| {
+                                row_clicks.set(row_clicks.get() + 1);
+                            })
+                            .trailing(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .child(track(edit_bounds))
+                                            .child(
+                                                IconButton::new(
+                                                    "prop-edit",
+                                                    "icons/edit.svg",
+                                                    &theme,
+                                                )
+                                                .variant(ButtonVariant::Ghost)
+                                                .box_size(22.0)
+                                                .icon_size(13.0)
+                                                .motion(policy)
+                                                .on_click(move |_, _| {
+                                                    edit_clicks.set(edit_clicks.get() + 1);
+                                                }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .child(track(btn_bounds))
+                                            .child(
+                                                Button::new("prop-btn", "Del", &theme)
+                                                    .variant(ButtonVariant::Ghost)
+                                                    .size(ControlSize::Xs)
+                                                    .motion(policy)
+                                                    .on_click(move |_, _| {
+                                                        btn_clicks.set(btn_clicks.get() + 1);
+                                                    }),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            )
+        }
+    }
+
+    let row_clicks = Rc::new(Cell::new(0));
+    let edit_clicks = Rc::new(Cell::new(0));
+    let btn_clicks = Rc::new(Cell::new(0));
+    let row_bounds = Rc::new(Cell::new(Bounds::default()));
+    let edit_bounds = Rc::new(Cell::new(Bounds::default()));
+    let btn_bounds = Rc::new(Cell::new(Bounds::default()));
+
+    let win = cx.open_window(size(px(480.0), px(160.0)), {
+        let row_clicks = Rc::clone(&row_clicks);
+        let edit_clicks = Rc::clone(&edit_clicks);
+        let btn_clicks = Rc::clone(&btn_clicks);
+        let row_bounds = Rc::clone(&row_bounds);
+        let edit_bounds = Rc::clone(&edit_bounds);
+        let btn_bounds = Rc::clone(&btn_bounds);
+        move |_, _| RowButtonHarness {
+            row_clicks,
+            edit_clicks,
+            btn_clicks,
+            row_bounds,
+            edit_bounds,
+            btn_bounds,
+        }
+    });
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+
+    let click_at = |win: gpui_kit::WindowHandle<RowButtonHarness>,
+                    cx: &mut TestAppContext,
+                    pos: gpui_kit::Point<Pixels>| {
+        use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: pos,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: pos,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    // 1. Clicking IconButton must only fire IconButton, not ListRow.
+    let eb = edit_bounds.get();
+    assert!(f32::from(eb.size.width) > 0.0 && f32::from(eb.size.height) > 0.0);
+    click_at(win, cx, eb.center());
+    assert_eq!(edit_clicks.get(), 1);
+    assert_eq!(btn_clicks.get(), 0);
+    assert_eq!(row_clicks.get(), 0);
+
+    // 2. Clicking Button must only fire Button, not ListRow.
+    let bb = btn_bounds.get();
+    assert!(f32::from(bb.size.width) > 0.0 && f32::from(bb.size.height) > 0.0);
+    click_at(win, cx, bb.center());
+    assert_eq!(edit_clicks.get(), 1);
+    assert_eq!(btn_clicks.get(), 1);
+    assert_eq!(row_clicks.get(), 0);
+
+    // 3. Clicking the ListRow body fires only ListRow.
+    let rb = row_bounds.get();
+    click_at(win, cx, point(rb.origin.x + px(24.0), rb.center().y));
+    assert_eq!(edit_clicks.get(), 1);
+    assert_eq!(btn_clicks.get(), 1);
+    assert_eq!(row_clicks.get(), 1);
+}

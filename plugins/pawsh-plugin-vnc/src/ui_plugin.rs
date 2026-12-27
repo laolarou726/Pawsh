@@ -25,12 +25,13 @@ use crate::ui_insecure_auth::{
     INSECURE_AUTH_BTN_CANCEL, handle_insecure_auth_key_down, render_insecure_auth_modal,
 };
 use crate::{
-    CMD_OPEN_CONNECT, CMD_SETTINGS, OVERLAY_VNC_AUTH, OVERLAY_VNC_CONNECT,
-    OVERLAY_VNC_INSECURE_AUTH, OVERLAY_VNC_TLS_CERT, PLUGIN_ID, TAB_VNC,
+    CMD_DELETE_HOST_PREFIX, CMD_EDIT_HOST_PREFIX, CMD_OPEN_CONNECT, CMD_SETTINGS,
+    OVERLAY_VNC_AUTH, OVERLAY_VNC_CONNECT, OVERLAY_VNC_INSECURE_AUTH, OVERLAY_VNC_TLS_CERT,
+    PLUGIN_ID, TAB_VNC,
 };
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use parking_lot::RwLock;
 use pawsh_core::{
@@ -195,7 +196,12 @@ impl VncDraftState {
         }
 
         self.validation_error = None;
-        let mut prof = cfg.new_profile_from_defaults();
+        let mut prof = self
+            .editing_id
+            .as_deref()
+            .and_then(|id| cfg.hosts.iter().find(|h| h.id == id))
+            .cloned()
+            .unwrap_or_else(|| cfg.new_profile_from_defaults());
         prof.id = self
             .editing_id
             .clone()
@@ -230,6 +236,8 @@ impl Drop for VncDraftState {
 #[derive(Clone, Debug)]
 pub enum VncUiMsg {
     OpenConnectDialog,
+    OpenEditDialog(String),
+    ResetDraft,
     CloseModal,
     FocusInput(Option<VncInputFocus>),
     SetSelection {
@@ -372,6 +380,32 @@ impl VncUiPlugin {
                     HostAction::NotifyPluginUi,
                 ]
             }
+            VncUiMsg::OpenEditDialog(id) => {
+                let found = self
+                    .shared
+                    .read()
+                    .config
+                    .hosts
+                    .iter()
+                    .find(|h| h.id == id)
+                    .cloned();
+                if let Some(host) = found {
+                    self.draft.load_profile(&host);
+                    self.focused_input = Some(VncInputFocus::DraftHost);
+                    vec![
+                        ACTIONS.open_overlay(OVERLAY_VNC_CONNECT),
+                        HostAction::NotifyPluginUi,
+                    ]
+                } else {
+                    self.handle_ui_msg(VncUiMsg::OpenConnectDialog)
+                }
+            }
+            VncUiMsg::ResetDraft => {
+                let cfg = self.shared.read().config.clone();
+                self.draft = VncDraftState::from_defaults(&cfg);
+                self.focused_input = Some(VncInputFocus::DraftHost);
+                vec![HostAction::NotifyPluginUi]
+            }
             VncUiMsg::CloseModal => {
                 self.draft.wipe_password();
                 if let Some(req) = self.active_auth_prompt.take() {
@@ -456,8 +490,10 @@ impl VncUiPlugin {
                 let cfg = self.shared.read().config.clone();
                 match self.draft.build_profile(&cfg) {
                     Ok(host) => {
+                        let saved_id = host.id.clone();
                         self.draft.wipe_password();
                         self.shared.write().upsert_host(host);
+                        self.draft.editing_id = Some(saved_id);
                         vec![self.persist_config_action(), HostAction::NotifyPluginUi]
                     }
                     Err(_) => vec![HostAction::NotifyPluginUi],
@@ -479,6 +515,7 @@ impl VncUiPlugin {
                         self.focused_input = None;
                         vec![
                             HostAction::CloseOverlay,
+                            HostAction::CloseSettings,
                             HostAction::OpenTab(host.to_session_target()),
                             HostAction::NotifyPluginUi,
                         ]
@@ -491,6 +528,7 @@ impl VncUiPlugin {
                 self.focused_input = None;
                 vec![
                     HostAction::CloseOverlay,
+                    HostAction::CloseSettings,
                     HostAction::OpenTab(host.to_session_target()),
                     HostAction::NotifyPluginUi,
                 ]
@@ -501,7 +539,12 @@ impl VncUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             VncUiMsg::DeleteHost(id) => {
-                if self.shared.write().delete_host(&id) {
+                let removed = self.shared.write().delete_host(&id);
+                if self.draft.editing_id.as_deref() == Some(id.as_str()) {
+                    let cfg = self.shared.read().config.clone();
+                    self.draft = VncDraftState::from_defaults(&cfg);
+                }
+                if removed {
                     vec![self.persist_config_action(), HostAction::NotifyPluginUi]
                 } else {
                     vec![HostAction::NotifyPluginUi]
@@ -849,10 +892,12 @@ impl VncUiPlugin {
                 } else {
                     view.msg(VncKey::QcBadgeVnc)
                 };
+                let is_row_editing = self.draft.editing_id.as_deref() == Some(host.id.as_str());
                 saved_col = saved_col.child(
                     ListRow::new(("vnc-saved-row", idx), host.display_name(), ct)
                         .subtitle(host.display_subtitle())
                         .icon(IconName::ScreenShare)
+                        .selected(is_row_editing)
                         .motion(motion)
                         .on_click(move |w, cx| {
                             c_sink(
@@ -869,15 +914,18 @@ impl VncUiPlugin {
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(Badge::new(badge, ct).tone(Tone::Accent))
                                 .child(
                                     IconButton::new(("vnc-edit-btn", idx), IconName::Edit, ct)
                                         .variant(ButtonVariant::Ghost)
                                         .box_size(22.0)
                                         .icon_size(13.0)
+                                        .active(is_row_editing)
                                         .tooltip(view.msg(CoreKey::CommonEdit))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
+                                            cx.stop_propagation();
                                             e_sink(
                                                 HostAction::plugin_message(
                                                     PLUGIN_ID,
@@ -891,11 +939,13 @@ impl VncUiPlugin {
                                 .child(
                                     IconButton::new(("vnc-del-btn", idx), IconName::Trash, ct)
                                         .variant(ButtonVariant::Ghost)
+                                        .danger_hover(true)
                                         .box_size(22.0)
                                         .icon_size(13.0)
                                         .tooltip(view.msg(CoreKey::CommonDelete))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
+                                            cx.stop_propagation();
                                             d_sink(
                                                 HostAction::plugin_message(
                                                     PLUGIN_ID,
@@ -911,12 +961,137 @@ impl VncUiPlugin {
             }
         }
 
+        let editing_host_id = self.draft.editing_id.clone();
+        let is_editing = editing_host_id.is_some();
+        let editing_subtitle = editing_host_id.as_deref().map(|id| {
+            let name = self.draft.name.text().trim();
+            if name.is_empty() {
+                let host = self.draft.host.text().trim();
+                SharedString::from(if host.is_empty() {
+                    id.to_string()
+                } else {
+                    host.to_string()
+                })
+            } else {
+                SharedString::from(name.to_string())
+            }
+        });
+        let new_sink = Rc::clone(sink);
+        let mut endpoint_header = SectionHeader::new(view.msg(VncKey::DialogSecEndpoint), ct);
+        if is_editing {
+            endpoint_header = endpoint_header.trailing_element(
+                Button::new("vnc-draft-new", view.msg(VncKey::DialogBtnNew), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        new_sink(
+                            HostAction::plugin_message(PLUGIN_ID, VncUiMsg::ResetDraft),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+
+        let mut footer_row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(ui_rem(8.0));
+        if let Some(edit_id) = editing_host_id {
+            let del_sink = Rc::clone(sink);
+            footer_row = footer_row.justify_between().child(
+                Button::new("vnc-modal-delete", view.msg(CoreKey::CommonDelete), ct)
+                    .variant(ButtonVariant::DangerOutline)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Trash)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        del_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                VncUiMsg::DeleteHost(edit_id.clone()),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        } else {
+            footer_row = footer_row.justify_end();
+        }
+        footer_row = footer_row.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    Button::new("vnc-modal-cancel", view.msg(CoreKey::CommonCancel), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            cancel_sink(
+                                HostAction::plugin_message(PLUGIN_ID, VncUiMsg::CloseModal),
+                                w,
+                                cx,
+                            );
+                        }),
+                )
+                .child(
+                    Button::new(
+                        "vnc-modal-save",
+                        view.msg(if is_editing {
+                            VncKey::DialogBtnUpdate
+                        } else {
+                            VncKey::DialogBtnSave
+                        }),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        save_sink(
+                            HostAction::plugin_message(PLUGIN_ID, VncUiMsg::SaveDraft),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    Button::new("vnc-modal-connect", view.msg(VncKey::DialogBtnConnect), ct)
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::ScreenShare)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            connect_sink(
+                                HostAction::plugin_message(PLUGIN_ID, VncUiMsg::ConnectDraft),
+                                w,
+                                cx,
+                            );
+                        }),
+                ),
+        );
+
         let mut modal = Modal::new("vnc-connect-modal", ct)
             .width(card_w)
             .max_height(modal_max_h)
             .scrollable(true)
             .icon(IconName::ScreenShare)
-            .title(view.msg(VncKey::DialogTitle))
+            .title(view.msg(if is_editing {
+                VncKey::DialogTitleEdit
+            } else {
+                VncKey::DialogTitle
+            }));
+        if let Some(sub) = editing_subtitle {
+            modal = modal.subtitle(sub);
+        }
+        let mut modal = modal
             .close_icon(IconName::Close)
             .close_tooltip(view.msg(CoreKey::CommonClose))
             .motion(motion)
@@ -927,77 +1102,8 @@ impl VncUiPlugin {
                     cx,
                 );
             })
-            .footer(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(ui_rem(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(ui_rem(6.0))
-                            .child(
-                                Button::new(
-                                    "vnc-modal-cancel",
-                                    view.msg(CoreKey::CommonCancel),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    cancel_sink(
-                                        HostAction::plugin_message(PLUGIN_ID, VncUiMsg::CloseModal),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(
-                                Button::new("vnc-modal-save", view.msg(VncKey::DialogBtnSave), ct)
-                                    .variant(ButtonVariant::Secondary)
-                                    .size(ControlSize::Sm)
-                                    .motion(motion)
-                                    .on_click(move |w, cx| {
-                                        save_sink(
-                                            HostAction::plugin_message(
-                                                PLUGIN_ID,
-                                                VncUiMsg::SaveDraft,
-                                            ),
-                                            w,
-                                            cx,
-                                        );
-                                    }),
-                            )
-                            .child(
-                                Button::new(
-                                    "vnc-modal-connect",
-                                    view.msg(VncKey::DialogBtnConnect),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::ScreenShare)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    connect_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            VncUiMsg::ConnectDraft,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    ),
-            )
-            .child(SectionHeader::new(view.msg(VncKey::DialogSecEndpoint), ct))
+            .footer(footer_row)
+            .child(endpoint_header)
             .child(
                 div()
                     .w_full()
@@ -1740,7 +1846,15 @@ impl UiPlugin for VncUiPlugin {
         match command_id.as_str() {
             CMD_OPEN_CONNECT => self.handle_ui_msg(VncUiMsg::OpenConnectDialog),
             CMD_SETTINGS => vec![HostAction::open_settings_tab(TAB_VNC)],
-            _ => Vec::new(),
+            other => {
+                if let Some(id) = other.strip_prefix(CMD_EDIT_HOST_PREFIX) {
+                    self.handle_ui_msg(VncUiMsg::OpenEditDialog(id.to_string()))
+                } else if let Some(id) = other.strip_prefix(CMD_DELETE_HOST_PREFIX) {
+                    self.handle_ui_msg(VncUiMsg::DeleteHost(id.to_string()))
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 
@@ -2396,11 +2510,114 @@ impl UiPlugin for VncUiPlugin {
             DesktopClipboardMode::Disabled => 3,
         };
 
+        let mut hosts_col = div().w_full().flex().flex_col().gap(px(4.0));
+        if cfg.hosts.is_empty() {
+            hosts_col = hosts_col.child(
+                div()
+                    .text_size(ui_rem(11.5))
+                    .text_color(ct.text_muted)
+                    .child(view.msg(VncKey::DialogNoSaved)),
+            );
+        } else {
+            for (idx, host) in cfg.hosts.iter().enumerate() {
+                let h_row = host.id.clone();
+                let h_edit = host.id.clone();
+                let h_del = host.id.clone();
+                let r_sink = Rc::clone(sink);
+                let e_sink = Rc::clone(sink);
+                let d_sink = Rc::clone(sink);
+                let badge = if matches!(
+                    host.security_mode,
+                    VncSecurityMode::TlsWrapper | VncSecurityMode::RequireTls
+                ) {
+                    view.msg(VncKey::QcBadgeVncs)
+                } else {
+                    view.msg(VncKey::QcBadgeVnc)
+                };
+                hosts_col = hosts_col.child(
+                    ListRow::new(("vnc-settings-host-row", idx), host.display_name(), ct)
+                        .subtitle(host.display_subtitle())
+                        .icon(IconName::ScreenShare)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            r_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    VncUiMsg::OpenEditDialog(h_row.clone()),
+                                ),
+                                w,
+                                cx,
+                            );
+                        })
+                        .trailing(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(Badge::new(badge, ct).tone(Tone::Accent))
+                                .child(
+                                    IconButton::new(
+                                        ("vnc-settings-host-edit", idx),
+                                        IconName::Edit,
+                                        ct,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .box_size(22.0)
+                                    .icon_size(13.0)
+                                    .tooltip(view.msg(CoreKey::CommonEdit))
+                                    .motion(motion)
+                                    .on_click(move |w, cx| {
+                                        cx.stop_propagation();
+                                        e_sink(
+                                            HostAction::plugin_message(
+                                                PLUGIN_ID,
+                                                VncUiMsg::OpenEditDialog(h_edit.clone()),
+                                            ),
+                                            w,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(
+                                    IconButton::new(
+                                        ("vnc-settings-host-del", idx),
+                                        IconName::Trash,
+                                        ct,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .danger_hover(true)
+                                    .box_size(22.0)
+                                    .icon_size(13.0)
+                                    .tooltip(view.msg(CoreKey::CommonDelete))
+                                    .motion(motion)
+                                    .on_click(move |w, cx| {
+                                        cx.stop_propagation();
+                                        d_sink(
+                                            HostAction::plugin_message(
+                                                PLUGIN_ID,
+                                                VncUiMsg::DeleteHost(h_del.clone()),
+                                            ),
+                                            w,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                );
+            }
+        }
+
         let mut page = div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(12.0))
+            .child(
+                SectionHeader::new(view.msg(VncKey::DialogSecSaved), ct)
+                    .trailing(cfg.hosts.len().to_string()),
+            )
+            .child(hosts_col)
             .child(SectionHeader::new(
                 view.msg(VncKey::SettingsSecSecurity),
                 ct,
@@ -2958,6 +3175,76 @@ mod tests {
         assert!(!ui.draft.allow_insecure_auth);
         let _ = ui.handle_ui_msg(VncUiMsg::EditHost(saved));
         assert!(ui.draft.allow_insecure_auth);
+    }
+
+    #[test]
+    fn vnc_edit_delete_commands_preserve_metadata_and_reset_draft() {
+        use crate::quick_connect::VncQuickConnectProvider;
+        use pawsh_plugin_api::QuickConnectProvider;
+
+        let (_domain, mut ui) = crate::create_plugin_pair();
+        let mut host = VncProfile::new("vnc-lab.lan", 5903);
+        host.name = "Lab Desktop".to_string();
+        host.username = Some("lab".to_string());
+        host.favorite = true;
+        host.color_tag = Some("#3B82F6".to_string());
+        host.compression_level = 9;
+        host.target_fps = 30;
+        let hid = host.id.clone();
+        {
+            let mut st = ui.shared.write();
+            st.active = true;
+            st.upsert_host(host);
+        }
+
+        let qc = VncQuickConnectProvider::new(Arc::clone(&ui.shared));
+        let direct = qc
+            .parse_direct_target("vnc://10.0.0.2:5900")
+            .expect("direct target");
+        assert!(direct.edit_command.is_none());
+        assert!(direct.delete_command.is_none());
+        let entries = qc.search_entries("");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].edit_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_EDIT_HOST_PREFIX}{hid}").as_str())
+        );
+        assert_eq!(
+            entries[0].delete_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_DELETE_HOST_PREFIX}{hid}").as_str())
+        );
+
+        let open_actions = ui.handle_ui_msg(VncUiMsg::OpenEditDialog(hid.clone()));
+        assert!(open_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_VNC_CONNECT
+        )));
+        assert_eq!(ui.draft.editing_id.as_deref(), Some(hid.as_str()));
+        assert_eq!(ui.draft.name.text(), "Lab Desktop");
+        assert_eq!(ui.draft.host.text(), "vnc-lab.lan");
+        assert_eq!(ui.draft.port.text(), "5903");
+        assert_eq!(ui.draft.username.text(), "lab");
+
+        ui.draft.name.set_text("Lab Desktop v2".to_string());
+        let _ = ui.handle_ui_msg(VncUiMsg::SaveDraft);
+        let _ = ui.handle_ui_msg(VncUiMsg::SaveDraft);
+        assert_eq!(ui.shared.read().config.hosts.len(), 1);
+        let updated = ui.shared.read().config.hosts[0].clone();
+        assert_eq!(updated.id, hid);
+        assert_eq!(updated.name, "Lab Desktop v2");
+        assert!(updated.favorite);
+        assert_eq!(updated.color_tag.as_deref(), Some("#3B82F6"));
+        assert_eq!(updated.compression_level, 9);
+        assert_eq!(updated.target_fps, 30);
+
+        let del_actions = ui.handle_ui_msg(VncUiMsg::DeleteHost(hid));
+        assert!(
+            del_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(ui.shared.read().config.hosts.len(), 0);
+        assert!(ui.draft.editing_id.is_none());
     }
 
     #[gpui_kit::test]

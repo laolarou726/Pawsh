@@ -4,7 +4,7 @@
 use crate::i18n::MoshKey;
 use crate::model::{MoshProfile, parse_mosh_quick_connect};
 use crate::plugin::MoshSharedState;
-use crate::{CMD_CONNECT, SCHEME_MOSH};
+use crate::{CMD_CONNECT, CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, SCHEME_MOSH};
 use parking_lot::RwLock;
 use pawsh_plugin_api::{
     CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
@@ -79,6 +79,8 @@ impl QuickConnectProvider for MoshQuickConnectProvider {
             favorite: false,
             is_direct: true,
             target: profile.to_session_target(),
+            edit_command: None,
+            delete_command: None,
         })
     }
 
@@ -128,6 +130,14 @@ impl QuickConnectProvider for MoshQuickConnectProvider {
                 favorite: profile.favorite,
                 is_direct: false,
                 target: profile.to_session_target(),
+                edit_command: Some(CommandId::new(format!(
+                    "{CMD_EDIT_PROFILE_PREFIX}{}",
+                    profile.id
+                ))),
+                delete_command: Some(CommandId::new(format!(
+                    "{CMD_DELETE_PROFILE_PREFIX}{}",
+                    profile.id
+                ))),
             })
             .collect()
     }

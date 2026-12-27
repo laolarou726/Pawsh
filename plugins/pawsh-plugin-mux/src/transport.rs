@@ -1101,6 +1101,8 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                 favorite: false,
                 is_direct: true,
                 target,
+                edit_command: None,
+                delete_command: None,
             });
         }
         if let Some(mux) = parse_mux_uri(trimmed) {
@@ -1116,6 +1118,8 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                 favorite: false,
                 is_direct: true,
                 target,
+                edit_command: None,
+                delete_command: None,
             });
         }
         None
@@ -1164,6 +1168,8 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                     favorite: false,
                     is_direct: false,
                     target,
+                    edit_command: None,
+                    delete_command: None,
                 });
             }
         }
@@ -1210,6 +1216,8 @@ impl QuickConnectProvider for MuxQuickConnectProvider {
                 favorite: false,
                 is_direct: false,
                 target,
+                edit_command: None,
+                delete_command: None,
             });
         }
 

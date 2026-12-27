@@ -99,6 +99,8 @@ impl QuickConnectProvider for ContainersQuickConnectProvider {
             favorite: false,
             is_direct: true,
             target: spec.to_session_target(),
+            edit_command: None,
+            delete_command: None,
         })
     }
 
@@ -236,6 +238,8 @@ fn collect_snapshot_entries(
                 favorite: false,
                 is_direct: false,
                 target: spec.to_session_target(),
+                edit_command: None,
+                delete_command: None,
             },
         ));
     }
@@ -283,6 +287,8 @@ fn collect_snapshot_entries(
                     favorite: false,
                     is_direct: false,
                     target: spec.to_session_target(),
+                    edit_command: None,
+                    delete_command: None,
                 },
             ));
         }

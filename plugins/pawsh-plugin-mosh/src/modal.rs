@@ -63,7 +63,15 @@ pub fn render_mosh_connect_modal(
     } else {
         let mut list_col = div().flex().flex_col().gap(ui_rem(4.0));
         for (idx, profile) in config.profiles.iter().enumerate() {
-            list_col = list_col.child(render_saved_profile_row(profile, idx, view, motion, sink));
+            let is_selected = draft.editing_id.as_deref() == Some(profile.id.as_str());
+            list_col = list_col.child(render_saved_profile_row(
+                profile,
+                idx,
+                is_selected,
+                view,
+                motion,
+                sink,
+            ));
         }
         saved_section = saved_section.child(list_col);
     }
@@ -256,73 +264,91 @@ pub fn render_mosh_connect_modal(
     let connect_sink = Rc::clone(sink);
     let save_connect_sink = Rc::clone(sink);
 
-    let footer = div()
+    let editing_profile_id = draft.editing_id.clone();
+    let mut footer = div()
         .w_full()
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
-        .justify_end()
-        .gap(ui_rem(6.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap(ui_rem(6.0))
-                .child(
-                    Button::new("mosh-modal-cancel", view.msg(CoreKey::CommonCancel), ct)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            cancel_sink(ACTIONS.message(MoshUiMsg::CloseModal), window, cx);
-                        }),
-                )
-                .child(
-                    Button::new("mosh-modal-save", view.msg(MoshKey::ModalBtnSave), ct)
-                        .variant(ButtonVariant::Subtle)
-                        .size(ControlSize::Sm)
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            save_only_sink(
-                                ACTIONS.message(MoshUiMsg::SaveDraft { connect: false }),
-                                window,
-                                cx,
-                            );
-                        }),
-                )
-                .child(
-                    Button::new("mosh-modal-connect", view.msg(MoshKey::ModalBtnConnect), ct)
-                        .variant(ButtonVariant::Subtle)
-                        .size(ControlSize::Sm)
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            connect_sink(ACTIONS.message(MoshUiMsg::ConnectDraft), window, cx);
-                        }),
-                )
-                .child(
-                    Button::new(
-                        "mosh-modal-save-connect",
-                        view.msg(MoshKey::ModalBtnSaveConnect),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Primary)
+        .gap(ui_rem(6.0));
+    if let Some(edit_id) = editing_profile_id {
+        let del_sink = Rc::clone(sink);
+        footer = footer.justify_between().child(
+            Button::new("mosh-modal-delete", view.msg(CoreKey::CommonDelete), ct)
+                .variant(ButtonVariant::DangerOutline)
+                .size(ControlSize::Sm)
+                .icon(IconName::Trash)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    del_sink(
+                        ACTIONS.message(MoshUiMsg::DeleteProfile(edit_id.clone())),
+                        window,
+                        cx,
+                    );
+                }),
+        );
+    } else {
+        footer = footer.justify_end();
+    }
+    let footer = footer.child(
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(ui_rem(6.0))
+            .child(
+                Button::new("mosh-modal-cancel", view.msg(CoreKey::CommonCancel), ct)
+                    .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
-                    .icon(IconName::Wifi)
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        save_connect_sink(
-                            ACTIONS.message(MoshUiMsg::SaveDraft { connect: true }),
+                        cancel_sink(ACTIONS.message(MoshUiMsg::CloseModal), window, cx);
+                    }),
+            )
+            .child(
+                Button::new("mosh-modal-save", view.msg(MoshKey::ModalBtnSave), ct)
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        save_only_sink(
+                            ACTIONS.message(MoshUiMsg::SaveDraft { connect: false }),
                             window,
                             cx,
                         );
                     }),
-                ),
-        );
+            )
+            .child(
+                Button::new("mosh-modal-connect", view.msg(MoshKey::ModalBtnConnect), ct)
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        connect_sink(ACTIONS.message(MoshUiMsg::ConnectDraft), window, cx);
+                    }),
+            )
+            .child(
+                Button::new(
+                    "mosh-modal-save-connect",
+                    view.msg(MoshKey::ModalBtnSaveConnect),
+                    ct,
+                )
+                .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Wifi)
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    save_connect_sink(
+                        ACTIONS.message(MoshUiMsg::SaveDraft { connect: true }),
+                        window,
+                        cx,
+                    );
+                }),
+            ),
+    );
 
     let mut modal = Modal::new("mosh-connect-modal", ct)
         .width(card_w)
@@ -350,6 +376,7 @@ pub fn render_mosh_connect_modal(
 fn render_saved_profile_row(
     profile: &MoshProfile,
     idx: usize,
+    is_editing: bool,
     view: &WorkspaceRenderView<'_>,
     motion: pawsh_ui::MotionPolicy,
     sink: &HostActionSink,
@@ -371,9 +398,17 @@ fn render_saved_profile_row(
         .px(ui_rem(10.0))
         .py(ui_rem(7.0))
         .rounded(ui_rem(ct.radius_sm))
-        .bg(theme.control_bg)
+        .bg(if is_editing {
+            ct.accent_subtle
+        } else {
+            theme.control_bg
+        })
         .border_1()
-        .border_color(ct.border_subtle)
+        .border_color(if is_editing {
+            theme.accent
+        } else {
+            ct.border_subtle
+        })
         .flex()
         .flex_row()
         .items_center()
@@ -447,6 +482,7 @@ fn render_saved_profile_row(
                         .variant(ButtonVariant::Ghost)
                         .box_size(24.0)
                         .icon_size(ICON_SM)
+                        .active(is_editing)
                         .tooltip(view.msg(MoshKey::ModalTooltipEdit))
                         .motion(motion)
                         .on_click(move |window, cx| {
@@ -460,6 +496,7 @@ fn render_saved_profile_row(
                 .child(
                     IconButton::new(("mosh-del", idx), IconName::Trash, ct)
                         .variant(ButtonVariant::Ghost)
+                        .danger_hover(true)
                         .box_size(24.0)
                         .icon_size(ICON_SM)
                         .tooltip(view.msg(MoshKey::ModalTooltipDelete))

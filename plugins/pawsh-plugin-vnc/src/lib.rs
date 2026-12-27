@@ -56,6 +56,12 @@ pub const OVERLAY_VNC_INSECURE_AUTH: &str = "pawsh.vnc.insecure_auth";
 /// Command ID opening the VNC Connection & Saved Hosts modal (`Cmd+Alt+V` / `Ctrl+Alt+V`).
 pub const CMD_OPEN_CONNECT: &str = "pawsh.vnc.open_connect";
 
+/// Command ID prefix opening the VNC Connection modal pre-populated for a saved host ID.
+pub const CMD_EDIT_HOST_PREFIX: &str = "pawsh.vnc:edit:";
+
+/// Command ID prefix deleting a saved VNC host by ID.
+pub const CMD_DELETE_HOST_PREFIX: &str = "pawsh.vnc:delete:";
+
 /// Command ID opening the VNC Preferences settings tab.
 pub const CMD_SETTINGS: &str = "pawsh.vnc.settings";
 

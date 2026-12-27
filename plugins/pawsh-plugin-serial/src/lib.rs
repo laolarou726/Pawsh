@@ -46,6 +46,15 @@ pub const OVERLAY_SERIAL_PANEL: &str = "pawsh.serial.panel";
 /// Command ID opening the Serial Port connection & settings modal.
 pub const CMD_OPEN_PANEL: &str = "pawsh.serial.open_panel";
 
+/// Command ID prefix opening the Serial modal pre-populated for a saved profile ID.
+pub const CMD_EDIT_PROFILE_PREFIX: &str = "pawsh.serial:edit:";
+
+/// Command ID prefix deleting a saved Serial profile by ID.
+pub const CMD_DELETE_PROFILE_PREFIX: &str = "pawsh.serial:delete:";
+
+/// Command ID prefix opening the Serial modal pre-populated for a discovered OS port.
+pub const CMD_CONFIGURE_PORT_PREFIX: &str = "pawsh.serial:configure_port:";
+
 /// Command ID toggling canonical Hex+ASCII display on the active serial session.
 pub const CMD_TOGGLE_HEX_MODE: &str = "pawsh.serial.toggle_hex_mode";
 

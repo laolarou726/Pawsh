@@ -54,6 +54,12 @@ pub const OVERLAY_MOSH_CONNECT: &str = "pawsh.mosh.connect";
 /// Command ID opening the Mosh Quick Connect & Profile Editor modal (`Cmd+Alt+M` / `Ctrl+Alt+M`).
 pub const CMD_CONNECT: &str = "pawsh.mosh.connect";
 
+/// Command ID prefix opening the Mosh modal pre-populated for a saved profile ID.
+pub const CMD_EDIT_PROFILE_PREFIX: &str = "pawsh.mosh:edit:";
+
+/// Command ID prefix deleting a saved Mosh profile by ID.
+pub const CMD_DELETE_PROFILE_PREFIX: &str = "pawsh.mosh:delete:";
+
 /// Command ID opening Preferences -> Mosh transport settings.
 pub const CMD_SETTINGS: &str = "pawsh.mosh.settings";
 

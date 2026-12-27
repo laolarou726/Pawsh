@@ -506,10 +506,11 @@ impl RenderOnce for Button {
                 let key_click = on_click.clone();
                 let prevent_focus_steal = focus_handle.is_none();
                 btn = btn
-                    .when(prevent_focus_steal, |b| {
-                        b.on_mouse_down(MouseButton::Left, |_, window, _| {
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if prevent_focus_steal {
                             window.prevent_default();
-                        })
+                        }
+                        cx.stop_propagation();
                     })
                     .when_some(focus_handle, |b, fh| {
                         b.track_focus(&fh)
@@ -531,7 +532,10 @@ impl RenderOnce for Button {
                         }
                     })
                     .when_some(on_click, |b, handler| {
-                        b.on_click(move |_, window, cx| handler(window, cx))
+                        b.on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            handler(window, cx);
+                        })
                     });
             }
 
@@ -855,10 +859,11 @@ impl RenderOnce for IconButton {
                 let key_click = on_click.clone();
                 let prevent_focus_steal = focus_handle.is_none();
                 btn = btn
-                    .when(prevent_focus_steal, |d| {
-                        d.on_mouse_down(MouseButton::Left, |_, window, _| {
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if prevent_focus_steal {
                             window.prevent_default();
-                        })
+                        }
+                        cx.stop_propagation();
                     })
                     .when_some(focus_handle, |d, fh| {
                         d.track_focus(&fh)
@@ -880,7 +885,10 @@ impl RenderOnce for IconButton {
                         }
                     })
                     .when_some(on_click, |d, handler| {
-                        d.on_click(move |_, window, cx| handler(window, cx))
+                        d.on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            handler(window, cx);
+                        })
                     });
             }
 
@@ -1074,8 +1082,9 @@ impl RenderOnce for SplitButton {
                 if !disabled {
                     let active_bg = palette.active_bg;
                     el = el
-                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
                             window.prevent_default();
+                            cx.stop_propagation();
                         })
                         .active(move |s| {
                             let styled = s.bg(active_bg);
@@ -1086,7 +1095,10 @@ impl RenderOnce for SplitButton {
                             }
                         })
                         .when_some(on_click, |d, handler| {
-                            d.on_click(move |_, window, cx| handler(window, cx))
+                            d.on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                handler(window, cx);
+                            })
                         });
                 }
                 el
@@ -1130,8 +1142,9 @@ impl RenderOnce for SplitButton {
             if !disabled {
                 let active_bg = palette.active_bg;
                 el = el
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
                         window.prevent_default();
+                        cx.stop_propagation();
                     })
                     .active(move |s| {
                         let styled = s.bg(active_bg);
@@ -1142,7 +1155,10 @@ impl RenderOnce for SplitButton {
                         }
                     })
                     .when_some(on_menu_click, |d, handler| {
-                        d.on_click(move |_, window, cx| handler(window, cx))
+                        d.on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            handler(window, cx);
+                        })
                     });
             }
             el
@@ -1502,10 +1518,11 @@ impl RenderOnce for Chip {
                                 let key_click = on_click.clone();
                                 let prevent_focus_steal = focus_handle.is_none();
                                 btn = btn
-                                    .when(prevent_focus_steal, |d| {
-                                        d.on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        if prevent_focus_steal {
                                             window.prevent_default();
-                                        })
+                                        }
+                                        cx.stop_propagation();
                                     })
                                     .when_some(focus_handle, |d, fh| {
                                         d.track_focus(&fh).on_key_down(
@@ -1528,7 +1545,10 @@ impl RenderOnce for Chip {
                                         }
                                     })
                                     .when_some(on_click, |d, handler| {
-                                        d.on_click(move |_, window, cx| handler(window, cx))
+                                        d.on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            handler(window, cx);
+                                        })
                                     });
                             }
                             btn.into_any_element()

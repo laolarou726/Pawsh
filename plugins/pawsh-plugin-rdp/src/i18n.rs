@@ -36,6 +36,10 @@ pawsh_core::define_catalog! {
             en: "RDP Connection",
             zh_cn: "RDP 连接",
         },
+        DialogTitleEdit => "dialog.title_edit" {
+            en: "Edit RDP Connection",
+            zh_cn: "编辑 RDP 连接",
+        },
         DialogSecTarget => "dialog.sec_target" {
             en: "TARGET & CREDENTIALS",
             zh_cn: "目标主机与凭据",
@@ -207,6 +211,14 @@ pawsh_core::define_catalog! {
         DialogBtnSave => "dialog.btn_save" {
             en: "Save Profile",
             zh_cn: "保存配置",
+        },
+        DialogBtnUpdate => "dialog.btn_update" {
+            en: "Save Changes",
+            zh_cn: "保存修改",
+        },
+        DialogBtnNew => "dialog.btn_new" {
+            en: "New",
+            zh_cn: "新建",
         },
         DialogBtnConnect => "dialog.btn_connect" {
             en: "Connect",

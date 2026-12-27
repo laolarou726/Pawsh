@@ -8,7 +8,7 @@ use crate::config::{
 };
 use crate::i18n::RdpKey;
 use crate::ui_plugin::{RdpInputFocus, RdpProfileDraft, RdpUiMsg};
-use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled, div};
 use pawsh_core::{CoreKey, DesktopClipboardMode};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
@@ -337,10 +337,12 @@ pub fn render_rdp_connect_modal(
             let e_sink = Rc::clone(sink);
             let d_sink = Rc::clone(sink);
 
+            let is_row_editing = draft.editing_id.as_deref() == Some(profile.id.as_str());
             saved_col = saved_col.child(
                 ListRow::new(("rdp-saved-row", idx), profile.display_name(), ct)
                     .subtitle(profile.display_subtitle())
                     .icon(IconName::Monitor.asset_path())
+                    .selected(is_row_editing)
                     .motion(motion)
                     .on_click(move |w, cx| {
                         c_sink(
@@ -354,6 +356,7 @@ pub fn render_rdp_connect_modal(
                             .flex()
                             .items_center()
                             .gap(ui_rem(4.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 Badge::new(view.msg(profile.security_protocol.message_key()), ct)
                                     .tone(Tone::Neutral),
@@ -363,9 +366,11 @@ pub fn render_rdp_connect_modal(
                                     .variant(ButtonVariant::Ghost)
                                     .box_size(22.0)
                                     .icon_size(13.0)
+                                    .active(is_row_editing)
                                     .tooltip(view.msg(CoreKey::CommonEdit))
                                     .motion(motion)
                                     .on_click(move |w, cx| {
+                                        cx.stop_propagation();
                                         e_sink(
                                             ACTIONS.message(RdpUiMsg::EditProfile(p_edit.clone())),
                                             w,
@@ -376,11 +381,13 @@ pub fn render_rdp_connect_modal(
                             .child(
                                 IconButton::new(("rdp-del-btn", idx), IconName::Trash, ct)
                                     .variant(ButtonVariant::Ghost)
+                                    .danger_hover(true)
                                     .box_size(22.0)
                                     .icon_size(13.0)
                                     .tooltip(view.msg(CoreKey::CommonDelete))
                                     .motion(motion)
                                     .on_click(move |w, cx| {
+                                        cx.stop_propagation();
                                         d_sink(
                                             ACTIONS.message(RdpUiMsg::DeleteProfile(p_del.clone())),
                                             w,
@@ -394,81 +401,133 @@ pub fn render_rdp_connect_modal(
     }
 
     // --- Modal assembly ---
+    let editing_profile_id = draft.editing_id.clone();
+    let is_editing = editing_profile_id.is_some();
+    let editing_subtitle = editing_profile_id.as_deref().map(|id| {
+        config.profiles.iter().find(|p| p.id == id).map_or_else(
+            || {
+                let name = draft.name.text().trim();
+                if name.is_empty() {
+                    SharedString::from(draft.host.text().trim().to_string())
+                } else {
+                    SharedString::from(name.to_string())
+                }
+            },
+            |p| SharedString::from(p.display_name()),
+        )
+    });
+
     let dismiss_sink = Rc::clone(sink);
     let cancel_sink = Rc::clone(sink);
     let save_sink = Rc::clone(sink);
     let connect_sink = Rc::clone(sink);
+    let new_sink = Rc::clone(sink);
+
+    let mut target_header = SectionHeader::new(view.msg(RdpKey::DialogSecTarget), ct);
+    if is_editing {
+        target_header = target_header.trailing_element(
+            Button::new("rdp-draft-new", view.msg(RdpKey::DialogBtnNew), ct)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    new_sink(ACTIONS.message(RdpUiMsg::ResetDraft), w, cx);
+                }),
+        );
+    }
+
+    let mut footer_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(8.0));
+    if let Some(edit_id) = editing_profile_id {
+        let del_sink = Rc::clone(sink);
+        footer_row = footer_row.justify_between().child(
+            Button::new("rdp-modal-delete", view.msg(CoreKey::CommonDelete), ct)
+                .variant(ButtonVariant::DangerOutline)
+                .size(ControlSize::Sm)
+                .icon(IconName::Trash)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    del_sink(ACTIONS.message(RdpUiMsg::DeleteProfile(edit_id.clone())), w, cx);
+                }),
+        );
+    } else {
+        footer_row = footer_row.justify_end();
+    }
+    footer_row = footer_row.child(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(ui_rem(6.0))
+            .child(
+                Button::new("rdp-modal-cancel", view.msg(CoreKey::CommonCancel), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        cancel_sink(ACTIONS.message(RdpUiMsg::CloseConnectModal), w, cx);
+                    }),
+            )
+            .child(
+                Button::new(
+                    "rdp-modal-save",
+                    view.msg(if is_editing {
+                        RdpKey::DialogBtnUpdate
+                    } else {
+                        RdpKey::DialogBtnSave
+                    }),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_click(move |w, cx| {
+                    save_sink(
+                        ACTIONS.message(RdpUiMsg::SaveDraft { connect: false }),
+                        w,
+                        cx,
+                    );
+                }),
+            )
+            .child(
+                Button::new("rdp-modal-connect", view.msg(RdpKey::DialogBtnConnect), ct)
+                    .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Monitor)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        connect_sink(ACTIONS.message(RdpUiMsg::ConnectDraft), w, cx);
+                    }),
+            ),
+    );
 
     let mut modal = Modal::new("rdp-connect-modal", ct)
         .width(card_w)
         .max_height(modal_max_h)
         .scrollable(true)
         .icon(IconName::Monitor)
-        .title(view.msg(RdpKey::DialogTitle))
+        .title(view.msg(if is_editing {
+            RdpKey::DialogTitleEdit
+        } else {
+            RdpKey::DialogTitle
+        }));
+    if let Some(sub) = editing_subtitle {
+        modal = modal.subtitle(sub);
+    }
+    let mut modal = modal
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(CoreKey::CommonClose))
         .motion(motion)
         .on_dismiss(move |w, cx| {
             dismiss_sink(ACTIONS.message(RdpUiMsg::CloseConnectModal), w, cx);
         })
-        .footer(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_end()
-                .gap(ui_rem(8.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(ui_rem(6.0))
-                        .child(
-                            Button::new(
-                                "rdp-modal-cancel",
-                                view.msg(CoreKey::CommonCancel),
-                                ct,
-                            )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm)
-                            .motion(motion)
-                            .on_click(move |w, cx| {
-                                cancel_sink(ACTIONS.message(RdpUiMsg::CloseConnectModal), w, cx);
-                            }),
-                        )
-                        .child(
-                            Button::new("rdp-modal-save", view.msg(RdpKey::DialogBtnSave), ct)
-                                .variant(ButtonVariant::Secondary)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    save_sink(
-                                        ACTIONS.message(RdpUiMsg::SaveDraft { connect: false }),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            Button::new(
-                                "rdp-modal-connect",
-                                view.msg(RdpKey::DialogBtnConnect),
-                                ct,
-                            )
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Sm)
-                            .icon(IconName::Monitor)
-                            .motion(motion)
-                            .on_click(move |w, cx| {
-                                connect_sink(ACTIONS.message(RdpUiMsg::ConnectDraft), w, cx);
-                            }),
-                        ),
-                ),
-        )
+        .footer(footer_row)
         // 1. Target & Credentials
-        .child(SectionHeader::new(view.msg(RdpKey::DialogSecTarget), ct))
+        .child(target_header)
         .child(
             div()
                 .w_full()

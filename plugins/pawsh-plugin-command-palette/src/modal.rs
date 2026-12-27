@@ -1065,6 +1065,8 @@ mod tests {
             favorite: false,
             is_direct: false,
             target: SessionTarget::local_default(),
+            edit_command: None,
+            delete_command: None,
         };
         assert_eq!(
             render_quick_connect_row(2, &entry, false, true, &i18n, &theme, policy, &sink)

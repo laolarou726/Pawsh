@@ -311,6 +311,8 @@ impl QuickConnectProvider for SshQuickConnectProvider {
             favorite: false,
             is_direct: true,
             target,
+            edit_command: None,
+            delete_command: None,
         })
     }
 
@@ -366,6 +368,8 @@ impl QuickConnectProvider for SshQuickConnectProvider {
                     favorite: profile.favorite,
                     is_direct: false,
                     target: profile.to_session_target(),
+                    edit_command: None,
+                    delete_command: None,
                 }
             })
             .collect()

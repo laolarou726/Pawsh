@@ -3407,6 +3407,8 @@ mod tests {
                     favorite: false,
                     is_direct: true,
                     target,
+                    edit_command: None,
+                    delete_command: None,
                 })
             } else {
                 None
@@ -3453,6 +3455,8 @@ mod tests {
                 favorite: true,
                 is_direct: false,
                 target,
+                edit_command: None,
+                delete_command: None,
             }]
         } else {
             Vec::new()
@@ -3532,6 +3536,8 @@ mod tests {
                 favorite: false,
                 is_direct: false,
                 target,
+                edit_command: None,
+                delete_command: None,
             }],
             direct_prefix: "serial://",
         })

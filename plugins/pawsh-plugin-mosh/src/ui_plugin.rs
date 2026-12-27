@@ -7,7 +7,10 @@ use crate::model::{MoshPluginConfig, MoshPredictMode, MoshProfile, MoshUdpPortRa
 use crate::plugin::{MoshSharedState, mosh_capabilities};
 use crate::prediction::RoamingState;
 use crate::settings_tab::render_mosh_settings_tab;
-use crate::{CMD_CONNECT, CMD_SETTINGS, OVERLAY_MOSH_CONNECT, PLUGIN_ID, SCHEME_MOSH, TAB_MOSH};
+use crate::{
+    CMD_CONNECT, CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, CMD_SETTINGS,
+    OVERLAY_MOSH_CONNECT, PLUGIN_ID, SCHEME_MOSH, TAB_MOSH,
+};
 use gpui_kit::{
     AnyElement, App, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement, Styled,
     Window, div,
@@ -233,6 +236,13 @@ impl MoshProfileDraft {
 
     /// Validates all fields and builds a ready-to-launch [`MoshProfile`].
     pub fn build_profile(&self) -> Result<MoshProfile, String> {
+        self.build_profile_with_existing(None)
+    }
+
+    pub fn build_profile_with_existing(
+        &self,
+        existing: Option<&MoshProfile>,
+    ) -> Result<MoshProfile, String> {
         let host = self.host.text().trim();
         if host.is_empty() {
             return Err(MoshKey::ErrorHostRequired.key().to_string());
@@ -276,11 +286,11 @@ impl MoshProfileDraft {
             predict: self.predict,
             identity_file: opt_trimmed(&self.identity_file),
             proxy_jump: opt_trimmed(&self.proxy_jump),
-            ssh_extra_options: Vec::new(),
+            ssh_extra_options: existing.map_or_default(|p| p.ssh_extra_options.clone()),
             use_wsl: self.use_wsl,
             wsl_distro: opt_trimmed(&self.wsl_distro),
-            color_tag: None,
-            env_tag: None,
+            color_tag: existing.and_then(|p| p.color_tag.clone()),
+            env_tag: existing.and_then(|p| p.env_tag.clone()),
             favorite: self.favorite,
         };
         if profile.name.is_empty() {
@@ -294,6 +304,7 @@ impl MoshProfileDraft {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MoshUiMsg {
     OpenModal,
+    OpenEditModal(String),
     CloseModal,
     ResetDraft,
     EditProfile(String),
@@ -375,6 +386,23 @@ impl MoshUiPlugin {
                     HostAction::NotifyPluginUi,
                 ]
             }
+            MoshUiMsg::OpenEditModal(id) => {
+                let found = {
+                    let mut st = self.shared.write();
+                    st.refresh_environment();
+                    st.config.profiles.iter().find(|p| p.id == id).cloned()
+                };
+                if let Some(profile) = found {
+                    self.ui_state.draft = MoshProfileDraft::from_profile(&profile);
+                    self.ui_state.focused_field = Some(MoshDraftField::Host);
+                    vec![
+                        ACTIONS.open_overlay(OVERLAY_MOSH_CONNECT),
+                        HostAction::NotifyPluginUi,
+                    ]
+                } else {
+                    self.process_message(MoshUiMsg::OpenModal)
+                }
+            }
             MoshUiMsg::CloseModal => {
                 self.ui_state.focused_field = None;
                 vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
@@ -443,42 +471,70 @@ impl MoshUiPlugin {
                 self.ui_state.draft.use_wsl = !self.ui_state.draft.use_wsl;
                 vec![HostAction::NotifyPluginUi]
             }
-            MoshUiMsg::ConnectDraft => match self.ui_state.draft.build_profile() {
-                Ok(profile) => {
-                    self.ui_state.draft.validation_error = None;
-                    self.ui_state.focused_field = None;
-                    vec![
-                        HostAction::CloseOverlay,
-                        HostAction::OpenTab(profile.to_session_target()),
-                        HostAction::NotifyPluginUi,
-                    ]
-                }
-                Err(err) => {
-                    self.ui_state.draft.validation_error = Some(err);
-                    vec![HostAction::NotifyPluginUi]
-                }
-            },
-            MoshUiMsg::SaveDraft { connect } => match self.ui_state.draft.build_profile() {
-                Ok(profile) => {
-                    let target = profile.to_session_target();
-                    self.shared.write().upsert_profile(profile);
-                    let cfg = self.shared.read().config.clone();
-                    self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
-                    let mut actions =
-                        vec![ACTIONS.save_config(self.shared.read().config.to_toml())];
-                    if connect {
+            MoshUiMsg::ConnectDraft => {
+                let existing = self.ui_state.draft.editing_id.as_deref().and_then(|id| {
+                    self.shared
+                        .read()
+                        .config
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .cloned()
+                });
+                match self.ui_state.draft.build_profile_with_existing(existing.as_ref()) {
+                    Ok(profile) => {
+                        self.ui_state.draft.validation_error = None;
                         self.ui_state.focused_field = None;
-                        actions.push(HostAction::CloseOverlay);
-                        actions.push(HostAction::OpenTab(target));
+                        vec![
+                            HostAction::CloseOverlay,
+                            HostAction::CloseSettings,
+                            HostAction::OpenTab(profile.to_session_target()),
+                            HostAction::NotifyPluginUi,
+                        ]
                     }
-                    actions.push(HostAction::NotifyPluginUi);
-                    actions
+                    Err(err) => {
+                        self.ui_state.draft.validation_error = Some(err);
+                        vec![HostAction::NotifyPluginUi]
+                    }
                 }
-                Err(err) => {
-                    self.ui_state.draft.validation_error = Some(err);
-                    vec![HostAction::NotifyPluginUi]
+            }
+            MoshUiMsg::SaveDraft { connect } => {
+                let existing = self.ui_state.draft.editing_id.as_deref().and_then(|id| {
+                    self.shared
+                        .read()
+                        .config
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .cloned()
+                });
+                match self.ui_state.draft.build_profile_with_existing(existing.as_ref()) {
+                    Ok(profile) => {
+                        let target = profile.to_session_target();
+                        let saved_id = profile.id.clone();
+                        self.shared.write().upsert_profile(profile);
+                        let mut actions =
+                            vec![ACTIONS.save_config(self.shared.read().config.to_toml())];
+                        if connect {
+                            let cfg = self.shared.read().config.clone();
+                            self.ui_state.draft = MoshProfileDraft::from_defaults(&cfg);
+                            self.ui_state.focused_field = None;
+                            actions.push(HostAction::CloseOverlay);
+                            actions.push(HostAction::CloseSettings);
+                            actions.push(HostAction::OpenTab(target));
+                        } else {
+                            self.ui_state.draft.editing_id = Some(saved_id);
+                            self.ui_state.draft.validation_error = None;
+                        }
+                        actions.push(HostAction::NotifyPluginUi);
+                        actions
+                    }
+                    Err(err) => {
+                        self.ui_state.draft.validation_error = Some(err);
+                        vec![HostAction::NotifyPluginUi]
+                    }
                 }
-            },
+            }
             MoshUiMsg::RefreshEnvironment => {
                 self.shared.write().refresh_environment();
                 vec![HostAction::NotifyPluginUi]
@@ -567,7 +623,15 @@ impl UiPlugin for MoshUiPlugin {
                 self.shared.write().ensure_environment_probed();
                 vec![HostAction::open_settings_tab(TAB_MOSH)]
             }
-            _ => Vec::new(),
+            other => {
+                if let Some(id) = other.strip_prefix(CMD_EDIT_PROFILE_PREFIX) {
+                    self.process_message(MoshUiMsg::OpenEditModal(id.to_string()))
+                } else if let Some(id) = other.strip_prefix(CMD_DELETE_PROFILE_PREFIX) {
+                    self.process_message(MoshUiMsg::DeleteProfile(id.to_string()))
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 
@@ -841,6 +905,81 @@ mod tests {
                 .as_str(),
             "Mosh"
         );
+    }
+
+    #[test]
+    fn mosh_edit_delete_commands_preserve_metadata_and_reset_draft() {
+        use crate::quick_connect::MoshQuickConnectProvider;
+        use pawsh_plugin_api::QuickConnectProvider;
+
+        let shared = Arc::new(RwLock::new(MoshSharedState::default()));
+        let mut prof = MoshProfile::new("mosh-prod.example.com");
+        prof.name = "Prod Mosh".to_string();
+        prof.username = Some("ops".to_string());
+        prof.ssh_port = 2222;
+        prof.favorite = true;
+        prof.color_tag = Some("#8B5CF6".to_string());
+        prof.env_tag = Some("prod".to_string());
+        prof.ssh_extra_options = vec!["-o".to_string(), "StrictHostKeyChecking=yes".to_string()];
+        let pid = prof.id.clone();
+        {
+            let mut st = shared.write();
+            st.active = true;
+            st.upsert_profile(prof);
+        }
+
+        let qc = MoshQuickConnectProvider::new(Arc::clone(&shared));
+        let direct = qc
+            .parse_direct_target("mosh://alice@10.0.0.4:2222")
+            .expect("direct mosh");
+        assert!(direct.edit_command.is_none());
+        assert!(direct.delete_command.is_none());
+
+        let entries = qc.search_entries("");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].edit_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_EDIT_PROFILE_PREFIX}{pid}").as_str())
+        );
+        assert_eq!(
+            entries[0].delete_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_DELETE_PROFILE_PREFIX}{pid}").as_str())
+        );
+
+        let mut ui = MoshUiPlugin::new(Arc::clone(&shared));
+        let open_actions = ui.process_message(MoshUiMsg::OpenEditModal(pid.clone()));
+        assert!(open_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_MOSH_CONNECT
+        )));
+        assert_eq!(ui.ui_state().draft.editing_id.as_deref(), Some(pid.as_str()));
+        assert_eq!(ui.ui_state().draft.name.text(), "Prod Mosh");
+        assert_eq!(ui.ui_state().draft.host.text(), "mosh-prod.example.com");
+        assert_eq!(ui.ui_state().draft.ssh_port.text(), "2222");
+
+        ui.ui_state.draft.name.set_text("Prod Mosh v2".to_string());
+        let _ = ui.process_message(MoshUiMsg::SaveDraft { connect: false });
+        let _ = ui.process_message(MoshUiMsg::SaveDraft { connect: false });
+        assert_eq!(shared.read().config.profiles.len(), 1);
+        let updated = shared.read().config.profiles[0].clone();
+        assert_eq!(updated.id, pid);
+        assert_eq!(updated.name, "Prod Mosh v2");
+        assert!(updated.favorite);
+        assert_eq!(updated.color_tag.as_deref(), Some("#8B5CF6"));
+        assert_eq!(updated.env_tag.as_deref(), Some("prod"));
+        assert_eq!(
+            updated.ssh_extra_options,
+            vec!["-o".to_string(), "StrictHostKeyChecking=yes".to_string()]
+        );
+
+        let del_actions = ui.process_message(MoshUiMsg::DeleteProfile(pid));
+        assert!(
+            del_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(shared.read().config.profiles.len(), 0);
+        assert!(ui.ui_state().draft.editing_id.is_none());
     }
 
     #[gpui_kit::test]

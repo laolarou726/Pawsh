@@ -10,6 +10,10 @@ pawsh_core::define_catalog! {
             en: "VNC Connection",
             zh_cn: "VNC 连接",
         },
+        DialogTitleEdit => "dialog.title_edit" {
+            en: "Edit VNC Connection",
+            zh_cn: "编辑 VNC 连接",
+        },
         DialogSecEndpoint => "dialog.sec_endpoint" {
             en: "SERVER & SECURITY",
             zh_cn: "服务器与安全",
@@ -105,6 +109,14 @@ pawsh_core::define_catalog! {
         DialogBtnSave => "dialog.btn_save" {
             en: "Save Host",
             zh_cn: "保存主机",
+        },
+        DialogBtnUpdate => "dialog.btn_update" {
+            en: "Save Changes",
+            zh_cn: "保存修改",
+        },
+        DialogBtnNew => "dialog.btn_new" {
+            en: "New",
+            zh_cn: "新建",
         },
         DialogBtnConnect => "dialog.btn_connect" {
             en: "Connect",

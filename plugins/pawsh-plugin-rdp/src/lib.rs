@@ -45,6 +45,12 @@ pub const SCHEME_RDP: &str = "rdp";
 /// Command ID: open the RDP Connect / Saved Profiles modal (`Cmd+Alt+Y` / `Ctrl+Alt+Y`).
 pub const CMD_OPEN_CONNECT: &str = "pawsh.rdp.open_connect";
 
+/// Command ID prefix: open the RDP Connect modal pre-populated for a saved profile ID.
+pub const CMD_EDIT_PROFILE_PREFIX: &str = "pawsh.rdp:edit:";
+
+/// Command ID prefix: delete a saved RDP profile by ID.
+pub const CMD_DELETE_PROFILE_PREFIX: &str = "pawsh.rdp:delete:";
+
 /// Command ID: open the RDP global preferences tab.
 pub const CMD_SETTINGS: &str = "pawsh.rdp.settings";
 

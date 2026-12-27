@@ -14,8 +14,9 @@ use crate::i18n::SerialKey;
 use crate::plugin::{SerialSharedState, serial_capabilities};
 use crate::transport::{SerialPluginEvent, SerialTransportControl};
 use crate::{
-    CMD_OPEN_PANEL, CMD_REFRESH_PORTS, CMD_TOGGLE_DTR, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_RTS,
-    ICON_SERIAL_PATH, OVERLAY_SERIAL_PANEL, PLUGIN_ID, TAB_SERIAL,
+    CMD_CONFIGURE_PORT_PREFIX, CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, CMD_OPEN_PANEL,
+    CMD_REFRESH_PORTS, CMD_TOGGLE_DTR, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_RTS, ICON_SERIAL_PATH,
+    OVERLAY_SERIAL_PANEL, PLUGIN_ID, TAB_SERIAL,
 };
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
@@ -137,6 +138,13 @@ impl SerialDraftState {
     }
 
     pub fn build_profile(&mut self) -> Result<SerialProfile, &'static str> {
+        self.build_profile_with_existing(None)
+    }
+
+    pub fn build_profile_with_existing(
+        &mut self,
+        existing: Option<&SerialProfile>,
+    ) -> Result<SerialProfile, &'static str> {
         let port = normalize_port_name(self.port.text());
         if port.is_empty() {
             let key = SerialKey::PanelErrPortRequired.key();
@@ -173,8 +181,8 @@ impl SerialDraftState {
             hex_view: self.hex_view,
             local_echo: self.local_echo,
             line_ending: self.line_ending,
-            favorite: false,
-            color_tag: None,
+            favorite: existing.is_some_and(|p| p.favorite),
+            color_tag: existing.and_then(|p| p.color_tag.clone()),
         })
     }
 }
@@ -183,6 +191,9 @@ impl SerialDraftState {
 #[derive(Clone, Debug)]
 pub enum SerialUiMsg {
     OpenPanel,
+    OpenEditPanel(String),
+    OpenConfigurePort(String),
+    ResetDraft,
     ClosePanel,
     RefreshPorts,
     PickDiscoveredPort(String),
@@ -290,6 +301,43 @@ impl SerialUiPlugin {
                     HostAction::NotifyPluginUi,
                 ]
             }
+            SerialUiMsg::OpenEditPanel(id) => {
+                let found = {
+                    let mut st = self.shared.write();
+                    st.refresh_ports();
+                    st.config.profiles.iter().find(|p| p.id == id).cloned()
+                };
+                if let Some(profile) = found {
+                    self.draft.load_profile(&profile);
+                    self.focused_input = Some(SerialInputFocus::DraftName);
+                    vec![
+                        ACTIONS.open_overlay(OVERLAY_SERIAL_PANEL),
+                        HostAction::NotifyPluginUi,
+                    ]
+                } else {
+                    self.handle_ui_msg(SerialUiMsg::OpenPanel)
+                }
+            }
+            SerialUiMsg::OpenConfigurePort(port) => {
+                {
+                    let mut st = self.shared.write();
+                    st.refresh_ports();
+                    let cfg = st.config.clone();
+                    self.draft = SerialDraftState::from_defaults(&cfg);
+                    self.draft.port.set_text(port);
+                }
+                self.focused_input = Some(SerialInputFocus::DraftName);
+                vec![
+                    ACTIONS.open_overlay(OVERLAY_SERIAL_PANEL),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            SerialUiMsg::ResetDraft => {
+                let cfg = self.shared.read().config.clone();
+                self.draft = SerialDraftState::from_defaults(&cfg);
+                self.focused_input = Some(SerialInputFocus::DraftPort);
+                vec![HostAction::NotifyPluginUi]
+            }
             SerialUiMsg::ClosePanel => {
                 self.focused_input = None;
                 vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
@@ -359,28 +407,54 @@ impl SerialUiPlugin {
                 self.draft.local_echo = !self.draft.local_echo;
                 vec![HostAction::NotifyPluginUi]
             }
-            SerialUiMsg::SaveDraft => match self.draft.build_profile() {
-                Ok(profile) => {
-                    self.shared.write().upsert_profile(profile);
-                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            SerialUiMsg::SaveDraft => {
+                let existing = self.draft.editing_id.as_deref().and_then(|id| {
+                    self.shared
+                        .read()
+                        .config
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .cloned()
+                });
+                match self.draft.build_profile_with_existing(existing.as_ref()) {
+                    Ok(profile) => {
+                        let saved_id = profile.id.clone();
+                        self.shared.write().upsert_profile(profile);
+                        self.draft.editing_id = Some(saved_id);
+                        vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                    }
+                    Err(_) => vec![HostAction::NotifyPluginUi],
                 }
-                Err(_) => vec![HostAction::NotifyPluginUi],
-            },
-            SerialUiMsg::ConnectDraft => match self.draft.build_profile() {
-                Ok(profile) => {
-                    self.focused_input = None;
-                    vec![
-                        HostAction::CloseOverlay,
-                        HostAction::OpenTab(profile.to_session_target()),
-                        HostAction::NotifyPluginUi,
-                    ]
+            }
+            SerialUiMsg::ConnectDraft => {
+                let existing = self.draft.editing_id.as_deref().and_then(|id| {
+                    self.shared
+                        .read()
+                        .config
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == id)
+                        .cloned()
+                });
+                match self.draft.build_profile_with_existing(existing.as_ref()) {
+                    Ok(profile) => {
+                        self.focused_input = None;
+                        vec![
+                            HostAction::CloseOverlay,
+                            HostAction::CloseSettings,
+                            HostAction::OpenTab(profile.to_session_target()),
+                            HostAction::NotifyPluginUi,
+                        ]
+                    }
+                    Err(_) => vec![HostAction::NotifyPluginUi],
                 }
-                Err(_) => vec![HostAction::NotifyPluginUi],
-            },
+            }
             SerialUiMsg::ConnectProfile(profile) => {
                 self.focused_input = None;
                 vec![
                     HostAction::CloseOverlay,
+                    HostAction::CloseSettings,
                     HostAction::OpenTab(profile.to_session_target()),
                     HostAction::NotifyPluginUi,
                 ]
@@ -391,7 +465,12 @@ impl SerialUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             SerialUiMsg::DeleteProfile(id) => {
-                if self.shared.write().delete_profile(&id) {
+                let removed = self.shared.write().delete_profile(&id);
+                if self.draft.editing_id.as_deref() == Some(id.as_str()) {
+                    let cfg = self.shared.read().config.clone();
+                    self.draft = SerialDraftState::from_defaults(&cfg);
+                }
+                if removed {
                     vec![self.persist_config_action(), HostAction::NotifyPluginUi]
                 } else {
                     vec![HostAction::NotifyPluginUi]
@@ -698,10 +777,12 @@ impl SerialUiPlugin {
                 let c_sink = Rc::clone(sink);
                 let e_sink = Rc::clone(sink);
                 let d_sink = Rc::clone(sink);
+                let is_row_editing = self.draft.editing_id.as_deref() == Some(prof.id.as_str());
                 saved_col = saved_col.child(
                     ListRow::new(("serial-saved-row", idx), prof.display_name(), ct)
                         .subtitle(prof.display_subtitle())
                         .icon(ICON_SERIAL_PATH)
+                        .selected(is_row_editing)
                         .motion(motion)
                         .on_click(move |w, cx| {
                             c_sink(
@@ -718,14 +799,17 @@ impl SerialUiPlugin {
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
                                     IconButton::new(("serial-edit-btn", idx), IconName::Edit, ct)
                                         .variant(ButtonVariant::Ghost)
                                         .box_size(22.0)
                                         .icon_size(13.0)
+                                        .active(is_row_editing)
                                         .tooltip(view.msg(CoreKey::CommonEdit))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
+                                            cx.stop_propagation();
                                             e_sink(
                                                 HostAction::plugin_message(
                                                     PLUGIN_ID,
@@ -739,11 +823,13 @@ impl SerialUiPlugin {
                                 .child(
                                     IconButton::new(("serial-del-btn", idx), IconName::Trash, ct)
                                         .variant(ButtonVariant::Ghost)
+                                        .danger_hover(true)
                                         .box_size(22.0)
                                         .icon_size(13.0)
                                         .tooltip(view.msg(CoreKey::CommonDelete))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
+                                            cx.stop_propagation();
                                             d_sink(
                                                 HostAction::plugin_message(
                                                     PLUGIN_ID,
@@ -759,17 +845,130 @@ impl SerialUiPlugin {
             }
         }
 
+        let editing_profile_id = self.draft.editing_id.clone();
+        let is_editing = editing_profile_id.is_some();
+        let editing_subtitle = editing_profile_id.as_deref().map(|id| {
+            let name = self.draft.name.text().trim();
+            if name.is_empty() {
+                let port = self.draft.port.text().trim();
+                SharedString::from(if port.is_empty() {
+                    id.to_string()
+                } else {
+                    port.to_string()
+                })
+            } else {
+                SharedString::from(name.to_string())
+            }
+        });
+        let new_sink = Rc::clone(sink);
+
         let dtr_sink = Rc::clone(sink);
         let rts_sink = Rc::clone(sink);
         let hex_sink = Rc::clone(sink);
         let echo_sink = Rc::clone(sink);
+
+        let mut footer_row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(ui_rem(8.0));
+        if let Some(edit_id) = editing_profile_id {
+            let del_sink = Rc::clone(sink);
+            footer_row = footer_row.justify_between().child(
+                Button::new("serial-modal-delete", view.msg(CoreKey::CommonDelete), ct)
+                    .variant(ButtonVariant::DangerOutline)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Trash)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        del_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                SerialUiMsg::DeleteProfile(edit_id.clone()),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        } else {
+            footer_row = footer_row.justify_end();
+        }
+        footer_row = footer_row.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    Button::new("serial-modal-cancel", view.msg(CoreKey::CommonCancel), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            cancel_sink(
+                                HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::ClosePanel),
+                                w,
+                                cx,
+                            );
+                        }),
+                )
+                .child(
+                    Button::new(
+                        "serial-modal-save",
+                        view.msg(if is_editing {
+                            SerialKey::PanelBtnUpdate
+                        } else {
+                            SerialKey::PanelBtnSave
+                        }),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        save_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::SaveDraft),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    Button::new(
+                        "serial-modal-connect",
+                        view.msg(SerialKey::PanelBtnConnect),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Plug)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        connect_sink(
+                            HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::ConnectDraft),
+                            w,
+                            cx,
+                        );
+                    }),
+                ),
+        );
 
         let mut modal = Modal::new("serial-connection-modal", ct)
             .width(card_w)
             .max_height(modal_max_h)
             .scrollable(true)
             .icon(ICON_SERIAL_PATH)
-            .title(view.msg(SerialKey::PanelTitle))
+            .title(view.msg(if is_editing {
+                SerialKey::PanelTitleEdit
+            } else {
+                SerialKey::PanelTitle
+            }));
+        if let Some(sub) = editing_subtitle {
+            modal = modal.subtitle(sub);
+        }
+        let mut modal = modal
             .close_icon(IconName::Close)
             .close_tooltip(view.msg(CoreKey::CommonClose))
             .motion(motion)
@@ -780,83 +979,25 @@ impl SerialUiPlugin {
                     cx,
                 );
             })
-            .footer(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(ui_rem(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(ui_rem(6.0))
-                            .child(
-                                Button::new(
-                                    "serial-modal-cancel",
-                                    view.msg(CoreKey::CommonCancel),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    cancel_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            SerialUiMsg::ClosePanel,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(
-                                Button::new(
-                                    "serial-modal-save",
-                                    view.msg(SerialKey::PanelBtnSave),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Secondary)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    save_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            SerialUiMsg::SaveDraft,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(
-                                Button::new(
-                                    "serial-modal-connect",
-                                    view.msg(SerialKey::PanelBtnConnect),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Plug)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    connect_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            SerialUiMsg::ConnectDraft,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    ),
-            )
+            .footer(footer_row);
+        if is_editing {
+            modal = modal.child(
+                div().w_full().flex().justify_end().child(
+                    Button::new("serial-draft-new", view.msg(SerialKey::PanelBtnNew), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Xs)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            new_sink(
+                                HostAction::plugin_message(PLUGIN_ID, SerialUiMsg::ResetDraft),
+                                w,
+                                cx,
+                            );
+                        }),
+                ),
+            );
+        }
+        modal = modal
             // Discovered ports header + refresh
             .child(
                 div()
@@ -1193,7 +1334,17 @@ impl UiPlugin for SerialUiPlugin {
                     Vec::new()
                 }
             }
-            _ => Vec::new(),
+            other => {
+                if let Some(id) = other.strip_prefix(CMD_EDIT_PROFILE_PREFIX) {
+                    self.handle_ui_msg(SerialUiMsg::OpenEditPanel(id.to_string()))
+                } else if let Some(id) = other.strip_prefix(CMD_DELETE_PROFILE_PREFIX) {
+                    self.handle_ui_msg(SerialUiMsg::DeleteProfile(id.to_string()))
+                } else if let Some(port) = other.strip_prefix(CMD_CONFIGURE_PORT_PREFIX) {
+                    self.handle_ui_msg(SerialUiMsg::OpenConfigurePort(port.to_string()))
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 
@@ -1795,11 +1946,105 @@ impl UiPlugin for SerialUiPlugin {
         let hex_sink = Rc::clone(sink);
         let open_sink = Rc::clone(sink);
 
+        let mut profiles_col = div().w_full().flex().flex_col().gap(px(4.0));
+        if cfg.profiles.is_empty() {
+            profiles_col = profiles_col.child(
+                div()
+                    .text_size(ui_rem(11.5))
+                    .text_color(ct.text_muted)
+                    .child(view.msg(SerialKey::PanelNoSaved)),
+            );
+        } else {
+            for (idx, prof) in cfg.profiles.iter().enumerate() {
+                let p_row = prof.id.clone();
+                let p_edit = prof.id.clone();
+                let p_del = prof.id.clone();
+                let r_sink = Rc::clone(sink);
+                let e_sink = Rc::clone(sink);
+                let d_sink = Rc::clone(sink);
+                profiles_col = profiles_col.child(
+                    ListRow::new(("serial-settings-profile-row", idx), prof.display_name(), ct)
+                        .subtitle(prof.display_subtitle())
+                        .icon(ICON_SERIAL_PATH)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            r_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    SerialUiMsg::OpenEditPanel(p_row.clone()),
+                                ),
+                                w,
+                                cx,
+                            );
+                        })
+                        .trailing(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    IconButton::new(
+                                        ("serial-settings-profile-edit", idx),
+                                        IconName::Edit,
+                                        ct,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .box_size(22.0)
+                                    .icon_size(13.0)
+                                    .tooltip(view.msg(CoreKey::CommonEdit))
+                                    .motion(motion)
+                                    .on_click(move |w, cx| {
+                                        cx.stop_propagation();
+                                        e_sink(
+                                            HostAction::plugin_message(
+                                                PLUGIN_ID,
+                                                SerialUiMsg::OpenEditPanel(p_edit.clone()),
+                                            ),
+                                            w,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(
+                                    IconButton::new(
+                                        ("serial-settings-profile-del", idx),
+                                        IconName::Trash,
+                                        ct,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .danger_hover(true)
+                                    .box_size(22.0)
+                                    .icon_size(13.0)
+                                    .tooltip(view.msg(CoreKey::CommonDelete))
+                                    .motion(motion)
+                                    .on_click(move |w, cx| {
+                                        cx.stop_propagation();
+                                        d_sink(
+                                            HostAction::plugin_message(
+                                                PLUGIN_ID,
+                                                SerialUiMsg::DeleteProfile(p_del.clone()),
+                                            ),
+                                            w,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                );
+            }
+        }
+
         let page = div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(12.0))
+            .child(
+                SectionHeader::new(view.msg(SerialKey::PanelSecSaved), ct)
+                    .trailing(cfg.profiles.len().to_string()),
+            )
+            .child(profiles_col)
             .child(SectionHeader::new(
                 view.msg(SerialKey::SettingsSecDefaults),
                 ct,
@@ -2153,5 +2398,89 @@ mod tests {
                 .as_str(),
             "串口"
         );
+    }
+
+    #[test]
+    fn serial_edit_delete_and_configure_port_commands_work() {
+        use crate::config::DiscoveredSerialPort;
+        use crate::quick_connect::SerialQuickConnectProvider;
+        use pawsh_plugin_api::QuickConnectProvider;
+
+        let (_domain, mut ui) = crate::create_plugin_pair();
+        let mut prof = SerialProfile::new("COM9", 115_200);
+        prof.name = "UART Debug".to_string();
+        prof.favorite = true;
+        prof.color_tag = Some("#10B981".to_string());
+        let pid = prof.id.clone();
+        {
+            let mut st = ui.shared.write();
+            st.active = true;
+            st.ports_discovered = true;
+            st.upsert_profile(prof);
+            st.discovered_ports.push(DiscoveredSerialPort {
+                port: "COM12".to_string(),
+                description: Some("USB Serial".to_string()),
+            });
+        }
+
+        let qc = SerialQuickConnectProvider::new(Arc::clone(&ui.shared));
+        let direct = qc
+            .parse_direct_target("serial://COM5?baud=9600")
+            .expect("direct serial");
+        assert!(direct.edit_command.is_none());
+        assert!(direct.delete_command.is_none());
+
+        let entries = qc.search_entries("");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0].edit_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_EDIT_PROFILE_PREFIX}{pid}").as_str())
+        );
+        assert_eq!(
+            entries[0].delete_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_DELETE_PROFILE_PREFIX}{pid}").as_str())
+        );
+        assert_eq!(
+            entries[1].edit_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_CONFIGURE_PORT_PREFIX}COM12").as_str())
+        );
+        assert!(entries[1].delete_command.is_none());
+
+        let open_actions = ui.handle_ui_msg(SerialUiMsg::OpenEditPanel(pid.clone()));
+        assert!(open_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_SERIAL_PANEL
+        )));
+        assert_eq!(ui.draft.editing_id.as_deref(), Some(pid.as_str()));
+        assert_eq!(ui.draft.name.text(), "UART Debug");
+        assert_eq!(ui.draft.port.text(), "COM9");
+        assert_eq!(ui.draft.baud.text(), "115200");
+
+        ui.draft.name.set_text("UART Debug v2".to_string());
+        let _ = ui.handle_ui_msg(SerialUiMsg::SaveDraft);
+        let _ = ui.handle_ui_msg(SerialUiMsg::SaveDraft);
+        assert_eq!(ui.shared.read().config.profiles.len(), 1);
+        let updated = ui.shared.read().config.profiles[0].clone();
+        assert_eq!(updated.id, pid);
+        assert_eq!(updated.name, "UART Debug v2");
+        assert!(updated.favorite);
+        assert_eq!(updated.color_tag.as_deref(), Some("#10B981"));
+
+        let del_actions = ui.handle_ui_msg(SerialUiMsg::DeleteProfile(pid));
+        assert!(
+            del_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(ui.shared.read().config.profiles.len(), 0);
+        assert!(ui.draft.editing_id.is_none());
+
+        let cfg_actions = ui.handle_ui_msg(SerialUiMsg::OpenConfigurePort("COM12".to_string()));
+        assert!(cfg_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_SERIAL_PANEL
+        )));
+        assert!(ui.draft.editing_id.is_none());
+        assert_eq!(ui.draft.port.text(), "COM12");
     }
 }

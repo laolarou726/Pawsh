@@ -1007,6 +1007,8 @@ mod tests {
                     favorite: false,
                     is_direct: true,
                     target,
+                    edit_command: None,
+                    delete_command: None,
                 });
             }
             None

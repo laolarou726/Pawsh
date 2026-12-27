@@ -14,8 +14,9 @@ use crate::i18n::TelnetKey;
 use crate::plugin::{TelnetSharedState, telnet_capabilities};
 use crate::transport::{TelnetPluginEvent, TelnetTransportControl};
 use crate::{
-    CMD_CONNECT, CMD_CONNECT_RAW_TCP, CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_LOCAL_ECHO, ICON_TELNET_PATH,
-    OVERLAY_TELNET_CONNECT, PLUGIN_ID, TAB_TELNET,
+    CMD_CONNECT, CMD_CONNECT_RAW_TCP, CMD_DELETE_HOST_PREFIX, CMD_EDIT_HOST_PREFIX,
+    CMD_TOGGLE_HEX_MODE, CMD_TOGGLE_LOCAL_ECHO, ICON_TELNET_PATH, OVERLAY_TELNET_CONNECT,
+    PLUGIN_ID, TAB_TELNET,
 };
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
@@ -148,6 +149,13 @@ impl TelnetDraftState {
     }
 
     pub fn build_profile(&mut self) -> Result<TelnetProfile, &'static str> {
+        self.build_profile_with_existing(None)
+    }
+
+    pub fn build_profile_with_existing(
+        &mut self,
+        existing: Option<&TelnetProfile>,
+    ) -> Result<TelnetProfile, &'static str> {
         let host = self.host.text().trim().to_string();
         if host.is_empty() {
             let key = TelnetKey::DialogErrHostRequired.key();
@@ -214,8 +222,8 @@ impl TelnetDraftState {
             } else {
                 0
             },
-            favorite: false,
-            color_tag: None,
+            favorite: existing.is_some_and(|p| p.favorite),
+            color_tag: existing.and_then(|p| p.color_tag.clone()),
         })
     }
 }
@@ -224,6 +232,8 @@ impl TelnetDraftState {
 #[derive(Clone, Debug)]
 pub enum TelnetUiMsg {
     OpenDialog(TransportMode),
+    OpenEditDialog(String),
+    ResetDraft,
     CloseDialog,
     FocusInput(Option<TelnetInputFocus>),
     SetSelection {
@@ -328,6 +338,33 @@ impl TelnetUiPlugin {
                     HostAction::NotifyPluginUi,
                 ]
             }
+            TelnetUiMsg::OpenEditDialog(id) => {
+                let found = self
+                    .shared
+                    .read()
+                    .config
+                    .hosts
+                    .iter()
+                    .find(|h| h.id == id)
+                    .cloned();
+                if let Some(host) = found {
+                    self.draft.load_profile(&host);
+                    self.focused_input = Some(TelnetInputFocus::DraftHost);
+                    vec![
+                        ACTIONS.open_overlay(OVERLAY_TELNET_CONNECT),
+                        HostAction::NotifyPluginUi,
+                    ]
+                } else {
+                    self.handle_ui_msg(TelnetUiMsg::OpenDialog(TransportMode::Telnet))
+                }
+            }
+            TelnetUiMsg::ResetDraft => {
+                let cfg = self.shared.read().config.clone();
+                let mode = self.draft.mode;
+                self.draft = TelnetDraftState::from_defaults(&cfg, mode);
+                self.focused_input = Some(TelnetInputFocus::DraftHost);
+                vec![HostAction::NotifyPluginUi]
+            }
             TelnetUiMsg::CloseDialog => {
                 self.focused_input = None;
                 vec![HostAction::CloseOverlay, HostAction::NotifyPluginUi]
@@ -371,28 +408,54 @@ impl TelnetUiPlugin {
                 self.draft.hex_view = !self.draft.hex_view;
                 vec![HostAction::NotifyPluginUi]
             }
-            TelnetUiMsg::SaveDraft => match self.draft.build_profile() {
-                Ok(host) => {
-                    self.shared.write().upsert_host(host);
-                    vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            TelnetUiMsg::SaveDraft => {
+                let existing = self.draft.editing_id.as_deref().and_then(|id| {
+                    self.shared
+                        .read()
+                        .config
+                        .hosts
+                        .iter()
+                        .find(|h| h.id == id)
+                        .cloned()
+                });
+                match self.draft.build_profile_with_existing(existing.as_ref()) {
+                    Ok(host) => {
+                        let saved_id = host.id.clone();
+                        self.shared.write().upsert_host(host);
+                        self.draft.editing_id = Some(saved_id);
+                        vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+                    }
+                    Err(_) => vec![HostAction::NotifyPluginUi],
                 }
-                Err(_) => vec![HostAction::NotifyPluginUi],
-            },
-            TelnetUiMsg::ConnectDraft => match self.draft.build_profile() {
-                Ok(host) => {
-                    self.focused_input = None;
-                    vec![
-                        HostAction::CloseOverlay,
-                        HostAction::OpenTab(host.to_session_target()),
-                        HostAction::NotifyPluginUi,
-                    ]
+            }
+            TelnetUiMsg::ConnectDraft => {
+                let existing = self.draft.editing_id.as_deref().and_then(|id| {
+                    self.shared
+                        .read()
+                        .config
+                        .hosts
+                        .iter()
+                        .find(|h| h.id == id)
+                        .cloned()
+                });
+                match self.draft.build_profile_with_existing(existing.as_ref()) {
+                    Ok(host) => {
+                        self.focused_input = None;
+                        vec![
+                            HostAction::CloseOverlay,
+                            HostAction::CloseSettings,
+                            HostAction::OpenTab(host.to_session_target()),
+                            HostAction::NotifyPluginUi,
+                        ]
+                    }
+                    Err(_) => vec![HostAction::NotifyPluginUi],
                 }
-                Err(_) => vec![HostAction::NotifyPluginUi],
-            },
+            }
             TelnetUiMsg::ConnectHost(host) => {
                 self.focused_input = None;
                 vec![
                     HostAction::CloseOverlay,
+                    HostAction::CloseSettings,
                     HostAction::OpenTab(host.to_session_target()),
                     HostAction::NotifyPluginUi,
                 ]
@@ -403,7 +466,13 @@ impl TelnetUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             TelnetUiMsg::DeleteHost(id) => {
-                if self.shared.write().delete_host(&id) {
+                let removed = self.shared.write().delete_host(&id);
+                if self.draft.editing_id.as_deref() == Some(id.as_str()) {
+                    let cfg = self.shared.read().config.clone();
+                    let mode = self.draft.mode;
+                    self.draft = TelnetDraftState::from_defaults(&cfg, mode);
+                }
+                if removed {
                     vec![self.persist_config_action(), HostAction::NotifyPluginUi]
                 } else {
                     vec![HostAction::NotifyPluginUi]
@@ -578,10 +647,12 @@ impl TelnetUiPlugin {
                     TransportMode::Telnet => view.msg(TelnetKey::QcBadgeTelnet),
                     TransportMode::RawTcp => view.msg(TelnetKey::QcBadgeRawTcp),
                 };
+                let is_row_editing = self.draft.editing_id.as_deref() == Some(host.id.as_str());
                 saved_col = saved_col.child(
                     ListRow::new(("telnet-saved-row", idx), host.display_name(), ct)
                         .subtitle(host.display_subtitle())
                         .icon(ICON_TELNET_PATH)
+                        .selected(is_row_editing)
                         .motion(motion)
                         .on_click(move |w, cx| {
                             c_sink(
@@ -598,15 +669,18 @@ impl TelnetUiPlugin {
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(Badge::new(badge, ct).tone(Tone::Neutral))
                                 .child(
                                     IconButton::new(("telnet-edit-btn", idx), IconName::Edit, ct)
                                         .variant(ButtonVariant::Ghost)
                                         .box_size(22.0)
                                         .icon_size(13.0)
+                                        .active(is_row_editing)
                                         .tooltip(view.msg(CoreKey::CommonEdit))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
+                                            cx.stop_propagation();
                                             e_sink(
                                                 HostAction::plugin_message(
                                                     PLUGIN_ID,
@@ -620,11 +694,13 @@ impl TelnetUiPlugin {
                                 .child(
                                     IconButton::new(("telnet-del-btn", idx), IconName::Trash, ct)
                                         .variant(ButtonVariant::Ghost)
+                                        .danger_hover(true)
                                         .box_size(22.0)
                                         .icon_size(13.0)
                                         .tooltip(view.msg(CoreKey::CommonDelete))
                                         .motion(motion)
                                         .on_click(move |w, cx| {
+                                            cx.stop_propagation();
                                             d_sink(
                                                 HostAction::plugin_message(
                                                     PLUGIN_ID,
@@ -640,12 +716,141 @@ impl TelnetUiPlugin {
             }
         }
 
+        let editing_host_id = self.draft.editing_id.clone();
+        let is_editing = editing_host_id.is_some();
+        let editing_subtitle = editing_host_id.as_deref().map(|id| {
+            let name = self.draft.name.text().trim();
+            if name.is_empty() {
+                let host = self.draft.host.text().trim();
+                SharedString::from(if host.is_empty() {
+                    id.to_string()
+                } else {
+                    host.to_string()
+                })
+            } else {
+                SharedString::from(name.to_string())
+            }
+        });
+        let new_sink = Rc::clone(sink);
+        let mut target_header = SectionHeader::new(view.msg(TelnetKey::DialogSecTarget), ct);
+        if is_editing {
+            target_header = target_header.trailing_element(
+                Button::new("telnet-draft-new", view.msg(TelnetKey::DialogBtnNew), ct)
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        new_sink(
+                            HostAction::plugin_message(PLUGIN_ID, TelnetUiMsg::ResetDraft),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        }
+
+        let mut footer_row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(ui_rem(8.0));
+        if let Some(edit_id) = editing_host_id {
+            let del_sink = Rc::clone(sink);
+            footer_row = footer_row.justify_between().child(
+                Button::new("telnet-modal-delete", view.msg(CoreKey::CommonDelete), ct)
+                    .variant(ButtonVariant::DangerOutline)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Trash)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        del_sink(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                TelnetUiMsg::DeleteHost(edit_id.clone()),
+                            ),
+                            w,
+                            cx,
+                        );
+                    }),
+            );
+        } else {
+            footer_row = footer_row.justify_end();
+        }
+        footer_row = footer_row.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    Button::new("telnet-modal-cancel", view.msg(CoreKey::CommonCancel), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            cancel_sink(
+                                HostAction::plugin_message(PLUGIN_ID, TelnetUiMsg::CloseDialog),
+                                w,
+                                cx,
+                            );
+                        }),
+                )
+                .child(
+                    Button::new(
+                        "telnet-modal-save",
+                        view.msg(if is_editing {
+                            TelnetKey::DialogBtnUpdate
+                        } else {
+                            TelnetKey::DialogBtnSave
+                        }),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        save_sink(
+                            HostAction::plugin_message(PLUGIN_ID, TelnetUiMsg::SaveDraft),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    Button::new(
+                        "telnet-modal-connect",
+                        view.msg(TelnetKey::DialogBtnConnect),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Plug)
+                    .motion(motion)
+                    .on_click(move |w, cx| {
+                        connect_sink(
+                            HostAction::plugin_message(PLUGIN_ID, TelnetUiMsg::ConnectDraft),
+                            w,
+                            cx,
+                        );
+                    }),
+                ),
+        );
+
         let mut modal = Modal::new("telnet-connect-modal", ct)
             .width(card_w)
             .max_height(modal_max_h)
             .scrollable(true)
             .icon(ICON_TELNET_PATH)
-            .title(view.msg(TelnetKey::DialogTitle))
+            .title(view.msg(if is_editing {
+                TelnetKey::DialogTitleEdit
+            } else {
+                TelnetKey::DialogTitle
+            }));
+        if let Some(sub) = editing_subtitle {
+            modal = modal.subtitle(sub);
+        }
+        let mut modal = modal
             .close_icon(IconName::Close)
             .close_tooltip(view.msg(CoreKey::CommonClose))
             .motion(motion)
@@ -656,85 +861,9 @@ impl TelnetUiPlugin {
                     cx,
                 );
             })
-            .footer(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(ui_rem(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(ui_rem(6.0))
-                            .child(
-                                Button::new(
-                                    "telnet-modal-cancel",
-                                    view.msg(CoreKey::CommonCancel),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Ghost)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    cancel_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            TelnetUiMsg::CloseDialog,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(
-                                Button::new(
-                                    "telnet-modal-save",
-                                    view.msg(TelnetKey::DialogBtnSave),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Secondary)
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    save_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            TelnetUiMsg::SaveDraft,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(
-                                Button::new(
-                                    "telnet-modal-connect",
-                                    view.msg(TelnetKey::DialogBtnConnect),
-                                    ct,
-                                )
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Plug)
-                                .motion(motion)
-                                .on_click(move |w, cx| {
-                                    connect_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            TelnetUiMsg::ConnectDraft,
-                                        ),
-                                        w,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                    ),
-            )
+            .footer(footer_row)
             .child(mode_seg)
-            .child(SectionHeader::new(view.msg(TelnetKey::DialogSecTarget), ct))
+            .child(target_header)
             .child(
                 div()
                     .w_full()
@@ -1001,7 +1130,15 @@ impl UiPlugin for TelnetUiPlugin {
                     Vec::new()
                 }
             }
-            _ => Vec::new(),
+            other => {
+                if let Some(id) = other.strip_prefix(CMD_EDIT_HOST_PREFIX) {
+                    self.handle_ui_msg(TelnetUiMsg::OpenEditDialog(id.to_string()))
+                } else if let Some(id) = other.strip_prefix(CMD_DELETE_HOST_PREFIX) {
+                    self.handle_ui_msg(TelnetUiMsg::DeleteHost(id.to_string()))
+                } else {
+                    Vec::new()
+                }
+            }
         }
     }
 
@@ -1582,11 +1719,110 @@ impl UiPlugin for TelnetUiPlugin {
         let open_t_sink = Rc::clone(sink);
         let open_r_sink = Rc::clone(sink);
 
+        let mut hosts_col = div().w_full().flex().flex_col().gap(px(4.0));
+        if cfg.hosts.is_empty() {
+            hosts_col = hosts_col.child(
+                div()
+                    .text_size(ui_rem(11.5))
+                    .text_color(ct.text_muted)
+                    .child(view.msg(TelnetKey::DialogNoSaved)),
+            );
+        } else {
+            for (idx, host) in cfg.hosts.iter().enumerate() {
+                let h_row = host.id.clone();
+                let h_edit = host.id.clone();
+                let h_del = host.id.clone();
+                let r_sink = Rc::clone(sink);
+                let e_sink = Rc::clone(sink);
+                let d_sink = Rc::clone(sink);
+                let badge = match host.mode {
+                    TransportMode::Telnet => view.msg(TelnetKey::QcBadgeTelnet),
+                    TransportMode::RawTcp => view.msg(TelnetKey::QcBadgeRawTcp),
+                };
+                hosts_col = hosts_col.child(
+                    ListRow::new(("telnet-settings-host-row", idx), host.display_name(), ct)
+                        .subtitle(host.display_subtitle())
+                        .icon(ICON_TELNET_PATH)
+                        .motion(motion)
+                        .on_click(move |w, cx| {
+                            r_sink(
+                                HostAction::plugin_message(
+                                    PLUGIN_ID,
+                                    TelnetUiMsg::OpenEditDialog(h_row.clone()),
+                                ),
+                                w,
+                                cx,
+                            );
+                        })
+                        .trailing(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(Badge::new(badge, ct).tone(Tone::Neutral))
+                                .child(
+                                    IconButton::new(
+                                        ("telnet-settings-host-edit", idx),
+                                        IconName::Edit,
+                                        ct,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .box_size(22.0)
+                                    .icon_size(13.0)
+                                    .tooltip(view.msg(CoreKey::CommonEdit))
+                                    .motion(motion)
+                                    .on_click(move |w, cx| {
+                                        cx.stop_propagation();
+                                        e_sink(
+                                            HostAction::plugin_message(
+                                                PLUGIN_ID,
+                                                TelnetUiMsg::OpenEditDialog(h_edit.clone()),
+                                            ),
+                                            w,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(
+                                    IconButton::new(
+                                        ("telnet-settings-host-del", idx),
+                                        IconName::Trash,
+                                        ct,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .danger_hover(true)
+                                    .box_size(22.0)
+                                    .icon_size(13.0)
+                                    .tooltip(view.msg(CoreKey::CommonDelete))
+                                    .motion(motion)
+                                    .on_click(move |w, cx| {
+                                        cx.stop_propagation();
+                                        d_sink(
+                                            HostAction::plugin_message(
+                                                PLUGIN_ID,
+                                                TelnetUiMsg::DeleteHost(h_del.clone()),
+                                            ),
+                                            w,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        ),
+                );
+            }
+        }
+
         let page = div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(12.0))
+            .child(
+                SectionHeader::new(view.msg(TelnetKey::DialogSecSaved), ct)
+                    .trailing(cfg.hosts.len().to_string()),
+            )
+            .child(hosts_col)
             .child(SectionHeader::new(
                 view.msg(TelnetKey::SettingsSecDefaults),
                 ct,
@@ -1860,5 +2096,69 @@ mod tests {
                 .as_str(),
             "Telnet / TCP"
         );
+    }
+
+    #[test]
+    fn telnet_edit_delete_commands_preserve_metadata_and_reset_draft() {
+        use crate::quick_connect::TelnetQuickConnectProvider;
+        use pawsh_plugin_api::QuickConnectProvider;
+
+        let (_domain, mut ui) = crate::create_plugin_pair();
+        let mut host = TelnetProfile::telnet("sw-core.lan", 2323);
+        host.name = "Core Switch".to_string();
+        host.favorite = true;
+        host.color_tag = Some("#F59E0B".to_string());
+        let hid = host.id.clone();
+        {
+            let mut st = ui.shared.write();
+            st.active = true;
+            st.upsert_host(host);
+        }
+
+        let qc = TelnetQuickConnectProvider::new(Arc::clone(&ui.shared));
+        let direct = qc
+            .parse_direct_target("telnet://10.0.0.5:23")
+            .expect("direct target");
+        assert!(direct.edit_command.is_none());
+        assert!(direct.delete_command.is_none());
+        let entries = qc.search_entries("");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].edit_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_EDIT_HOST_PREFIX}{hid}").as_str())
+        );
+        assert_eq!(
+            entries[0].delete_command.as_ref().map(CommandId::as_str),
+            Some(format!("{CMD_DELETE_HOST_PREFIX}{hid}").as_str())
+        );
+
+        let open_actions = ui.handle_ui_msg(TelnetUiMsg::OpenEditDialog(hid.clone()));
+        assert!(open_actions.iter().any(|a| matches!(
+            a,
+            HostAction::OpenOverlay(id) if id.as_str() == OVERLAY_TELNET_CONNECT
+        )));
+        assert_eq!(ui.draft.editing_id.as_deref(), Some(hid.as_str()));
+        assert_eq!(ui.draft.name.text(), "Core Switch");
+        assert_eq!(ui.draft.host.text(), "sw-core.lan");
+        assert_eq!(ui.draft.port.text(), "2323");
+
+        ui.draft.name.set_text("Core Switch v2".to_string());
+        let _ = ui.handle_ui_msg(TelnetUiMsg::SaveDraft);
+        let _ = ui.handle_ui_msg(TelnetUiMsg::SaveDraft);
+        assert_eq!(ui.shared.read().config.hosts.len(), 1);
+        let updated = ui.shared.read().config.hosts[0].clone();
+        assert_eq!(updated.id, hid);
+        assert_eq!(updated.name, "Core Switch v2");
+        assert!(updated.favorite);
+        assert_eq!(updated.color_tag.as_deref(), Some("#F59E0B"));
+
+        let del_actions = ui.handle_ui_msg(TelnetUiMsg::DeleteHost(hid));
+        assert!(
+            del_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::SavePluginConfig { .. }))
+        );
+        assert_eq!(ui.shared.read().config.hosts.len(), 0);
+        assert!(ui.draft.editing_id.is_none());
     }
 }

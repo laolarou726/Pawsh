@@ -6,7 +6,10 @@ use crate::config::{
 };
 use crate::i18n::SerialKey;
 use crate::plugin::SerialSharedState;
-use crate::{CMD_OPEN_PANEL, CMD_REFRESH_PORTS, ICON_SERIAL_PATH};
+use crate::{
+    CMD_CONFIGURE_PORT_PREFIX, CMD_DELETE_PROFILE_PREFIX, CMD_EDIT_PROFILE_PREFIX, CMD_OPEN_PANEL,
+    CMD_REFRESH_PORTS, ICON_SERIAL_PATH,
+};
 use parking_lot::RwLock;
 use pawsh_plugin_api::{
     CommandId, ConnectionCreateAction, ConnectionProviderMeta, QuickConnectEntry,
@@ -84,6 +87,8 @@ impl QuickConnectProvider for SerialQuickConnectProvider {
             favorite: false,
             is_direct: true,
             target,
+            edit_command: None,
+            delete_command: None,
         })
     }
 
@@ -149,6 +154,14 @@ impl QuickConnectProvider for SerialQuickConnectProvider {
                 favorite: profile.favorite,
                 is_direct: false,
                 target: profile.to_session_target(),
+                edit_command: Some(CommandId::new(format!(
+                    "{CMD_EDIT_PROFILE_PREFIX}{}",
+                    profile.id
+                ))),
+                delete_command: Some(CommandId::new(format!(
+                    "{CMD_DELETE_PROFILE_PREFIX}{}",
+                    profile.id
+                ))),
             });
         }
 
@@ -179,6 +192,11 @@ impl QuickConnectProvider for SerialQuickConnectProvider {
                 favorite: false,
                 is_direct: false,
                 target: profile.to_session_target(),
+                edit_command: Some(CommandId::new(format!(
+                    "{CMD_CONFIGURE_PORT_PREFIX}{}",
+                    discovered.port
+                ))),
+                delete_command: None,
             });
         }
 

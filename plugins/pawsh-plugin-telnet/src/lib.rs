@@ -49,6 +49,12 @@ pub const OVERLAY_TELNET_CONNECT: &str = "pawsh.telnet.connect";
 /// Command ID opening the Telnet Connection dialog (Telnet mode pre-selected).
 pub const CMD_CONNECT: &str = "pawsh.telnet.connect";
 
+/// Command ID prefix opening the Telnet/TCP Connection dialog pre-populated for a saved host ID.
+pub const CMD_EDIT_HOST_PREFIX: &str = "pawsh.telnet:edit:";
+
+/// Command ID prefix deleting a saved Telnet/TCP host by ID.
+pub const CMD_DELETE_HOST_PREFIX: &str = "pawsh.telnet:delete:";
+
 /// Command ID opening the Raw TCP Connection dialog (Raw TCP mode pre-selected).
 pub const CMD_CONNECT_RAW_TCP: &str = "pawsh.telnet.connect_raw_tcp";
 
