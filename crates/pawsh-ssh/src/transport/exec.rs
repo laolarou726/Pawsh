@@ -110,9 +110,10 @@ impl SessionTransport for SshExecTransport {
                 {
                     let _ = ch.set_env(false, name, value).await;
                 }
+                let term = profile.effective_term(crate::types::DEFAULT_SSH_TERM);
                 ch.request_pty(
                     true,
-                    "xterm-256color",
+                    &term,
                     u32::from(initial_size.cols.max(1)),
                     u32::from(initial_size.rows.max(1)),
                     u32::from(initial_size.pixel_width()),

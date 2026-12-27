@@ -671,6 +671,22 @@ impl PawshWorkbench {
         }
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.term_focused
+            && self.handle_core_term_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.word_separators_focused
+            && self.handle_core_word_separators_input_key(ks, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.log_dir_focused
             && self.handle_core_log_dir_input_key(ks, window, cx)
         {
@@ -1252,6 +1268,29 @@ impl PawshWorkbench {
         }
         if self.state.settings_open
             && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.term_focused
+        {
+            if self.state.terminal_ui.term_input.insert_single_line(text) {
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
+            && self.state.terminal_ui.word_separators_focused
+        {
+            if self
+                .state
+                .terminal_ui
+                .word_separators_input
+                .insert_single_line(text)
+            {
+                cx.notify();
+            }
+            return;
+        }
+        if self.state.settings_open
+            && self.state.active_settings_tab == TAB_TERMINAL
             && self.state.terminal_ui.log_dir_focused
         {
             if self
@@ -1720,6 +1759,104 @@ impl PawshWorkbench {
                 };
                 self.handle_terminal_advanced_action(
                     &TerminalAdvancedAction::SetAudioBellMode(mode),
+                    window,
+                    cx,
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_core_term_input_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .terminal_ui
+            .term_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.state.terminal_ui.term_focused = false;
+                self.state.terminal_ui.term_input = pawsh_components::TextEditState::new(
+                    self.state.config.terminal.effective_term(),
+                );
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let raw = self.state.terminal_ui.term_input.text().to_string();
+                self.state.terminal_ui.term_focused = false;
+                self.state.terminal_ui.term_input.collapse_selection();
+                self.handle_terminal_advanced_action(
+                    &TerminalAdvancedAction::SetTerm(raw),
+                    window,
+                    cx,
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_core_word_separators_input_key(
+        &mut self,
+        ks: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self
+            .state
+            .terminal_ui
+            .word_separators_input
+            .handle_keystroke(ks, cx, false)
+        {
+            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                cx.notify();
+                return true;
+            }
+            TextEditOutcome::Ignored => {}
+        }
+        if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
+            return false;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.state.terminal_ui.word_separators_focused = false;
+                self.state.terminal_ui.word_separators_input = pawsh_components::TextEditState::new(
+                    self.state.config.terminal.word_separators.clone(),
+                );
+                cx.notify();
+                true
+            }
+            "enter" => {
+                let raw = self
+                    .state
+                    .terminal_ui
+                    .word_separators_input
+                    .text()
+                    .to_string();
+                self.state.terminal_ui.word_separators_focused = false;
+                self.state
+                    .terminal_ui
+                    .word_separators_input
+                    .collapse_selection();
+                self.handle_terminal_advanced_action(
+                    &TerminalAdvancedAction::SetWordSeparators(raw),
                     window,
                     cx,
                 );

@@ -182,6 +182,9 @@ pub(crate) fn convert_mode_with_protocols(
     if mode.contains(TermMode::SGR_MOUSE) {
         out.insert(TerminalModeFlags::SGR_MOUSE);
     }
+    if mode.contains(TermMode::UTF8_MOUSE) {
+        out.insert(TerminalModeFlags::UTF8_MOUSE);
+    }
     if mode.contains(TermMode::LINE_WRAP) {
         out.insert(TerminalModeFlags::LINE_WRAP);
     }

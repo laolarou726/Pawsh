@@ -38,17 +38,21 @@ use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermM
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, NamedColor, Processor, Rgb, Timeout};
 use parking_lot::Mutex;
 use pawsh_core::{
-    ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId, CommandBlockState,
-    InlineImageData, KittyKeyboardFlags, ModifyOtherKeysMode, Osc133Marker, RgbColor, SessionId,
-    TerminalInputEvent, TerminalModeFlags, TerminalNotification, TerminalProgress, TerminalRow,
-    TerminalSize, TerminalSnapshot, ThemePalette, VisibleImagePlacement, resolve_xterm_256,
+    AmbiguousWidth, ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId,
+    CommandBlockState, InlineImageData, KittyKeyboardFlags, ModifyOtherKeysMode, Osc133Marker,
+    RgbColor, SessionId, TerminalInputEvent, TerminalModeFlags, TerminalNotification,
+    TerminalProgress, TerminalRow, TerminalSize, TerminalSnapshot, ThemePalette,
+    VisibleImagePlacement, resolve_xterm_256,
 };
 
 pub use click_cursor::{ClickCursorMove, MAX_CLICK_CURSOR_STEPS};
 pub use graphics::{
-    DecodedSixel, GraphicsError, ITerm2Dimension, ITerm2FileArgs, InlineGraphicsStore,
-    decode_base64_bounded, decode_bmp, decode_png, decode_sixel, decompress_zlib_bounded,
-    parse_iterm2_file_payload,
+    AnimationPlaybackState, DEFAULT_FRAME_GAP_MS, DecodedSixel, GraphicsError, ITerm2Dimension,
+    ITerm2FileArgs, InlineGraphicsStore, KITTY_DIACRITICS, KITTY_TEMP_PATH_MARKER,
+    MAX_ANIMATION_FRAMES_PER_IMAGE, ParsedPlaceholderCell, PlaceholderCellInput,
+    UNICODE_PLACEHOLDER_CHAR, VirtualPlacement, decode_base64_bounded, decode_bmp, decode_png,
+    decode_sixel, decompress_zlib_bounded, diacritic_to_index, index_to_diacritic,
+    load_kitty_medium_payload, parse_iterm2_file_payload, parse_placeholder_cell,
 };
 pub use hints::{
     DEFAULT_HINT_ALPHABET, DEFAULT_MAX_HINTS, HintCategories, HintCategory, HintInputOutcome,
@@ -58,11 +62,11 @@ pub use hyperlinks::{
     DetectedLink, LinkTarget, link_at_cell, parse_file_path_target, scan_row_links,
     scan_viewport_links,
 };
-pub use input::{encode_input_with_protocols, encode_key_event};
+pub use input::{encode_input_with_mouse_mode, encode_input_with_protocols, encode_key_event};
 pub use minimap::MAX_MINIMAP_BUCKETS;
 pub use osc133::{
-    MAX_COMMAND_BLOCKS, PromptJumpOutcome, SelectOutputOutcome, is_interactive_remote_command,
-    is_interactive_subshell_command,
+    MAX_COMMAND_BLOCKS, PromptJumpOutcome, SelectOutputOutcome, char_display_width,
+    is_ambiguous_wide_char, is_interactive_remote_command, is_interactive_subshell_command,
 };
 pub use search::{
     EXTRACT_SLICE_ROWS, MAX_SEARCH_MATCHES, SEARCH_PAGE_LINES, SearchIndex, TextPage,
@@ -350,6 +354,9 @@ impl EventListener for EngineEventProxy {
 pub struct TerminalEngine {
     pub(crate) size: TerminalSize,
     scrollback_lines: usize,
+    word_separators: String,
+    ambiguous_width: AmbiguousWidth,
+    sgr_pixel_mouse: bool,
     pub(crate) term: Term<EngineEventProxy>,
     parser: Processor<PawshSyncTimeout>,
     event_proxy: EngineEventProxy,
@@ -412,8 +419,10 @@ impl TerminalEngine {
         let sanitized = sanitize_size(size);
         let dims = TermDimensions::from_terminal_size(sanitized);
         let event_proxy = EngineEventProxy::default();
+        let default_word_separators = TermConfig::default().semantic_escape_chars;
         let config = TermConfig {
             scrolling_history: scrollback_lines,
+            semantic_escape_chars: default_word_separators.clone(),
             kitty_keyboard: true,
             osc52: Osc52::CopyPaste,
             ..TermConfig::default()
@@ -424,6 +433,9 @@ impl TerminalEngine {
         Self {
             size: sanitized,
             scrollback_lines,
+            word_separators: default_word_separators,
+            ambiguous_width: AmbiguousWidth::Narrow,
+            sgr_pixel_mouse: false,
             term,
             parser: Processor::new(),
             event_proxy,
@@ -520,6 +532,8 @@ impl TerminalEngine {
             let blocks = &mut self.blocks;
             let graphics = &mut self.graphics;
             let kbd = &mut self.keyboard_protocol;
+            let sgr_pixel_mouse = &mut self.sgr_pixel_mouse;
+            let ambiguous_width = self.ambiguous_width;
             let event_proxy = &self.event_proxy;
             let progress = &mut self.progress;
             let progress_dirty = &mut self.progress_dirty;
@@ -533,7 +547,9 @@ impl TerminalEngine {
                  abs_tracker: &mut osc133::AbsLineTracker,
                  kbd: &mut osc133::KeyboardProtocolState,
                  event_proxy: &EngineEventProxy,
-                 sync_active: bool| {
+                 sync_active: bool,
+                 sgr_pixel_mouse: &mut bool,
+                 ambiguous_width: AmbiguousWidth| {
                     if let Some(reply) = outcome.pty_reply {
                         event_proxy.push_raw_reply(reply);
                     }
@@ -544,6 +560,8 @@ impl TerminalEngine {
                             kbd,
                             event_proxy,
                             sync_active,
+                            sgr_pixel_mouse,
+                            ambiguous_width,
                         );
                         for _ in 0..adv.linefeeds {
                             proxy.linefeed();
@@ -558,8 +576,15 @@ impl TerminalEngine {
                 osc133::OscScanChunk::Passthrough(passthrough) => {
                     let before_alt = term.mode().contains(TermMode::ALT_SCREEN);
                     let sync_active = parser.sync_timeout().pending_timeout();
-                    let mut proxy =
-                        osc133::TermProxy::new(term, abs_tracker, kbd, event_proxy, sync_active);
+                    let mut proxy = osc133::TermProxy::new(
+                        term,
+                        abs_tracker,
+                        kbd,
+                        event_proxy,
+                        sync_active,
+                        sgr_pixel_mouse,
+                        ambiguous_width,
+                    );
                     parser.advance(&mut proxy, passthrough);
                     let after_alt = term.mode().contains(TermMode::ALT_SCREEN);
                     if before_alt != after_alt {
@@ -607,6 +632,8 @@ impl TerminalEngine {
                         kbd,
                         event_proxy,
                         sync_active,
+                        sgr_pixel_mouse,
+                        ambiguous_width,
                     );
                 }
                 osc133::OscScanChunk::SixelDcs { params, body } => {
@@ -620,6 +647,8 @@ impl TerminalEngine {
                         kbd,
                         event_proxy,
                         sync_active,
+                        sgr_pixel_mouse,
+                        ambiguous_width,
                     );
                 }
                 osc133::OscScanChunk::ITerm2Osc1337(payload) => {
@@ -633,6 +662,8 @@ impl TerminalEngine {
                         kbd,
                         event_proxy,
                         sync_active,
+                        sgr_pixel_mouse,
+                        ambiguous_width,
                     );
                 }
                 osc133::OscScanChunk::Osc(kind, payload) => {
@@ -762,6 +793,7 @@ impl TerminalEngine {
         self.scrollback_lines = scrollback_lines;
         let config = TermConfig {
             scrolling_history: scrollback_lines,
+            semantic_escape_chars: self.word_separators.clone(),
             kitty_keyboard: true,
             osc52: Osc52::CopyPaste,
             ..TermConfig::default()
@@ -778,6 +810,46 @@ impl TerminalEngine {
         self.bump_generation();
     }
 
+    /// Updates the semantic word separator characters used by double-click word selection
+    /// and Vi word navigation.
+    pub fn set_word_separators(&mut self, separators: &str) {
+        if self.word_separators == separators {
+            return;
+        }
+        self.word_separators = separators.to_string();
+        let config = TermConfig {
+            scrolling_history: self.scrollback_lines,
+            semantic_escape_chars: self.word_separators.clone(),
+            kitty_keyboard: true,
+            osc52: Osc52::CopyPaste,
+            ..TermConfig::default()
+        };
+        self.term.set_options(config);
+    }
+
+    /// Returns the currently active word separator character string.
+    #[inline]
+    pub fn word_separators(&self) -> &str {
+        &self.word_separators
+    }
+
+    /// Updates Unicode East Asian Ambiguous character width handling (`narrow` = 1 col, `wide` = 2 cols).
+    pub fn set_ambiguous_width(&mut self, width: AmbiguousWidth) {
+        self.ambiguous_width = width;
+    }
+
+    /// Returns the currently configured Unicode East Asian Ambiguous width policy.
+    #[inline]
+    pub const fn ambiguous_width(&self) -> AmbiguousWidth {
+        self.ambiguous_width
+    }
+
+    /// Returns `true` when DECSET 1016 (SGR-Pixel mouse reporting) is currently active.
+    #[inline]
+    pub const fn is_sgr_pixel_mouse(&self) -> bool {
+        self.sgr_pixel_mouse
+    }
+
     /// Resets the terminal emulator state (equivalent to RIS).
     pub fn reset(&mut self) {
         let _ = self.force_flush_sync_update();
@@ -787,6 +859,7 @@ impl TerminalEngine {
         self.blocks.clear();
         self.graphics.clear_all();
         self.keyboard_protocol.reset();
+        self.sgr_pixel_mouse = false;
         self.notification_assembler.clear();
         self.vi.clear_all();
         self.observers.reset_line_buffer();
@@ -897,6 +970,8 @@ impl TerminalEngine {
                 &mut self.keyboard_protocol,
                 &self.event_proxy,
                 true,
+                &mut self.sgr_pixel_mouse,
+                self.ambiguous_width,
             );
             self.parser.stop_sync(&mut proxy);
             let after_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
@@ -1503,13 +1578,14 @@ impl TerminalEngine {
     }
 
     /// Encodes a structured [`TerminalInputEvent`] into VT/xterm/Kitty/`modifyOtherKeys` wire bytes
-    /// for the active terminal modes.
+    /// for the active terminal modes (including DECSET 1016 SGR-Pixel mouse reporting).
     pub fn encode_input(&self, event: &TerminalInputEvent) -> Vec<u8> {
-        encode_input_with_protocols(
+        encode_input_with_mouse_mode(
             event,
             *self.term.mode(),
             self.kitty_keyboard_flags(),
             self.modify_other_keys_mode(),
+            self.sgr_pixel_mouse,
         )
     }
 
@@ -1566,6 +1642,9 @@ impl TerminalEngine {
             self.modify_other_keys_mode(),
             self.is_sync_update_active(),
         );
+        if self.sgr_pixel_mouse {
+            flags.insert(TerminalModeFlags::SGR_PIXEL_MOUSE);
+        }
         if self.graphics.has_active_placements() {
             flags.insert(TerminalModeFlags::HAS_INLINE_GRAPHICS);
         }
@@ -1578,8 +1657,9 @@ impl TerminalEngine {
         self.graphics.has_active_placements()
     }
 
-    /// Computes all viewport-visible inline image placements (Kitty, Sixel, iTerm2) for the
-    /// current scrollback `display_offset`, sorted by ascending `(z_index, placement_id)`.
+    /// Computes all viewport-visible inline image placements (Kitty, Sixel, iTerm2, including
+    /// Kitty `U=1` Unicode placeholders) for the current scrollback `display_offset`, sorted by
+    /// ascending `(z_index, placement_id)`.
     pub fn visible_placements(&self) -> Vec<VisibleImagePlacement> {
         if !self.graphics.has_active_placements() {
             return Vec::new();
@@ -1591,8 +1671,29 @@ impl TerminalEngine {
             .abs_tracker
             .abs_line_zero
             .saturating_sub(display_offset as u64);
-        self.graphics
-            .visible_placements(abs_top_line, grid.screen_lines())
+        let screen_rows = grid.screen_lines();
+        if !self.graphics.has_virtual_placements() {
+            return self.graphics.visible_placements(abs_top_line, screen_rows);
+        }
+        let screen_cols = grid.columns();
+        let offset_i32 = usize_to_i32_sat(display_offset);
+        self.graphics.visible_placements_with_grid(
+            abs_top_line,
+            screen_rows,
+            screen_cols,
+            |vp_row, vp_col| {
+                let line = alacritty_terminal::index::Line(usize_to_i32_sat(vp_row) - offset_i32);
+                let cell = &grid[line][Column(vp_col)];
+                PlaceholderCellInput {
+                    ch: cell.c,
+                    zerowidth: cell.zerowidth(),
+                    fg_id_low24: graphics::ansi_color_to_kitty_id(cell.fg),
+                    underline_id: cell
+                        .underline_color()
+                        .and_then(graphics::ansi_color_to_kitty_id),
+                }
+            },
+        )
     }
 
     /// Returns viewport-visible inline image placements as a shared `Arc` slice (zero allocations
@@ -1601,15 +1702,30 @@ impl TerminalEngine {
         if !self.graphics.has_active_placements() {
             return pawsh_core::empty_visible_images();
         }
-        let grid = self.term.grid();
-        let history_size = grid.history_size();
-        let display_offset = grid.display_offset().min(history_size);
-        let abs_top_line = self
-            .abs_tracker
-            .abs_line_zero
-            .saturating_sub(display_offset as u64);
-        self.graphics
-            .visible_placements_arc(abs_top_line, grid.screen_lines())
+        let list = self.visible_placements();
+        if list.is_empty() {
+            pawsh_core::empty_visible_images()
+        } else {
+            Arc::from(list)
+        }
+    }
+
+    /// Returns the earliest deadline when an actively placed Kitty animation needs its next
+    /// frame swap, or `None` when no animation is playing (zero idle wakeups).
+    #[inline]
+    pub fn next_animation_deadline(&self) -> Option<Instant> {
+        self.graphics.next_animation_deadline()
+    }
+
+    /// Advances any due Kitty graphics animations at `now`, returning `true` when any visible
+    /// frame changed.
+    pub fn advance_animations(&mut self, now: Instant) -> bool {
+        if self.graphics.advance_animations(now) {
+            self.bump_generation();
+            true
+        } else {
+            false
+        }
     }
 
     /// Looks up a decoded inline image stored in this session by its image ID.

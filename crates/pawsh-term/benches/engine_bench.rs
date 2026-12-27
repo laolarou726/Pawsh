@@ -951,11 +951,7 @@ fn bench_suite_d_search_and_minimap(c: &mut Criterion) {
     // Search match 2px Y-bucket deduplication scan (mirrors `MinimapElement::paint` uncached loop).
     for (label, count) in [("1k", 1_000usize), ("50k", 50_000), ("100k", 100_000)] {
         let matches: Vec<SearchMatch> = (0..count)
-            .map(|i| SearchMatch {
-                abs_line: i as u64,
-                start_col: 0,
-                end_col: 12,
-            })
+            .map(|i| SearchMatch::single_line(i as u64, 0, 12))
             .collect();
         let search_snap = SearchMatchSnapshot {
             query: SearchQuery::default(),

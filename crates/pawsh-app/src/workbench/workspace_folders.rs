@@ -21,6 +21,33 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+fn collect_persisted_layout_pane_keys(
+    node: &pawsh_config::PersistedLayoutNode,
+    out: &mut std::collections::HashSet<String>,
+) {
+    match node {
+        pawsh_config::PersistedLayoutNode::Leaf { pane_key, .. } => {
+            out.insert(pane_key.clone());
+        }
+        pawsh_config::PersistedLayoutNode::Split { first, second, .. } => {
+            collect_persisted_layout_pane_keys(first, out);
+            collect_persisted_layout_pane_keys(second, out);
+        }
+    }
+}
+
+fn collect_workspace_pane_keys(
+    ws: &pawsh_config::WorkspaceState,
+) -> std::collections::HashSet<String> {
+    let mut keys = std::collections::HashSet::new();
+    for win in &ws.windows {
+        for tab in &win.tabs {
+            collect_persisted_layout_pane_keys(&tab.layout, &mut keys);
+        }
+    }
+    keys
+}
+
 impl PawshWorkbench {
     /// Captures and debounced-persists workspace state (`workspace.json`) when enabled (`P0.6`).
     pub(super) fn schedule_workspace_state_save(
@@ -53,18 +80,90 @@ impl PawshWorkbench {
             .workspace_hub
             .collect_workspace_state(self.state.window_id, unix_epoch_ms());
         let store = self.state.config_store.clone();
-        self.workspace_save_task = Some(cx.spawn(async move |_this, cx| {
+        let sb_dir = super::scrollback_persistence::scrollback_dir(store.root_dir());
+        let persist_sb = self.state.config.workspace.persist_scrollback;
+        let sb_max_lines = self.state.config.workspace.effective_scrollback_max_lines();
+        let sb_encrypt = self.state.config.workspace.encrypt_scrollback;
+        let sb_handles: Vec<(String, pawsh_term::worker::SessionWorkerHandle)> = if persist_sb {
+            self.collect_live_scrollback_handles()
+        } else {
+            Vec::new()
+        };
+        self.workspace_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(400))
                 .await;
-            cx.background_executor()
+            let sb_error = cx
+                .background_executor()
                 .spawn(async move {
                     if let Err(err) = store.save_workspace_state(&ws) {
                         tracing::warn!(%err, "failed to persist workspace.json");
                     }
+                    if !persist_sb {
+                        return None;
+                    }
+                    let system_store = super::scrollback_persistence::SystemScrollbackKeyStore;
+                    let key_store =
+                        super::scrollback_persistence::BatchCachedKeyStore::with_process_cache(
+                            &system_store,
+                        );
+                    let mut live_keys = collect_workspace_pane_keys(&ws);
+                    let mut first_err: Option<String> = None;
+                    for (pane_key, worker) in sb_handles {
+                        let ansi = worker.export_scrollback_tail_ansi(sb_max_lines);
+                        live_keys.insert(pane_key.clone());
+                        if let Err(err) = super::scrollback_persistence::save_pane_scrollback(
+                            &sb_dir,
+                            &pane_key,
+                            &ansi,
+                            sb_max_lines,
+                            sb_encrypt,
+                            &key_store,
+                        ) {
+                            tracing::warn!(
+                                pane_key = %pane_key,
+                                %err,
+                                "failed to persist pane scrollback"
+                            );
+                            if first_err.is_none() {
+                                first_err = Some(err.to_string());
+                            }
+                        }
+                    }
+                    super::scrollback_persistence::prune_scrollback_dir(&sb_dir, &live_keys);
+                    first_err
                 })
                 .await;
+            if let Some(err_msg) = sb_error {
+                let _ = this.update(cx, |wb, cx| {
+                    if let Some(sid) = wb.state.active_session_meta().map(|meta| meta.id) {
+                        let msg = if pawsh_core::current_locale() == pawsh_core::Locale::ZhCn {
+                            format!("保存滚动历史失败：{err_msg}")
+                        } else {
+                            format!("Failed to persist scrollback: {err_msg}")
+                        };
+                        wb.show_session_notice(sid, SessionNotice::warning(msg, 6_000), cx);
+                    }
+                });
+            }
         }));
+    }
+
+    fn collect_live_scrollback_handles(
+        &self,
+    ) -> Vec<(String, pawsh_term::worker::SessionWorkerHandle)> {
+        let mut out = Vec::new();
+        for tab in &self.state.tabs {
+            if tab.is_plugin_view() {
+                continue;
+            }
+            for (pane_id, session_id) in tab.terminal_leaves() {
+                if let Some(worker) = self.sessions.get(session_id) {
+                    out.push((format!("pane-{}", pane_id.as_u64()), worker.clone()));
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn flush_workspace_state_sync(&mut self, window: &Window) {
@@ -95,6 +194,55 @@ impl PawshWorkbench {
             .collect_workspace_state(self.state.window_id, unix_epoch_ms());
         if let Err(err) = self.state.config_store.save_workspace_state(&ws) {
             tracing::warn!(%err, "failed to flush workspace.json before close");
+        }
+        if self.state.config.workspace.persist_scrollback {
+            let sb_dir =
+                super::scrollback_persistence::scrollback_dir(self.state.config_store.root_dir());
+            let sb_max_lines = self.state.config.workspace.effective_scrollback_max_lines();
+            let sb_encrypt = self.state.config.workspace.encrypt_scrollback;
+            let cached_only = if sb_encrypt {
+                if let Some(store) =
+                    super::scrollback_persistence::CachedOnlyKeyStore::from_process_cache()
+                {
+                    Some(store)
+                } else {
+                    tracing::warn!(
+                        "skipping encrypted scrollback close-flush: OS keychain key not cached off-thread yet"
+                    );
+                    None
+                }
+            } else {
+                None
+            };
+            if !sb_encrypt || cached_only.is_some() {
+                let fallback_plain = super::scrollback_persistence::SystemScrollbackKeyStore;
+                let key_store: &dyn super::scrollback_persistence::ScrollbackKeyStore =
+                    match cached_only.as_ref() {
+                        Some(cached) => cached,
+                        None => &fallback_plain,
+                    };
+                let handles = self.collect_live_scrollback_handles();
+                let mut live_keys = collect_workspace_pane_keys(&ws);
+                for (pane_key, worker) in handles {
+                    let ansi = worker.export_scrollback_tail_ansi(sb_max_lines);
+                    live_keys.insert(pane_key.clone());
+                    if let Err(err) = super::scrollback_persistence::save_pane_scrollback(
+                        &sb_dir,
+                        &pane_key,
+                        &ansi,
+                        sb_max_lines,
+                        sb_encrypt,
+                        key_store,
+                    ) {
+                        tracing::warn!(
+                            pane_key = %pane_key,
+                            %err,
+                            "failed to flush pane scrollback before close"
+                        );
+                    }
+                }
+                super::scrollback_persistence::prune_scrollback_dir(&sb_dir, &live_keys);
+            }
         }
     }
 

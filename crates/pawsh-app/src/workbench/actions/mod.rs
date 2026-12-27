@@ -251,6 +251,15 @@ impl PawshWorkbench {
                         .audio_bell_path_input
                         .copy_text(false),
                 )
+            } else if self.state.terminal_ui.term_focused {
+                Some(self.state.terminal_ui.term_input.copy_text(false))
+            } else if self.state.terminal_ui.word_separators_focused {
+                Some(
+                    self.state
+                        .terminal_ui
+                        .word_separators_input
+                        .copy_text(false),
+                )
             } else if self.state.terminal_ui.log_dir_focused {
                 Some(self.state.terminal_ui.log_dir_input.copy_text(false))
             } else if self.state.terminal_ui.working_dir_focused {
@@ -374,6 +383,15 @@ impl PawshWorkbench {
                     self.state
                         .terminal_ui
                         .audio_bell_path_input
+                        .insert_single_line(&text),
+                )
+            } else if self.state.terminal_ui.term_focused {
+                Some(self.state.terminal_ui.term_input.insert_single_line(&text))
+            } else if self.state.terminal_ui.word_separators_focused {
+                Some(
+                    self.state
+                        .terminal_ui
+                        .word_separators_input
                         .insert_single_line(&text),
                 )
             } else if self.state.terminal_ui.log_dir_focused {

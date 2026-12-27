@@ -390,7 +390,10 @@ fn normalize_working_dir_path(path: &Path) -> Option<PathBuf> {
     }
 }
 
-use pawsh_core::{clamp_finite, expand_tilde_with_home};
+use pawsh_core::{
+    AmbiguousWidth, MINIMUM_CONTRAST_DISABLED, MINIMUM_CONTRAST_MAX, clamp_finite,
+    expand_tilde_with_home,
+};
 
 /// Core terminal typography, cursor, scrollback, and emulation preferences.
 ///
@@ -454,6 +457,23 @@ pub struct TerminalSettings {
     /// Respects reduced motion (static non-flickering border) and High-Contrast WCAG AAA themes.
     pub visual_bell: bool,
     pub bold_as_bright: bool,
+    /// Configurable `TERM` value advertised to local PTYs and SSH sessions (default `"xterm-256color"`).
+    /// Set to `"pawsh"` to advertise Pawsh's embedded terminfo capabilities (`Tc`, `Smulx`, `Setulc`, `Sync`, `Ms`).
+    #[serde(default = "default_term")]
+    pub term: String,
+    /// Characters treated as word boundaries during double-click semantic selection.
+    #[serde(default = "default_word_separators")]
+    pub word_separators: String,
+    /// Column width for Unicode East Asian Ambiguous characters (`"narrow"` or `"wide"`, default `"narrow"`).
+    #[serde(default)]
+    pub ambiguous_width: AmbiguousWidth,
+    /// Minimum WCAG 2.1 luminance contrast ratio between cell foreground and background (`1.0..=21.0`,
+    /// where `1.0` disables automatic contrast adjustment, `4.5` = AA, `7.0` = AAA).
+    #[serde(default = "default_minimum_contrast")]
+    pub minimum_contrast: f32,
+    /// Opt-in experimental per-row Unicode Bidi (UAX #9) visual reordering for RTL scripts (default `false`).
+    #[serde(default)]
+    pub experimental_bidi: bool,
     /// Audible bell mode (`off`, `system`, or `{ custom = "<path>" }`).
     ///
     /// Placed after scalar fields so TOML table serialization stays valid when `Custom` is set.
@@ -496,6 +516,11 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             show_running_command_in_title: bool,
             visual_bell: bool,
             bold_as_bright: bool,
+            term: String,
+            word_separators: String,
+            ambiguous_width: AmbiguousWidth,
+            minimum_contrast: f32,
+            experimental_bidi: bool,
             audio_bell: AudioBellMode,
             paste_safety: PasteSafetySettings,
         }
@@ -532,6 +557,11 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     show_running_command_in_title: d.show_running_command_in_title,
                     visual_bell: d.visual_bell,
                     bold_as_bright: d.bold_as_bright,
+                    term: d.term,
+                    word_separators: d.word_separators,
+                    ambiguous_width: d.ambiguous_width,
+                    minimum_contrast: d.minimum_contrast,
+                    experimental_bidi: d.experimental_bidi,
                     audio_bell: d.audio_bell,
                     paste_safety: d.paste_safety,
                 }
@@ -580,6 +610,16 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             show_running_command_in_title: raw.show_running_command_in_title,
             visual_bell: raw.visual_bell,
             bold_as_bright: raw.bold_as_bright,
+            term: TerminalSettings::sanitize_term(&raw.term),
+            word_separators: raw.word_separators,
+            ambiguous_width: raw.ambiguous_width,
+            minimum_contrast: clamp_finite(
+                raw.minimum_contrast,
+                TerminalSettings::DEFAULT_MINIMUM_CONTRAST,
+                TerminalSettings::MIN_CONTRAST,
+                TerminalSettings::MAX_CONTRAST,
+            ),
+            experimental_bidi: raw.experimental_bidi,
             audio_bell: raw.audio_bell.sanitized(),
             paste_safety: raw.paste_safety.clamped(),
         })
@@ -617,6 +657,11 @@ impl Default for TerminalSettings {
             show_running_command_in_title: true,
             visual_bell: true,
             bold_as_bright: true,
+            term: default_term(),
+            word_separators: default_word_separators(),
+            ambiguous_width: AmbiguousWidth::default(),
+            minimum_contrast: Self::DEFAULT_MINIMUM_CONTRAST,
+            experimental_bidi: false,
             audio_bell: AudioBellMode::Off,
             paste_safety: PasteSafetySettings::default(),
         }
@@ -638,6 +683,51 @@ impl TerminalSettings {
 
     pub const MIN_SCROLLBACK_LINES: usize = 500;
     pub const MAX_SCROLLBACK_LINES: usize = 250_000;
+
+    /// Safe default `TERM` advertised for maximum compatibility across local & remote hosts.
+    pub const DEFAULT_TERM: &'static str = "xterm-256color";
+    /// Curated `TERM` presets offered in Preferences → Terminal.
+    pub const TERM_PRESETS: [&'static str; 3] = ["xterm-256color", "pawsh", "xterm-direct"];
+    /// Default double-click word separator characters (matching standard terminal conventions).
+    pub const DEFAULT_WORD_SEPARATORS: &'static str = ",│`|:\"' ()[]{}<>\t";
+
+    pub const MIN_CONTRAST: f32 = MINIMUM_CONTRAST_DISABLED;
+    pub const MAX_CONTRAST: f32 = MINIMUM_CONTRAST_MAX;
+    pub const DEFAULT_MINIMUM_CONTRAST: f32 = MINIMUM_CONTRAST_DISABLED;
+    /// Quick minimum-contrast presets (`1.0` = Off, `4.5` = WCAG AA, `7.0` = WCAG AAA).
+    pub const MINIMUM_CONTRAST_PRESETS: [f32; 3] = [1.0, 4.5, 7.0];
+
+    /// Sanitizes a configured `TERM` value (trimming whitespace and rejecting control/whitespace
+    /// or overly long values), falling back to [`Self::DEFAULT_TERM`].
+    pub fn sanitize_term(raw: &str) -> String {
+        let trimmed = raw.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.len() <= 64
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'/' && b != b'\\');
+        if valid {
+            trimmed.to_string()
+        } else {
+            Self::DEFAULT_TERM.to_string()
+        }
+    }
+
+    /// Returns the sanitized effective `TERM` value.
+    pub fn effective_term(&self) -> String {
+        Self::sanitize_term(&self.term)
+    }
+
+    /// Returns the clamped effective minimum-contrast ratio (`1.0..=21.0`).
+    #[inline]
+    pub fn effective_minimum_contrast(&self) -> f32 {
+        clamp_finite(
+            self.minimum_contrast,
+            Self::DEFAULT_MINIMUM_CONTRAST,
+            Self::MIN_CONTRAST,
+            Self::MAX_CONTRAST,
+        )
+    }
     pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 
     /// Curated icon / Nerd Font presets for glyph-rich terminal prompts.
@@ -898,10 +988,30 @@ impl TerminalSettings {
             show_running_command_in_title: self.show_running_command_in_title,
             visual_bell: self.visual_bell,
             bold_as_bright: self.bold_as_bright,
+            term: Self::sanitize_term(&self.term),
+            word_separators: self.word_separators.clone(),
+            ambiguous_width: self.ambiguous_width,
+            minimum_contrast: self.effective_minimum_contrast(),
+            experimental_bidi: self.experimental_bidi,
             audio_bell: self.audio_bell.sanitized(),
             paste_safety: self.paste_safety.clamped(),
         }
     }
+}
+
+/// Default `TERM` value (`"xterm-256color"`).
+pub fn default_term() -> String {
+    TerminalSettings::DEFAULT_TERM.to_string()
+}
+
+/// Default word separator string for double-click semantic selection.
+pub fn default_word_separators() -> String {
+    TerminalSettings::DEFAULT_WORD_SEPARATORS.to_string()
+}
+
+/// Default minimum-contrast ratio (`1.0` = disabled).
+pub const fn default_minimum_contrast() -> f32 {
+    TerminalSettings::DEFAULT_MINIMUM_CONTRAST
 }
 
 /// Platform-appropriate primary monospace font family.
@@ -1412,5 +1522,63 @@ obsolete_terminal_flag = true
             assert_eq!(decoded.terminal.shell_integration, mode);
             assert_eq!(decoded.terminal.clamped().shell_integration, mode);
         }
+    }
+
+    #[test]
+    fn p25_terminal_emulation_settings_defaults_clamping_and_toml_roundtrip() {
+        let legacy: TerminalSettings = toml::from_str("font_size = 13.0\n").unwrap();
+        assert_eq!(legacy.term, "xterm-256color");
+        assert_eq!(
+            legacy.word_separators,
+            TerminalSettings::DEFAULT_WORD_SEPARATORS
+        );
+        assert_eq!(legacy.ambiguous_width, AmbiguousWidth::Narrow);
+        assert!((legacy.minimum_contrast - 1.0).abs() < 1e-6);
+        assert!(!legacy.experimental_bidi);
+
+        // Sanitization & clamping of invalid values
+        let dirty: TerminalSettings = toml::from_str(
+            r#"
+            term = "bad term / with spaces"
+            word_separators = " /:"
+            ambiguous_width = "wide"
+            minimum_contrast = 99.0
+            experimental_bidi = true
+            "#,
+        )
+        .unwrap();
+        assert_eq!(dirty.term, "xterm-256color");
+        assert_eq!(dirty.word_separators, " /:");
+        assert_eq!(dirty.ambiguous_width, AmbiguousWidth::Wide);
+        assert!((dirty.minimum_contrast - 21.0).abs() < 1e-6);
+        assert!(dirty.experimental_bidi);
+
+        let too_low = TerminalSettings {
+            minimum_contrast: 0.2,
+            term: "  pawsh  ".to_string(),
+            ..TerminalSettings::default()
+        }
+        .clamped();
+        assert_eq!(too_low.term, "pawsh");
+        assert!((too_low.minimum_contrast - 1.0).abs() < 1e-6);
+
+        let full_cfg = crate::AppConfig {
+            terminal: TerminalSettings {
+                term: "pawsh".to_string(),
+                word_separators: " \t/\\()\"'-.,:;<>~!@#$%^&*|+=[]{}".to_string(),
+                ambiguous_width: AmbiguousWidth::Wide,
+                minimum_contrast: 4.5,
+                experimental_bidi: true,
+                audio_bell: AudioBellMode::Custom(PathBuf::from("/tmp/bell.wav")),
+                ..TerminalSettings::default()
+            },
+            ..crate::AppConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&full_cfg).unwrap();
+        let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.terminal.term, "pawsh");
+        assert_eq!(decoded.terminal.ambiguous_width, AmbiguousWidth::Wide);
+        assert!((decoded.terminal.minimum_contrast - 4.5).abs() < 1e-5);
+        assert!(decoded.terminal.experimental_bidi);
     }
 }

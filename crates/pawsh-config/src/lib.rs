@@ -30,6 +30,7 @@ pub use keybindings::{
     NormalizedChord, detect_keybinding_conflicts, normalize_chord,
 };
 pub use logging::LogConfig;
+pub use pawsh_core::AmbiguousWidth;
 pub use plugins::PluginsConfig;
 pub use recent_workspaces::{
     MAX_PINNED_WORKSPACE_FOLDERS, MAX_RECENT_WORKSPACE_FOLDERS, RECENT_WORKSPACES_VERSION,
@@ -49,6 +50,7 @@ pub use terminal::{
     AudioBellMode, ClickToMoveCursorMode, ClipboardReadPolicy, CursorStyle,
     NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings, RightClickAction,
     ShellIntegrationMode, TerminalSettings, default_font_fallbacks, default_font_family,
+    default_minimum_contrast, default_term, default_word_separators,
 };
 pub use ui::{ActiveSessionsDisplay, UiDensity, UiSettings, WindowCloseBehavior};
 pub use update::{UpdateChannel, UpdateSettings};

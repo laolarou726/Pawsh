@@ -36,9 +36,10 @@ pub use appearance::{
     AppearanceOverrides, BackgroundImageFit, GlobalAppearanceBaseline, ResolvedAppearance,
 };
 pub use color::{
-    ColorParseError, ColorSpec, RgbColor, WcagLevel, best_contrast_text, contrast_ratio,
-    format_hex_color, hsl_to_rgb, meets_wcag_aa, meets_wcag_aaa, parse_hex_color,
-    relative_luminance, resolve_xterm_256, rgb_to_hsl, wcag_contrast_level,
+    ColorParseError, ColorSpec, MINIMUM_CONTRAST_DISABLED, MINIMUM_CONTRAST_MAX, RgbColor,
+    WcagLevel, best_contrast_text, contrast_ratio, enforce_minimum_contrast, format_hex_color,
+    hsl_to_rgb, meets_wcag_aa, meets_wcag_aaa, parse_hex_color, relative_luminance,
+    resolve_xterm_256, rgb_to_hsl, wcag_contrast_level,
 };
 pub use desktop::{
     DESKTOP_TILE_ATLAS_MAX, DESKTOP_TILE_BORDER, DESKTOP_TILE_INNER, DesktopBackBuffer,
@@ -128,11 +129,11 @@ pub use session::{
     is_valid_utf8_locale, merge_wslenv_entries, plan_utf8_pty_locale_env,
 };
 pub use terminal::{
-    CellExtra, CellFlags, ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId,
-    CommandBlockState, CommandBlockVisualSpan, CompactCell, CursorBlinkStyle, CursorShape,
-    CursorState, HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags, MAX_MINIMAP_RUNS,
-    MINIMAP_RUN_BG_ONLY, MINIMAP_RUN_BOLD, MINIMAP_RUN_DIM, MinimapBucket, MinimapRun,
-    MinimapSnapshot, Modifiers, ModifyOtherKeysMode, MouseButton, MouseEventKind,
+    AmbiguousWidth, CellExtra, CellFlags, ClipboardLoadRequest, ClipboardTarget, CommandBlock,
+    CommandBlockId, CommandBlockState, CommandBlockVisualSpan, CompactCell, CursorBlinkStyle,
+    CursorShape, CursorState, HyperlinkSpec, KeyCode, KeyEventKind, KittyKeyboardFlags,
+    MAX_MINIMAP_RUNS, MINIMAP_RUN_BG_ONLY, MINIMAP_RUN_BOLD, MINIMAP_RUN_DIM, MinimapBucket,
+    MinimapRun, MinimapSnapshot, Modifiers, ModifyOtherKeysMode, MouseButton, MouseEventKind,
     NotificationProtocol, Osc133Marker, PackedColor, PromptMark, PromptMarkStatus, RowFlags,
     ScrollbarMode, SearchMatch, SearchMatchSnapshot, SearchQuery, SelectionPoint,
     SessionScrollMetrics, TerminalCell, TerminalInputEvent, TerminalKeyEvent, TerminalModeFlags,

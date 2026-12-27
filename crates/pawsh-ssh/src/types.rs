@@ -438,6 +438,9 @@ pub struct SshProfile {
     pub tags: Vec<String>,
     #[serde(default)]
     pub color_tag: Option<String>,
+    /// Optional per-host `TERM` value sent in SSH `pty-req` (overrides global `terminal.term`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term: Option<String>,
     #[serde(default)]
     pub startup_command: Option<String>,
     /// Opt-in per-host remote shell-integration bootstrap mode (`off`, `inject_memory`, `install_remote`).
@@ -521,6 +524,7 @@ impl SshProfile {
             favorite: false,
             tags: Vec::new(),
             color_tag: None,
+            term: None,
             startup_command: None,
             remote_shell_integration: RemoteShellIntegrationMode::Off,
             notes: None,
@@ -547,6 +551,20 @@ impl SshProfile {
         } else {
             self.name.clone()
         }
+    }
+
+    /// Resolves the effective `TERM` value for SSH `pty-req`, preferring this profile's
+    /// explicit `term` override, then `default_term`, and finally `"xterm-256color"`.
+    pub fn effective_term(&self, default_term: &str) -> String {
+        if let Some(ref custom) = self.term
+            && let Some(clean) = sanitize_ssh_term(custom)
+        {
+            return clean;
+        }
+        if let Some(clean) = sanitize_ssh_term(default_term) {
+            return clean;
+        }
+        DEFAULT_SSH_TERM.to_string()
     }
 
     /// Encodes this [`SshProfile`] as a transport-agnostic [`SessionTarget`] (`transport_id = "ssh"`).
@@ -592,6 +610,25 @@ impl SshProfile {
         target.decode_payload::<Self>().map_err(|err| {
             TransportError::ConnectionFailed(format!("invalid SSH profile payload: {err}"))
         })
+    }
+}
+
+/// Default SSH `pty-req` terminal type when neither profile nor global config specifies one.
+pub const DEFAULT_SSH_TERM: &str = "xterm-256color";
+
+/// Validates and sanitizes an SSH `TERM` value (`1..=64` ASCII graphic chars, no whitespace/NUL).
+pub fn sanitize_ssh_term(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
     }
 }
 
@@ -1057,5 +1094,26 @@ mod tests {
         let zh = warn.localized_message(pawsh_core::Locale::ZhCn);
         assert!(en.contains("prod-1") && en.contains("permission denied"));
         assert!(zh.contains("prod-1") && zh.contains("permission denied"));
+    }
+
+    #[test]
+    fn sanitize_ssh_term_matches_local_term_validation_and_rejects_path_separators() {
+        assert_eq!(sanitize_ssh_term("pawsh").as_deref(), Some("pawsh"));
+        assert_eq!(
+            sanitize_ssh_term("  xterm-256color  ").as_deref(),
+            Some("xterm-256color")
+        );
+        assert_eq!(
+            sanitize_ssh_term("tmux+256color.v1_test").as_deref(),
+            Some("tmux+256color.v1_test")
+        );
+        // Reject path separators (`/`, `\`), whitespace, control bytes, empty, and >64 chars.
+        assert_eq!(sanitize_ssh_term("xterm/evil"), None);
+        assert_eq!(sanitize_ssh_term("../pawsh"), None);
+        assert_eq!(sanitize_ssh_term(r"xterm\evil"), None);
+        assert_eq!(sanitize_ssh_term("xterm 256"), None);
+        assert_eq!(sanitize_ssh_term("xterm\0"), None);
+        assert_eq!(sanitize_ssh_term(""), None);
+        assert_eq!(sanitize_ssh_term(&"a".repeat(65)), None);
     }
 }

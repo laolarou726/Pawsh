@@ -11,12 +11,24 @@ use pawsh_core::{
 };
 
 /// Encodes a [`TerminalInputEvent`] using full terminal mode, Kitty Keyboard Protocol flags,
-/// and xterm `modifyOtherKeys` state.
+/// and xterm `modifyOtherKeys` state (defaulting DECSET 1016 SGR-Pixel mouse mode to `false`).
 pub fn encode_input_with_protocols(
     event: &TerminalInputEvent,
     mode: TermMode,
     kitty: KittyKeyboardFlags,
     modify_other_keys: ModifyOtherKeysMode,
+) -> Vec<u8> {
+    encode_input_with_mouse_mode(event, mode, kitty, modify_other_keys, false)
+}
+
+/// Encodes a [`TerminalInputEvent`] using full terminal mode, Kitty Keyboard Protocol flags,
+/// xterm `modifyOtherKeys` state, and DECSET 1016 (`sgr_pixel_mouse`) mouse reporting mode.
+pub fn encode_input_with_mouse_mode(
+    event: &TerminalInputEvent,
+    mode: TermMode,
+    kitty: KittyKeyboardFlags,
+    modify_other_keys: ModifyOtherKeysMode,
+    sgr_pixel_mouse: bool,
 ) -> Vec<u8> {
     match event {
         TerminalInputEvent::RawBytes(bytes) => bytes.clone(),
@@ -59,7 +71,16 @@ pub fn encode_input_with_protocols(
             col,
             row,
             modifiers,
-        } => encode_mouse(*kind, *button, *col, *row, *modifiers, mode),
+            pixel,
+        } => encode_mouse(
+            *kind,
+            *button,
+            (*col, *row),
+            *modifiers,
+            *pixel,
+            mode,
+            sgr_pixel_mouse,
+        ),
     }
 }
 
@@ -658,11 +679,13 @@ fn encode_legacy_key(code: KeyCode, modifiers: Modifiers, mode: TermMode) -> Vec
 fn encode_mouse(
     kind: MouseEventKind,
     button: Option<MouseButton>,
-    col: u16,
-    row: u16,
+    cell: (u16, u16),
     modifiers: Modifiers,
+    pixel: Option<(u16, u16)>,
     mode: TermMode,
+    sgr_pixel_mouse: bool,
 ) -> Vec<u8> {
+    let (col, row) = cell;
     let report_click = mode.contains(TermMode::MOUSE_REPORT_CLICK);
     let report_drag = mode.contains(TermMode::MOUSE_DRAG);
     let report_motion = mode.contains(TermMode::MOUSE_MOTION);
@@ -730,6 +753,18 @@ fn encode_mouse(
         cb |= 32;
     }
 
+    if sgr_pixel_mouse {
+        // DECSET 1016: SGR-Pixel mouse mode emits `\x1b[<btn;px_x;px_yM` / `m` using
+        // grid-origin pixel coordinates.
+        let (px_x, px_y) = pixel.unwrap_or((col, row));
+        let suffix = if kind == MouseEventKind::Release {
+            'm'
+        } else {
+            'M'
+        };
+        return format!("\x1b[<{cb};{px_x};{px_y}{suffix}").into_bytes();
+    }
+
     let x = col.saturating_add(1);
     let y = row.saturating_add(1);
 
@@ -740,6 +775,21 @@ fn encode_mouse(
             'M'
         };
         format!("\x1b[<{cb};{x};{y}{suffix}").into_bytes()
+    } else if mode.contains(TermMode::UTF8_MOUSE) {
+        let x10_cb = if kind == MouseEventKind::Release {
+            (cb & !0b11) | 3
+        } else {
+            cb
+        };
+        let mut out = vec![0x1b, b'[', b'M', x10_cb.saturating_add(32)];
+        let mut buf = [0u8; 4];
+        if let Some(cx) = char::from_u32(u32::from(x.min(2015)).saturating_add(32)) {
+            out.extend_from_slice(cx.encode_utf8(&mut buf).as_bytes());
+        }
+        if let Some(cy) = char::from_u32(u32::from(y.min(2015)).saturating_add(32)) {
+            out.extend_from_slice(cy.encode_utf8(&mut buf).as_bytes());
+        }
+        out
     } else {
         let x10_cb = if kind == MouseEventKind::Release {
             (cb & !0b11) | 3

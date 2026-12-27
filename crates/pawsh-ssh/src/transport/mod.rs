@@ -77,6 +77,7 @@ pub struct SshTransport {
     reconnect_policy: ReconnectPolicy,
     lifecycle_monitor: Option<SystemLifecycleMonitor>,
     connect_timeout: Duration,
+    default_term: String,
     active: Mutex<Option<ActiveSession>>,
     live_session: Arc<Mutex<Option<LiveSshSession>>>,
     last_error: Arc<Mutex<Option<String>>>,
@@ -117,10 +118,25 @@ impl SshTransport {
             reconnect_policy,
             lifecycle_monitor: None,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            default_term: crate::types::DEFAULT_SSH_TERM.to_string(),
             active: Mutex::new(None),
             live_session: Arc::new(Mutex::new(None)),
             last_error: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Configures the fallback `TERM` string sent in SSH `pty-req` when the host profile does
+    /// not specify a per-host `term` override.
+    pub fn with_default_term(mut self, term: impl Into<String>) -> Self {
+        let raw = term.into();
+        self.default_term = crate::types::sanitize_ssh_term(&raw)
+            .unwrap_or_else(|| crate::types::DEFAULT_SSH_TERM.to_string());
+        self
+    }
+
+    /// Returns the effective `TERM` string that will be sent in SSH `pty-req`.
+    pub fn effective_term(&self) -> String {
+        self.profile.effective_term(&self.default_term)
     }
 
     /// Configures the TCP connection timeout for this transport.
@@ -354,6 +370,7 @@ impl SessionTransport for SshTransport {
             lifecycle_monitor: self.lifecycle_monitor.clone(),
             live_session_slot: Arc::clone(&self.live_session),
             connect_timeout: self.connect_timeout,
+            default_term: self.default_term.clone(),
             output_tx,
             control_tx,
             cmd_rx,
@@ -2086,5 +2103,31 @@ mod tests {
             [SshSessionWarningKind::RemoteShellIntegrationFailed { detail }]
                 if detail.contains("read-only file system")
         ));
+    }
+
+    #[test]
+    fn ssh_transport_propagates_configured_term_and_per_host_override() {
+        let mut profile = SshProfile::new("prod", "10.0.0.10", "ops");
+        // Default without overrides falls back to xterm-256color.
+        let t_default = SshTransport::new(SessionId::new(), profile.clone());
+        assert_eq!(t_default.effective_term(), "xterm-256color");
+
+        // Global terminal.term setting propagates cleanly to SSH transport.
+        let t_global =
+            SshTransport::new(SessionId::new(), profile.clone()).with_default_term("pawsh");
+        assert_eq!(t_global.effective_term(), "pawsh");
+
+        // Invalid/unsafe TERM string sanitizes back to xterm-256color.
+        let t_bad =
+            SshTransport::new(SessionId::new(), profile.clone()).with_default_term("bad term\n");
+        assert_eq!(t_bad.effective_term(), "xterm-256color");
+
+        // Per-host SSH profile override wins over global default_term and round-trips via SessionTarget.
+        profile.term = Some("xterm-direct".to_string());
+        let target = profile.to_session_target();
+        let restored = SshProfile::from_session_target(&target).expect("roundtrip SshProfile");
+        assert_eq!(restored.term.as_deref(), Some("xterm-direct"));
+        let t_override = SshTransport::new(SessionId::new(), restored).with_default_term("pawsh");
+        assert_eq!(t_override.effective_term(), "xterm-direct");
     }
 }

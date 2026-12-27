@@ -14,6 +14,7 @@ use crate::shell_integration::{
     PAWSH_DISABLE_SHELL_INTEGRATION_ENV, PAWSH_SHELL_INTEGRATION_ENV, default_runtime_base_dir,
     ensure_bundle_materialized, plan_shell_injection,
 };
+use crate::terminfo::compose_terminfo_dirs;
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use parking_lot::{Mutex, RwLock};
@@ -103,6 +104,8 @@ pub struct LocalPtyTransport {
     target: SessionTarget,
     config: LocalShellConfig,
     resolved_program: String,
+    default_term: String,
+    terminfo_dir: Option<PathBuf>,
     shell_integration_auto: bool,
     shell_integration_runtime_dir: Option<PathBuf>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -131,6 +134,8 @@ impl LocalPtyTransport {
             target: SessionTarget::local(&config),
             config,
             resolved_program,
+            default_term: "xterm-256color".to_string(),
+            terminfo_dir: None,
             shell_integration_auto,
             shell_integration_runtime_dir: None,
             master: Mutex::new(None),
@@ -139,6 +144,22 @@ impl LocalPtyTransport {
             started: AtomicBool::new(false),
             closed: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Sets the default `TERM` advertised at PTY spawn (overridden if `config.env` sets `TERM`).
+    pub fn with_default_term(mut self, term: impl Into<String>) -> Self {
+        let raw = term.into();
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+            self.default_term = trimmed.to_string();
+        }
+        self
+    }
+
+    /// Prepends `dir` to `TERMINFO_DIRS` at PTY spawn so `TERM=pawsh` resolves cleanly.
+    pub fn with_terminfo_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.terminfo_dir = Some(dir.into());
+        self
     }
 
     /// Overrides the runtime/cache directory used to materialize embedded shell-integration
@@ -297,10 +318,17 @@ impl LocalPtyTransport {
             cmd.cwd(home);
         }
 
-        cmd.env("TERM", "xterm-256color");
+        cmd.env("TERM", &self.default_term);
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "Pawsh");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+        if let Some(ref ti_dir) = self.terminfo_dir {
+            let existing = cmd
+                .get_env("TERMINFO_DIRS")
+                .and_then(std::ffi::OsStr::to_str);
+            let composed = compose_terminfo_dirs(ti_dir, existing);
+            cmd.env("TERMINFO_DIRS", composed);
+        }
 
         // Ensure a valid UTF-8 locale and pager charset across Windows, macOS, and Linux so
         // editors (`vim`, `nano`, `emacs`) and pagers (`less`, `git diff`, `git log`) render
@@ -2460,6 +2488,40 @@ mod tests {
         assert!(
             !ps_out.contains(r"\\?\"),
             "powershell.exe must not receive verbatim \\\\?\\ prefix, got: {ps_out:?}"
+        );
+    }
+
+    #[test]
+    fn local_pty_build_command_propagates_configured_term_and_terminfo_dirs() {
+        let mut cfg = LocalShellConfig::default();
+        let ti_dir = PathBuf::from("/tmp/pawsh-test-terminfo");
+        let transport = LocalPtyTransport::new(SessionId::new(), cfg.clone())
+            .with_default_term("pawsh")
+            .with_terminfo_dir(&ti_dir);
+        let (_, cmd) = transport.build_command();
+        assert_eq!(
+            cmd.get_env("TERM").and_then(std::ffi::OsStr::to_str),
+            Some("pawsh")
+        );
+        let ti_env = cmd
+            .get_env("TERMINFO_DIRS")
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("TERMINFO_DIRS should be set");
+        assert!(ti_env.starts_with("/tmp/pawsh-test-terminfo"));
+        let sep = if cfg!(windows) { ';' } else { ':' };
+        assert!(
+            ti_env.ends_with(sep),
+            "TERMINFO_DIRS must end with separator for system fallback: {ti_env}"
+        );
+
+        // Explicit per-profile `config.env["TERM"]` overrides the global default_term.
+        cfg.env
+            .insert("TERM".to_string(), "xterm-direct".to_string());
+        let overridden = LocalPtyTransport::new(SessionId::new(), cfg).with_default_term("pawsh");
+        let (_, cmd2) = overridden.build_command();
+        assert_eq!(
+            cmd2.get_env("TERM").and_then(std::ffi::OsStr::to_str),
+            Some("xterm-direct")
         );
     }
 }

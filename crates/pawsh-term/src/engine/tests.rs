@@ -403,6 +403,7 @@ fn input_encoding_keys_decckm_paste_and_sgr_mouse() {
             col: 4,
             row: 9,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         [] as [u8; 0]
     );
@@ -415,6 +416,7 @@ fn input_encoding_keys_decckm_paste_and_sgr_mouse() {
             col: 4,
             row: 9,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         b"\x1b[<0;5;10M".to_vec()
     );
@@ -425,6 +427,7 @@ fn input_encoding_keys_decckm_paste_and_sgr_mouse() {
             col: 4,
             row: 9,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         b"\x1b[<0;5;10m".to_vec()
     );
@@ -435,6 +438,7 @@ fn input_encoding_keys_decckm_paste_and_sgr_mouse() {
             col: 2,
             row: 3,
             modifiers: Modifiers::CTRL,
+            pixel: None,
         }),
         b"\x1b[<80;3;4M".to_vec()
     );
@@ -578,6 +582,7 @@ fn input_encoding_all_function_keys_editing_keys_and_x10_mouse() {
             col: 0,
             row: 0,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         b"\x1b[A"
     );
@@ -591,6 +596,7 @@ fn input_encoding_all_function_keys_editing_keys_and_x10_mouse() {
             col: 0,
             row: 0,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         vec![0x1b, b'[', b'M', 32, 33, 33]
     );
@@ -601,6 +607,7 @@ fn input_encoding_all_function_keys_editing_keys_and_x10_mouse() {
             col: 0,
             row: 0,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         vec![0x1b, b'[', b'M', 35, 33, 33]
     );
@@ -716,6 +723,7 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
                     col: 10,
                     row: 5,
                     modifiers: mods,
+                    pixel: None,
                 });
                 assert!(
                     encoded.is_empty(),
@@ -733,6 +741,7 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
             col: 0,
             row: 0,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         b"\x1b[B"
     );
@@ -744,6 +753,7 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
             col: 0,
             row: 0,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         [] as [u8; 0]
     );
@@ -755,6 +765,7 @@ fn mouse_wheel_never_emits_bytes_on_primary_screen_when_mouse_tracking_off() {
             col: 0,
             row: 0,
             modifiers: Modifiers::empty(),
+            pixel: None,
         }),
         [] as [u8; 0]
     );
@@ -2458,4 +2469,198 @@ fn osc133_command_finished_and_prompt_start_clear_stale_progress() {
         engine.take_progress_change(),
         Some(TerminalProgress::HIDDEN)
     );
+}
+
+#[test]
+fn decset_1016_sgr_pixel_mouse_mode_encodes_press_release_drag_wheel_and_modifiers() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 100);
+    // Query 1016 before enabling -> reset (2)
+    engine.process_bytes(b"\x1b[?1016$p");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?1016;2$y".to_vec()]);
+
+    // Enable button-event tracking (1002) + SGR-Pixel (1016)
+    engine.process_bytes(b"\x1b[?1002h\x1b[?1016h");
+    assert!(
+        engine
+            .mode_flags()
+            .contains(TerminalModeFlags::SGR_PIXEL_MOUSE)
+    );
+    assert!(!engine.mode_flags().contains(TerminalModeFlags::SGR_MOUSE));
+    assert!(engine.is_sgr_pixel_mouse());
+
+    // Query 1016 while enabled -> set (1)
+    engine.process_bytes(b"\x1b[?1016$p");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?1016;1$y".to_vec()]);
+
+    // Press at cell (4, 9) with exact pixel position (37, 162) -> `\x1b[<0;37;162M`
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::Left),
+            col: 4,
+            row: 9,
+            modifiers: Modifiers::empty(),
+            pixel: Some((37, 162)),
+        }),
+        b"\x1b[<0;37;162M".to_vec()
+    );
+
+    // Release -> trailing lowercase 'm'
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Release,
+            button: Some(MouseButton::Left),
+            col: 4,
+            row: 9,
+            modifiers: Modifiers::empty(),
+            pixel: Some((37, 162)),
+        }),
+        b"\x1b[<0;37;162m".to_vec()
+    );
+
+    // Drag with Shift+Alt+Ctrl modifiers (btn 2 + 4 + 8 + 16 + 32 = 62)
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Drag,
+            button: Some(MouseButton::Right),
+            col: 10,
+            row: 12,
+            modifiers: Modifiers::SHIFT | Modifiers::ALT | Modifiers::CTRL,
+            pixel: Some((412, 295)),
+        }),
+        b"\x1b[<62;412;295M".to_vec()
+    );
+
+    // WheelDown with Ctrl (65 | 16 = 81)
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::WheelDown),
+            col: 2,
+            row: 3,
+            modifiers: Modifiers::CTRL,
+            pixel: Some((21, 58)),
+        }),
+        b"\x1b[<81;21;58M".to_vec()
+    );
+
+    // Switching to SGR 1006 disables 1016 (mutually exclusive) and reports 1-based cell coords.
+    engine.process_bytes(b"\x1b[?1006h");
+    assert!(!engine.is_sgr_pixel_mouse());
+    assert!(engine.mode_flags().contains(TerminalModeFlags::SGR_MOUSE));
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::Left),
+            col: 4,
+            row: 9,
+            modifiers: Modifiers::empty(),
+            pixel: Some((37, 162)),
+        }),
+        b"\x1b[<0;5;10M".to_vec()
+    );
+
+    // Re-enable 1016 then disable explicitly with `?1016l` -> falls back to X10.
+    engine.process_bytes(b"\x1b[?1016h\x1b[?1016l");
+    assert!(!engine.is_sgr_pixel_mouse());
+    assert!(!engine.mode_flags().contains(TerminalModeFlags::SGR_MOUSE));
+}
+
+#[test]
+fn custom_word_separators_control_double_click_word_selection() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(60, 4), 100);
+    engine.process_bytes(b"foo/bar-baz:qux\r\n");
+
+    // Default separators include `:` but NOT `/` or `-` -> clicking on `bar` selects `foo/bar-baz`.
+    engine.select_word(5, 0);
+    assert_eq!(engine.selected_text().as_deref(), Some("foo/bar-baz"));
+
+    // Custom separators including `/` and `-` isolate `bar` cleanly.
+    engine.set_word_separators(" /:-");
+    engine.select_word(5, 0);
+    assert_eq!(engine.selected_text().as_deref(), Some("bar"));
+
+    // Updating scrollback preserves configured word separators.
+    engine.set_scrollback_capacity(500);
+    engine.select_word(5, 0);
+    assert_eq!(engine.selected_text().as_deref(), Some("bar"));
+}
+
+#[test]
+fn ambiguous_width_narrow_vs_wide_controls_cell_layout_and_selection() {
+    // Representative East Asian Ambiguous characters: α (Greek), ─ (box), ★ (star), … (ellipsis).
+    let sample = "α─★…X";
+
+    // 1. Default Narrow mode: each ambiguous char occupies 1 cell -> 'X' sits at column 4.
+    let mut narrow = TerminalEngine::new(TerminalSize::new(20, 4), 100);
+    assert_eq!(narrow.ambiguous_width(), AmbiguousWidth::Narrow);
+    narrow.process_bytes(sample.as_bytes());
+    let snap_n = narrow.snapshot();
+    assert_eq!(snap_n.cell_at(0, 0).unwrap().ch, 'α');
+    assert!(
+        !snap_n
+            .cell_at(0, 0)
+            .unwrap()
+            .flags
+            .contains(CellFlags::WIDE_CHAR)
+    );
+    assert_eq!(snap_n.cell_at(1, 0).unwrap().ch, '─');
+    assert_eq!(snap_n.cell_at(2, 0).unwrap().ch, '★');
+    assert_eq!(snap_n.cell_at(3, 0).unwrap().ch, '…');
+    assert_eq!(snap_n.cell_at(4, 0).unwrap().ch, 'X');
+
+    // 2. Wide mode: each ambiguous char occupies 2 cells (WIDE_CHAR + WIDE_CHAR_SPACER) -> 'X' at col 8!
+    let mut wide = TerminalEngine::new(TerminalSize::new(20, 4), 100);
+    wide.set_ambiguous_width(AmbiguousWidth::Wide);
+    wide.process_bytes(sample.as_bytes());
+    let snap_w = wide.snapshot();
+    for (idx, expected) in ['α', '─', '★', '…'].into_iter().enumerate() {
+        let col = idx * 2;
+        let c = snap_w.cell_at(col, 0).unwrap();
+        let sp = snap_w.cell_at(col + 1, 0).unwrap();
+        assert_eq!(c.ch, expected, "expected {expected} at col {col}");
+        assert!(
+            c.flags.contains(CellFlags::WIDE_CHAR),
+            "expected WIDE_CHAR for {expected:?} (U+{:04X}) at col {col}, got {:?}, is_ambig={}",
+            expected as u32,
+            c.flags,
+            is_ambiguous_wide_char(expected),
+        );
+        assert!(sp.flags.contains(CellFlags::WIDE_CHAR_SPACER));
+    }
+    assert_eq!(snap_w.cell_at(8, 0).unwrap().ch, 'X');
+
+    // Selection across wide ambiguous cells extracts clean text without spurious spacer blanks.
+    wide.start_selection(pawsh_core::SelectionPoint { line: 0, col: 0 }, false);
+    wide.update_selection(pawsh_core::SelectionPoint { line: 0, col: 8 });
+    assert_eq!(wide.selected_text().as_deref(), Some("α─★…X"));
+}
+
+#[test]
+fn scrollback_tail_export_and_sanitized_restore_roundtrip() {
+    let mut src = TerminalEngine::new(TerminalSize::new(40, 5), 100);
+    for i in 1..=12 {
+        src.process_bytes(format!("\x1b[32mline-{i:02}\x1b[0m\r\n").as_bytes());
+    }
+    let tail = src.export_scrollback_tail_ansi(4);
+    assert!(!tail.contains("line-08"));
+    assert!(tail.contains("line-09"));
+    assert!(tail.contains("line-12"));
+
+    // Inject malicious BEL and OSC 52 clipboard query into restored payload: restore MUST sanitize them.
+    let mut tainted = tail.into_bytes();
+    tainted.extend_from_slice(b"\x07\x1b]52;c;?\x07\x1b[6n");
+
+    let mut dst = TerminalEngine::new(TerminalSize::new(40, 5), 100);
+    dst.restore_scrollback_ansi(&tainted);
+    assert!(!dst.take_bell());
+    assert!(dst.take_clipboard_loads().is_empty());
+    assert_eq!(dst.take_pty_writes(), Vec::<Vec<u8>>::new());
+    let restored = dst.export_plain_text(crate::ExportScope::All);
+    assert!(restored.contains("line-09"));
+    assert!(restored.contains("line-12"));
+
+    // Alt-screen sessions return empty scrollback tail (never persist vim/htop buffers).
+    src.process_bytes(b"\x1b[?1049hALT_CONTENT");
+    assert_eq!(src.export_scrollback_tail_ansi(100), "");
 }

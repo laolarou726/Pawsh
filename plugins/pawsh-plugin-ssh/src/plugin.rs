@@ -320,6 +320,10 @@ pub struct SshSharedState {
     pub watcher_running: Arc<AtomicBool>,
     /// Thread-safe background runtime state for the Built-in SSH Key Manager modal.
     pub key_manager_runtime: Arc<RwLock<KeyManagerRuntime>>,
+    /// Fallback `TERM` value propagated to SSH PTY requests when no settings bridge is present.
+    pub default_term: String,
+    /// Optional Core read-only config snapshot bridge for live `terminal.term` propagation.
+    pub settings_snapshot: Option<Arc<dyn pawsh_plugin_api::SettingsSnapshotProvider>>,
     /// Core `"pawsh-io"` Tokio runtime handle synced from [`AsyncRuntimeService`].
     pub runtime_handle: Option<tokio::runtime::Handle>,
     /// Lazy fallback Tokio runtime used when running outside the full Core workbench (e.g. tests).
@@ -374,6 +378,8 @@ impl Default for SshSharedState {
             watcher_wake: Arc::new(tokio::sync::Notify::new()),
             watcher_running: Arc::new(AtomicBool::new(false)),
             key_manager_runtime: Arc::new(RwLock::new(KeyManagerRuntime::default())),
+            default_term: pawsh_ssh::types::DEFAULT_SSH_TERM.to_string(),
+            settings_snapshot: None,
             runtime_handle: None,
             fallback_runtime: OnceLock::new(),
         }
@@ -383,6 +389,23 @@ impl Default for SshSharedState {
 impl SshSharedState {
     pub fn set_runtime_handle(&mut self, handle: tokio::runtime::Handle) {
         self.runtime_handle = Some(handle);
+    }
+
+    /// Resolves the live global `terminal.term` setting from Core (or fallback `default_term`).
+    pub fn resolved_default_term(&self) -> String {
+        if let Some(ref provider) = self.settings_snapshot {
+            let (_, table) = provider.current_config_table();
+            if let Some(raw) = table
+                .get("terminal")
+                .and_then(|t| t.get("term"))
+                .and_then(toml::Value::as_str)
+                && let Some(clean) = pawsh_ssh::types::sanitize_ssh_term(raw)
+            {
+                return clean;
+            }
+        }
+        pawsh_ssh::types::sanitize_ssh_term(&self.default_term)
+            .unwrap_or_else(|| pawsh_ssh::types::DEFAULT_SSH_TERM.to_string())
     }
 
     /// Returns a Tokio runtime handle for async `ssh-copy-id` / SFTP operations.
@@ -1065,7 +1088,7 @@ impl TransportProvider for SshTransportProvider {
         target: &SessionTarget,
     ) -> Result<Box<dyn SessionTransport>, TransportError> {
         ensure_agents_probed_async(&self.shared, None, false);
-        let (store, policy, default_reconnect, jump_profiles, session_registry) = {
+        let (store, policy, default_reconnect, jump_profiles, session_registry, default_term) = {
             let st = self.shared.read();
             (
                 Arc::clone(&st.credential_store),
@@ -1073,11 +1096,13 @@ impl TransportProvider for SshTransportProvider {
                 st.reconnect_policy,
                 st.all_profiles_for_jump_resolution(),
                 Arc::clone(&st.session_registry),
+                st.resolved_default_term(),
             )
         };
         let profile = SshProfile::from_session_target(target)?;
         let effective_reconnect = profile.reconnect.unwrap_or(default_reconnect);
         let transport = SshTransport::new(session_id, profile)
+            .with_default_term(default_term)
             .with_credential_store(store)
             .with_credential_policy(policy)
             .with_session_registry(session_registry)
@@ -1139,11 +1164,16 @@ impl PawshPlugin for SshPlugin {
             .services()
             .get::<AsyncRuntimeService>()
             .map(|svc| svc.handle().clone());
+        let settings_snapshot = ctx
+            .services()
+            .get::<Arc<dyn pawsh_plugin_api::SettingsSnapshotProvider>>()
+            .map(|svc| Arc::clone(&*svc));
         let (registry, shared_profiles, async_config_path) = {
             let mut st = self.shared.write();
             if let Some(ref handle) = async_handle {
                 st.set_runtime_handle(handle.clone());
             }
+            st.settings_snapshot = settings_snapshot;
             st.apply_config(cfg);
             st.active = true;
             let async_path = if async_handle.is_some() {

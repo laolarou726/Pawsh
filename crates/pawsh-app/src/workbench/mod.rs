@@ -20,6 +20,7 @@ pub mod observer_bridge;
 pub mod pane_appearance;
 pub mod plugin_window;
 pub mod quake_hotkey;
+pub mod scrollback_persistence;
 pub mod state;
 pub mod titlebar;
 pub mod window_drag;

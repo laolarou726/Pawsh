@@ -6495,6 +6495,9 @@ dependencies = [
  "image",
  "libc",
  "lru",
+ "objc2-core-foundation",
+ "objc2-security",
+ "oo7",
  "parking_lot 0.13.0",
  "pawsh-components",
  "pawsh-config",
@@ -6555,6 +6558,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "windows 0.101.0",
+ "zeroize",
  "zip",
 ]
 
@@ -7341,6 +7346,7 @@ dependencies = [
  "bytes",
  "criterion",
  "dirs 7.0.0",
+ "libc",
  "memchr",
  "parking_lot 0.13.0",
  "pawsh-core",
@@ -7353,6 +7359,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "unicode-bidi",
+ "unicode-width",
  "vte",
 ]
 

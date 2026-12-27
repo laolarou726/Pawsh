@@ -231,6 +231,8 @@ pub struct TerminalPaneView {
     drag_autoscroll_task: Option<Task<()>>,
     reported_mouse_button: Option<TermMouseButton>,
     last_reported_mouse_cell: Option<(u16, u16)>,
+    last_reported_mouse_pixel: Option<(u16, u16)>,
+    kitty_anim_task: Option<(Instant, Task<()>)>,
     pane_context_menu: PresenceSlot<PaneContextMenuState>,
     pane_context_menu_seq: u64,
     host_renders_context_menu: bool,
@@ -370,6 +372,8 @@ impl TerminalPaneView {
             drag_autoscroll_task: None,
             reported_mouse_button: None,
             last_reported_mouse_cell: None,
+            last_reported_mouse_pixel: None,
+            kitty_anim_task: None,
             pane_context_menu: PresenceSlot::for_popover(&motion),
             pane_context_menu_seq: 0,
             host_renders_context_menu: false,
@@ -941,6 +945,7 @@ impl TerminalPaneView {
                         if worker.take_dirty() {
                             pane.snapshot = worker.latest_snapshot();
                             pane.sync_blink_timer(cx);
+                            pane.sync_kitty_animation_timer(pane.reduce_motion, cx);
                             pane.record_cursor_trail_if_active(cx);
                             pane.reconcile_external_snapshot_scroll();
                             pane.sync_workbench_overlays_if_changed(cx);
@@ -956,6 +961,7 @@ impl TerminalPaneView {
         });
         self.dirty_pump_task = Some(task);
         self.sync_blink_timer(cx);
+        self.sync_kitty_animation_timer(self.reduce_motion, cx);
         cx.notify();
     }
 
@@ -1053,6 +1059,7 @@ impl TerminalPaneView {
         if blink_changed {
             self.cursor_phase_start = Instant::now();
             self.sync_blink_timer(cx);
+            self.sync_kitty_animation_timer(self.reduce_motion, cx);
         }
         self.sync_worker_protocol_metrics();
         match self.terminal_settings.clipboard_read_policy {
@@ -1105,6 +1112,7 @@ impl TerminalPaneView {
                 self.last_cursor_sig = None;
             }
             self.sync_blink_timer(cx);
+            self.sync_kitty_animation_timer(self.reduce_motion, cx);
             if became_visible {
                 self.sync_workbench_overlays_if_changed(cx);
             }
@@ -1133,6 +1141,7 @@ impl TerminalPaneView {
             self.cursor_phase_start = Instant::now();
         }
         self.sync_blink_timer(cx);
+        self.sync_kitty_animation_timer(self.reduce_motion, cx);
         cx.notify();
     }
 
@@ -1753,6 +1762,93 @@ impl TerminalPaneView {
         )
     }
 
+    /// Computes exact pixel coordinates `(x, y)` relative to the terminal grid origin
+    /// for DECSET 1016 (SGR-Pixel) mouse reporting.
+    pub(super) fn local_pixel_for_window_pos(&self, window_pos: Point<Pixels>) -> (u16, u16) {
+        let bounds = self.bounds_cell.get();
+        let padding = self.theme.surface_style.terminal_padding;
+        let gx = f32::from(window_pos.x - bounds.origin.x) - padding;
+        let gy = f32::from(window_pos.y - bounds.origin.y) - padding - self.scroll_offset_y();
+        let clamped_x = if gx.is_finite() {
+            gx.round().clamp(0.0, f32::from(u16::MAX))
+        } else {
+            0.0
+        };
+        let clamped_y = if gy.is_finite() {
+            gy.round().clamp(0.0, f32::from(u16::MAX))
+        } else {
+            0.0
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped finite pixel coordinate strictly within 0..=u16::MAX"
+        )]
+        {
+            (clamped_x as u16, clamped_y as u16)
+        }
+    }
+
+    /// Schedules a one-shot wakeup for active Kitty graphics animations ONLY while visible,
+    /// active, non-reduced-motion, and an animation is actively playing (zero idle wakeups).
+    fn sync_kitty_animation_timer(&mut self, reduce_motion: bool, cx: &mut Context<Self>) {
+        if !self.is_visible
+            || !self.window_active
+            || reduce_motion
+            || self.motion.effective_reduced_motion
+            || !self
+                .snapshot
+                .mode
+                .contains(TerminalModeFlags::HAS_INLINE_GRAPHICS)
+        {
+            self.kitty_anim_task = None;
+            return;
+        }
+        let Some(deadline) = self
+            .worker
+            .as_ref()
+            .and_then(SessionWorkerHandle::next_animation_deadline)
+        else {
+            self.kitty_anim_task = None;
+            return;
+        };
+        if self
+            .kitty_anim_task
+            .as_ref()
+            .is_some_and(|(scheduled, _)| *scheduled == deadline)
+        {
+            return;
+        }
+        let delay = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(8));
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.kitty_anim_task = None;
+                let reduced = cx.reduce_motion();
+                pane.reduce_motion = reduced;
+                if !pane.is_visible
+                    || !pane.window_active
+                    || reduced
+                    || pane.motion.effective_reduced_motion
+                {
+                    return;
+                }
+                let advanced = pane
+                    .worker
+                    .as_ref()
+                    .is_some_and(|w| w.advance_animations(Instant::now()));
+                if advanced && let Some(worker) = &pane.worker {
+                    pane.snapshot = worker.latest_snapshot();
+                    cx.notify();
+                }
+                pane.sync_kitty_animation_timer(reduced, cx);
+            });
+        });
+        self.kitty_anim_task = Some((deadline, task));
+    }
+
     fn schedule_resize(&mut self, measured: TerminalSize, cx: &mut Context<Self>) {
         if self.sidebar_animating {
             self.pending_resize = None;
@@ -1863,6 +1959,7 @@ impl Render for TerminalPaneView {
         if self.should_run_blink_timer(reduce_motion) != self.blink_task.is_some() {
             self.sync_blink_timer(cx);
         }
+        self.sync_kitty_animation_timer(reduce_motion, cx);
         self.emit_a11y_snapshot_if_active(cx);
         self.refresh_ghost_text();
         let active_ghost_text = self
@@ -2056,6 +2153,8 @@ impl Render for TerminalPaneView {
             Rc::clone(&self.bounds_cell),
         )
         .focused(self.is_focused)
+        .minimum_contrast(self.terminal_settings.effective_minimum_contrast())
+        .experimental_bidi(self.terminal_settings.experimental_bidi)
         .cursor_opacity(cursor_alpha)
         .cursor_rect_cell(Rc::clone(&self.cursor_rect_cell))
         .highlighter(self.highlighter.clone())

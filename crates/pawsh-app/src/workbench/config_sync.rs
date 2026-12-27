@@ -408,6 +408,12 @@ impl PawshWorkbench {
         self.sessions
             .set_auto_shell_integration(self.state.config.terminal.shell_integration.is_auto());
         self.sync_history_settings_to_service_and_panes(cx);
+        self.sessions
+            .set_terminal_term(self.state.config.terminal.effective_term());
+        self.sessions
+            .set_word_separators_all(self.state.config.terminal.word_separators.clone());
+        self.sessions
+            .set_ambiguous_width_all(self.state.config.terminal.ambiguous_width);
         self.resync_keybindings(cx);
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
@@ -1153,6 +1159,12 @@ impl PawshWorkbench {
         self.sessions
             .set_auto_shell_integration(self.state.config.terminal.shell_integration.is_auto());
         self.sync_history_settings_to_service_and_panes(cx);
+        self.sessions
+            .set_terminal_term(self.state.config.terminal.effective_term());
+        self.sessions
+            .set_word_separators_all(self.state.config.terminal.word_separators.clone());
+        self.sessions
+            .set_ambiguous_width_all(self.state.config.terminal.ambiguous_width);
         self.refresh_appearance(window, cx);
         self.refresh_highlighter(cx);
         self.refresh_environment_styles(cx);

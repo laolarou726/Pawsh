@@ -68,27 +68,30 @@ impl MinimapSearchTickCache {
                 let span_h = (track_h - 2.0).max(0.0);
                 let mut last_bucket_y: i32 = i32::MIN;
                 for m in search.matches.iter() {
-                    let rel = m.abs_line.saturating_sub(abs_top_line) as f32;
-                    let frac = (rel / denom).clamp(0.0, 1.0);
-                    let rel_y = frac * span_h;
-                    let bucket_f = (rel_y * 0.5).floor();
-                    let y_bucket = if bucket_f.is_finite() {
-                        let clamped = f64::from(bucket_f).clamp(0.0, f64::from(i32::MAX));
-                        #[expect(
-                            clippy::cast_possible_truncation,
-                            reason = "minimap search-tick vertical bucket index is finite and clamped into i32 bounds via exact f64 bounds"
-                        )]
-                        {
-                            clamped as i32
+                    let end_line = m.effective_end_abs_line();
+                    for line in m.abs_line..=end_line {
+                        let rel = line.saturating_sub(abs_top_line) as f32;
+                        let frac = (rel / denom).clamp(0.0, 1.0);
+                        let rel_y = frac * span_h;
+                        let bucket_f = (rel_y * 0.5).floor();
+                        let y_bucket = if bucket_f.is_finite() {
+                            let clamped = f64::from(bucket_f).clamp(0.0, f64::from(i32::MAX));
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "minimap search-tick vertical bucket index is finite and clamped into i32 bounds via exact f64 bounds"
+                            )]
+                            {
+                                clamped as i32
+                            }
+                        } else {
+                            i32::MAX
+                        };
+                        if y_bucket == last_bucket_y {
+                            continue;
                         }
-                    } else {
-                        i32::MAX
-                    };
-                    if y_bucket == last_bucket_y {
-                        continue;
+                        last_bucket_y = y_bucket;
+                        self.offsets.push(rel_y);
                     }
-                    last_bucket_y = y_bucket;
-                    self.offsets.push(rel_y);
                 }
             }
             self.snapshot = Some(Arc::clone(search));
@@ -973,11 +976,7 @@ mod tests {
 
         let make_snap = |count: usize, generation: u64| {
             let matches: Vec<SearchMatch> = (0..count)
-                .map(|i| SearchMatch {
-                    abs_line: i as u64,
-                    start_col: 0,
-                    end_col: 8,
-                })
+                .map(|i| SearchMatch::single_line(i as u64, 0, 8))
                 .collect();
             Arc::new(SearchMatchSnapshot {
                 query: SearchQuery::default(),

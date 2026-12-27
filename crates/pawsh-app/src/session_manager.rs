@@ -13,14 +13,15 @@
 use crate::workspace_hub::WorkspaceHubState;
 use parking_lot::RwLock;
 use pawsh_core::{
-    DesktopFramebuffer, DesktopLiveSettings, DesktopSession, DesktopSize, LOCAL_TRANSPORT_ID,
-    SessionControlEvent, SessionId, SessionTarget, SessionTransport, TerminalSize,
-    TransportControl, TransportError,
+    AmbiguousWidth, DesktopFramebuffer, DesktopLiveSettings, DesktopSession, DesktopSize,
+    LOCAL_TRANSPORT_ID, SessionControlEvent, SessionId, SessionTarget, SessionTransport,
+    TerminalSize, TransportControl, TransportError,
 };
 use pawsh_plugin_api::PluginHost;
 use pawsh_term::LocalPtyTransport;
 use pawsh_term::worker::{SessionWorkerHandle, WorkerConfig};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 use tokio::sync::{Notify, mpsc};
@@ -54,6 +55,10 @@ pub struct SessionManager {
     desktop_sessions: HashMap<SessionId, DesktopSessionEntry>,
     control_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
     auto_shell_integration: bool,
+    terminal_term: String,
+    terminfo_dir: Option<PathBuf>,
+    word_separators: String,
+    ambiguous_width: AmbiguousWidth,
 }
 
 impl SessionManager {
@@ -84,6 +89,10 @@ impl SessionManager {
                 desktop_sessions: HashMap::new(),
                 control_tx,
                 auto_shell_integration: true,
+                terminal_term: pawsh_config::default_term(),
+                terminfo_dir: None,
+                word_separators: pawsh_config::default_word_separators(),
+                ambiguous_width: AmbiguousWidth::Narrow,
             },
             control_rx,
         )
@@ -107,6 +116,10 @@ impl SessionManager {
                 desktop_sessions: HashMap::new(),
                 control_tx,
                 auto_shell_integration: true,
+                terminal_term: pawsh_config::default_term(),
+                terminfo_dir: None,
+                word_separators: pawsh_config::default_word_separators(),
+                ambiguous_width: AmbiguousWidth::Narrow,
             },
             control_rx,
         )
@@ -122,6 +135,39 @@ impl SessionManager {
     #[must_use]
     pub const fn auto_shell_integration(&self) -> bool {
         self.auto_shell_integration
+    }
+
+    /// Configures the default `TERM` environment variable for newly spawned local PTY sessions.
+    pub fn set_terminal_term(&mut self, term: impl Into<String>) {
+        self.terminal_term = pawsh_config::TerminalSettings::sanitize_term(&term.into());
+    }
+
+    /// Configures the `<config>/terminfo` directory prepended to `TERMINFO_DIRS` at PTY spawn.
+    pub fn set_terminfo_dir(&mut self, dir: Option<PathBuf>) {
+        self.terminfo_dir = dir;
+    }
+
+    /// Updates semantic double-click word separator characters across all live and future sessions.
+    pub fn set_word_separators_all(&mut self, separators: impl Into<String>) {
+        let next = separators.into();
+        if self.word_separators == next {
+            return;
+        }
+        self.word_separators = next;
+        for entry in self.sessions.values() {
+            entry.worker.set_word_separators(&self.word_separators);
+        }
+    }
+
+    /// Updates Unicode East Asian Ambiguous width policy across all live and future sessions.
+    pub fn set_ambiguous_width_all(&mut self, width: AmbiguousWidth) {
+        if self.ambiguous_width == width {
+            return;
+        }
+        self.ambiguous_width = width;
+        for entry in self.sessions.values() {
+            entry.worker.set_ambiguous_width(width);
+        }
     }
 
     pub fn runtime(&self) -> &Arc<Runtime> {
@@ -242,14 +288,21 @@ impl SessionManager {
         target: &SessionTarget,
         plugin_host: &PluginHost,
         auto_shell_integration: bool,
+        terminal_term: &str,
+        terminfo_dir: Option<&PathBuf>,
     ) -> Result<Box<dyn SessionTransport>, TransportError> {
         if target.transport_id == LOCAL_TRANSPORT_ID {
             let local_cfg = target.as_local_config().unwrap_or_default();
-            Ok(Box::new(LocalPtyTransport::new_with_shell_integration(
+            let mut transport = LocalPtyTransport::new_with_shell_integration(
                 session_id,
                 local_cfg,
                 auto_shell_integration,
-            )))
+            )
+            .with_default_term(terminal_term.to_string());
+            if let Some(dir) = terminfo_dir {
+                transport = transport.with_terminfo_dir(dir.clone());
+            }
+            Ok(Box::new(transport))
         } else {
             let provider = plugin_host
                 .transport_provider(&target.transport_id)
@@ -293,6 +346,8 @@ impl SessionManager {
             target,
             plugin_host,
             self.auto_shell_integration,
+            &self.terminal_term,
+            self.terminfo_dir.as_ref(),
         )
         .map_err(|err| {
             tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to build session transport");
@@ -328,6 +383,8 @@ impl SessionManager {
             on_frame_dirty,
             worker_control_tx,
         );
+        handle.set_word_separators(&self.word_separators);
+        handle.set_ambiguous_width(self.ambiguous_width);
 
         self.sessions.insert(
             session_id,
@@ -397,6 +454,8 @@ impl SessionManager {
             target,
             plugin_host,
             self.auto_shell_integration,
+            &self.terminal_term,
+            self.terminfo_dir.as_ref(),
         )
         .map_err(|err| {
             tracing::error!(%session_id, transport = %target.transport_id, %err, "failed to build replacement transport");

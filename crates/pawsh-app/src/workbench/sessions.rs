@@ -1412,6 +1412,22 @@ impl PawshWorkbench {
         }
     }
 
+    pub(super) fn rotate_active_panes(&mut self, clockwise: bool, cx: &mut Context<Self>) {
+        let changed = self.state.active_tab_mut().is_some_and(|tab| {
+            if tab.is_plugin_view() || tab.layout.pane_count() <= 1 {
+                return false;
+            }
+            if clockwise {
+                tab.layout.rotate_clockwise()
+            } else {
+                tab.layout.rotate_counter_clockwise()
+            }
+        });
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub(super) fn swap_focused_pane_next(&mut self, cx: &mut Context<Self>) {
         let changed = self.state.active_tab_mut().is_some_and(|tab| {
             if tab.is_plugin_view() || tab.layout.pane_count() <= 1 {

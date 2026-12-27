@@ -9,7 +9,8 @@ pub mod layout;
 pub use layout::{
     DEFAULT_RESIZE_STEP, SplitLayoutOutcome, SplitRatioUpdate, apply_layout_command,
     break_pane_to_tab, equalize_panes, focus_pane_in_direction, resize_pane_along_axis,
-    resize_pane_in_direction, swap_pane_in_direction, swap_pane_next,
+    resize_pane_in_direction, rotate_panes_clockwise, rotate_panes_counter_clockwise,
+    swap_pane_in_direction, swap_pane_next,
 };
 
 use gpui_kit::{AnyElement, App, Window};
@@ -52,9 +53,11 @@ pub const CMD_SWAP_LEFT: &str = "pawsh.split_panes.swap_left";
 pub const CMD_SWAP_RIGHT: &str = "pawsh.split_panes.swap_right";
 
 pub const CMD_BREAK_TO_TAB: &str = "pawsh.split_panes.break_to_tab";
+pub const CMD_ROTATE_CW: &str = "pawsh.split_panes.rotate_clockwise";
+pub const CMD_ROTATE_CCW: &str = "pawsh.split_panes.rotate_counter_clockwise";
 
 /// Complete ordered list of all command IDs registered by `pawsh.split_panes`.
-pub const ALL_COMMAND_IDS: [&str; 21] = [
+pub const ALL_COMMAND_IDS: [&str; 23] = [
     CMD_SPLIT_RIGHT,
     CMD_SPLIT_DOWN,
     CMD_TOGGLE_ZOOM,
@@ -76,6 +79,8 @@ pub const ALL_COMMAND_IDS: [&str; 21] = [
     CMD_SWAP_LEFT,
     CMD_SWAP_RIGHT,
     CMD_BREAK_TO_TAB,
+    CMD_ROTATE_CW,
+    CMD_ROTATE_CCW,
 ];
 
 const CAPABILITIES: PluginCapabilities = PluginCapabilities::COMMANDS
@@ -328,6 +333,24 @@ impl PawshPlugin for SplitPanesPlugin {
                 .with_icon(IconName::ExternalLink.asset_path())
                 .with_keybinding(KeybindingSpec::new("cmd-alt-shift-t", "ctrl-alt-shift-t"))
                 .with_shortcut_hints("⌘⌥⇧T", "Ctrl+Alt+Shift+T"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_ROTATE_CW, PLUGIN_ID, "Rotate Panes Clockwise")
+                .with_description("Rotate all split panes in the active tab clockwise")
+                .with_category("Layout")
+                .with_icon(IconName::RefreshCw.asset_path())
+                .with_keybinding(KeybindingSpec::new("cmd-alt-shift-]", "ctrl-alt-shift-]"))
+                .with_shortcut_hints("⌘⌥⇧]", "Ctrl+Alt+Shift+]"),
+        )?;
+
+        ctx.register_command(
+            CommandSpec::new(CMD_ROTATE_CCW, PLUGIN_ID, "Rotate Panes Counter-Clockwise")
+                .with_description("Rotate all split panes in the active tab counter-clockwise")
+                .with_category("Layout")
+                .with_icon(IconName::RotateCcw.asset_path())
+                .with_keybinding(KeybindingSpec::new("cmd-alt-shift-[", "ctrl-alt-shift-["))
+                .with_shortcut_hints("⌘⌥⇧[", "Ctrl+Alt+Shift+["),
         )?;
 
         Ok(())
@@ -798,6 +821,60 @@ mod tests {
         // Single-pane layout refuses break_pane_to_tab without losing the pane
         let solo = LayoutNode::leaf(p1, s1);
         break_pane_to_tab(solo, p1).unwrap_err();
+    }
+
+    #[test]
+    fn rotate_panes_commands_handle_2_3_and_nested_trees_with_cycle_identity() {
+        let (p1, s1) = (PaneId::new(), SessionId::new());
+        let (p2, s2) = (PaneId::new(), SessionId::new());
+        let (p3, s3) = (PaneId::new(), SessionId::new());
+        let (p4, s4) = (PaneId::new(), SessionId::new());
+
+        // 2-pane cycle (2 CW rotations == identity)
+        let mut two = LayoutNode::leaf(p1, s1);
+        assert!(two.split_pane(p1, SplitDirection::Horizontal, p2, s2));
+        let orig_two = two.clone();
+        assert_eq!(
+            apply_layout_command(&mut two, p1, &CommandId::from(CMD_ROTATE_CW)),
+            Some(SplitLayoutOutcome::Rotated { clockwise: true })
+        );
+        assert_eq!(two.pane_ids(), vec![p2, p1]);
+        assert_eq!(
+            apply_layout_command(&mut two, p1, &CommandId::from(CMD_ROTATE_CW)),
+            Some(SplitLayoutOutcome::Rotated { clockwise: true })
+        );
+        assert_eq!(two, orig_two);
+
+        // 3-pane cycle (3 CW rotations == identity; CCW is exact inverse)
+        let mut three = LayoutNode::leaf(p1, s1);
+        assert!(three.split_pane(p1, SplitDirection::Horizontal, p2, s2));
+        assert!(three.split_pane(p2, SplitDirection::Vertical, p3, s3));
+        let orig_three = three.clone();
+        assert!(rotate_panes_clockwise(&mut three));
+        assert_eq!(three.pane_ids(), vec![p3, p1, p2]);
+        assert!(rotate_panes_counter_clockwise(&mut three));
+        assert_eq!(three, orig_three);
+
+        // Nested 4-pane tree preserves structure & returns to identity after 4 rotations
+        let mut nested = LayoutNode::leaf(p1, s1);
+        assert!(nested.split_pane(p1, SplitDirection::Horizontal, p2, s2));
+        assert!(nested.split_pane(p1, SplitDirection::Vertical, p3, s3));
+        assert!(nested.split_pane(p2, SplitDirection::Vertical, p4, s4));
+        let orig_nested = nested.clone();
+        for _ in 0..4 {
+            assert_eq!(
+                apply_layout_command(&mut nested, p1, &CommandId::from(CMD_ROTATE_CCW)),
+                Some(SplitLayoutOutcome::Rotated { clockwise: false })
+            );
+        }
+        assert_eq!(nested, orig_nested);
+
+        // Single-pane layout is a no-op
+        let mut solo = LayoutNode::leaf(p1, s1);
+        assert_eq!(
+            apply_layout_command(&mut solo, p1, &CommandId::from(CMD_ROTATE_CW)),
+            None
+        );
     }
 
     #[test]

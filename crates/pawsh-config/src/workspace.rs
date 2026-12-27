@@ -18,6 +18,10 @@ const fn default_max_closed_tab_history() -> usize {
     WorkspaceSettings::DEFAULT_MAX_CLOSED_TAB_HISTORY
 }
 
+const fn default_scrollback_max_lines() -> usize {
+    WorkspaceSettings::DEFAULT_SCROLLBACK_MAX_LINES
+}
+
 const fn default_ssh_port() -> u16 {
     22
 }
@@ -40,6 +44,17 @@ pub struct WorkspaceSettings {
     /// Maximum number of recently closed tabs kept for `Reopen Closed Tab` (`0..=100`, default `20`).
     #[serde(default = "default_max_closed_tab_history")]
     pub max_closed_tab_history: usize,
+    /// Opt-in persistence of compressed per-pane scrollback history on workspace save/restore
+    /// (default `false` for privacy and zero disk writes unless explicitly enabled).
+    #[serde(default)]
+    pub persist_scrollback: bool,
+    /// Maximum number of scrollback lines persisted per pane (`100..=100_000`, default `10_000`).
+    #[serde(default = "default_scrollback_max_lines")]
+    pub scrollback_max_lines: usize,
+    /// Encrypt persisted scrollback snapshots at rest using AEAD (AES-256-GCM) with a random
+    /// key stored exclusively in the OS keychain (default `false`).
+    #[serde(default)]
+    pub encrypt_scrollback: bool,
 }
 
 impl Default for WorkspaceSettings {
@@ -48,6 +63,9 @@ impl Default for WorkspaceSettings {
             restore_workspace: false,
             restore_window_bounds: default_restore_window_bounds(),
             max_closed_tab_history: Self::DEFAULT_MAX_CLOSED_TAB_HISTORY,
+            persist_scrollback: false,
+            scrollback_max_lines: Self::DEFAULT_SCROLLBACK_MAX_LINES,
+            encrypt_scrollback: false,
         }
     }
 }
@@ -55,6 +73,18 @@ impl Default for WorkspaceSettings {
 impl WorkspaceSettings {
     pub const MAX_CLOSED_TAB_HISTORY_LIMIT: usize = 100;
     pub const DEFAULT_MAX_CLOSED_TAB_HISTORY: usize = 20;
+    pub const MIN_SCROLLBACK_MAX_LINES: usize = 100;
+    pub const MAX_SCROLLBACK_MAX_LINES: usize = 100_000;
+    pub const DEFAULT_SCROLLBACK_MAX_LINES: usize = 10_000;
+
+    /// Returns the clamped per-pane persisted scrollback line cap.
+    #[inline]
+    pub fn effective_scrollback_max_lines(&self) -> usize {
+        self.scrollback_max_lines.clamp(
+            Self::MIN_SCROLLBACK_MAX_LINES,
+            Self::MAX_SCROLLBACK_MAX_LINES,
+        )
+    }
 
     /// Returns a clamped copy with numeric bounds sanitized.
     pub fn clamped(&self) -> Self {
@@ -64,6 +94,9 @@ impl WorkspaceSettings {
             max_closed_tab_history: self
                 .max_closed_tab_history
                 .min(Self::MAX_CLOSED_TAB_HISTORY_LIMIT),
+            persist_scrollback: self.persist_scrollback,
+            scrollback_max_lines: self.effective_scrollback_max_lines(),
+            encrypt_scrollback: self.encrypt_scrollback,
         }
     }
 }
@@ -527,6 +560,7 @@ mod tests {
             restore_workspace: true,
             restore_window_bounds: false,
             max_closed_tab_history: 999,
+            ..WorkspaceSettings::default()
         }
         .clamped();
         assert_eq!(
@@ -721,5 +755,49 @@ mod tests {
         assert_eq!(w.closed_tabs.len(), 2);
         assert_eq!(w.closed_tabs[0].tab.id, "closed-3");
         assert_eq!(w.closed_tabs[1].tab.id, "closed-4");
+    }
+
+    #[test]
+    fn workspace_settings_scrollback_defaults_and_clamping_are_backward_compatible() {
+        // Legacy [workspace] table lacking scrollback keys deserializes cleanly with safe defaults.
+        let legacy: WorkspaceSettings = toml::from_str(
+            r"
+            restore_workspace = true
+            restore_window_bounds = false
+            max_closed_tab_history = 50
+            ",
+        )
+        .unwrap();
+        assert!(legacy.restore_workspace);
+        assert!(!legacy.restore_window_bounds);
+        assert_eq!(legacy.max_closed_tab_history, 50);
+        assert!(!legacy.persist_scrollback);
+        assert_eq!(
+            legacy.scrollback_max_lines,
+            WorkspaceSettings::DEFAULT_SCROLLBACK_MAX_LINES
+        );
+        assert!(!legacy.encrypt_scrollback);
+
+        let extreme = WorkspaceSettings {
+            persist_scrollback: true,
+            scrollback_max_lines: 5,
+            encrypt_scrollback: true,
+            ..WorkspaceSettings::default()
+        }
+        .clamped();
+        assert_eq!(
+            extreme.scrollback_max_lines,
+            WorkspaceSettings::MIN_SCROLLBACK_MAX_LINES
+        );
+
+        let huge = WorkspaceSettings {
+            scrollback_max_lines: 9_999_999,
+            ..WorkspaceSettings::default()
+        }
+        .clamped();
+        assert_eq!(
+            huge.scrollback_max_lines,
+            WorkspaceSettings::MAX_SCROLLBACK_MAX_LINES
+        );
     }
 }

@@ -105,6 +105,8 @@ pub struct TerminalCanvas {
     cursor_style: CursorShape,
     cursor_blink: bool,
     bold_as_bright: bool,
+    minimum_contrast: f32,
+    experimental_bidi: bool,
     focused: bool,
     cursor_opacity: f32,
     cache: Rc<RefCell<TerminalCanvasCache<ShapedLine>>>,
@@ -159,6 +161,8 @@ impl TerminalCanvas {
             cursor_style,
             cursor_blink,
             bold_as_bright,
+            minimum_contrast: pawsh_core::MINIMUM_CONTRAST_DISABLED,
+            experimental_bidi: false,
             focused: true,
             cursor_opacity: 1.0,
             cache,
@@ -192,6 +196,16 @@ impl TerminalCanvas {
 
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    pub fn minimum_contrast(mut self, minimum_contrast: f32) -> Self {
+        self.minimum_contrast = minimum_contrast;
+        self
+    }
+
+    pub fn experimental_bidi(mut self, enabled: bool) -> Self {
+        self.experimental_bidi = enabled;
         self
     }
 
@@ -450,6 +464,8 @@ impl Element for TerminalCanvas {
                 cell_width: px(metrics.cell_width),
             };
             let mut cache = self.cache.borrow_mut();
+            cache.set_minimum_contrast(self.minimum_contrast);
+            cache.set_experimental_bidi(self.experimental_bidi);
             let stats = cache.prepare_frame(
                 &self.snapshot,
                 visible_rows,
@@ -1539,7 +1555,9 @@ fn paint_search_highlights(
     let max_abs_excl = abs_top.saturating_add(visible_rows as u64);
     let max_cols = snapshot.size.cols;
 
-    let start_idx = search.matches.partition_point(|m| m.abs_line < min_abs);
+    let start_idx = search
+        .matches
+        .partition_point(|m| m.effective_end_abs_line() < min_abs);
     if start_idx >= search.matches.len() {
         return;
     }
@@ -1567,29 +1585,35 @@ fn paint_search_highlights(
         if m.abs_line >= max_abs_excl {
             break;
         }
-        let col_start = m.start_col.min(max_cols);
-        let col_end = m.end_col.min(max_cols).max(col_start.saturating_add(1));
-        if col_start >= max_cols {
+        let match_end = m.effective_end_abs_line();
+        let row_first = m.abs_line.max(min_abs);
+        let row_last = match_end.min(max_abs_excl.saturating_sub(1));
+        if row_first > row_last {
             continue;
         }
-        let row_y = if m.abs_line < abs_top {
-            effective_grid_top - line_height
-        } else {
-            effective_grid_top + (m.abs_line - abs_top) as f32 * line_height
-        };
-        let x = grid_left + f32::from(col_start) * cell_width;
-        let w = f32::from(col_end - col_start) * cell_width;
-        let rect = Bounds::new(point(px(x), px(row_y)), size(px(w), px(line_height)));
         let is_active = search.active_index == Some(start_idx + rel_idx);
+        for row_abs in row_first..=row_last {
+            let Some((col_start, col_end)) = m.col_range_on_line(row_abs, max_cols) else {
+                continue;
+            };
+            let row_y = if row_abs < abs_top {
+                effective_grid_top - line_height
+            } else {
+                effective_grid_top + (row_abs - abs_top) as f32 * line_height
+            };
+            let x = grid_left + f32::from(col_start) * cell_width;
+            let w = f32::from(col_end - col_start) * cell_width;
+            let rect = Bounds::new(point(px(x), px(row_y)), size(px(w), px(line_height)));
 
-        let mut quad = fill(rect, if is_active { active_fill } else { passive_fill });
-        quad.corner_radii = Corners::all(px(2.0));
-        window.paint_quad(quad);
+            let mut quad = fill(rect, if is_active { active_fill } else { passive_fill });
+            quad.corner_radii = Corners::all(px(2.0));
+            window.paint_quad(quad);
 
-        if is_active {
-            let mut border = outline(rect, active_border, BorderStyle::Solid);
-            border.corner_radii = Corners::all(px(2.0));
-            window.paint_quad(border);
+            if is_active {
+                let mut border = outline(rect, active_border, BorderStyle::Solid);
+                border.corner_radii = Corners::all(px(2.0));
+                window.paint_quad(border);
+            }
         }
     }
 }

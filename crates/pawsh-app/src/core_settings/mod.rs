@@ -13,6 +13,7 @@ pub mod plugins_tab;
 pub mod profile_editor;
 pub mod search;
 mod shell_integration_section;
+pub mod terminal_emulation_section;
 pub mod terminal_tab;
 pub mod workspace_tab;
 
@@ -945,6 +946,8 @@ pub fn render_core_settings_modal(
         let blur_font_input = terminal_ui.font_input_focused;
         let blur_font_features = terminal_ui.font_features_focused;
         let blur_bell_path = terminal_ui.audio_bell_path_focused;
+        let blur_term_input = terminal_ui.term_focused;
+        let blur_word_separators = terminal_ui.word_separators_focused;
         let blur_log_dir = terminal_ui.log_dir_focused;
         let blur_working_dir = terminal_ui.working_dir_focused;
         let blur_plugins_search = plugins_ui.search_focused;
@@ -975,7 +978,7 @@ pub fn render_core_settings_modal(
                 if blur_plugins_search {
                     cb_plugins_blur(CorePluginsAction::BlurSearch, window, cx);
                 }
-                if (blur_font_features || blur_bell_path)
+                if (blur_font_features || blur_bell_path || blur_term_input || blur_word_separators)
                     && let Some(handler) = cx.try_global::<TerminalAdvancedActionHandler>().cloned()
                 {
                     if blur_font_features {
@@ -988,6 +991,16 @@ pub fn render_core_settings_modal(
                     if blur_bell_path {
                         (handler.0)(
                             TerminalAdvancedAction::SetAudioBellPathInputFocus(false),
+                            window,
+                            cx,
+                        );
+                    }
+                    if blur_term_input {
+                        (handler.0)(TerminalAdvancedAction::SetTermInputFocus(false), window, cx);
+                    }
+                    if blur_word_separators {
+                        (handler.0)(
+                            TerminalAdvancedAction::SetWordSeparatorsInputFocus(false),
                             window,
                             cx,
                         );

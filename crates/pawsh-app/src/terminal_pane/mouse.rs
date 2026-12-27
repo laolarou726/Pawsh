@@ -189,14 +189,17 @@ impl TerminalPaneView {
         }
 
         if mouse_reporting {
+            let pixel = self.local_pixel_for_window_pos(event.position);
             self.reported_mouse_button = Some(TermMouseButton::Left);
             self.last_reported_mouse_cell = Some((col, row));
+            self.last_reported_mouse_pixel = Some(pixel);
             let input = TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Press,
                 button: Some(TermMouseButton::Left),
                 col,
                 row,
                 modifiers: gpui_to_term_modifiers(event.modifiers),
+                pixel: Some(pixel),
             };
             self.send_input(&input, cx);
             return;
@@ -270,14 +273,17 @@ impl TerminalPaneView {
 
         if mouse_reporting {
             let _ = self.close_context_menu(cx);
+            let pixel = self.local_pixel_for_window_pos(event.position);
             self.reported_mouse_button = Some(TermMouseButton::Right);
             self.last_reported_mouse_cell = Some((col, row));
+            self.last_reported_mouse_pixel = Some(pixel);
             let input = TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Press,
                 button: Some(TermMouseButton::Right),
                 col,
                 row,
                 modifiers: gpui_to_term_modifiers(event.modifiers),
+                pixel: Some(pixel),
             };
             self.send_input(&input, cx);
             return;
@@ -344,14 +350,17 @@ impl TerminalPaneView {
         ) && !event.modifiers.shift;
 
         if mouse_reporting {
+            let pixel = self.local_pixel_for_window_pos(event.position);
             self.reported_mouse_button = Some(TermMouseButton::Middle);
             self.last_reported_mouse_cell = Some((col, row));
+            self.last_reported_mouse_pixel = Some(pixel);
             let input = TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Press,
                 button: Some(TermMouseButton::Middle),
                 col,
                 row,
                 modifiers: gpui_to_term_modifiers(event.modifiers),
+                pixel: Some(pixel),
             };
             self.send_input(&input, cx);
             return;
@@ -386,18 +395,27 @@ impl TerminalPaneView {
         // Forward terminal mouse drag / motion events when mouse reporting is active.
         if let Some(worker) = self.worker.clone() {
             let mode = worker.mode_flags();
+            let pixel_mode = mode.contains(TerminalModeFlags::SGR_PIXEL_MOUSE);
             if let Some(btn) = self.reported_mouse_button {
                 if mode.intersects(TerminalModeFlags::MOUSE_DRAG | TerminalModeFlags::MOUSE_MOTION)
                 {
                     let cell = self.local_cell_for_window_pos(event.position);
-                    if self.last_reported_mouse_cell != Some(cell) {
+                    let pixel = self.local_pixel_for_window_pos(event.position);
+                    let changed = if pixel_mode {
+                        self.last_reported_mouse_pixel != Some(pixel)
+                    } else {
+                        self.last_reported_mouse_cell != Some(cell)
+                    };
+                    if changed {
                         self.last_reported_mouse_cell = Some(cell);
+                        self.last_reported_mouse_pixel = Some(pixel);
                         let input = TerminalInputEvent::Mouse {
                             kind: MouseEventKind::Drag,
                             button: Some(btn),
                             col: cell.0,
                             row: cell.1,
                             modifiers: gpui_to_term_modifiers(event.modifiers),
+                            pixel: Some(pixel),
                         };
                         self.send_input(&input, cx);
                     }
@@ -409,14 +427,22 @@ impl TerminalPaneView {
                 && mode.contains(TerminalModeFlags::MOUSE_MOTION)
             {
                 let cell = self.local_cell_for_window_pos(event.position);
-                if self.last_reported_mouse_cell != Some(cell) {
+                let pixel = self.local_pixel_for_window_pos(event.position);
+                let changed = if pixel_mode {
+                    self.last_reported_mouse_pixel != Some(pixel)
+                } else {
+                    self.last_reported_mouse_cell != Some(cell)
+                };
+                if changed {
                     self.last_reported_mouse_cell = Some(cell);
+                    self.last_reported_mouse_pixel = Some(pixel);
                     let input = TerminalInputEvent::Mouse {
                         kind: MouseEventKind::Move,
                         button: None,
                         col: cell.0,
                         row: cell.1,
                         modifiers: gpui_to_term_modifiers(event.modifiers),
+                        pixel: Some(pixel),
                     };
                     self.send_input(&input, cx);
                 }
@@ -581,12 +607,14 @@ impl TerminalPaneView {
         if self.reported_mouse_button == Some(TermMouseButton::Left) {
             self.reported_mouse_button = None;
             let (col, row) = self.local_cell_for_window_pos(event.position);
+            let pixel = self.local_pixel_for_window_pos(event.position);
             let input = TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Release,
                 button: Some(TermMouseButton::Left),
                 col,
                 row,
                 modifiers: gpui_to_term_modifiers(event.modifiers),
+                pixel: Some(pixel),
             };
             self.send_input(&input, cx);
         }
@@ -608,12 +636,14 @@ impl TerminalPaneView {
         if self.reported_mouse_button == Some(expected) {
             self.reported_mouse_button = None;
             let (col, row) = self.local_cell_for_window_pos(event.position);
+            let pixel = self.local_pixel_for_window_pos(event.position);
             let input = TerminalInputEvent::Mouse {
                 kind: MouseEventKind::Release,
                 button: Some(expected),
                 col,
                 row,
                 modifiers: gpui_to_term_modifiers(event.modifiers),
+                pixel: Some(pixel),
             };
             self.send_input(&input, cx);
         }

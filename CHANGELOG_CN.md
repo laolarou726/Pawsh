@@ -10,6 +10,9 @@
 
 ### 新增
 
+- **软换行跨行搜索、内置 `pawsh` terminfo 与可配置 `TERM`、SGR-Pixel 鼠标（1016）及窗格旋转（`pawsh-core`、`pawsh-config`、`pawsh-term`、`pawsh-ssh`、`pawsh-app`、`pawsh.split_panes`、`pawsh.search`、`pawsh.minimap`、`pawsh.ssh`）**：搜索现可跨连续软换行逻辑行匹配并在终端画布与缩略图中精确高亮多行范围；内置 `pawsh` terminfo 定义与纯 Rust 编译安装器（自动前置 `TERMINFO_DIRS`），并在本地 PTY 与 SSH（含单主机 `term` 覆盖）中支持可配置 `terminal.term`；新增 DECSET 1016 SGR-Pixel 像素级鼠标模式，以及顺时针/逆时针旋转分屏窗格命令与无冲突快捷键。
+- **可选静态加密滚动历史恢复、WCAG 最低对比度、自定义分词符、东亚模糊宽度与实验性双向文本（`pawsh-core`、`pawsh-config`、`pawsh-term`、`pawsh-app`）**：新增默认关闭的工作区滚动历史持久化（`workspace.persist_scrollback`、`scrollback_max_lines`、`encrypt_scrollback`），后台线程压缩并以私有权限原子写入各窗格历史、安全净化恢复 ANSI 流，可选通过系统钥匙串密钥以 `ring` AES-256-GCM 静态加密（支持批次缓存与敏感缓冲区清零）；「偏好设置 → 终端」新增 WCAG `terminal.minimum_contrast` 最低对比度保护（关闭 / `4.5 AA` / `7.0 AAA`）、自定义双击 `terminal.word_separators`、Unicode 15.1 `terminal.ambiguous_width`（窄/宽）以及默认关闭的实验性逐行 UAX #9 双向文本重排（`terminal.experimental_bidi`）。
+- **模块化 Kitty 图形协议增强（`pawsh-term`、`pawsh-app`）**：将内联图形引擎拆分为模块化子模块，新增 `t=f` 本地文件、严格沙箱校验（`O_NOFOLLOW`）的 `t=t` 临时文件与页对齐有界 `t=s` POSIX 共享内存传输模式、面向 `tmux` 的 `U=1` Unicode 占位符（`U+10EEEE`）支持，以及受内存上限约束的 `a=f`/`a=a`/`a=c` 基础动画帧播放（暂停、隐藏、失焦或减少动态效果下零空闲唤醒）。
 - **Pawsh 内置命令历史（`pawsh-core`、`pawsh-config`、`pawsh-term`、`pawsh-app`）**：新增纯 Rust 嵌入式 `redb` 命令历史存储（`history.redb`），支持 OSC 133 自动记录、首次启动后台幂等导入外部 Shell 历史（`zsh` 扩展/多行/元字符编码、`bash`、`fish`、PowerShell）、写入前强制 P1.5 敏感凭据脱敏、前导空格忽略、自定义正则排除规则以及可配置保留上限自动清理（默认 100,000 条）。
 - **Fish 风格行内幽灵文本自动建议（`pawsh-core`、`pawsh-app`）**：基于前缀精确匹配、当前目录/主机加权与频率/近期度排序（自动跳过失败命令），在光标后渲染低干扰行内建议；支持 `Right`/`End` 接受整条、`Alt+Right` 逐词接受、备用屏幕应用自动禁用，并满足全部 4 套高对比度主题的 WCAG AA 可读性标准。
 - **Ctrl+R 模糊历史面板与可选加密云端历史同步域（`pawsh-app`、`pawsh.intellisense`、`pawsh.cloud_sync`）**：新增中英双语 Ctrl+R 搜索浮层，支持当前目录/当前主机/仅失败/时间范围筛选、匹配高亮、完整元数据预览、`Enter` 安全插入（自动清理已有输入并保护多行粘贴）、`Alt+Enter` 经环境隔离危险命令守卫校验后执行、单条删除、清空历史二次确认与 `history.ctrl_r_mode` 模式切换；同时在 IntelliSense 中复用统一历史服务，并在云端同步中提供默认关闭的端到端加密 `history` 同步域（支持多机幂等去重合并）。

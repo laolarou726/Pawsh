@@ -39,7 +39,7 @@ use pawsh_config::{
 };
 use pawsh_core::{
     BackdropMode, ConnectionState, PaneId, PluginId, RgbColor, RowHighlighter, SessionId,
-    SessionTarget, SystemHighContrast, TabId, TerminalSize, global_i18n,
+    SessionNotice, SessionTarget, SystemHighContrast, TabId, TerminalSize, global_i18n,
 };
 use pawsh_motion::system::{detect_os_reduce_motion_cached, refresh_os_reduce_motion_cache};
 use pawsh_motion::{PageTransitionController, PresenceController, PresenceSlot};
@@ -240,6 +240,15 @@ impl PawshWorkbench {
             )
         };
         sessions.set_auto_shell_integration(config.terminal.shell_integration.is_auto());
+        sessions.set_terminal_term(config.terminal.effective_term());
+        sessions.set_word_separators_all(config.terminal.word_separators.clone());
+        sessions.set_ambiguous_width_all(config.terminal.ambiguous_width);
+        match pawsh_term::ensure_pawsh_terminfo_installed(config_store.root_dir()) {
+            Ok(dir) => sessions.set_terminfo_dir(Some(dir)),
+            Err(err) => {
+                tracing::warn!(%err, "failed to install embedded pawsh terminfo database");
+            }
+        }
 
         #[cfg(feature = "external-plugins")]
         let initial_external_plugins_rev = cx
@@ -1551,6 +1560,9 @@ impl PawshWorkbench {
                 let active_tab_id = wb.state.active_tab;
                 let mut announced_tabs = HashSet::new();
                 let mut follow = VecDeque::new();
+                let mut scrollback_restore_targets: Vec<(String, SessionId, SessionWorkerHandle)> =
+                    Vec::new();
+                let persist_sb = wb.state.config.workspace.persist_scrollback;
                 for (tab_id, spec) in panes {
                     let is_active_tab = tab_id == active_tab_id;
                     let is_focused = is_active_tab
@@ -1570,6 +1582,9 @@ impl PawshWorkbench {
                         window,
                         cx,
                     );
+                    if persist_sb && let Some(worker) = wb.sessions.get(spec.session_id).cloned() {
+                        scrollback_restore_targets.push((spec.pane_key, spec.session_id, worker));
+                    }
                     if announced_tabs.insert(tab_id) {
                         wb.broadcast_host_event(
                             &HostEvent::TabOpened {
@@ -1581,6 +1596,83 @@ impl PawshWorkbench {
                             cx,
                         );
                     }
+                }
+                if !scrollback_restore_targets.is_empty() {
+                    let sb_dir = super::scrollback_persistence::scrollback_dir(
+                        wb.state.config_store.root_dir(),
+                    );
+                    let encrypt_sb = wb.state.config.workspace.encrypt_scrollback;
+                    cx.spawn(async move |this, cx| {
+                        let results = cx
+                            .background_executor()
+                            .spawn(async move {
+                                use super::scrollback_persistence::ScrollbackKeyStore as _;
+                                let system_store =
+                                    super::scrollback_persistence::SystemScrollbackKeyStore;
+                                let key_store =
+                                    super::scrollback_persistence::BatchCachedKeyStore::with_process_cache(
+                                        &system_store,
+                                    );
+                                let mut first_error: Option<String> = None;
+                                for (pane_key, _sid, worker) in scrollback_restore_targets {
+                                    match super::scrollback_persistence::load_pane_scrollback(
+                                        &sb_dir, &pane_key, &key_store,
+                                    ) {
+                                        Ok(Some(bytes)) if !bytes.is_empty() => {
+                                            worker.restore_scrollback_ansi(&bytes);
+                                        }
+                                        Ok(_) => {}
+                                        Err(err) => {
+                                            tracing::warn!(
+                                                pane_key = %pane_key,
+                                                %err,
+                                                "failed to restore persisted scrollback"
+                                            );
+                                            if first_error.is_none() {
+                                                first_error = Some(err.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                                // Pre-warm the process keychain cache off-thread when encryption is
+                                // enabled so synchronous window-close flushes never block on IPC.
+                                if encrypt_sb
+                                    && super::scrollback_persistence::cached_process_key().is_none()
+                                    && let Err(err) = key_store.get_or_create_key()
+                                {
+                                    tracing::warn!(
+                                        %err,
+                                        "failed to pre-warm scrollback encryption key from OS keychain"
+                                    );
+                                    if first_error.is_none() {
+                                        first_error = Some(err.to_string());
+                                    }
+                                }
+                                first_error
+                            })
+                            .await;
+                        if let Some(err_msg) = results {
+                            let _ = this.update(cx, |wb, cx| {
+                                if let Some(sid) =
+                                    wb.state.active_session_meta().map(|meta| meta.id)
+                                {
+                                    let msg = if pawsh_core::current_locale()
+                                        == pawsh_core::Locale::ZhCn
+                                    {
+                                        format!("无法恢复已保存的滚动历史：{err_msg}")
+                                    } else {
+                                        format!("Could not restore saved scrollback: {err_msg}")
+                                    };
+                                    wb.show_session_notice(
+                                        sid,
+                                        SessionNotice::warning(msg, 6_500),
+                                        cx,
+                                    );
+                                }
+                            });
+                        }
+                    })
+                    .detach();
                 }
                 wb.broadcast_host_event(
                     &HostEvent::ActiveTabChanged(active_tab_id),

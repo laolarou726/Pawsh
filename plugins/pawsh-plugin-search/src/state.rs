@@ -564,21 +564,9 @@ mod tests {
         let cleared = Arc::new(AtomicUsize::new(0));
         let inspector: Arc<dyn TerminalSessionInspector> = Arc::new(MockInspector {
             matches: vec![
-                SearchMatch {
-                    abs_line: 20,
-                    start_col: 0,
-                    end_col: 3,
-                },
-                SearchMatch {
-                    abs_line: 105,
-                    start_col: 4,
-                    end_col: 7,
-                },
-                SearchMatch {
-                    abs_line: 120,
-                    start_col: 2,
-                    end_col: 5,
-                },
+                SearchMatch::single_line(20, 0, 3),
+                SearchMatch::single_line(105, 4, 7),
+                SearchMatch::single_line(120, 2, 5),
             ],
             cleared: Arc::clone(&cleared),
         });

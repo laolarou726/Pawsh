@@ -713,6 +713,70 @@ impl LayoutNode {
         }
     }
 
+    /// Rotates all leaf panes in the split tree one position clockwise (right-cyclic shift in
+    /// tree order: the last leaf moves into the first slot, preserving split geometry and ratios).
+    ///
+    /// Returns `true` when at least two panes rotated, or `false` for a single-pane tree.
+    pub fn rotate_clockwise(&mut self) -> bool {
+        self.rotate_leaves(true)
+    }
+
+    /// Rotates all leaf panes in the split tree one position counter-clockwise (left-cyclic shift
+    /// in tree order: exact inverse of [`Self::rotate_clockwise`]).
+    ///
+    /// Returns `true` when at least two panes rotated, or `false` for a single-pane tree.
+    pub fn rotate_counter_clockwise(&mut self) -> bool {
+        self.rotate_leaves(false)
+    }
+
+    fn rotate_leaves(&mut self, clockwise: bool) -> bool {
+        let mut leaves = Vec::new();
+        self.collect_leaf_pairs(&mut leaves);
+        if leaves.len() <= 1 {
+            return false;
+        }
+        if clockwise {
+            leaves.rotate_right(1);
+        } else {
+            leaves.rotate_left(1);
+        }
+        let mut idx = 0usize;
+        self.write_leaf_pairs(&leaves, &mut idx);
+        true
+    }
+
+    fn collect_leaf_pairs(&self, out: &mut Vec<(PaneId, SessionId)>) {
+        match self {
+            Self::Leaf {
+                pane_id,
+                session_id,
+            } => out.push((*pane_id, *session_id)),
+            Self::Split { first, second, .. } => {
+                first.collect_leaf_pairs(out);
+                second.collect_leaf_pairs(out);
+            }
+        }
+    }
+
+    fn write_leaf_pairs(&mut self, pairs: &[(PaneId, SessionId)], idx: &mut usize) {
+        match self {
+            Self::Leaf {
+                pane_id,
+                session_id,
+            } => {
+                if let Some(&(next_pane, next_session)) = pairs.get(*idx) {
+                    *pane_id = next_pane;
+                    *session_id = next_session;
+                }
+                *idx += 1;
+            }
+            Self::Split { first, second, .. } => {
+                first.write_leaf_pairs(pairs, idx);
+                second.write_leaf_pairs(pairs, idx);
+            }
+        }
+    }
+
     /// Removes `target` from the tree for break-pane operations, returning the extracted
     /// [`ExtractedPane`] and the collapsed remaining layout tree (`None` if `target` was
     /// the sole root pane). Returns `Err(self)` untouched if `target` was not found.
@@ -958,5 +1022,77 @@ mod tests {
 
         // Second equalize is a no-op with zero reported mutations.
         assert_eq!(tree.equalize_with_changes(), Vec::<(Vec<bool>, f32)>::new());
+    }
+
+    #[test]
+    fn rotate_clockwise_and_counter_clockwise_cover_2_3_and_nested_trees_with_cycle_identity() {
+        // Single-pane tree is a clean no-op.
+        let p0 = PaneId::new();
+        let s0 = SessionId::new();
+        let mut single = LayoutNode::leaf(p0, s0);
+        assert!(!single.rotate_clockwise());
+        assert!(!single.rotate_counter_clockwise());
+        assert_eq!(single.pane_ids(), vec![p0]);
+
+        // 2-pane split: CW swaps [p1, p2] -> [p2, p1] -> [p1, p2] (2-cycle identity).
+        let (p1, s1) = (PaneId::new(), SessionId::new());
+        let (p2, s2) = (PaneId::new(), SessionId::new());
+        let mut two = LayoutNode::leaf(p1, s1);
+        two.split_pane(p1, SplitDirection::Horizontal, p2, s2);
+        let two_initial = two.clone();
+        assert!(two.rotate_clockwise());
+        assert_eq!(two.pane_ids(), vec![p2, p1]);
+        assert_eq!(two.session_for_pane(p1), Some(s1));
+        assert_eq!(two.session_for_pane(p2), Some(s2));
+        assert!(two.rotate_clockwise());
+        assert_eq!(two, two_initial);
+        assert!(two.rotate_counter_clockwise());
+        assert_eq!(two.pane_ids(), vec![p2, p1]);
+        assert!(two.rotate_clockwise());
+        assert_eq!(two, two_initial);
+
+        // 3-pane split: CW rotates right ([p1, p2, p3] -> [p3, p1, p2] -> [p2, p3, p1] -> [p1, p2, p3]).
+        let (p3, s3) = (PaneId::new(), SessionId::new());
+        let mut three = LayoutNode::leaf(p1, s1);
+        three.split_pane(p1, SplitDirection::Horizontal, p2, s2);
+        three.split_pane(p2, SplitDirection::Vertical, p3, s3);
+        let three_initial = three.clone();
+        assert!(three.rotate_clockwise());
+        assert_eq!(three.pane_ids(), vec![p3, p1, p2]);
+        assert!(three.rotate_clockwise());
+        assert_eq!(three.pane_ids(), vec![p2, p3, p1]);
+        assert!(three.rotate_clockwise());
+        assert_eq!(three, three_initial);
+
+        // Counter-clockwise is the exact inverse on 3 panes.
+        assert!(three.rotate_counter_clockwise());
+        assert_eq!(three.pane_ids(), vec![p2, p3, p1]);
+        assert!(three.rotate_counter_clockwise());
+        assert_eq!(three.pane_ids(), vec![p3, p1, p2]);
+        assert!(three.rotate_counter_clockwise());
+        assert_eq!(three, three_initial);
+
+        // Nested 4-pane tree with custom ratios preserves exact geometry & full 4-cycle identity.
+        let (p4, s4) = (PaneId::new(), SessionId::new());
+        let mut nested = LayoutNode::leaf(p1, s1);
+        nested.split_pane(p1, SplitDirection::Horizontal, p2, s2);
+        nested.set_ratio_at_path(&[], 0.35);
+        nested.split_pane(p1, SplitDirection::Vertical, p3, s3);
+        nested.set_ratio_at_path(&[false], 0.65);
+        nested.split_pane(p2, SplitDirection::Vertical, p4, s4);
+        nested.set_ratio_at_path(&[true], 0.25);
+        let nested_initial = nested.clone();
+        let initial_order = nested.pane_ids();
+        assert_eq!(initial_order, vec![p1, p3, p2, p4]);
+
+        for _ in 0..4 {
+            assert!(nested.rotate_clockwise());
+        }
+        assert_eq!(nested, nested_initial);
+
+        assert!(nested.rotate_clockwise());
+        assert_eq!(nested.pane_ids(), vec![p4, p1, p3, p2]);
+        assert!(nested.rotate_counter_clockwise());
+        assert_eq!(nested, nested_initial);
     }
 }

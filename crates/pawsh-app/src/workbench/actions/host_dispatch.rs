@@ -1154,6 +1154,24 @@ impl PawshWorkbench {
                 self.break_focused_pane_to_tab(window, cx);
                 return;
             }
+            "pawsh.split_panes.rotate_clockwise" | "split.rotate_clockwise" => {
+                if self
+                    .plugin_host
+                    .is_active(&PluginId::from("pawsh.split_panes"))
+                {
+                    self.rotate_active_panes(true, cx);
+                }
+                return;
+            }
+            "pawsh.split_panes.rotate_counter_clockwise" | "split.rotate_counter_clockwise" => {
+                if self
+                    .plugin_host
+                    .is_active(&PluginId::from("pawsh.split_panes"))
+                {
+                    self.rotate_active_panes(false, cx);
+                }
+                return;
+            }
             "core.next_tab" => {
                 self.cycle_tab(true, window, cx);
                 return;

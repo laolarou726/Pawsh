@@ -23,7 +23,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use crate::engine::{
     DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_MINIMAP_BUCKETS, PromptJumpOutcome,
     PromptSnapshot, SearchIndex, SelectOutputOutcome, TerminalEngine, ViKeyOutcome, ViModeState,
-    encode_input_with_protocols,
+    encode_input_with_mouse_mode,
 };
 use crate::export::{ExportOptions, ExportScope};
 use crate::observers::{
@@ -786,6 +786,56 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| engine.set_inline_graphics_budget(max_bytes));
     }
 
+    /// Returns the earliest deadline for an actively playing Kitty inline animation, or `None`
+    /// when idle/paused/stopped (zero idle wakeups).
+    pub fn next_animation_deadline(&self) -> Option<Instant> {
+        if !self.shared.images_populated.load(Ordering::Acquire) {
+            return None;
+        }
+        let _wait_guard = UiWaitGuard::enter(&self.shared.ui_waiting);
+        let eng = self.shared.engine.lock();
+        eng.next_animation_deadline()
+    }
+
+    /// Advances due Kitty graphics animations at `now`, republishing visible images iff changed.
+    pub fn advance_animations(&self, now: Instant) -> bool {
+        if !self.shared.images_populated.load(Ordering::Acquire) {
+            return false;
+        }
+        let _wait_guard = UiWaitGuard::enter(&self.shared.ui_waiting);
+        let mut eng = self.shared.engine.lock();
+        if !eng.advance_animations(now) {
+            return false;
+        }
+        self.shared.sync_visible_images(&eng);
+        let snap = eng.sync_snapshot();
+        drop(eng);
+        self.shared.latest_snapshot.store(snap);
+        true
+    }
+
+    /// Updates this session's semantic double-click word separator characters.
+    pub fn set_word_separators(&self, separators: &str) {
+        self.with_engine(|engine| engine.set_word_separators(separators));
+    }
+
+    /// Updates this session's Unicode East Asian Ambiguous character width policy (`narrow` | `wide`).
+    pub fn set_ambiguous_width(&self, width: pawsh_core::AmbiguousWidth) {
+        self.with_engine(|engine| engine.set_ambiguous_width(width));
+    }
+
+    /// Exports up to `max_lines` of primary screen/scrollback history as ANSI SGR text for
+    /// optional workspace scrollback persistence.
+    pub fn export_scrollback_tail_ansi(&self, max_lines: usize) -> String {
+        self.with_engine(|engine| engine.export_scrollback_tail_ansi(max_lines))
+    }
+
+    /// Replays previously persisted ANSI scrollback history into this session cleanly without
+    /// triggering bells, notifications, or PTY responses.
+    pub fn restore_scrollback_ansi(&self, data: &[u8]) {
+        self.with_engine(|engine| engine.restore_scrollback_ansi(data));
+    }
+
     /// Lock-free read of the mirrored DEC/xterm terminal mode flags (`AtomicU32`).
     #[inline]
     pub fn mode_flags(&self) -> TerminalModeFlags {
@@ -793,7 +843,7 @@ impl SessionWorkerHandle {
     }
 
     /// Lock-free input encoding using the atomically mirrored raw `TermMode` bits,
-    /// Kitty Keyboard Protocol flags, and xterm `modifyOtherKeys` mode.
+    /// Kitty Keyboard Protocol flags, xterm `modifyOtherKeys` mode, and DECSET 1016 pixel mode.
     #[inline]
     pub fn encode_input(&self, event: &TerminalInputEvent) -> Vec<u8> {
         let raw_bits = self.shared.raw_term_mode.load(Ordering::Acquire);
@@ -801,7 +851,10 @@ impl SessionWorkerHandle {
         let (kitty, mok) = TerminalEngine::unpack_protocol_state(
             self.shared.protocol_state.load(Ordering::Acquire),
         );
-        encode_input_with_protocols(event, mode, kitty, mok)
+        let sgr_pixel = self
+            .mode_flags()
+            .contains(TerminalModeFlags::SGR_PIXEL_MOUSE);
+        encode_input_with_mouse_mode(event, mode, kitty, mok, sgr_pixel)
     }
 
     /// Computes and encodes cursor movement escape sequences for a mouse click at viewport cell

@@ -111,6 +111,7 @@ impl CoreWorkspaceUiState {
 }
 
 const CLOSED_TAB_PRESETS: [usize; 4] = [10, 20, 50, 100];
+const SCROLLBACK_PERSIST_PRESETS: [usize; 4] = [1_000, 5_000, 10_000, 50_000];
 const QUAKE_HEIGHT_PRESETS: [u8; 4] = [30, 40, 50, 65];
 const QUAKE_WIDTH_PRESETS: [u8; 4] = [60, 75, 90, 100];
 const QUAKE_MARGIN_PRESETS: [u8; 4] = [0, 8, 16, 24];
@@ -127,6 +128,9 @@ pub enum CoreWorkspaceAction {
     SetUiDensity(UiDensity),
     SetRestoreWorkspace(bool),
     SetRestoreWindowBounds(bool),
+    SetPersistScrollback(bool),
+    SetScrollbackMaxLines(usize),
+    SetEncryptScrollback(bool),
     SetMaxClosedTabHistory(usize),
     SetStartupSizeMode(WindowStartupSizeMode),
     SetStartupSize {
@@ -962,7 +966,60 @@ pub(crate) fn render_workspace_tab_with_highlight(
         );
     });
 
-    let session_group = SettingsGroup::new(ct)
+    let persist_sb = workspace.persist_scrollback;
+    let encrypt_sb = workspace.encrypt_scrollback;
+    let persist_sb_cb = Rc::clone(on_action);
+    let encrypt_sb_cb = Rc::clone(on_action);
+    let sb_lines_cb = Rc::clone(on_action);
+    let sb_lines_seg = SegmentedControl::new(
+        "ws-scrollback-max-lines-seg",
+        vec![
+            SegmentedItem::new("1K"),
+            SegmentedItem::new("5K"),
+            SegmentedItem::new("10K"),
+            SegmentedItem::new("50K"),
+        ],
+        nearest_idx_usize(
+            &SCROLLBACK_PERSIST_PRESETS,
+            workspace.effective_scrollback_max_lines(),
+        ),
+        ct,
+    )
+    .size(ControlSize::Xs)
+    .compact()
+    .pill_style(SegmentedPillStyle::Elevated)
+    .disabled(!workspace.restore_workspace || !persist_sb)
+    .motion(*motion)
+    .on_change(move |idx, window, cx| {
+        let cap = SCROLLBACK_PERSIST_PRESETS
+            .get(idx)
+            .copied()
+            .unwrap_or(WorkspaceSettings::DEFAULT_SCROLLBACK_MAX_LINES);
+        sb_lines_cb(CoreWorkspaceAction::SetScrollbackMaxLines(cap), window, cx);
+    });
+
+    let mut persist_sb_row = ToggleRow::new(
+        "ws-persist-scrollback",
+        i18n.msg_shared(AppSettingsKey::WorkspacePersistScrollbackTitle),
+        persist_sb,
+        ct,
+    )
+    .indent(true)
+    .disabled(!workspace.restore_workspace)
+    .motion(*motion)
+    .on_toggle(move |window, cx| {
+        persist_sb_cb(
+            CoreWorkspaceAction::SetPersistScrollback(!persist_sb),
+            window,
+            cx,
+        );
+    });
+    if persist_sb {
+        persist_sb_row = persist_sb_row
+            .subtitle(i18n.msg_shared(AppSettingsKey::WorkspacePersistScrollbackDesc));
+    }
+
+    let mut session_group = SettingsGroup::new(ct)
         .motion(*motion)
         .child(
             ToggleRow::new(
@@ -998,15 +1055,49 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 );
             }),
         )
-        .child(
-            SettingRow::new(
-                "ws-closed-history-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceClosedHistoryTitle),
-                ct,
+        .child(persist_sb_row);
+    if persist_sb {
+        session_group = session_group
+            .child(
+                SettingRow::new(
+                    "ws-scrollback-max-lines-row",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceScrollbackMaxLinesTitle),
+                    ct,
+                )
+                .indent(true)
+                .disabled(!workspace.restore_workspace)
+                .control(sb_lines_seg)
+                .motion(*motion),
             )
-            .control(hist_seg)
-            .motion(*motion),
-        );
+            .child(
+                ToggleRow::new(
+                    "ws-encrypt-scrollback",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceEncryptScrollbackTitle),
+                    encrypt_sb,
+                    ct,
+                )
+                .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceEncryptScrollbackDesc))
+                .indent(true)
+                .disabled(!workspace.restore_workspace)
+                .motion(*motion)
+                .on_toggle(move |window, cx| {
+                    encrypt_sb_cb(
+                        CoreWorkspaceAction::SetEncryptScrollback(!encrypt_sb),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+    }
+    session_group = session_group.child(
+        SettingRow::new(
+            "ws-closed-history-row",
+            i18n.msg_shared(AppSettingsKey::WorkspaceClosedHistoryTitle),
+            ct,
+        )
+        .control(hist_seg)
+        .motion(*motion),
+    );
 
     let window_group = SettingsGroup::new(ct)
         .motion(*motion)

@@ -22,7 +22,9 @@ use pawsh_config::{
     LogConfig, NewSessionWorkingDirMode, OptionAsAlt, PasteSafetySettings, RightClickAction,
     ShellIntegrationMode, TerminalSettings, UiSettings, WindowCloseBehavior,
 };
-use pawsh_core::{CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel};
+use pawsh_core::{
+    AmbiguousWidth, CoreKey, CursorBlinkStyle, CursorShape, I18nSnapshot, Locale, LogLevel,
+};
 use pawsh_motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_term::{
     LegacyRcRemovalReport, LegacyRcScanReport, LocalProfileCatalog, LocalProfileKind,
@@ -145,6 +147,24 @@ pub enum TerminalAdvancedAction {
     },
     ClearHistoryExcludeInput,
     RequestClearHistory,
+    SetTerm(String),
+    SetTermInputFocus(bool),
+    SetTermInputSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearTermInput,
+    SetWordSeparators(String),
+    ResetWordSeparators,
+    SetWordSeparatorsInputFocus(bool),
+    SetWordSeparatorsInputSelection {
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearWordSeparatorsInput,
+    SetAmbiguousWidth(AmbiguousWidth),
+    SetMinimumContrastTenths(u16),
+    SetExperimentalBidi(bool),
 }
 
 /// Optional GPUI [`Global`] handler registered by the workbench to handle
@@ -249,7 +269,61 @@ pub fn apply_terminal_advanced_action(
         | TerminalAdvancedAction::SetHistoryExcludeInputFocus(_)
         | TerminalAdvancedAction::SetHistoryExcludeInputSelection { .. }
         | TerminalAdvancedAction::ClearHistoryExcludeInput
-        | TerminalAdvancedAction::RequestClearHistory => false,
+        | TerminalAdvancedAction::RequestClearHistory
+        | TerminalAdvancedAction::SetTermInputFocus(_)
+        | TerminalAdvancedAction::SetTermInputSelection { .. }
+        | TerminalAdvancedAction::ClearTermInput
+        | TerminalAdvancedAction::SetWordSeparatorsInputFocus(_)
+        | TerminalAdvancedAction::SetWordSeparatorsInputSelection { .. }
+        | TerminalAdvancedAction::ClearWordSeparatorsInput => false,
+        TerminalAdvancedAction::SetTerm(raw) => {
+            let next = TerminalSettings::sanitize_term(raw);
+            if settings.term == next {
+                return false;
+            }
+            settings.term = next;
+            true
+        }
+        TerminalAdvancedAction::SetWordSeparators(seps) => {
+            if settings.word_separators == *seps {
+                return false;
+            }
+            settings.word_separators.clone_from(seps);
+            true
+        }
+        TerminalAdvancedAction::ResetWordSeparators => {
+            let default_seps = pawsh_config::default_word_separators();
+            if settings.word_separators == default_seps {
+                return false;
+            }
+            settings.word_separators = default_seps;
+            true
+        }
+        TerminalAdvancedAction::SetAmbiguousWidth(width) => {
+            if settings.ambiguous_width == *width {
+                return false;
+            }
+            settings.ambiguous_width = *width;
+            true
+        }
+        TerminalAdvancedAction::SetMinimumContrastTenths(tenths) => {
+            let next = (f32::from(*tenths) / 10.0).clamp(
+                pawsh_core::MINIMUM_CONTRAST_DISABLED,
+                pawsh_core::MINIMUM_CONTRAST_MAX,
+            );
+            if (settings.minimum_contrast - next).abs() < 0.01 {
+                return false;
+            }
+            settings.minimum_contrast = next;
+            true
+        }
+        TerminalAdvancedAction::SetExperimentalBidi(enabled) => {
+            if settings.experimental_bidi == *enabled {
+                return false;
+            }
+            settings.experimental_bidi = *enabled;
+            true
+        }
     }
 }
 
@@ -302,6 +376,10 @@ pub struct CoreTerminalUiState {
     pub font_features_focused: bool,
     pub audio_bell_path_input: TextEditState,
     pub audio_bell_path_focused: bool,
+    pub term_input: TextEditState,
+    pub term_focused: bool,
+    pub word_separators_input: TextEditState,
+    pub word_separators_focused: bool,
     pub log_dir_input: TextEditState,
     pub log_dir_focused: bool,
     pub log_dir_dirty: bool,
@@ -334,6 +412,10 @@ impl Default for CoreTerminalUiState {
             font_features_focused: false,
             audio_bell_path_input: TextEditState::default(),
             audio_bell_path_focused: false,
+            term_input: TextEditState::new(pawsh_config::default_term()),
+            term_focused: false,
+            word_separators_input: TextEditState::new(pawsh_config::default_word_separators()),
+            word_separators_focused: false,
             log_dir_input: TextEditState::default(),
             log_dir_focused: false,
             log_dir_dirty: false,
@@ -379,6 +461,16 @@ impl CoreTerminalUiState {
             self.audio_bell_path_input.collapse_selection();
             changed = true;
         }
+        if self.term_focused {
+            self.term_focused = false;
+            self.term_input.collapse_selection();
+            changed = true;
+        }
+        if self.word_separators_focused {
+            self.word_separators_focused = false;
+            self.word_separators_input.collapse_selection();
+            changed = true;
+        }
         if self.log_dir_focused {
             self.log_dir_focused = false;
             self.log_dir_input.collapse_selection();
@@ -401,6 +493,12 @@ impl CoreTerminalUiState {
     pub fn sync_inputs_from_terminal(&mut self, terminal: &TerminalSettings) {
         if !self.font_features_focused {
             self.font_features_input = TextEditState::new(terminal.font_features.join(", "));
+        }
+        if !self.term_focused {
+            self.term_input = TextEditState::new(terminal.effective_term());
+        }
+        if !self.word_separators_focused {
+            self.word_separators_input = TextEditState::new(terminal.word_separators.clone());
         }
         if !self.audio_bell_path_focused {
             match &terminal.audio_bell {
@@ -634,6 +732,12 @@ pub(crate) fn render_terminal_tab_with_highlight(
             i18n,
             theme,
             motion,
+        ),
+    ))
+    .child(wrap(
+        "emulation",
+        crate::core_settings::terminal_emulation_section::render_emulation_section(
+            ui, terminal, i18n, theme, motion,
         ),
     ))
     .child(wrap(

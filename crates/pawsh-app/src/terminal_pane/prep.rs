@@ -265,6 +265,8 @@ struct RowSlotKey {
     highlight_gen: u64,
     bold_as_bright: bool,
     allow_tier1: bool,
+    minimum_contrast_bits: u32,
+    experimental_bidi: bool,
 }
 
 /// Scroll-invariant content key enabling O(1) cache hits when lines scroll up/down.
@@ -280,6 +282,8 @@ struct RowContentKey {
     highlight_gen: u64,
     bold_as_bright: bool,
     allow_tier1: bool,
+    minimum_contrast_bits: u32,
+    experimental_bidi: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -307,6 +311,8 @@ struct LastFrameKey {
     highlight_gen: u64,
     bold_as_bright: bool,
     allow_tier1: bool,
+    minimum_contrast_bits: u32,
+    experimental_bidi: bool,
 }
 
 impl LastFrameKey {
@@ -324,6 +330,8 @@ impl LastFrameKey {
         highlight_gen: u64,
         bold_as_bright: bool,
         allow_tier1: bool,
+        minimum_contrast_bits: u32,
+        experimental_bidi: bool,
     ) -> bool {
         Arc::ptr_eq(&self.rows, &snapshot.rows)
             && self.row_count == row_count
@@ -335,6 +343,8 @@ impl LastFrameKey {
             && self.highlight_gen == highlight_gen
             && self.bold_as_bright == bold_as_bright
             && self.allow_tier1 == allow_tier1
+            && self.minimum_contrast_bits == minimum_contrast_bits
+            && self.experimental_bidi == experimental_bidi
     }
 }
 
@@ -456,13 +466,47 @@ struct LastCellStyle {
     bg: Option<Hsla>,
 }
 
-/// Resolves `(fg, maybe_bg)` for a `CompactCell` with single-entry last-cell memoization.
+#[inline]
+fn hsla_to_rgb(c: Hsla) -> pawsh_core::RgbColor {
+    let rgba = c.to_rgb();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "normalized sRGB channel in 0.0..=1.0 scaled and clamped to 0..=255"
+    )]
+    {
+        pawsh_core::RgbColor::new(
+            (rgba.r * 255.0).round().clamp(0.0, 255.0) as u8,
+            (rgba.g * 255.0).round().clamp(0.0, 255.0) as u8,
+            (rgba.b * 255.0).round().clamp(0.0, 255.0) as u8,
+        )
+    }
+}
+
+#[inline]
+fn apply_minimum_contrast_hsla(fg: Hsla, bg: Hsla, minimum_contrast: f32) -> Hsla {
+    if minimum_contrast <= 1.001 || fg.a <= 0.001 {
+        return fg;
+    }
+    let fg_rgb = hsla_to_rgb(fg);
+    let bg_rgb = hsla_to_rgb(bg);
+    let adjusted = pawsh_core::enforce_minimum_contrast(fg_rgb, bg_rgb, minimum_contrast);
+    if adjusted == fg_rgb {
+        fg
+    } else {
+        rgb_to_hsla(adjusted, fg.a)
+    }
+}
+
+/// Resolves `(fg, maybe_bg)` for a `CompactCell` with single-entry last-cell memoization
+/// and optional WCAG minimum-contrast enforcement.
 #[inline]
 fn resolve_compact_cell_colors(
     cell: CompactCell,
     selected: bool,
     theme: &ResolvedTheme,
     bold_as_bright: bool,
+    minimum_contrast: f32,
     memo: &mut Option<LastCellStyle>,
 ) -> (Hsla, Option<Hsla>) {
     let key = StyleMemoKey {
@@ -477,7 +521,7 @@ fn resolve_compact_cell_colors(
         return (prev.fg, prev.bg);
     }
 
-    let (fg, bg) = if selected {
+    let (mut fg, bg) = if selected {
         let fg = if cell.flags.contains(CellFlags::HIDDEN) {
             transparent_black()
         } else {
@@ -513,6 +557,11 @@ fn resolve_compact_cell_colors(
         };
         (final_fg, bg)
     };
+
+    if minimum_contrast > 1.001 && !cell.flags.contains(CellFlags::HIDDEN) {
+        let effective_bg = bg.unwrap_or(theme.term_bg);
+        fg = apply_minimum_contrast_hsla(fg, effective_bg, minimum_contrast);
+    }
 
     *memo = Some(LastCellStyle { key, fg, bg });
     (fg, bg)
@@ -611,6 +660,8 @@ pub struct TerminalCanvasCache<TLine> {
     last_font_gen: u64,
     last_theme_gen: u64,
     last_highlight_gen: u64,
+    minimum_contrast: f32,
+    experimental_bidi: bool,
 
     // Reusable per-frame / per-row scratch buffers (zero steady-state churn).
     frame_rows: Vec<Arc<CachedRowVisual<TLine>>>,
@@ -658,6 +709,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             last_font_gen: 0,
             last_theme_gen: 0,
             last_highlight_gen: 0,
+            minimum_contrast: pawsh_core::MINIMUM_CONTRAST_DISABLED,
+            experimental_bidi: false,
             frame_rows: Vec::with_capacity(64),
             scratch_bg: Vec::with_capacity(16),
             scratch_glyphs: Vec::with_capacity(200),
@@ -676,6 +729,25 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             cached_prompt_ticks: CachedPromptTicks::new(),
             cached_watermark: None,
         }
+    }
+
+    /// Configures WCAG minimum foreground/background contrast enforcement (`1.0` = disabled).
+    #[inline]
+    pub fn set_minimum_contrast(&mut self, minimum_contrast: f32) {
+        self.minimum_contrast = if minimum_contrast.is_finite() {
+            minimum_contrast.clamp(
+                pawsh_core::MINIMUM_CONTRAST_DISABLED,
+                pawsh_core::MINIMUM_CONTRAST_MAX,
+            )
+        } else {
+            pawsh_core::MINIMUM_CONTRAST_DISABLED
+        };
+    }
+
+    /// Configures opt-in experimental per-row UAX #9 visual Bidi/RTL reordering.
+    #[inline]
+    pub fn set_experimental_bidi(&mut self, enabled: bool) {
+        self.experimental_bidi = enabled;
     }
 
     /// Clears all cached row visuals (e.g. when a pane binds to a brand-new session).
@@ -731,27 +803,30 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 let span_h = (track_h - 2.0).max(0.0);
                 let mut last_bucket: i32 = i32::MIN;
                 for m in &*search.matches {
-                    let rel = m.abs_line.saturating_sub(oldest_abs) as f32;
-                    let frac = (rel / denom).clamp(0.0, 1.0);
-                    let rel_y = frac * span_h;
-                    let bucket_f = (rel_y * 0.5).floor();
-                    let bucket = if bucket_f.is_finite() {
-                        let clamped = f64::from(bucket_f).clamp(0.0, f64::from(i32::MAX));
-                        #[expect(
-                            clippy::cast_possible_truncation,
-                            reason = "scrollbar search-tick vertical bucket index is finite and clamped into i32 bounds via exact f64 bounds"
-                        )]
-                        {
-                            clamped as i32
+                    let end_line = m.effective_end_abs_line();
+                    for line in m.abs_line..=end_line {
+                        let rel = line.saturating_sub(oldest_abs) as f32;
+                        let frac = (rel / denom).clamp(0.0, 1.0);
+                        let rel_y = frac * span_h;
+                        let bucket_f = (rel_y * 0.5).floor();
+                        let bucket = if bucket_f.is_finite() {
+                            let clamped = f64::from(bucket_f).clamp(0.0, f64::from(i32::MAX));
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "scrollbar search-tick vertical bucket index is finite and clamped into i32 bounds via exact f64 bounds"
+                            )]
+                            {
+                                clamped as i32
+                            }
+                        } else {
+                            i32::MAX
+                        };
+                        if bucket == last_bucket {
+                            continue;
                         }
-                    } else {
-                        i32::MAX
-                    };
-                    if bucket == last_bucket {
-                        continue;
+                        last_bucket = bucket;
+                        offsets.push(rel_y);
                     }
-                    last_bucket = bucket;
-                    offsets.push(rel_y);
                 }
             }
             self.cached_search_ticks = Some(CachedSearchTicks {
@@ -866,6 +941,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         // 0. O(1) whole-frame hit: skip row loop and all Arc refcount churn on unchanged frames
         // (e.g. cursor blink ticks, mouse hovers, overlay animations, chrome opacity drags).
         let term_theme_gen = theme.terminal_theme_gen;
+        let minimum_contrast_bits = self.minimum_contrast.to_bits();
+        let experimental_bidi = self.experimental_bidi;
         if let Some((prev_key, prev_stats)) = &self.last_frame
             && prev_key.matches(
                 snapshot,
@@ -875,6 +952,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 highlight_gen,
                 bold_as_bright,
                 allow_tier1,
+                minimum_contrast_bits,
+                experimental_bidi,
             )
             && self.frame_rows.len() == row_count
         {
@@ -944,6 +1023,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 highlight_gen,
                 bold_as_bright,
                 allow_tier1,
+                minimum_contrast_bits,
+                experimental_bidi,
             };
 
             // 2. Per-row immutable identity slot hit (0 allocs, 0 scans, 0 shaping, 0 Arc churn when in-place).
@@ -969,6 +1050,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 highlight_gen,
                 bold_as_bright,
                 allow_tier1,
+                minimum_contrast_bits,
+                experimental_bidi,
             };
 
             if let Some(cached) = self.shaped_row_lru.get(&content_key).cloned() {
@@ -1046,6 +1129,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 highlight_gen,
                 bold_as_bright,
                 allow_tier1,
+                minimum_contrast_bits,
+                experimental_bidi,
             },
             steady_stats,
         ));
@@ -1097,6 +1182,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             highlight_gen,
             bold_as_bright,
             allow_tier1,
+            minimum_contrast_bits: self.minimum_contrast.to_bits(),
+            experimental_bidi: self.experimental_bidi,
         };
 
         if let Some(cached) = self.shaped_row_lru.get(&content_key).cloned() {
@@ -1297,12 +1384,19 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         let mut active_strike: Option<DecorationSpan> = None;
         let mut style_memo: Option<LastCellStyle> = None;
         let mut hl_cursor = 0usize;
+        let minimum_contrast = self.minimum_contrast;
 
         for (col, &cell) in cells.iter().take(scan_limit).enumerate() {
             let col_u16 = usize_to_u16_sat(col);
             let selected = sel_range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
-            let (mut fg, mut maybe_bg) =
-                resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
+            let (mut fg, mut maybe_bg) = resolve_compact_cell_colors(
+                cell,
+                selected,
+                theme,
+                bold_as_bright,
+                minimum_contrast,
+                &mut style_memo,
+            );
 
             let hl_style = if has_hl && !selected {
                 highlight_style_at(&self.scratch_resolved_hl, &mut hl_cursor, col_u16)
@@ -1317,6 +1411,13 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 }
                 if let Some(hsla) = hl.bg {
                     maybe_bg = Some(hsla);
+                }
+                if minimum_contrast > 1.001 && !cell.flags.contains(CellFlags::HIDDEN) {
+                    fg = apply_minimum_contrast_hsla(
+                        fg,
+                        maybe_bg.unwrap_or(theme.term_bg),
+                        minimum_contrast,
+                    );
                 }
             }
 
@@ -1437,9 +1538,23 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         self.scratch_run_plans.clear();
         self.scratch_text_runs.clear();
 
-        let cells = &row.cells;
+        let reordered_bidi =
+            if self.experimental_bidi && !row.row_flags.contains(RowFlags::ASCII_ONLY) {
+                pawsh_term::reorder_row_cells_visual(&row.cells)
+            } else {
+                None
+            };
+        let bidi_reordered = reordered_bidi.is_some();
+        let cells: &[CompactCell] = reordered_bidi.as_deref().unwrap_or(&row.cells);
         let has_explicit_bg = row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG);
-        let last_vis = row.last_visible_col.map(|c| c as usize);
+        let last_vis = if bidi_reordered {
+            cells
+                .iter()
+                .rposition(|c| c.ch != ' ' || c.flags.contains(CellFlags::HAS_ZEROWIDTH))
+                .or_else(|| row.last_visible_col.map(|c| c as usize))
+        } else {
+            row.last_visible_col.map(|c| c as usize)
+        };
 
         self.compute_tier2_highlights(cells, last_vis, highlighter);
         let has_hl = !self.scratch_resolved_hl.is_empty();
@@ -1473,12 +1588,19 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
 
         // Current in-flight batched segment (either Narrow 1-col or Wide 2-col).
         let mut active_seg: Option<(u16, SegmentStride)> = None;
+        let minimum_contrast = self.minimum_contrast;
 
         for (col, &cell) in cells.iter().take(scan_limit).enumerate() {
             let col_u16 = usize_to_u16_sat(col);
             let selected = sel_range.is_some_and(|(s, e)| col_u16 >= s && col_u16 <= e);
-            let (mut fg, mut maybe_bg) =
-                resolve_compact_cell_colors(cell, selected, theme, bold_as_bright, &mut style_memo);
+            let (mut fg, mut maybe_bg) = resolve_compact_cell_colors(
+                cell,
+                selected,
+                theme,
+                bold_as_bright,
+                minimum_contrast,
+                &mut style_memo,
+            );
 
             let hl_style = if has_hl && !selected {
                 highlight_style_at(&self.scratch_resolved_hl, &mut hl_cursor, col_u16)
@@ -1494,6 +1616,13 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 if let Some(hsla) = hl.bg {
                     maybe_bg = Some(hsla);
                 }
+                if minimum_contrast > 1.001 && !cell.flags.contains(CellFlags::HIDDEN) {
+                    fg = apply_minimum_contrast_hsla(
+                        fg,
+                        maybe_bg.unwrap_or(theme.term_bg),
+                        minimum_contrast,
+                    );
+                }
             }
 
             if track_bg {
@@ -1501,6 +1630,22 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             }
 
             if last_vis.is_none_or(|lv| col > lv) {
+                continue;
+            }
+
+            // Kitty `U=1` Unicode placeholder cells render the projected inline image without
+            // painting a visible private-use replacement glyph on top of it.
+            if cell.ch == pawsh_term::UNICODE_PLACEHOLDER_CHAR {
+                flush_active_segment(
+                    &mut active_seg,
+                    &mut self.scratch_text,
+                    &mut self.scratch_run_plans,
+                    &mut self.scratch_text_runs,
+                    &mut self.scratch_segments,
+                    fonts,
+                    shaper,
+                    stats,
+                );
                 continue;
             }
 
@@ -1553,8 +1698,9 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 continue;
             }
 
-            // Isolated grapheme path: PUA/Nerd Font icons or combining/ZWJ clusters.
-            if is_icon || has_zw {
+            // Isolated grapheme path: PUA/Nerd Font icons, combining/ZWJ clusters, or visually
+            // pre-reordered RTL cells (isolated per cell so CoreText/DirectWrite do not double-reorder).
+            if is_icon || has_zw || (bidi_reordered && !ch.is_ascii()) {
                 flush_active_segment(
                     &mut active_seg,
                     &mut self.scratch_text,
@@ -2893,11 +3039,7 @@ mod tests {
 
         // Search tick bucket cache deduplicates 5,000 matches into <= 200 buckets and hits cache.
         let matches: Vec<pawsh_core::SearchMatch> = (0..5_000u64)
-            .map(|line| pawsh_core::SearchMatch {
-                abs_line: line,
-                start_col: 0,
-                end_col: 4,
-            })
+            .map(|line| pawsh_core::SearchMatch::single_line(line, 0, 4))
             .collect();
         let search_snap = Arc::new(SearchMatchSnapshot {
             query: SearchQuery::default(),
@@ -2956,5 +3098,29 @@ mod tests {
             });
         assert_eq!(builds, 2);
         assert!(!Arc::ptr_eq(&wm1, &wm3));
+    }
+
+    #[test]
+    fn minimum_contrast_hsla_enforces_floor_and_preserves_compliant_colors() {
+        let dark_bg = rgb_to_hsla(RgbColor::new(16, 18, 22), 1.0);
+        let dim_dark_fg = rgb_to_hsla(RgbColor::new(34, 38, 44), 1.0);
+        let adjusted = apply_minimum_contrast_hsla(dim_dark_fg, dark_bg, 4.5);
+        assert!(
+            pawsh_core::contrast_ratio(hsla_to_rgb(adjusted), hsla_to_rgb(dark_bg)) >= 4.45,
+            "dark-on-dark foreground must be lifted to meet 4.5:1 WCAG AA floor"
+        );
+
+        let light_bg = rgb_to_hsla(RgbColor::new(245, 245, 245), 1.0);
+        let pale_fg = rgb_to_hsla(RgbColor::new(210, 210, 210), 1.0);
+        let adjusted_light = apply_minimum_contrast_hsla(pale_fg, light_bg, 7.0);
+        assert!(
+            pawsh_core::contrast_ratio(hsla_to_rgb(adjusted_light), hsla_to_rgb(light_bg)) >= 6.95,
+            "light-on-light foreground must be darkened to meet 7.0:1 WCAG AAA floor"
+        );
+
+        // Already high-contrast themes (e.g. HC Dark white on black) remain untouched.
+        let hc_dark = ResolvedTheme::core_high_contrast_dark_default();
+        let untouched = apply_minimum_contrast_hsla(hc_dark.term_fg, hc_dark.term_bg, 7.0);
+        assert_eq!(untouched, hc_dark.term_fg);
     }
 }

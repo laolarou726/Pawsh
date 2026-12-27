@@ -7,8 +7,9 @@
 use crate::i18n::{SplitPanesCmdKey, SplitPanesKey};
 use crate::{
     CMD_BREAK_TO_TAB, CMD_EQUALIZE, CMD_FOCUS_DOWN, CMD_FOCUS_LEFT, CMD_FOCUS_RIGHT, CMD_FOCUS_UP,
-    CMD_RESIZE_DOWN, CMD_RESIZE_LEFT, CMD_RESIZE_RIGHT, CMD_RESIZE_UP, CMD_SPLIT_DOWN,
-    CMD_SPLIT_RIGHT, CMD_SWAP_DOWN, CMD_SWAP_LEFT, CMD_SWAP_NEXT, CMD_SWAP_RIGHT, CMD_SWAP_UP,
+    CMD_RESIZE_DOWN, CMD_RESIZE_LEFT, CMD_RESIZE_RIGHT, CMD_RESIZE_UP, CMD_ROTATE_CCW,
+    CMD_ROTATE_CW, CMD_SPLIT_DOWN, CMD_SPLIT_RIGHT, CMD_SWAP_DOWN, CMD_SWAP_LEFT, CMD_SWAP_NEXT,
+    CMD_SWAP_RIGHT, CMD_SWAP_UP,
 };
 use gpui_kit::{
     AnyElement, AppContext, Bounds, BoxShadow, Context, Empty, FontWeight, InteractiveElement,
@@ -920,6 +921,8 @@ pub enum SplitLayoutOutcome {
         extracted: ExtractedPane,
         remaining: LayoutNode,
     },
+    /// All panes in the split tree were rotated clockwise or counter-clockwise.
+    Rotated { clockwise: bool },
 }
 
 /// Finds the spatially adjacent pane in `direction` from `active_pane`.
@@ -1005,6 +1008,18 @@ pub fn break_pane_to_tab(
         Ok((extracted, None)) => Err(LayoutNode::leaf(extracted.pane_id, extracted.session_id)),
         Err(unchanged) => Err(unchanged),
     }
+}
+
+/// Rotates all split panes in `layout` clockwise, returning `true` when 2+ panes rotated.
+#[inline]
+pub fn rotate_panes_clockwise(layout: &mut LayoutNode) -> bool {
+    layout.rotate_clockwise()
+}
+
+/// Rotates all split panes in `layout` counter-clockwise, returning `true` when 2+ panes rotated.
+#[inline]
+pub fn rotate_panes_counter_clockwise(layout: &mut LayoutNode) -> bool {
+    layout.rotate_counter_clockwise()
 }
 
 /// Applies any `pawsh.split_panes.*` spatial/layout command directly to `layout` using Wave 1
@@ -1114,6 +1129,10 @@ pub fn apply_layout_command(
                 Err(_) => None,
             }
         }
+        CMD_ROTATE_CW => rotate_panes_clockwise(layout)
+            .then_some(SplitLayoutOutcome::Rotated { clockwise: true }),
+        CMD_ROTATE_CCW => rotate_panes_counter_clockwise(layout)
+            .then_some(SplitLayoutOutcome::Rotated { clockwise: false }),
         _ => None,
     }
 }

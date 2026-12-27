@@ -125,23 +125,39 @@ impl RgbColor {
         }
     }
 
-    /// WCAG 2.1 relative luminance in `0.0..=1.0` (IEC 61966-2-1 sRGB threshold `0.04045`).
+    /// WCAG 2.1 relative luminance in `0.0..=1.0` (IEC 61966-2-1 sRGB threshold `0.04045`),
+    /// backed by a precomputed 256-entry sRGB-to-linear LUT (zero `powf` calls per cell).
+    #[inline]
     pub fn relative_luminance(self) -> f32 {
-        fn channel(v: u8) -> f32 {
-            let s = f32::from(v) / 255.0;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
-        }
-        0.2126 * channel(self.r) + 0.7152 * channel(self.g) + 0.0722 * channel(self.b)
+        let lut = srgb_to_linear_lut();
+        0.2126 * lut[usize::from(self.r)]
+            + 0.7152 * lut[usize::from(self.g)]
+            + 0.0722 * lut[usize::from(self.b)]
     }
 
     /// Returns `true` if the color is perceptually light.
+    #[inline]
     pub fn is_light(self) -> bool {
         self.relative_luminance() > 0.45
     }
+}
+
+fn srgb_to_linear_lut() -> &'static [f32; 256] {
+    static LUT: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        let mut table = [0.0f32; 256];
+        let mut i = 0usize;
+        while i < 256 {
+            let s = (i as f32) / 255.0;
+            table[i] = if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            };
+            i += 1;
+        }
+        table
+    });
+    &LUT
 }
 
 impl FromStr for RgbColor {
@@ -306,6 +322,101 @@ pub fn best_contrast_text(bg: RgbColor) -> RgbColor {
     }
 }
 
+/// Minimum WCAG contrast floor (disabled — returns foreground unchanged).
+pub const MINIMUM_CONTRAST_DISABLED: f32 = 1.0;
+/// Maximum physically possible WCAG 2.1 contrast ratio (`#FFFFFF` over `#000000`).
+pub const MINIMUM_CONTRAST_MAX: f32 = 21.0;
+
+/// Enforces a minimum WCAG 2.1 luminance contrast ratio (`1.0..=21.0`) for `fg` over `bg`.
+///
+/// - Zero allocations; uses the precomputed 256-entry sRGB LUT for fast hot-path evaluation.
+/// - Leaves already-compliant pairs (and `min_contrast <= 1.0`) completely untouched so
+///   calibrated palettes and High-Contrast themes preserve exact author colors.
+/// - Adjusts non-compliant foregrounds minimally toward white or black via 10-step monotonic
+///   binary search (preserving hue where possible) to meet or maximize contrast against `bg`.
+#[inline]
+pub fn enforce_minimum_contrast(fg: RgbColor, bg: RgbColor, min_contrast: f32) -> RgbColor {
+    if !min_contrast.is_finite() || min_contrast <= 1.001 {
+        return fg;
+    }
+    let target = min_contrast.clamp(MINIMUM_CONTRAST_DISABLED, MINIMUM_CONTRAST_MAX);
+    let l_bg = bg.relative_luminance();
+    let l_fg = fg.relative_luminance();
+    let (hi_l, lo_l) = if l_fg >= l_bg {
+        (l_fg, l_bg)
+    } else {
+        (l_bg, l_fg)
+    };
+    if (hi_l + 0.05) / (lo_l + 0.05) >= target {
+        return fg;
+    }
+
+    let c_white = 1.05 / (l_bg + 0.05);
+    let c_black = (l_bg + 0.05) / 0.05;
+
+    let endpoint = if l_fg >= l_bg {
+        if c_white >= target {
+            RgbColor::WHITE
+        } else if c_black >= target {
+            RgbColor::BLACK
+        } else if c_white >= c_black {
+            RgbColor::WHITE
+        } else {
+            RgbColor::BLACK
+        }
+    } else if c_black >= target {
+        RgbColor::BLACK
+    } else if c_white >= target {
+        RgbColor::WHITE
+    } else if c_black >= c_white {
+        RgbColor::BLACK
+    } else {
+        RgbColor::WHITE
+    };
+
+    let endpoint_contrast = if endpoint == RgbColor::WHITE {
+        c_white
+    } else {
+        c_black
+    };
+    if endpoint_contrast <= target {
+        return endpoint;
+    }
+
+    // Linear RGB interpolation toward pure white or pure black is strictly monotonic in every
+    // channel and therefore strictly monotonic in WCAG relative luminance.
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..10 {
+        let mid = f32::midpoint(lo, hi);
+        let cand = fg.lerp(endpoint, mid);
+        let l_cand = cand.relative_luminance();
+        let (a, b) = if l_cand >= l_bg {
+            (l_cand, l_bg)
+        } else {
+            (l_bg, l_cand)
+        };
+        if (a + 0.05) / (b + 0.05) >= target {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+
+    let result = fg.lerp(endpoint, hi);
+    if contrast_ratio(result, bg) >= target {
+        result
+    } else {
+        // Rounding guard: step 1/255 further toward endpoint if 8-bit quantization dipped below floor.
+        let nudged = fg.lerp(endpoint, (hi + (1.0 / 255.0)).min(1.0));
+        if contrast_ratio(nudged, bg) >= target {
+            nudged
+        } else {
+            endpoint
+        }
+    }
+}
+
 /// Converts an sRGB [`RgbColor`] into `(hue_deg: 0.0..360.0, saturation: 0.0..=1.0, lightness: 0.0..=1.0)`.
 pub fn rgb_to_hsl(color: RgbColor) -> (f32, f32, f32) {
     let r = f32::from(color.r) / 255.0;
@@ -461,5 +572,72 @@ mod tests {
         assert!((i16::from(sample.r) - i16::from(back.r)).abs() <= 1);
         assert!((i16::from(sample.g) - i16::from(back.g)).abs() <= 1);
         assert!((i16::from(sample.b) - i16::from(back.b)).abs() <= 1);
+    }
+
+    #[test]
+    fn enforce_minimum_contrast_lifts_low_contrast_pairs_and_preserves_compliant_colors() {
+        // Disabled (`<= 1.0` or NaN) returns fg untouched.
+        let dark_fg = RgbColor::new(30, 32, 40);
+        let dark_bg = RgbColor::new(18, 20, 28);
+        assert_eq!(enforce_minimum_contrast(dark_fg, dark_bg, 1.0), dark_fg);
+        assert_eq!(
+            enforce_minimum_contrast(dark_fg, dark_bg, f32::NAN),
+            dark_fg
+        );
+
+        // Already-compliant pair (e.g. High-Contrast yellow on black) stays byte-identical.
+        let hc_yellow = RgbColor::new(0xFF, 0xE6, 0x00);
+        assert_eq!(
+            enforce_minimum_contrast(hc_yellow, RgbColor::BLACK, 7.0),
+            hc_yellow
+        );
+        let ok_blue = RgbColor::new(0x7A, 0xA2, 0xF7);
+        assert!(contrast_ratio(ok_blue, dark_bg) >= 4.5);
+        assert_eq!(enforce_minimum_contrast(ok_blue, dark_bg, 4.5), ok_blue);
+
+        // Dark-on-dark lifted to >= 4.5 (AA) and >= 7.0 (AAA).
+        let lifted_aa = enforce_minimum_contrast(dark_fg, dark_bg, 4.5);
+        assert!(contrast_ratio(lifted_aa, dark_bg) >= 4.5);
+        assert!(lifted_aa.relative_luminance() > dark_fg.relative_luminance());
+
+        let lifted_aaa = enforce_minimum_contrast(dark_fg, dark_bg, 7.0);
+        assert!(contrast_ratio(lifted_aaa, dark_bg) >= 7.0);
+        assert!(lifted_aaa.relative_luminance() > lifted_aa.relative_luminance());
+
+        // Light-on-light darkened to >= 4.5 (AA) and >= 7.0 (AAA).
+        let light_fg = RgbColor::new(220, 224, 232);
+        let light_bg = RgbColor::new(248, 249, 252);
+        let dark_aa = enforce_minimum_contrast(light_fg, light_bg, 4.5);
+        assert!(contrast_ratio(dark_aa, light_bg) >= 4.5);
+        assert!(dark_aa.relative_luminance() < light_fg.relative_luminance());
+
+        let dark_aaa = enforce_minimum_contrast(light_fg, light_bg, 7.0);
+        assert!(contrast_ratio(dark_aaa, light_bg) >= 7.0);
+
+        // Colored-on-colored pairs (dark blue on navy, pale yellow on white, green on teal).
+        let pairs = [
+            (RgbColor::new(25, 50, 140), RgbColor::new(12, 18, 42)),
+            (RgbColor::new(240, 230, 110), RgbColor::new(250, 250, 245)),
+            (RgbColor::new(40, 150, 110), RgbColor::new(20, 110, 95)),
+            (RgbColor::new(180, 45, 55), RgbColor::new(140, 35, 40)),
+        ];
+        for (fg, bg) in pairs {
+            for target in [4.5f32, 7.0] {
+                let adj = enforce_minimum_contrast(fg, bg, target);
+                let max_possible =
+                    contrast_ratio(RgbColor::WHITE, bg).max(contrast_ratio(RgbColor::BLACK, bg));
+                let expected = target.min(max_possible - 0.01);
+                assert!(
+                    contrast_ratio(adj, bg) >= expected,
+                    "fg={fg} bg={bg} target={target} -> adj={adj} ratio={}",
+                    contrast_ratio(adj, bg)
+                );
+            }
+        }
+
+        // Unachievable target (21.0 on mid-gray) returns best possible contrast (black or white).
+        let mid_gray = RgbColor::new(128, 128, 128);
+        let extreme = enforce_minimum_contrast(mid_gray, mid_gray, 21.0);
+        assert_eq!(extreme, best_contrast_text(mid_gray));
     }
 }

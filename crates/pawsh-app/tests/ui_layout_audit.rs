@@ -4366,4 +4366,273 @@ mod tests {
             }
         }
     }
+
+    #[gpui_kit::test]
+    fn p2_5_emulation_and_scrollback_persistence_preferences_audit_across_matrix(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::ThemeColors;
+        struct EmulationAndScrollbackHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            compact: bool,
+            content_w: f32,
+            emulation_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            workspace_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for EmulationAndScrollbackHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+
+                // Non-default Emulation & Readability state (shows Reset button + active chips + stepper).
+                let term_cfg = TerminalSettings {
+                    term: "pawsh".to_string(),
+                    word_separators: " /:\\()[]{}".to_string(),
+                    ambiguous_width: pawsh_core::AmbiguousWidth::Wide,
+                    minimum_contrast: 4.5,
+                    experimental_bidi: true,
+                    ..TerminalSettings::default()
+                };
+                let mut term_ui = CoreTerminalUiState::default();
+                term_ui.sync_inputs_from_terminal(&term_cfg);
+
+                // Expanded Persist Scrollback + Encrypt Scrollback rows in Workspace tab.
+                let ws_cfg = WorkspaceSettings {
+                    restore_workspace: true,
+                    persist_scrollback: true,
+                    scrollback_max_lines: 10_000,
+                    encrypt_scrollback: true,
+                    ..WorkspaceSettings::default()
+                };
+                let win_cfg = WindowSettings::default();
+                let ws_ui = pawsh_app::core_settings::CoreWorkspaceUiState::from_window(&win_cfg);
+                let on_ws: CoreWorkspaceCallback = Rc::new(|_, _, _| {});
+
+                let eb = Rc::clone(&self.emulation_bounds);
+                let wb = Rc::clone(&self.workspace_bounds);
+
+                let emulation_card = div()
+                    .relative()
+                    .w(px(self.content_w))
+                    .child(
+                        pawsh_app::core_settings::terminal_emulation_section::render_emulation_section(
+                            &term_ui,
+                            &term_cfg,
+                            &i18n,
+                            &self.theme,
+                            &motion,
+                        ),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *eb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let workspace_card = div()
+                    .relative()
+                    .w(px(self.content_w))
+                    .child(render_workspace_tab(
+                        &ws_ui,
+                        &ws_cfg,
+                        &win_cfg,
+                        (1240, 780),
+                        pawsh_config::ActiveSessionsDisplay::default(),
+                        self.ui_scale,
+                        if self.compact {
+                            pawsh_config::UiDensity::Compact
+                        } else {
+                            pawsh_config::UiDensity::Comfortable
+                        },
+                        &pawsh_config::AudioBellMode::Off,
+                        &i18n,
+                        &self.theme,
+                        &motion,
+                        &on_ws,
+                    ))
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *wb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                div()
+                    .w(px(self.content_w))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(emulation_card)
+                    .child(workspace_card)
+            }
+        }
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    let content_w = if ui_scale > 1.25 {
+                        620.0_f32
+                    } else {
+                        480.0_f32
+                    };
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let emu_bounds = Rc::new(RefCell::new(None));
+                        let ws_bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(content_w + 40.0), px(3600.0)), {
+                            let theme = Arc::clone(&theme);
+                            let eb = Rc::clone(&emu_bounds);
+                            let wb = Rc::clone(&ws_bounds);
+                            move |_, _| EmulationAndScrollbackHarness {
+                                locale,
+                                theme,
+                                ui_scale,
+                                compact,
+                                content_w,
+                                emulation_bounds: eb,
+                                workspace_bounds: wb,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                        })
+                        .expect("draw emulation & scrollback audit");
+
+                        let eb = emu_bounds.borrow().expect("emulation card should prepaint");
+                        let wb = ws_bounds
+                            .borrow()
+                            .expect("expanded workspace tab should prepaint");
+                        let emu_w = f32::from(eb.size.width);
+                        let emu_h = f32::from(eb.size.height);
+                        let ws_w = f32::from(wb.size.width);
+                        let ws_h = f32::from(wb.size.height);
+                        let max_emu_h = 900.0 * ui_scale;
+                        let max_ws_h = 2200.0 * ui_scale;
+                        assert!(
+                            emu_w <= content_w + 1.0 && emu_h >= 160.0 && emu_h <= max_emu_h,
+                            "[emulation {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {emu_w:.1}x{emu_h:.1} (max_w={content_w}, max_h={max_emu_h})"
+                        );
+                        assert!(
+                            ws_w <= content_w + 1.0 && ws_h >= 600.0 && ws_h <= max_ws_h,
+                            "[workspace-scrollback {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {ws_w:.1}x{ws_h:.1} (max_w={content_w}, max_h={max_ws_h})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

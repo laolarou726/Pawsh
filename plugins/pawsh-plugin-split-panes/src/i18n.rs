@@ -187,6 +187,22 @@ pawsh_core::define_catalog! {
             en: "Move the focused pane to a new tab",
             zh_cn: "将当前窗格移至新标签页",
         },
+        RotateClockwiseTitle => "pawsh.split_panes.rotate_clockwise.title" {
+            en: "Rotate Panes Clockwise",
+            zh_cn: "顺时针旋转窗格",
+        },
+        RotateClockwiseDesc => "pawsh.split_panes.rotate_clockwise.desc" {
+            en: "Rotate all split panes in the active tab clockwise",
+            zh_cn: "将当前标签页的所有分屏窗格顺时针旋转",
+        },
+        RotateCounterClockwiseTitle => "pawsh.split_panes.rotate_counter_clockwise.title" {
+            en: "Rotate Panes Counter-Clockwise",
+            zh_cn: "逆时针旋转窗格",
+        },
+        RotateCounterClockwiseDesc => "pawsh.split_panes.rotate_counter_clockwise.desc" {
+            en: "Rotate all split panes in the active tab counter-clockwise",
+            zh_cn: "将当前标签页的所有分屏窗格逆时针旋转",
+        },
     }
 }
 

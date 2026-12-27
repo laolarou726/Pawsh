@@ -94,6 +94,84 @@ impl TerminalEngine {
         export_ansi_lines(self, &lines)
     }
 
+    /// Exports up to the last `max_lines` physical rows of the primary screen + scrollback as a
+    /// compact ANSI SGR stream suitable for workspace scrollback persistence.
+    ///
+    /// Returns an empty string when currently inside the alternate screen buffer (TUI apps such as
+    /// `vim` or `htop` are never persisted as scrollback).
+    pub fn export_scrollback_tail_ansi(&self, max_lines: usize) -> String {
+        if max_lines == 0
+            || self
+                .term
+                .mode()
+                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
+        {
+            return String::new();
+        }
+        let mut lines = resolve_line_range(self, ExportScope::All, true);
+        if lines.len() > max_lines {
+            let drain_count = lines.len() - max_lines;
+            lines.drain(..drain_count);
+        }
+        export_ansi_lines(self, &lines)
+    }
+
+    /// Replays a previously persisted ANSI SGR scrollback transcript cleanly into this engine
+    /// without firing bells, desktop notifications, OSC 52 clipboard actions, or title changes.
+    ///
+    /// If the newly started shell has already emitted prompt output before off-thread scrollback
+    /// restoration completes, the live primary-screen output and cursor column are preserved
+    /// immediately below the restored scrollback so the prompt is never overwritten or interleaved.
+    pub fn restore_scrollback_ansi(&mut self, data: &[u8]) {
+        if data.is_empty()
+            || self
+                .term
+                .mode()
+                .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
+        {
+            return;
+        }
+        let existing_live = self.export_scrollback_tail_ansi(
+            self.term
+                .grid()
+                .history_size()
+                .saturating_add(self.term.grid().screen_lines()),
+        );
+        let existing_cursor_col = if existing_live.is_empty() {
+            None
+        } else {
+            Some(self.term.grid().cursor.point.column.0)
+        };
+
+        let mut sanitized = Vec::with_capacity(
+            data.len()
+                .saturating_add(existing_live.len())
+                .saturating_add(48),
+        );
+        if !existing_live.is_empty() {
+            // Reset and clear any live primary buffer before prepending restored history above it.
+            sanitized.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[3J\x1b[H");
+        }
+        append_sanitized_scrollback_ansi(&mut sanitized, data);
+        // Reset SGR attributes and move to a fresh line so the new shell prompt starts cleanly.
+        sanitized.extend_from_slice(b"\x1b[0m\r\n");
+        if !existing_live.is_empty() {
+            append_sanitized_scrollback_ansi(&mut sanitized, existing_live.as_bytes());
+            if let Some(col) = existing_cursor_col {
+                let col_1based = col.saturating_add(1);
+                let _ =
+                    std::io::Write::write_fmt(&mut sanitized, format_args!("\x1b[{col_1based}G"));
+            }
+        }
+        self.process_bytes(&sanitized);
+        // Clear any transient side-effect flags so restore stays silent.
+        let _ = self.take_bell();
+        let _ = self.take_notifications();
+        let _ = self.take_pty_writes();
+        let _ = self.take_clipboard_store();
+        let _ = self.take_clipboard_loads();
+    }
+
     /// Exports retained scrollback or viewport content as a standalone styled HTML5 document.
     pub fn export_html(
         &self,
@@ -108,6 +186,131 @@ impl TerminalEngine {
             palette,
             title.unwrap_or("Pawsh Terminal Transcript"),
         )
+    }
+}
+
+fn append_sanitized_scrollback_ansi(sanitized: &mut Vec<u8>, data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            // Convert LF -> CRLF so each restored line begins cleanly at column 0.
+            b'\n' => {
+                sanitized.extend_from_slice(b"\r\n");
+                i += 1;
+            }
+            b'\r' => {
+                sanitized.push(b'\r');
+                if bytes.get(i + 1) == Some(&b'\n') {
+                    sanitized.push(b'\n');
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            b'\t' => {
+                sanitized.push(b'\t');
+                i += 1;
+            }
+            0x1b => {
+                match bytes.get(i + 1).copied() {
+                    Some(b'[') => {
+                        // Allow only SGR (`CSI <digits/;/:> m`) so restored scrollback cannot
+                        // inject queries, mode toggles, or cursor/screen manipulation.
+                        let mut j = i + 2;
+                        while j < bytes.len()
+                            && (bytes[j].is_ascii_digit() || bytes[j] == b';' || bytes[j] == b':')
+                        {
+                            j += 1;
+                        }
+                        if bytes.get(j) == Some(&b'm') {
+                            sanitized.extend_from_slice(&bytes[i..=j]);
+                            i = j + 1;
+                        } else {
+                            // Skip non-SGR CSI sequence up to final byte (0x40..=0x7E).
+                            while j < bytes.len() && !(0x40..=0x7E).contains(&bytes[j]) {
+                                j += 1;
+                            }
+                            i = (j + 1).min(bytes.len());
+                        }
+                    }
+                    Some(b']') => {
+                        // Allow only *terminated* OSC 8 hyperlinks; drop unterminated OSCs so VTE
+                        // never swallows the trailing SGR reset or live shell prompt, and strip
+                        // control bytes inside the hyperlink body.
+                        let is_osc8 =
+                            bytes.get(i + 2) == Some(&b'8') && bytes.get(i + 3) == Some(&b';');
+                        let mut j = i + 2;
+                        let mut body_end = None;
+                        let mut next_i = bytes.len();
+                        while j < bytes.len() {
+                            if bytes[j] == 0x07 {
+                                body_end = Some(j);
+                                next_i = j + 1;
+                                break;
+                            }
+                            if bytes[j] == 0x1b && bytes.get(j + 1) == Some(&b'\\') {
+                                body_end = Some(j);
+                                next_i = j + 2;
+                                break;
+                            }
+                            j += 1;
+                        }
+                        if is_osc8 && let Some(end) = body_end {
+                            sanitized.extend_from_slice(b"\x1b]");
+                            for &ch in &bytes[i + 2..end] {
+                                if ch >= 0x20 && ch != 0x7f {
+                                    sanitized.push(ch);
+                                }
+                            }
+                            sanitized.extend_from_slice(b"\x1b\\");
+                        }
+                        i = next_i;
+                    }
+                    // Strip DCS (`\x1bP`), APC (`\x1b_`), PM (`\x1b^`), and SOS (`\x1bX`)
+                    // payloads completely up to ST (`\x1b\\`) or BEL (`0x07`) so Kitty graphics
+                    // base64 / Sixel bodies never leak as printable text.
+                    Some(b'P' | b'_' | b'^' | b'X') => {
+                        let mut j = i + 2;
+                        let mut next_i = bytes.len();
+                        while j < bytes.len() {
+                            if bytes[j] == 0x07 {
+                                next_i = j + 1;
+                                break;
+                            }
+                            if bytes[j] == 0x1b && bytes.get(j + 1) == Some(&b'\\') {
+                                next_i = j + 2;
+                                break;
+                            }
+                            j += 1;
+                        }
+                        i = next_i;
+                    }
+                    Some(_) => {
+                        // Drop other ESC sequences including intermediate bytes (`0x20..=0x2F`)
+                        // plus final byte (e.g. `ESC ( 0` G0 charset designation).
+                        let mut j = i + 1;
+                        while j < bytes.len() && (0x20..=0x2F).contains(&bytes[j]) {
+                            j += 1;
+                        }
+                        i = (j + 1).min(bytes.len());
+                    }
+                    None => {
+                        i = bytes.len();
+                    }
+                }
+            }
+            // Drop all other C0 control bytes (e.g. BEL 0x07, BS 0x08, FF 0x0C, SO 0x0E, SI 0x0F)
+            // and DEL (0x7F) so restored scrollback cannot switch G0/G1 charsets or mutate prompts.
+            0x00..=0x1f | 0x7f => {
+                i += 1;
+            }
+            b => {
+                sanitized.push(b);
+                i += 1;
+            }
+        }
     }
 }
 
@@ -693,5 +896,53 @@ mod tests {
         let html = engine.export_html(ExportScope::All, &ThemePalette::core_default(), None);
         assert!(!html.contains("javascript:"));
         assert!(html.contains("evil"));
+    }
+
+    #[test]
+    fn restore_scrollback_ansi_preserves_live_prompt_and_strips_control_side_effects() {
+        let mut restored = TerminalEngine::new(TerminalSize::new(40, 6), 100);
+        // Simulate shell emitting its fresh prompt before off-thread scrollback finishes decrypting.
+        restored.process_bytes(b"pawsh$ ");
+        assert_eq!(restored.sync_snapshot().cursor.col, 7);
+
+        // Include malicious BEL, OSC 52 clipboard write, and CSI query inside restored scrollback.
+        restored.restore_scrollback_ansi(
+            b"\x1b[32mold line 1\x1b[0m\x07\x1b]52;c;Zm9v\x07\x1b[6n\nold line 2",
+        );
+
+        assert!(!restored.take_bell());
+        assert_eq!(restored.take_clipboard_store(), None);
+        assert_eq!(restored.take_pty_writes(), Vec::<Vec<u8>>::new());
+
+        let plain = restored.export_plain_text(ExportScope::All);
+        assert_eq!(plain, "old line 1\nold line 2\npawsh$");
+        assert_eq!(restored.sync_snapshot().cursor.col, 7);
+    }
+
+    #[test]
+    fn restore_scrollback_ansi_hardens_unterminated_osc8_apc_dcs_and_c0_controls() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(60, 6), 100);
+        engine.process_bytes(b"live$ ");
+
+        // Contains:
+        // - APC Kitty graphics payload (must NOT leak base64 text)
+        // - DCS Sixel payload (must NOT leak Sixel data)
+        // - SO (0x0E) charset shift, BS (0x08), FF (0x0C), DEL (0x7F), and ESC ( 0 charset designate
+        // - Unterminated OSC 8 at the end (must NOT swallow trailing SGR reset or `live$ `)
+        let hostile = b"before\x1b_Ga=T,f=32;SECRET_APC_BODY\x1b\\\x1bPq#0;2;0;0;0SECRET_DCS\x1b\\\x0e\x08\x0c\x7f\x1b(0after\x1b]8;;https://unterminated";
+        engine.restore_scrollback_ansi(hostile);
+
+        let plain = engine.export_plain_text(ExportScope::All);
+        assert!(!plain.contains("SECRET_APC_BODY"));
+        assert!(!plain.contains("SECRET_DCS"));
+        assert!(!plain.contains("unterminated"));
+        assert_eq!(plain, "beforeafter\nlive$");
+        assert_eq!(engine.sync_snapshot().cursor.col, 6);
+
+        // Terminated OSC 8 hyperlink IS preserved (with embedded C0 controls stripped).
+        let mut link_engine = TerminalEngine::new(TerminalSize::new(60, 4), 100);
+        link_engine.restore_scrollback_ansi(b"\x1b]8;;https://pawsh.dev\x07click\x1b]8;;\x1b\\");
+        let ansi = link_engine.export_ansi(ExportScope::All);
+        assert!(ansi.contains("\x1b]8;;https://pawsh.dev\x1b\\click\x1b]8;;\x1b\\"));
     }
 }

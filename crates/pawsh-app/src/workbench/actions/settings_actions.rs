@@ -21,6 +21,8 @@ enum TerminalTextInputField {
     Font,
     FontFeatures,
     AudioBellPath,
+    Term,
+    WordSeparators,
     LogDir,
     WorkingDir,
     HistoryExclude,
@@ -44,6 +46,14 @@ impl PawshWorkbench {
         ui.audio_bell_path_focused = active == TerminalTextInputField::AudioBellPath;
         if active != TerminalTextInputField::AudioBellPath {
             ui.audio_bell_path_input.collapse_selection();
+        }
+        ui.term_focused = active == TerminalTextInputField::Term;
+        if active != TerminalTextInputField::Term {
+            ui.term_input.collapse_selection();
+        }
+        ui.word_separators_focused = active == TerminalTextInputField::WordSeparators;
+        if active != TerminalTextInputField::WordSeparators {
+            ui.word_separators_input.collapse_selection();
         }
         ui.log_dir_focused = active == TerminalTextInputField::LogDir;
         if active != TerminalTextInputField::LogDir {
@@ -657,6 +667,108 @@ impl PawshWorkbench {
                 self.open_clear_history_confirm(window, cx);
                 return;
             }
+            TerminalAdvancedAction::SetTermInputFocus(focused) => {
+                if *focused {
+                    if self.state.terminal_ui.term_input.is_empty() {
+                        self.state.terminal_ui.term_input =
+                            TextEditState::new(self.state.config.terminal.effective_term());
+                    }
+                    self.focus_terminal_text_input(TerminalTextInputField::Term);
+                } else {
+                    let raw = self.state.terminal_ui.term_input.text().to_string();
+                    self.state.terminal_ui.term_focused = false;
+                    self.state.terminal_ui.term_input.collapse_selection();
+                    if apply_terminal_advanced_action(
+                        &mut self.state.config.terminal,
+                        &TerminalAdvancedAction::SetTerm(raw),
+                    ) {
+                        self.sessions
+                            .set_terminal_term(self.state.config.terminal.effective_term());
+                        persist = true;
+                    }
+                    self.state.terminal_ui.term_input =
+                        TextEditState::new(self.state.config.terminal.effective_term());
+                }
+            }
+            TerminalAdvancedAction::SetTermInputSelection { anchor, cursor } => {
+                if self.state.terminal_ui.term_input.is_empty() {
+                    self.state.terminal_ui.term_input =
+                        TextEditState::new(self.state.config.terminal.effective_term());
+                }
+                self.focus_terminal_text_input(TerminalTextInputField::Term);
+                self.state
+                    .terminal_ui
+                    .term_input
+                    .set_selection(*anchor, *cursor);
+            }
+            TerminalAdvancedAction::ClearTermInput => {
+                let default_term = pawsh_config::default_term();
+                self.state.terminal_ui.term_input = TextEditState::new(default_term.clone());
+                self.state.terminal_ui.term_focused = false;
+                if apply_terminal_advanced_action(
+                    &mut self.state.config.terminal,
+                    &TerminalAdvancedAction::SetTerm(default_term),
+                ) {
+                    self.sessions
+                        .set_terminal_term(self.state.config.terminal.effective_term());
+                    persist = true;
+                }
+            }
+            TerminalAdvancedAction::SetWordSeparatorsInputFocus(focused) => {
+                if *focused {
+                    if self.state.terminal_ui.word_separators_input.is_empty()
+                        && !self.state.config.terminal.word_separators.is_empty()
+                    {
+                        self.state.terminal_ui.word_separators_input =
+                            TextEditState::new(self.state.config.terminal.word_separators.clone());
+                    }
+                    self.focus_terminal_text_input(TerminalTextInputField::WordSeparators);
+                } else {
+                    let raw = self
+                        .state
+                        .terminal_ui
+                        .word_separators_input
+                        .text()
+                        .to_string();
+                    self.state.terminal_ui.word_separators_focused = false;
+                    self.state
+                        .terminal_ui
+                        .word_separators_input
+                        .collapse_selection();
+                    if apply_terminal_advanced_action(
+                        &mut self.state.config.terminal,
+                        &TerminalAdvancedAction::SetWordSeparators(raw),
+                    ) {
+                        self.sessions.set_word_separators_all(
+                            self.state.config.terminal.word_separators.clone(),
+                        );
+                        persist = true;
+                    }
+                }
+            }
+            TerminalAdvancedAction::SetWordSeparatorsInputSelection { anchor, cursor } => {
+                if self.state.terminal_ui.word_separators_input.is_empty()
+                    && !self.state.config.terminal.word_separators.is_empty()
+                {
+                    self.state.terminal_ui.word_separators_input =
+                        TextEditState::new(self.state.config.terminal.word_separators.clone());
+                }
+                self.focus_terminal_text_input(TerminalTextInputField::WordSeparators);
+                self.state
+                    .terminal_ui
+                    .word_separators_input
+                    .set_selection(*anchor, *cursor);
+            }
+            TerminalAdvancedAction::ClearWordSeparatorsInput => {
+                self.state.terminal_ui.word_separators_input.clear();
+                if apply_terminal_advanced_action(
+                    &mut self.state.config.terminal,
+                    &TerminalAdvancedAction::SetWordSeparators(String::new()),
+                ) {
+                    self.sessions.set_word_separators_all(String::new());
+                    persist = true;
+                }
+            }
             other => {
                 if matches!(other, TerminalAdvancedAction::SetFontLigatures(false)) {
                     self.state.terminal_ui.font_features_focused = false;
@@ -680,11 +792,28 @@ impl PawshWorkbench {
                 if apply_terminal_advanced_action(&mut self.state.config.terminal, other) {
                     persist = true;
                     update_panes = true;
-                    if let TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(path)) =
-                        other
-                    {
-                        self.state.terminal_ui.audio_bell_path_input =
-                            TextEditState::new(path.to_string_lossy().into_owned());
+                    match other {
+                        TerminalAdvancedAction::SetAudioBellMode(AudioBellMode::Custom(path)) => {
+                            self.state.terminal_ui.audio_bell_path_input =
+                                TextEditState::new(path.to_string_lossy().into_owned());
+                        }
+                        TerminalAdvancedAction::SetTerm(_) => {
+                            let effective = self.state.config.terminal.effective_term();
+                            self.state.terminal_ui.term_input =
+                                TextEditState::new(effective.clone());
+                            self.sessions.set_terminal_term(effective);
+                        }
+                        TerminalAdvancedAction::SetWordSeparators(_)
+                        | TerminalAdvancedAction::ResetWordSeparators => {
+                            let seps = self.state.config.terminal.word_separators.clone();
+                            self.state.terminal_ui.word_separators_input =
+                                TextEditState::new(seps.clone());
+                            self.sessions.set_word_separators_all(seps);
+                        }
+                        TerminalAdvancedAction::SetAmbiguousWidth(width) => {
+                            self.sessions.set_ambiguous_width_all(*width);
+                        }
+                        _ => {}
                     }
                 }
                 if matches!(other, TerminalAdvancedAction::SetFontFeatures(_)) {
@@ -956,10 +1085,52 @@ impl PawshWorkbench {
                     self.schedule_workspace_state_save(window, cx);
                 } else {
                     let _ = self.state.config_store.clear_workspace_state();
+                    let sb_dir = crate::workbench::scrollback_persistence::scrollback_dir(
+                        self.state.config_store.root_dir(),
+                    );
+                    cx.background_executor()
+                        .spawn(async move {
+                            crate::workbench::scrollback_persistence::clear_scrollback_dir(&sb_dir);
+                        })
+                        .detach();
                 }
             }
             CoreWorkspaceAction::SetRestoreWindowBounds(enabled) => {
                 self.state.config.workspace.restore_window_bounds = enabled;
+            }
+            CoreWorkspaceAction::SetPersistScrollback(enabled) => {
+                self.state.config.workspace.persist_scrollback = enabled;
+                if enabled {
+                    self.schedule_workspace_state_save(window, cx);
+                } else {
+                    let sb_dir = crate::workbench::scrollback_persistence::scrollback_dir(
+                        self.state.config_store.root_dir(),
+                    );
+                    cx.background_executor()
+                        .spawn(async move {
+                            crate::workbench::scrollback_persistence::clear_scrollback_dir(&sb_dir);
+                        })
+                        .detach();
+                }
+            }
+            CoreWorkspaceAction::SetScrollbackMaxLines(lines) => {
+                self.state.config.workspace.scrollback_max_lines = lines.clamp(
+                    pawsh_config::WorkspaceSettings::MIN_SCROLLBACK_MAX_LINES,
+                    pawsh_config::WorkspaceSettings::MAX_SCROLLBACK_MAX_LINES,
+                );
+                if self.state.config.workspace.restore_workspace
+                    && self.state.config.workspace.persist_scrollback
+                {
+                    self.schedule_workspace_state_save(window, cx);
+                }
+            }
+            CoreWorkspaceAction::SetEncryptScrollback(enabled) => {
+                self.state.config.workspace.encrypt_scrollback = enabled;
+                if self.state.config.workspace.restore_workspace
+                    && self.state.config.workspace.persist_scrollback
+                {
+                    self.schedule_workspace_state_save(window, cx);
+                }
             }
             CoreWorkspaceAction::SetMaxClosedTabHistory(cap) => {
                 self.state.config.workspace.max_closed_tab_history =

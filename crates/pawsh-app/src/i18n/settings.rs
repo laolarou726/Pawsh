@@ -1690,6 +1690,102 @@ pawsh_core::define_catalog! {
             en: "Clear History…",
             zh_cn: "清空历史…",
         },
+
+        // Terminal Emulation, Selection & Readability (P2.5)
+        EmulationSection => "terminal.emulation.section" {
+            en: "EMULATION & READABILITY",
+            zh_cn: "终端仿真与可读性",
+        },
+        TerminalTermTitle => "terminal.emulation.term.title" {
+            en: "Terminal Type (TERM)",
+            zh_cn: "终端类型 (TERM)",
+        },
+        TerminalTermDesc => "terminal.emulation.term.desc" {
+            en: "Advertised to local PTY and SSH sessions (embedded pawsh terminfo supported)",
+            zh_cn: "通告给本地 PTY 与 SSH 会话（已内置 pawsh terminfo 数据库）",
+        },
+        TerminalTermPlaceholder => "terminal.emulation.term.placeholder" {
+            en: "xterm-256color",
+            zh_cn: "xterm-256color",
+        },
+        WordSeparatorsTitle => "terminal.emulation.word_separators.title" {
+            en: "Word Separators",
+            zh_cn: "双击分词符",
+        },
+        WordSeparatorsDesc => "terminal.emulation.word_separators.desc" {
+            en: "Characters that delimit words on double-click selection",
+            zh_cn: "双击选词时用于界定单词边界的分隔字符",
+        },
+        WordSeparatorsReset => "terminal.emulation.word_separators.reset" {
+            en: "Reset",
+            zh_cn: "重置",
+        },
+        AmbiguousWidthTitle => "terminal.emulation.ambiguous_width.title" {
+            en: "East Asian Ambiguous Width",
+            zh_cn: "东亚模糊宽度字符",
+        },
+        AmbiguousWidthDesc => "terminal.emulation.ambiguous_width.desc" {
+            en: "Cell width for ambiguous Unicode characters (α, ─, ★, …)",
+            zh_cn: "控制模糊宽度 Unicode 字符（α、─、★、…）占用的单元格宽度",
+        },
+        AmbiguousWidthNarrow => "terminal.emulation.ambiguous_width.narrow" {
+            en: "Narrow (1)",
+            zh_cn: "窄（1 列）",
+        },
+        AmbiguousWidthWide => "terminal.emulation.ambiguous_width.wide" {
+            en: "Wide (2)",
+            zh_cn: "宽（2 列）",
+        },
+        MinimumContrastTitle => "terminal.emulation.minimum_contrast.title" {
+            en: "Minimum Contrast",
+            zh_cn: "最低对比度",
+        },
+        MinimumContrastDesc => "terminal.emulation.minimum_contrast.desc" {
+            en: "Auto-adjust foreground colors to meet WCAG luminance contrast floors",
+            zh_cn: "自动调整前景色以满足 WCAG 最低对比度标准（保持高对比度主题不变）",
+        },
+        MinimumContrastOff => "terminal.emulation.minimum_contrast.off" {
+            en: "Off",
+            zh_cn: "关闭",
+        },
+        MinimumContrastAa => "terminal.emulation.minimum_contrast.aa" {
+            en: "4.5 AA",
+            zh_cn: "4.5 AA",
+        },
+        MinimumContrastAaa => "terminal.emulation.minimum_contrast.aaa" {
+            en: "7.0 AAA",
+            zh_cn: "7.0 AAA",
+        },
+        ExperimentalBidiTitle => "terminal.emulation.experimental_bidi.title" {
+            en: "Experimental Bidi / RTL",
+            zh_cn: "实验性双向文本（Bidi / RTL）",
+        },
+        ExperimentalBidiDesc => "terminal.emulation.experimental_bidi.desc" {
+            en: "Per-row UAX #9 visual reordering for Hebrew and Arabic scripts",
+            zh_cn: "对希伯来语与阿拉伯语等脚本启用实验性逐行 UAX #9 视觉重排",
+        },
+
+        // Workspace Scrollback Persistence (P2.5)
+        WorkspacePersistScrollbackTitle => "workspace.persist_scrollback.title" {
+            en: "Persist Scrollback on Restore",
+            zh_cn: "恢复工作区时保留滚动历史",
+        },
+        WorkspacePersistScrollbackDesc => "workspace.persist_scrollback.desc" {
+            en: "Save compressed per-pane scrollback history for workspace restore",
+            zh_cn: "按窗格压缩保存滚动历史并在恢复工作区时还原",
+        },
+        WorkspaceScrollbackMaxLinesTitle => "workspace.scrollback_max_lines.title" {
+            en: "Saved Scrollback Limit",
+            zh_cn: "保存的滚动历史行数",
+        },
+        WorkspaceEncryptScrollbackTitle => "workspace.encrypt_scrollback.title" {
+            en: "Encrypt Scrollback at Rest",
+            zh_cn: "静态加密滚动历史",
+        },
+        WorkspaceEncryptScrollbackDesc => "workspace.encrypt_scrollback.desc" {
+            en: "Encrypt saved scrollback with AES-256-GCM using an OS keychain key",
+            zh_cn: "使用系统钥匙串密钥通过 AES-256-GCM 加密本地滚动历史",
+        },
     }
 }
 

@@ -95,6 +95,7 @@ pub(crate) struct SessionDriverConfig {
     pub lifecycle_monitor: Option<SystemLifecycleMonitor>,
     pub live_session_slot: Arc<Mutex<Option<LiveSshSession>>>,
     pub connect_timeout: Duration,
+    pub default_term: String,
     pub output_tx: mpsc::Sender<Bytes>,
     pub control_tx: mpsc::UnboundedSender<SessionControlEvent>,
     pub cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
@@ -180,6 +181,7 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
         lifecycle_monitor,
         live_session_slot,
         connect_timeout,
+        default_term,
         output_tx,
         control_tx,
         mut cmd_rx,
@@ -323,10 +325,12 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
 
         // Open interactive PTY + shell channel on the active generation.
         let reply_timeout = connect_timeout.min(Duration::from_secs(5));
+        let effective_term = profile.effective_term(&default_term);
         let (channel, early_output, mut bootstrap) = match open_interactive_shell(ShellOpenParams {
             handle: &active_gen.handle,
             session_id,
             profile: &profile,
+            term: &effective_term,
             x11_forwarding: active_gen.x11_forwarding.as_deref(),
             size: current_size,
             run_startup_command: is_first_connect,
@@ -693,6 +697,7 @@ struct ShellOpenParams<'a> {
     handle: &'a Handle<PawshClientHandler>,
     session_id: SessionId,
     profile: &'a SshProfile,
+    term: &'a str,
     x11_forwarding: Option<&'a X11ForwardingConfig>,
     size: TerminalSize,
     run_startup_command: bool,
@@ -735,6 +740,7 @@ async fn open_interactive_shell(
         handle,
         session_id,
         profile,
+        term,
         x11_forwarding,
         size,
         run_startup_command,
@@ -853,7 +859,7 @@ async fn open_interactive_shell(
     channel
         .request_pty(
             true,
-            "xterm-256color",
+            term,
             u32::from(size.cols.max(1)),
             u32::from(size.rows.max(1)),
             0,

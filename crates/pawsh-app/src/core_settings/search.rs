@@ -1172,6 +1172,80 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
             "clear history",
         ],
     );
+    push_term(
+        &mut out,
+        "emulation",
+        AppSettingsKey::EmulationSection,
+        AppSettingsKey::TerminalTermTitle,
+        Some(AppSettingsKey::TerminalTermDesc),
+        &[
+            "term",
+            "terminfo",
+            "pawsh",
+            "xterm-256color",
+            "xterm-direct",
+            "ssh",
+            "终端类型",
+        ],
+    );
+    push_term(
+        &mut out,
+        "emulation",
+        AppSettingsKey::EmulationSection,
+        AppSettingsKey::WordSeparatorsTitle,
+        Some(AppSettingsKey::WordSeparatorsDesc),
+        &["word", "separators", "double click", "selection", "分词符"],
+    );
+    push_term(
+        &mut out,
+        "emulation",
+        AppSettingsKey::EmulationSection,
+        AppSettingsKey::AmbiguousWidthTitle,
+        Some(AppSettingsKey::AmbiguousWidthDesc),
+        &[
+            AppSettingsKey::AmbiguousWidthNarrow.key(),
+            AppSettingsKey::AmbiguousWidthWide.key(),
+            "ambiguous",
+            "east asian",
+            "cjk",
+            "unicode",
+            "width",
+            "模糊宽度",
+        ],
+    );
+    push_term(
+        &mut out,
+        "emulation",
+        AppSettingsKey::EmulationSection,
+        AppSettingsKey::MinimumContrastTitle,
+        Some(AppSettingsKey::MinimumContrastDesc),
+        &[
+            AppSettingsKey::MinimumContrastOff.key(),
+            AppSettingsKey::MinimumContrastAa.key(),
+            AppSettingsKey::MinimumContrastAaa.key(),
+            "contrast",
+            "wcag",
+            "aa",
+            "aaa",
+            "readability",
+            "对比度",
+        ],
+    );
+    push_term(
+        &mut out,
+        "emulation",
+        AppSettingsKey::EmulationSection,
+        AppSettingsKey::ExperimentalBidiTitle,
+        Some(AppSettingsKey::ExperimentalBidiDesc),
+        &[
+            "bidi",
+            "rtl",
+            "hebrew",
+            "arabic",
+            "bidirectional",
+            "双向文本",
+        ],
+    );
 
     let mut log_kws = vec![
         AppSettingsKey::LoggingEnabled.key().to_string(),
@@ -1278,11 +1352,17 @@ fn build_settings_search_index(ctx: &SettingsSearchContext<'_>) -> Vec<IndexedSe
         None,
         &[
             AppSettingsKey::WorkspaceRestoreBoundsTitle.key(),
+            AppSettingsKey::WorkspacePersistScrollbackTitle.key(),
+            AppSettingsKey::WorkspaceScrollbackMaxLinesTitle.key(),
+            AppSettingsKey::WorkspaceEncryptScrollbackTitle.key(),
             AppSettingsKey::WorkspaceClosedHistoryTitle.key(),
             "restore",
             "reopen",
             "closed tabs",
             "session",
+            "persist",
+            "encrypt",
+            "keychain",
         ],
     );
     push_ws(

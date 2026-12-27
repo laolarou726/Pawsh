@@ -321,6 +321,9 @@ impl TerminalEngine {
         let renderable = self.term.renderable_content();
         let mut mode =
             convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
+        if self.sgr_pixel_mouse {
+            mode.insert(TerminalModeFlags::SGR_PIXEL_MOUSE);
+        }
         if has_inline_graphics {
             mode.insert(TerminalModeFlags::HAS_INLINE_GRAPHICS);
         }
@@ -577,6 +580,9 @@ impl TerminalEngine {
         let renderable = self.term.renderable_content();
         let mut mode =
             convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
+        if self.sgr_pixel_mouse {
+            mode.insert(TerminalModeFlags::SGR_PIXEL_MOUSE);
+        }
         if has_inline_graphics {
             mode.insert(TerminalModeFlags::HAS_INLINE_GRAPHICS);
         }

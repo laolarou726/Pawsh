@@ -132,11 +132,15 @@ pub struct TextPage {
     /// True once every row in this page sits strictly in scrollback (`abs_end < abs_line_zero`),
     /// making it permanently immutable until terminal resize, reset, or ring eviction.
     sealed: bool,
-    /// Contiguous UTF-8 bytes of all rows, each terminated by `\n`.
+    /// Contiguous UTF-8 bytes of all rows. Soft-wrapped rows (`WRAPLINE`) are concatenated
+    /// directly without inserting `\n`; hard-ended rows are terminated by `\n`.
     bytes: Box<[u8]>,
     /// Start byte offset of each row (`len == row_count + 1`).
-    /// Row `r` spans `bytes[line_offsets[r] .. line_offsets[r + 1] - 1]`.
+    /// Row `r` spans `bytes[line_offsets[r] .. row_content_end(r)]`, where `row_content_end(r)`
+    /// excludes the trailing `\n` when `!is_row_wrapped(r)`.
     line_offsets: Box<[u32]>,
+    /// Per-row `AlacFlags::WRAPLINE` bitset covering up to `SEARCH_PAGE_LINES` (512) rows.
+    wrapped_bits: [u64; SEARCH_PAGE_LINES / 64],
     /// Sparse `(row_idx_in_page, RowColMap)` sorted by `row_idx_in_page` (empty when `is_ascii`).
     non_ascii_rows: Box<[(u16, RowColMap)]>,
 }
@@ -148,46 +152,88 @@ impl TextPage {
             .saturating_add(u64::from(self.row_count).saturating_sub(1))
     }
 
-    /// Maps a byte span `[rel_start, rel_end)` inside `row_idx` to half-open terminal columns.
     #[inline]
-    fn byte_span_to_cols(&self, row_idx: u16, rel_start: usize, rel_end: usize) -> (u16, u16) {
+    fn is_row_wrapped(&self, row_idx: usize) -> bool {
+        let word = row_idx / 64;
+        let bit = row_idx % 64;
+        self.wrapped_bits
+            .get(word)
+            .is_some_and(|w| (w & (1u64 << bit)) != 0)
+    }
+
+    #[inline]
+    fn ends_with_wrap(&self) -> bool {
+        self.row_count > 0 && self.is_row_wrapped(usize::from(self.row_count) - 1)
+    }
+
+    #[inline]
+    fn row_content_range(&self, row_idx: usize) -> (usize, usize) {
+        let start = self.line_offsets[row_idx] as usize;
+        let raw_end = self.line_offsets[row_idx + 1] as usize;
+        let end = if self.is_row_wrapped(row_idx) {
+            raw_end
+        } else {
+            raw_end.saturating_sub(1)
+        };
+        (start, end)
+    }
+
+    #[inline]
+    fn row_col_map(&self, row_idx: u16) -> Option<&RowColMap> {
         if self.is_ascii {
-            return (
-                super::usize_to_u16_sat(rel_start),
-                super::usize_to_u16_sat(rel_end),
-            );
+            return None;
         }
-        let Ok(map_idx) = self
+        let idx = self
             .non_ascii_rows
             .binary_search_by_key(&row_idx, |&(r, _)| r)
-        else {
-            return (
-                super::usize_to_u16_sat(rel_start),
-                super::usize_to_u16_sat(rel_end),
-            );
-        };
+            .ok()?;
+        Some(&self.non_ascii_rows[idx].1)
+    }
 
-        let entries = &self.non_ascii_rows[map_idx].1.entries;
-        if entries.is_empty() {
-            return (0, 0);
-        }
-        let start_u32 = u32::try_from(rel_start).unwrap_or(u32::MAX);
-        let end_u32 = u32::try_from(rel_end).unwrap_or(u32::MAX);
-
-        let s_pos = entries.partition_point(|&(b, _, _)| b < start_u32);
-        let start_col = if s_pos < entries.len() && entries[s_pos].0 == start_u32 {
-            entries[s_pos].1
-        } else {
-            entries[s_pos.saturating_sub(1)].1
+    /// Maps a byte offset inside `row_idx` to its starting terminal column.
+    #[inline]
+    fn byte_offset_to_start_col(&self, row_idx: u16, rel_start: usize) -> u16 {
+        let Some(map) = self.row_col_map(row_idx) else {
+            return super::usize_to_u16_sat(rel_start);
         };
+        map_rel_byte_to_start_col(&map.entries, rel_start)
+    }
 
-        let e_pos = entries.partition_point(|&(b, _, _)| b < end_u32);
-        let end_col = if e_pos > 0 {
-            entries[e_pos - 1].2
-        } else {
-            start_col.saturating_add(1)
+    /// Maps a half-open ending byte offset inside `row_idx` to its exclusive ending terminal column.
+    #[inline]
+    fn byte_offset_to_end_col(&self, row_idx: u16, rel_end: usize) -> u16 {
+        let Some(map) = self.row_col_map(row_idx) else {
+            return super::usize_to_u16_sat(rel_end);
         };
-        (start_col, end_col.max(start_col))
+        map_rel_byte_to_end_col(&map.entries, rel_end)
+    }
+}
+
+#[inline]
+fn map_rel_byte_to_start_col(entries: &[(u32, u16, u16)], rel_start: usize) -> u16 {
+    if entries.is_empty() {
+        return 0;
+    }
+    let start_u32 = u32::try_from(rel_start).unwrap_or(u32::MAX);
+    let s_pos = entries.partition_point(|&(b, _, _)| b < start_u32);
+    if s_pos < entries.len() && entries[s_pos].0 == start_u32 {
+        entries[s_pos].1
+    } else {
+        entries[s_pos.saturating_sub(1)].1
+    }
+}
+
+#[inline]
+fn map_rel_byte_to_end_col(entries: &[(u32, u16, u16)], rel_end: usize) -> u16 {
+    if entries.is_empty() {
+        return 0;
+    }
+    let end_u32 = u32::try_from(rel_end).unwrap_or(u32::MAX);
+    let e_pos = entries.partition_point(|&(b, _, _)| b < end_u32);
+    if e_pos > 0 {
+        entries[e_pos - 1].2
+    } else {
+        entries[0].2
     }
 }
 
@@ -225,18 +271,25 @@ fn extract_text_page(
     scratch.offsets.push(0);
 
     let mut page_is_ascii = true;
+    let mut wrapped_bits = [0u64; SEARCH_PAGE_LINES / 64];
     let mut utf8_buf = [0u8; 4];
 
     for r in 0..row_count {
         let abs_line = abs_start.saturating_add(u64::from(r));
         let row_start_byte = scratch.bytes.len();
+        let mut is_wrapped = false;
 
         if let Some(grid_line) = engine.abs_tracker.abs_to_line(abs_line)
             && grid_line.0 >= min_line
             && grid_line.0 <= max_line
         {
             let row = &grid[grid_line];
-            let occupied = row.line_length().0.min(cols);
+            is_wrapped = cols > 0 && row[Column(cols - 1)].flags.contains(AlacFlags::WRAPLINE);
+            let occupied = if is_wrapped {
+                cols
+            } else {
+                row.line_length().0.min(cols)
+            };
 
             if occupied > 0 {
                 // Fast path: assume pure single-width ASCII with no combining marks.
@@ -249,7 +302,11 @@ fn extract_text_page(
                         && cell.zerowidth().is_none()
                     {
                         let byte = ch as u8;
-                        scratch.bytes.push(if byte == b'\n' { b' ' } else { byte });
+                        scratch.bytes.push(if byte == b'\n' || byte == b'\0' {
+                            b' '
+                        } else {
+                            byte
+                        });
                     } else {
                         row_is_ascii = false;
                         break;
@@ -276,7 +333,11 @@ fn extract_text_page(
                         };
                         let col_end = col_start.saturating_add(span);
 
-                        let ch = if cell.c == '\n' { ' ' } else { cell.c };
+                        let ch = if cell.c == '\n' || cell.c == '\0' {
+                            ' '
+                        } else {
+                            cell.c
+                        };
                         let rel_byte =
                             u32::try_from(scratch.bytes.len() - row_start_byte).unwrap_or(u32::MAX);
                         scratch.col_entries.push((rel_byte, col_start, col_end));
@@ -285,7 +346,7 @@ fn extract_text_page(
 
                         if let Some(zw) = cell.zerowidth() {
                             for &zc in zw {
-                                let zc_safe = if zc == '\n' { ' ' } else { zc };
+                                let zc_safe = if zc == '\n' || zc == '\0' { ' ' } else { zc };
                                 let z_rel = u32::try_from(scratch.bytes.len() - row_start_byte)
                                     .unwrap_or(u32::MAX);
                                 scratch.col_entries.push((z_rel, col_start, col_end));
@@ -305,7 +366,14 @@ fn extract_text_page(
             }
         }
 
-        scratch.bytes.push(b'\n');
+        if is_wrapped {
+            let r_usize = usize::from(r);
+            if let Some(word) = wrapped_bits.get_mut(r_usize / 64) {
+                *word |= 1u64 << (r_usize % 64);
+            }
+        } else {
+            scratch.bytes.push(b'\n');
+        }
         scratch
             .offsets
             .push(u32::try_from(scratch.bytes.len()).unwrap_or(u32::MAX));
@@ -318,6 +386,7 @@ fn extract_text_page(
         sealed,
         bytes: scratch.bytes.as_slice().into(),
         line_offsets: scratch.offsets.as_slice().into(),
+        wrapped_bits,
         non_ascii_rows: std::mem::take(&mut scratch.non_ascii).into_boxed_slice(),
     }
 }
@@ -581,7 +650,12 @@ impl SearchIndex {
             }
         };
 
-        let can_narrow = self.can_narrow_from_last(query);
+        let has_cross_page_wrap = self
+            .pages
+            .iter()
+            .take(self.pages.len().saturating_sub(1))
+            .any(|p| p.ends_with_wrap());
+        let can_narrow = !has_cross_page_wrap && self.can_narrow_from_last(query);
         let mut matches = Vec::new();
         let mut matching_pages = Vec::new();
         let mut capped = false;
@@ -595,8 +669,34 @@ impl SearchIndex {
                     continue;
                 };
                 let before = matches.len();
-                if scan_page(
+                if scan_page_range(
                     page,
+                    0,
+                    usize::from(page.row_count),
+                    &matcher,
+                    query.whole_word,
+                    MAX_SEARCH_MATCHES,
+                    &mut matches,
+                ) {
+                    capped = true;
+                }
+                if matches.len() > before {
+                    matching_pages.push(page_idx);
+                }
+                if capped {
+                    break;
+                }
+            }
+        } else if !has_cross_page_wrap {
+            for (page_idx, page) in self.pages.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) != cancel_seq {
+                    return None;
+                }
+                let before = matches.len();
+                if scan_page_range(
+                    page,
+                    0,
+                    usize::from(page.row_count),
                     &matcher,
                     query.whole_word,
                     MAX_SEARCH_MATCHES,
@@ -612,25 +712,64 @@ impl SearchIndex {
                 }
             }
         } else {
-            for (page_idx, page) in self.pages.iter().enumerate() {
+            // At least one soft-wrapped logical line crosses a 512-row TextPage boundary.
+            // Scan page-interior ranges directly and stitch each cross-boundary wrapped run once.
+            let mut page_idx = 0usize;
+            let mut skip_head_rows = 0usize;
+            while page_idx < self.pages.len() {
                 if cancel.load(Ordering::Relaxed) != cancel_seq {
                     return None;
                 }
-                let before = matches.len();
-                if scan_page(
-                    page,
-                    &matcher,
-                    query.whole_word,
-                    MAX_SEARCH_MATCHES,
-                    &mut matches,
-                ) {
-                    capped = true;
+                let page = &self.pages[page_idx];
+                let row_count = usize::from(page.row_count);
+                let mut interior_end = row_count;
+                let crosses_out = page_idx + 1 < self.pages.len() && page.ends_with_wrap();
+                if crosses_out {
+                    let mut tail_start = row_count.saturating_sub(1);
+                    while tail_start > skip_head_rows && page.is_row_wrapped(tail_start - 1) {
+                        tail_start -= 1;
+                    }
+                    interior_end = tail_start;
                 }
-                if matches.len() > before {
-                    matching_pages.push(page_idx);
+
+                if skip_head_rows < interior_end {
+                    let before = matches.len();
+                    if scan_page_range(
+                        page,
+                        skip_head_rows,
+                        interior_end,
+                        &matcher,
+                        query.whole_word,
+                        MAX_SEARCH_MATCHES,
+                        &mut matches,
+                    ) {
+                        capped = true;
+                        break;
+                    }
+                    if matches.len() > before {
+                        matching_pages.push(page_idx);
+                    }
                 }
-                if capped {
-                    break;
+
+                if crosses_out {
+                    let (next_page_idx, next_skip_head, hit_cap) = scan_cross_page_wrapped_line(
+                        &self.pages,
+                        page_idx,
+                        interior_end,
+                        &matcher,
+                        query.whole_word,
+                        MAX_SEARCH_MATCHES,
+                        &mut matches,
+                    );
+                    if hit_cap {
+                        capped = true;
+                        break;
+                    }
+                    page_idx = next_page_idx;
+                    skip_head_rows = next_skip_head;
+                } else {
+                    page_idx += 1;
+                    skip_head_rows = 0;
                 }
             }
         }
@@ -783,75 +922,222 @@ impl CompiledMatcher {
     }
 }
 
-/// Scans a single contiguous [`TextPage`] using `matcher`, pushing all matches into `out`.
+/// Scans physical rows `[row_begin..row_end)` of a single [`TextPage`] using `matcher`,
+/// joining consecutive soft-wrapped rows without `\n` and mapping matches across 1 or more
+/// wrapped rows into exact `(abs_line, start_col, end_abs_line, end_col)` spans.
+///
 /// Returns `true` if `max_matches` was hit (caller should set `capped = true` and stop).
-fn scan_page(
+fn scan_page_range(
     page: &TextPage,
+    row_begin: usize,
+    row_end: usize,
     matcher: &CompiledMatcher,
     whole_word: bool,
     max_matches: usize,
     out: &mut Vec<SearchMatch>,
 ) -> bool {
     let bytes = &page.bytes;
-    if bytes.is_empty() {
+    let total_rows = usize::from(page.row_count);
+    let r_begin = row_begin.min(total_rows);
+    let r_end = row_end.min(total_rows);
+    if bytes.is_empty() || r_begin >= r_end {
         return false;
     }
 
     let offsets = &page.line_offsets;
-    let row_count = usize::from(page.row_count);
-    let mut cur_row: usize = 0;
-    let mut pos: usize = 0;
+    let slice_start = offsets[r_begin] as usize;
+    let slice_end = offsets[r_end] as usize;
+    if slice_start >= slice_end {
+        return false;
+    }
 
-    while let Some((m_start, m_end)) = matcher.find_at(bytes, pos) {
+    let scan_slice = &bytes[..slice_end];
+    let mut pos: usize = slice_start;
+
+    while pos < slice_end
+        && let Some((m_start, m_end)) = matcher.find_at(scan_slice, pos)
+    {
         // Ignore zero-length regex matches (e.g. `^`, `a*`) and advance cleanly.
         if m_end <= m_start {
-            pos = next_utf8_boundary(bytes, m_start);
+            pos = next_utf8_boundary(scan_slice, m_start);
             continue;
         }
 
-        // Locate row containing `m_start` using amortized O(1) cursor + binary-search fallback.
-        if cur_row < row_count && m_start >= offsets[cur_row + 1] as usize {
-            if cur_row + 1 < row_count && m_start < offsets[cur_row + 2] as usize {
-                cur_row += 1;
-            } else {
-                let rel = offsets[cur_row + 1..].partition_point(|&off| (off as usize) <= m_start);
-                cur_row = (cur_row + rel).min(row_count.saturating_sub(1));
+        // Reject matches crossing a hard `\n` delimiter (soft-wrapped rows have no `\n`).
+        if memchr::memchr(b'\n', &scan_slice[m_start..m_end]).is_some() {
+            pos = next_utf8_boundary(scan_slice, m_start);
+            continue;
+        }
+
+        let start_row = row_for_byte_in_range(offsets, r_begin, r_end, m_start);
+        let end_row = row_for_byte_in_range(offsets, start_row, r_end, m_end - 1);
+
+        if whole_word {
+            let mut log_start_row = start_row;
+            while log_start_row > r_begin && page.is_row_wrapped(log_start_row - 1) {
+                log_start_row -= 1;
             }
-        }
-
-        let row_start = offsets[cur_row] as usize;
-        // Exclude trailing `\n` delimiter at `offsets[cur_row + 1] - 1`.
-        let row_end = (offsets[cur_row + 1] as usize).saturating_sub(1);
-
-        // Reject matches crossing a `\n` row boundary (e.g. regex matching `\n` or `\s+`).
-        if m_start >= row_end || m_end > row_end {
-            pos = next_utf8_boundary(bytes, m_start);
-            continue;
-        }
-
-        if whole_word && !is_whole_word_match(bytes, row_start, row_end, m_start, m_end) {
-            pos = next_utf8_boundary(bytes, m_start);
-            continue;
+            let mut log_end_row = end_row;
+            while log_end_row + 1 < r_end && page.is_row_wrapped(log_end_row) {
+                log_end_row += 1;
+            }
+            let log_start_byte = offsets[log_start_row] as usize;
+            let (_, log_end_byte) = page.row_content_range(log_end_row);
+            if !is_whole_word_match(scan_slice, log_start_byte, log_end_byte, m_start, m_end) {
+                pos = next_utf8_boundary(scan_slice, m_start);
+                continue;
+            }
         }
 
         if out.len() >= max_matches {
             return true;
         }
 
-        let (start_col, end_col) = page.byte_span_to_cols(
-            super::usize_to_u16_sat(cur_row),
-            m_start - row_start,
-            m_end - row_start,
-        );
-        out.push(SearchMatch {
-            abs_line: page.abs_start.saturating_add(cur_row as u64),
+        let start_row_byte = offsets[start_row] as usize;
+        let end_row_byte = offsets[end_row] as usize;
+        let start_col = page
+            .byte_offset_to_start_col(super::usize_to_u16_sat(start_row), m_start - start_row_byte);
+        let end_col =
+            page.byte_offset_to_end_col(super::usize_to_u16_sat(end_row), m_end - end_row_byte);
+
+        out.push(SearchMatch::spanning(
+            page.abs_start.saturating_add(start_row as u64),
             start_col,
-            end_col,
-        });
+            page.abs_start.saturating_add(end_row as u64),
+            if start_row == end_row {
+                end_col.max(start_col)
+            } else {
+                end_col
+            },
+        ));
         pos = m_end;
     }
 
     false
+}
+
+/// Finds the row index `r` in `r_begin..r_end` owning byte `byte_pos` (handling 0-byte rows cleanly).
+#[inline]
+fn row_for_byte_in_range(offsets: &[u32], r_begin: usize, r_end: usize, byte_pos: usize) -> usize {
+    let sub = &offsets[r_begin..=r_end];
+    let rel = sub.partition_point(|&off| (off as usize) <= byte_pos);
+    let idx = r_begin + rel.saturating_sub(1);
+    idx.clamp(r_begin, r_end.saturating_sub(1))
+}
+
+/// Stitches a single soft-wrapped logical line crossing one or more 512-row [`TextPage`]
+/// boundaries, scans it once, and returns `(next_page_idx, next_skip_head_rows, capped)`.
+fn scan_cross_page_wrapped_line(
+    pages: &[Arc<TextPage>],
+    start_page_idx: usize,
+    start_row_in_page: usize,
+    matcher: &CompiledMatcher,
+    whole_word: bool,
+    max_matches: usize,
+    out: &mut Vec<SearchMatch>,
+) -> (usize, usize, bool) {
+    struct StitchedRow<'a> {
+        abs_line: u64,
+        byte_start: usize,
+        col_map: Option<&'a RowColMap>,
+    }
+
+    let mut stitched_bytes = Vec::<u8>::with_capacity(256);
+    let mut stitched_rows = Vec::<StitchedRow<'_>>::new();
+    let mut p_idx = start_page_idx;
+    let mut r_idx = start_row_in_page;
+
+    let (next_page_idx, next_skip_head) = loop {
+        let page = &pages[p_idx];
+        let row_count = usize::from(page.row_count);
+        let mut finished = None;
+        while r_idx < row_count {
+            let (rs, re) = page.row_content_range(r_idx);
+            let byte_start = stitched_bytes.len();
+            stitched_bytes.extend_from_slice(&page.bytes[rs..re]);
+            stitched_rows.push(StitchedRow {
+                abs_line: page.abs_start.saturating_add(r_idx as u64),
+                byte_start,
+                col_map: page.row_col_map(super::usize_to_u16_sat(r_idx)),
+            });
+            let wrapped = page.is_row_wrapped(r_idx);
+            r_idx += 1;
+            if !wrapped {
+                if r_idx < row_count {
+                    finished = Some((p_idx, r_idx));
+                } else {
+                    finished = Some((p_idx + 1, 0));
+                }
+                break;
+            }
+        }
+        if let Some(next_pos) = finished {
+            break next_pos;
+        }
+        p_idx += 1;
+        r_idx = 0;
+        if p_idx >= pages.len() {
+            break (p_idx, 0);
+        }
+    };
+
+    if stitched_bytes.is_empty() || stitched_rows.is_empty() {
+        return (next_page_idx, next_skip_head, false);
+    }
+
+    let logical_len = stitched_bytes.len();
+    let mut row_starts: Vec<u32> = stitched_rows
+        .iter()
+        .map(|sr| u32::try_from(sr.byte_start).unwrap_or(u32::MAX))
+        .collect();
+    row_starts.push(u32::try_from(logical_len).unwrap_or(u32::MAX));
+
+    let mut pos = 0usize;
+    while pos < logical_len
+        && let Some((m_start, m_end)) = matcher.find_at(&stitched_bytes, pos)
+    {
+        if m_end <= m_start {
+            pos = next_utf8_boundary(&stitched_bytes, m_start);
+            continue;
+        }
+        if whole_word && !is_whole_word_match(&stitched_bytes, 0, logical_len, m_start, m_end) {
+            pos = next_utf8_boundary(&stitched_bytes, m_start);
+            continue;
+        }
+        if out.len() >= max_matches {
+            return (next_page_idx, next_skip_head, true);
+        }
+
+        let s_idx = row_for_byte_in_range(&row_starts, 0, stitched_rows.len(), m_start);
+        let e_idx = row_for_byte_in_range(&row_starts, s_idx, stitched_rows.len(), m_end - 1);
+        let s_row = &stitched_rows[s_idx];
+        let e_row = &stitched_rows[e_idx];
+
+        let start_rel = m_start - s_row.byte_start;
+        let end_rel = m_end - e_row.byte_start;
+        let start_col = s_row.col_map.map_or_else(
+            || super::usize_to_u16_sat(start_rel),
+            |m| map_rel_byte_to_start_col(&m.entries, start_rel),
+        );
+        let end_col = e_row.col_map.map_or_else(
+            || super::usize_to_u16_sat(end_rel),
+            |m| map_rel_byte_to_end_col(&m.entries, end_rel),
+        );
+
+        out.push(SearchMatch::spanning(
+            s_row.abs_line,
+            start_col,
+            e_row.abs_line,
+            if s_idx == e_idx {
+                end_col.max(start_col)
+            } else {
+                end_col
+            },
+        ));
+        pos = m_end;
+    }
+
+    (next_page_idx, next_skip_head, false)
 }
 
 #[inline]
@@ -1179,14 +1465,7 @@ mod tests {
             .unwrap();
         assert_eq!(snap_ci.error, None);
         assert_eq!(snap_ci.matches.len(), 4);
-        assert_eq!(
-            snap_ci.matches[0],
-            SearchMatch {
-                abs_line: 0,
-                start_col: 7,
-                end_col: 10
-            }
-        );
+        assert_eq!(snap_ci.matches[0], SearchMatch::single_line(0, 7, 10));
 
         // Whole-word literal skips "foobar" and "FOO_bar" but keeps "foo" and "[foo]"
         // `"foo is valid, FOO_bar is not, [foo] ok"` -> "foo" at 0..3 and 31..34.
@@ -1246,25 +1525,14 @@ mod tests {
         let cjk = index
             .execute_query(&lit("终端", false, false), &cancel, 1)
             .unwrap();
-        assert_eq!(
-            cjk.matches.as_ref(),
-            &[SearchMatch {
-                abs_line: 1,
-                start_col: 2,
-                end_col: 6
-            }]
-        );
+        assert_eq!(cjk.matches.as_ref(), &[SearchMatch::single_line(1, 2, 6)]);
 
         let after_cjk = index
             .execute_query(&lit("ok", false, false), &cancel, 1)
             .unwrap();
         assert_eq!(
             after_cjk.matches.as_ref(),
-            &[SearchMatch {
-                abs_line: 1,
-                start_col: 6,
-                end_col: 8
-            }]
+            &[SearchMatch::single_line(1, 6, 8)]
         );
 
         let after_comb = index
@@ -1272,12 +1540,142 @@ mod tests {
             .unwrap();
         assert_eq!(
             after_comb.matches.as_ref(),
-            &[SearchMatch {
-                abs_line: 2,
-                start_col: 7,
-                end_col: 10
-            }]
+            &[SearchMatch::single_line(2, 7, 10)]
         );
+    }
+
+    #[test]
+    fn search_across_soft_wrapped_single_two_and_three_plus_rows_and_wide_cjk() {
+        // 10-column terminal so long lines soft-wrap deterministically across 2 and 3+ rows.
+        let mut engine = TerminalEngine::new(TerminalSize::new(10, 12), 1_000);
+        // Logical line 0 (rows 0..=1): "hello_world_123"
+        //   row 0 (wrapped): "hello_worl" (cols 0..10)
+        //   row 1 (hard):    "d_123"      (cols 0..5)
+        // Logical line 1 (rows 2..=4): "prefix_ABCDEFGHIJKLMNO_end" (26 chars -> 3 rows!)
+        //   row 2 (wrapped): "prefix_ABC" (cols 0..10)
+        //   row 3 (wrapped): "DEFGHIJKLM" (cols 0..10)
+        //   row 4 (hard):    "NO_end"     (cols 0..6)
+        // Logical line 2 (rows 5..=6): "12345678中文字"
+        //   row 5 (wrapped): "12345678中" (cols 0..8 ASCII + cols 8..10 wide '中')
+        //   row 6 (hard):    "文字"       (cols 0..2 '文', cols 2..4 '字')
+        // Logical line 3 (rows 7..=8): "123456789中文" (wide '中' doesn't fit at col 9 -> leading spacer!)
+        //   row 7 (wrapped): "123456789" + LEADING_WIDE_CHAR_SPACER at col 9
+        //   row 8 (hard):    "中文"       (cols 0..2 '中', cols 2..4 '文')
+        engine.process_bytes(
+            "hello_world_123\r\nprefix_ABCDEFGHIJKLMNO_end\r\n12345678中文字\r\n123456789中文\r\n"
+                .as_bytes(),
+        );
+
+        let cancel = AtomicU64::new(1);
+        let mut index = SearchIndex::new();
+        index.sync_from_engine(&engine);
+
+        // 1. Single-row match on row 0 ("hello")
+        let single = index
+            .execute_query(&lit("hello", true, false), &cancel, 1)
+            .unwrap();
+        assert_eq!(
+            single.matches.as_ref(),
+            &[SearchMatch::single_line(0, 0, 5)]
+        );
+        assert_eq!(single.matches[0].col_range_on_line(0, 10), Some((0, 5)));
+        assert_eq!(single.matches[0].col_range_on_line(1, 10), None);
+
+        // 2. Two-row soft-wrapped literal & case-insensitive match ("WORLD")
+        let two_row = index
+            .execute_query(&lit("WORLD", false, false), &cancel, 1)
+            .unwrap();
+        assert_eq!(
+            two_row.matches.as_ref(),
+            &[SearchMatch::spanning(0, 6, 1, 1)]
+        );
+        assert_eq!(two_row.matches[0].col_range_on_line(0, 10), Some((6, 10)));
+        assert_eq!(two_row.matches[0].col_range_on_line(1, 10), Some((0, 1)));
+        assert_eq!(two_row.matches[0].col_range_on_line(2, 10), None);
+
+        // 3. Three-row soft-wrapped literal & regex match ("ABCDEFGHIJKLMNO")
+        let three_row = index
+            .execute_query(&lit("ABCDEFGHIJKLMNO", true, false), &cancel, 1)
+            .unwrap();
+        assert_eq!(
+            three_row.matches.as_ref(),
+            &[SearchMatch::spanning(2, 7, 4, 2)]
+        );
+        assert_eq!(three_row.matches[0].col_range_on_line(2, 10), Some((7, 10)));
+        assert_eq!(three_row.matches[0].col_range_on_line(3, 10), Some((0, 10)));
+        assert_eq!(three_row.matches[0].col_range_on_line(4, 10), Some((0, 2)));
+
+        let regex_3row = index
+            .execute_query(
+                &SearchQuery {
+                    pattern: r"ABC[A-Z]+NO".to_string(),
+                    case_sensitive: true,
+                    whole_word: false,
+                    use_regex: true,
+                },
+                &cancel,
+                1,
+            )
+            .unwrap();
+        assert_eq!(regex_3row.matches.as_ref(), three_row.matches.as_ref());
+
+        // 4. Hard newline boundary MUST NOT be matched across logical lines.
+        let across_hard = index
+            .execute_query(&lit("123prefix", false, false), &cancel, 1)
+            .unwrap();
+        assert!(across_hard.matches.is_empty());
+
+        // 5. Wide CJK spanning soft-wrap boundary ("中文字" -> row 5 cols 8..10, row 6 cols 0..4)
+        let cjk_wrap = index
+            .execute_query(&lit("中文字", true, false), &cancel, 1)
+            .unwrap();
+        assert_eq!(
+            cjk_wrap.matches.as_ref(),
+            &[SearchMatch::spanning(5, 8, 6, 4)]
+        );
+        assert_eq!(cjk_wrap.matches[0].col_range_on_line(5, 10), Some((8, 10)));
+        assert_eq!(cjk_wrap.matches[0].col_range_on_line(6, 10), Some((0, 4)));
+
+        // 6. Leading wide-char spacer wrap ("9中文" -> row 7 col 8, row 8 cols 0..4)
+        let spacer_wrap = index
+            .execute_query(&lit("9中文", true, false), &cancel, 1)
+            .unwrap();
+        assert_eq!(
+            spacer_wrap.matches.as_ref(),
+            &[SearchMatch::spanning(7, 8, 8, 4)]
+        );
+        assert_eq!(
+            spacer_wrap.matches[0].col_range_on_line(7, 10),
+            Some((8, 10))
+        );
+        assert_eq!(
+            spacer_wrap.matches[0].col_range_on_line(8, 10),
+            Some((0, 4))
+        );
+
+        // 7. Soft-wrapped line crossing a 512-row TextPage boundary!
+        let mut big = TerminalEngine::new(TerminalSize::new(10, 10), 2_000);
+        let mut payload = String::new();
+        for i in 0..511 {
+            let _ = write!(payload, "r{i:03}\r\n");
+        }
+        // Physical row 511 (last row of page 0) soft-wraps into physical row 512 (first row of page 1)
+        // and physical row 513!
+        payload.push_str("BOUNDARY_CROSS_PAGE_MATCH_XYZ\r\n");
+        big.process_bytes(payload.as_bytes());
+
+        let mut big_idx = SearchIndex::new();
+        big_idx.sync_from_engine(&big);
+        assert!(big_idx.page_count() >= 2);
+
+        let cross = big_idx
+            .execute_query(&lit("CROSS_PAGE_MATCH", true, false), &cancel, 1)
+            .unwrap();
+        assert_eq!(cross.matches.len(), 1);
+        assert_eq!(cross.matches[0], SearchMatch::spanning(511, 9, 513, 5));
+        assert_eq!(cross.matches[0].col_range_on_line(511, 10), Some((9, 10)));
+        assert_eq!(cross.matches[0].col_range_on_line(512, 10), Some((0, 10)));
+        assert_eq!(cross.matches[0].col_range_on_line(513, 10), Some((0, 5)));
     }
 
     #[test]

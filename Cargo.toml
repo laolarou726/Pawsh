@@ -110,6 +110,8 @@ gpui-kit = "1.1.0"
 alacritty_terminal = "0.26.0"
 vte = "0.15.0"
 portable-pty = "0.9.0"
+unicode-bidi = "0.3.18"
+unicode-width = "0.2.3"
 
 # Pure-Rust / ring-backed cross-platform async SSH (no OpenSSL / libssh2 / CMake dependency)
 russh = { version = "0.66.2", default-features = false, features = [

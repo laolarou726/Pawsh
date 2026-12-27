@@ -650,6 +650,7 @@ impl TerminalPaneView {
                 return;
             }
             let (col, row) = self.local_cell_for_window_pos(event.position);
+            let pixel = self.local_pixel_for_window_pos(event.position);
             let button = if delta_lines > 0 {
                 TermMouseButton::WheelUp
             } else {
@@ -662,7 +663,8 @@ impl TerminalPaneView {
                     button: Some(button),
                     col,
                     row,
-                    modifiers: pawsh_core::Modifiers::empty(),
+                    modifiers: super::gpui_to_term_modifiers(event.modifiers),
+                    pixel: Some(pixel),
                 };
                 self.send_input(&input, cx);
             }

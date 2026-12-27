@@ -708,6 +708,52 @@ bitflags! {
         const MODIFY_OTHER_KEYS_2          = 1 << 19;
         const SYNCHRONIZED_OUTPUT          = 1 << 20;
         const HAS_INLINE_GRAPHICS          = 1 << 21;
+        /// DECSET `?1016h`: SGR-Pixel mouse reporting (`\x1b[<btn;px_x;px_yM` / `m`).
+        const SGR_PIXEL_MOUSE              = 1 << 22;
+        /// DECSET `?1005h`: UTF-8 extended mouse coordinate reporting.
+        const UTF8_MOUSE                   = 1 << 23;
+    }
+}
+
+/// Column width policy for Unicode East Asian Ambiguous characters (e.g. `α`, `─`, `★`, `…`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AmbiguousWidth {
+    /// Treat East Asian Ambiguous codepoints as 1 column wide (standard Western/UTF-8 default).
+    #[default]
+    Narrow,
+    /// Treat East Asian Ambiguous codepoints as 2 columns wide (traditional CJK terminal behavior).
+    Wide,
+}
+
+impl AmbiguousWidth {
+    #[inline]
+    pub const fn to_index(self) -> usize {
+        match self {
+            Self::Narrow => 0,
+            Self::Wide => 1,
+        }
+    }
+
+    #[inline]
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::Wide,
+            _ => Self::Narrow,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Narrow => "narrow",
+            Self::Wide => "wide",
+        }
+    }
+
+    #[inline]
+    pub const fn is_wide(self) -> bool {
+        matches!(self, Self::Wide)
     }
 }
 
@@ -1159,6 +1205,9 @@ pub enum TerminalInputEvent {
         col: u16,
         row: u16,
         modifiers: Modifiers,
+        /// Optional exact pixel coordinates `(x, y)` relative to the terminal grid origin
+        /// for DECSET 1016 (`SGR_PIXEL_MOUSE`) reporting.
+        pixel: Option<(u16, u16)>,
     },
     FocusChanged(bool),
     Resize(TerminalSize),
@@ -1181,12 +1230,108 @@ impl SearchQuery {
     }
 }
 
-/// Single terminal match span addressed by monotonic absolute line and column range `[start_col, end_col)`.
+/// Single terminal match span addressed by monotonic absolute line and column range.
+///
+/// For single-row matches `end_abs_line == abs_line` and the match occupies `[start_col, end_col)`.
+/// For soft-wrapped multi-row matches `end_abs_line > abs_line`:
+/// - `abs_line` highlights `[start_col, line_cols)`
+/// - intermediate lines `abs_line < r < end_abs_line` highlight `[0, line_cols)`
+/// - `end_abs_line` highlights `[0, end_col)`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SearchMatch {
     pub abs_line: u64,
     pub start_col: u16,
+    #[serde(default)]
+    pub end_abs_line: u64,
     pub end_col: u16,
+}
+
+impl SearchMatch {
+    /// Creates a match contained within a single physical row.
+    #[inline]
+    pub const fn single_line(abs_line: u64, start_col: u16, end_col: u16) -> Self {
+        Self {
+            abs_line,
+            start_col,
+            end_abs_line: abs_line,
+            end_col,
+        }
+    }
+
+    /// Creates a match spanning one or more consecutive soft-wrapped physical rows.
+    #[inline]
+    pub const fn spanning(
+        start_abs_line: u64,
+        start_col: u16,
+        end_abs_line: u64,
+        end_col: u16,
+    ) -> Self {
+        let clamped_end = if end_abs_line < start_abs_line {
+            start_abs_line
+        } else {
+            end_abs_line
+        };
+        Self {
+            abs_line: start_abs_line,
+            start_col,
+            end_abs_line: clamped_end,
+            end_col,
+        }
+    }
+
+    /// Returns the inclusive ending absolute line (never less than [`Self::abs_line`]).
+    #[inline]
+    pub const fn effective_end_abs_line(&self) -> u64 {
+        if self.end_abs_line < self.abs_line {
+            self.abs_line
+        } else {
+            self.end_abs_line
+        }
+    }
+
+    /// Returns the half-open column span `[col_start, col_end)` highlighted by this match on
+    /// physical row `abs_line` (clamped to `line_cols`), or `None` if this match does not intersect
+    /// `abs_line`.
+    #[inline]
+    pub const fn col_range_on_line(&self, abs_line: u64, line_cols: u16) -> Option<(u16, u16)> {
+        let end_line = self.effective_end_abs_line();
+        if abs_line < self.abs_line || abs_line > end_line || line_cols == 0 {
+            return None;
+        }
+        let raw_start = if abs_line == self.abs_line {
+            self.start_col
+        } else {
+            0
+        };
+        let start = if raw_start > line_cols {
+            line_cols
+        } else {
+            raw_start
+        };
+        let raw_end = if abs_line == end_line {
+            self.end_col
+        } else {
+            line_cols
+        };
+        let end = if raw_end > line_cols {
+            line_cols
+        } else {
+            raw_end
+        };
+        if start >= line_cols {
+            return None;
+        }
+        let clamped_end = if end <= start {
+            if start < line_cols { start + 1 } else { start }
+        } else {
+            end
+        };
+        if clamped_end > start {
+            Some((start, clamped_end))
+        } else {
+            None
+        }
+    }
 }
 
 /// Immutable per-session search result snapshot shared across `TerminalCanvas`, search UI, and minimap.
