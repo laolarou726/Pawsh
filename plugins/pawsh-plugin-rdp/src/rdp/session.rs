@@ -48,7 +48,9 @@ use pawsh_core::{
     SessionControlEvent, SessionId, SessionNotice, SessionTarget, TransportError,
     TransportPluginEvent,
 };
-use pawsh_plugin_api::DesktopSessionProvider;
+use pawsh_plugin_api::{
+    DesktopSessionProvider, EphemeralTunnelHandle, EphemeralTunnelRequest, SshJumpTunnelError,
+};
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -101,6 +103,8 @@ pub struct RdpSessionDiagnostics {
     pub width: u32,
     pub height: u32,
     pub color_depth_bits: u8,
+    /// Optional active SSH jump-tunnel badge (`"via <ssh-host> -> 127.0.0.1:<port>"`).
+    pub via_ssh_badge: Option<String>,
 }
 
 /// Plugin-private events emitted over `SessionControlEvent::PluginEvent` (strictly secret-free).
@@ -721,6 +725,97 @@ async fn run_single_rdp_connection(
 ) -> SessionLoopOutcome {
     let timeout_dur = Duration::from_secs(ctx.profile.connect_timeout_secs.clamp(1, 120));
 
+    // Optional ephemeral `-L` SSH jump tunnel: dial `127.0.0.1:<ephemeral>` while strictly
+    // preserving the logical remote host/endpoint (`ctx.profile.host` / `endpoint`) for TLS
+    // hostname verification, TOFU certificate pinning, CredSSP SPN, and credential prompts.
+    let active_tunnel: Option<EphemeralTunnelHandle> = if let Some(ssh_host_id) =
+        ctx.profile.via_ssh_host_id.clone()
+    {
+        let Some(provider) = ctx.shared.read().ssh_tunnel_provider() else {
+            let notice = RdpKey::NoticeTunnelUnavailable.resolve(pawsh_core::current_locale());
+            let _ = ctx
+                .control_tx
+                .send(SessionControlEvent::Notice(SessionNotice::warning(
+                    notice.to_string(),
+                    6_500,
+                )));
+            return SessionLoopOutcome::Fatal(notice.to_string());
+        };
+        let tunnel_cancel = Arc::new(Notify::new());
+        let req =
+            EphemeralTunnelRequest::new(ssh_host_id, ctx.profile.host.clone(), ctx.profile.port)
+                .with_timeout(timeout_dur)
+                .with_purpose("rdp");
+        let open_res = tokio::select! {
+            biased;
+            () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
+                tunnel_cancel.notify_waiters();
+                return SessionLoopOutcome::ClosedByUser;
+            }
+            res = provider.open_tunnel(req, Some(Arc::clone(&tunnel_cancel))) => res,
+        };
+        match open_res {
+            Ok(handle) => Some(handle),
+            Err(SshJumpTunnelError::Cancelled) => return SessionLoopOutcome::ClosedByUser,
+            Err(SshJumpTunnelError::ServiceUnavailable) => {
+                let notice = RdpKey::NoticeTunnelUnavailable.resolve(pawsh_core::current_locale());
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice.to_string(),
+                        6_500,
+                    )));
+                return SessionLoopOutcome::Fatal(notice.to_string());
+            }
+            Err(SshJumpTunnelError::TimedOut(dur)) => {
+                let secs = dur.as_secs().max(1);
+                let notice = RdpKey::notice_tunnel_timed_out(secs)
+                    .format_static(pawsh_core::current_locale());
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice.clone(),
+                        6_500,
+                    )));
+                return SessionLoopOutcome::TransportLost(notice);
+            }
+            Err(
+                err @ (SshJumpTunnelError::HostNotFound(_) | SshJumpTunnelError::InvalidTarget(_)),
+            ) => {
+                let detail = err.to_string();
+                let notice = RdpKey::notice_tunnel_failed(&detail)
+                    .format_static(pawsh_core::current_locale());
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice.clone(),
+                        6_500,
+                    )));
+                return SessionLoopOutcome::Fatal(notice);
+            }
+            Err(err @ SshJumpTunnelError::ConnectionFailed(_)) => {
+                let detail = err.to_string();
+                let notice = RdpKey::notice_tunnel_failed(&detail)
+                    .format_static(pawsh_core::current_locale());
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice.clone(),
+                        6_500,
+                    )));
+                return SessionLoopOutcome::TransportLost(notice);
+            }
+        }
+    } else {
+        None
+    };
+    let dial_endpoint = active_tunnel
+        .as_ref()
+        .map_or_else(|| endpoint.clone(), EphemeralTunnelHandle::local_endpoint);
+    let via_ssh_badge = active_tunnel
+        .as_ref()
+        .map(EphemeralTunnelHandle::status_badge_label);
+
     // At most 2 attempts: round 0 connects and upgrades TLS without blocking any Tokio thread;
     // if an unpinned/mismatched TOFU certificate requires interactive user approval, round 0
     // awaits the async oneshot prompt (with timeout + cancellation) and round 1 reconnects
@@ -744,7 +839,7 @@ async fn run_single_rdp_connection(
                 () = wait_for_close_cmd(&mut ctx.ctrl_rx, &ctx.closed) => {
                     return SessionLoopOutcome::ClosedByUser;
                 }
-                res = tokio::time::timeout(timeout_dur, TcpStream::connect(endpoint.clone())) => res,
+                res = tokio::time::timeout(timeout_dur, TcpStream::connect(dial_endpoint.clone())) => res,
             };
             let tcp_stream = match connect_res {
                 Ok(Ok(stream)) => stream,
@@ -1074,6 +1169,7 @@ async fn run_single_rdp_connection(
         disp_ready,
         cliprdr_ready,
         egfx_active,
+        via_ssh_badge.as_deref(),
     );
 
     // Split framed stream for clean read/write concurrency inside select!.
@@ -1519,6 +1615,7 @@ async fn run_single_rdp_connection(
                         active_stage.display_control_ready().unwrap_or(false),
                         clip_shared.is_ready(),
                         egfx_telemetry.is_active(),
+                        via_ssh_badge.as_deref(),
                     );
                 }
             }
@@ -1794,6 +1891,7 @@ fn emit_diagnostics(
     disp_ready: bool,
     cliprdr_ready: bool,
     egfx_active: bool,
+    via_ssh_badge: Option<&str>,
 ) {
     let snap = telemetry.snapshot();
     let diag = RdpSessionDiagnostics {
@@ -1807,6 +1905,7 @@ fn emit_diagnostics(
         width: snap.framebuffer_width,
         height: snap.framebuffer_height,
         color_depth_bits: snap.color_depth_bits,
+        via_ssh_badge: via_ssh_badge.map(ToString::to_string),
     };
     let _ = ctx.control_tx.send(SessionControlEvent::PluginEvent(
         RdpPluginEvent::DiagnosticsUpdated(diag).into_plugin_event(ctx.session_id),

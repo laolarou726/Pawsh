@@ -7135,6 +7135,7 @@ dependencies = [
  "pawsh-ssh",
  "pawsh-ui",
  "raw-window-handle",
+ "russh",
  "serde",
  "serde_json",
  "ssh-key",

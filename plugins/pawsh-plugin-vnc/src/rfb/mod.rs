@@ -262,6 +262,10 @@ pub enum RfbError {
     Zlib(String),
     #[error("JPEG decode error: {0}")]
     Jpeg(String),
+    #[error("SSH tunnel unavailable: {0}")]
+    TunnelUnavailable(String),
+    #[error("SSH tunnel failed: {0}")]
+    TunnelFailed(String),
     #[error("session closed")]
     Closed,
 }

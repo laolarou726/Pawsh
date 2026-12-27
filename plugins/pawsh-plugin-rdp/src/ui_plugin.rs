@@ -159,6 +159,7 @@ pub struct RdpProfileDraft {
     /// Ephemeral password text (redacted in `Debug`, zeroized on clear/drop).
     pub password: TextEditState,
     pub password_visible: bool,
+    pub via_ssh_host_id: Option<String>,
     pub security_protocol: RdpSecurityProtocol,
     pub tls_cert_policy: RdpTlsCertPolicy,
     pub resolution_mode: RdpResolutionMode,
@@ -219,6 +220,7 @@ impl RdpProfileDraft {
             domain: TextEditState::default(),
             password: TextEditState::default(),
             password_visible: false,
+            via_ssh_host_id: None,
             security_protocol: cfg.default_security_protocol,
             tls_cert_policy: cfg.default_tls_cert_policy,
             resolution_mode: cfg.default_resolution_mode,
@@ -251,6 +253,7 @@ impl RdpProfileDraft {
             .set_text(profile.username.clone().unwrap_or_default());
         self.domain
             .set_text(profile.domain.clone().unwrap_or_default());
+        self.via_ssh_host_id.clone_from(&profile.via_ssh_host_id);
         self.security_protocol = profile.security_protocol;
         self.tls_cert_policy = profile.tls_cert_policy;
         self.resolution_mode = profile.resolution_mode;
@@ -380,6 +383,7 @@ impl RdpProfileDraft {
         profile.name = self.name.text().trim().to_string();
         profile.username = opt_str(&self.username);
         profile.domain = opt_str(&self.domain);
+        profile.via_ssh_host_id.clone_from(&self.via_ssh_host_id);
         profile.security_protocol = self.security_protocol;
         profile.tls_cert_policy = self.tls_cert_policy;
         profile.resolution_mode = resolution_mode;
@@ -441,6 +445,7 @@ pub enum RdpUiMsg {
         cursor: usize,
     },
     ToggleDraftPasswordVisibility,
+    SetDraftViaSshHost(Option<String>),
     SetDraftSecurity(RdpSecurityProtocol),
     SetDraftCertPolicy(RdpTlsCertPolicy),
     SetDraftResolutionDynamic,
@@ -649,6 +654,14 @@ impl RdpUiPlugin {
             }
             RdpUiMsg::ToggleDraftPasswordVisibility => {
                 self.draft.password_visible = !self.draft.password_visible;
+                vec![HostAction::NotifyPluginUi]
+            }
+            RdpUiMsg::SetDraftViaSshHost(host_id) => {
+                self.draft.via_ssh_host_id = host_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 vec![HostAction::NotifyPluginUi]
             }
             RdpUiMsg::SetDraftSecurity(sec) => {
@@ -1089,10 +1102,11 @@ impl UiPlugin for RdpUiPlugin {
     fn handle_command(
         &mut self,
         command_id: &CommandId,
-        _view: &WorkspaceRenderView<'_>,
+        view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
+        crate::via_ssh::sync_rdp_ssh_service(&self.shared, view.services);
         match command_id.as_str() {
             CMD_OPEN_CONNECT => self.process_message(RdpUiMsg::OpenConnectModal),
             CMD_SETTINGS => vec![HostAction::open_settings_tab(TAB_RDP)],
@@ -1231,6 +1245,7 @@ impl UiPlugin for RdpUiPlugin {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
+        crate::via_ssh::sync_rdp_ssh_service(&self.shared, view.services);
         match overlay_id.as_str() {
             OVERLAY_RDP_CONNECT => {
                 let config = self.shared.read().config.clone();
@@ -1296,6 +1311,7 @@ impl UiPlugin for RdpUiPlugin {
         view: &WorkspaceRenderView<'_>,
         _sink: &HostActionSink,
     ) -> Vec<AnyElement> {
+        crate::via_ssh::sync_rdp_ssh_service(&self.shared, view.services);
         if align != StatusAlign::Left {
             return Vec::new();
         }
@@ -1334,6 +1350,9 @@ impl UiPlugin for RdpUiPlugin {
             .child("RDP");
 
         if let Some(d) = diag {
+            if let Some(tunnel_badge) = d.via_ssh_badge {
+                pill = pill.child(Badge::new(tunnel_badge, ct).tone(Tone::Accent));
+            }
             pill = pill
                 .child(Badge::new(d.active_codec, ct).tone(Tone::Accent))
                 .child(Badge::new(d.security_label, ct).tone(Tone::Neutral));

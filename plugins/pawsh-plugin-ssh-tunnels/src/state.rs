@@ -2,9 +2,16 @@
 //! `~/.ssh/config` forward importer, and inline tunnel editor draft state.
 
 use crate::i18n::SshTunnelsKey;
+use crate::quick_templates::{
+    QuickForwardDraft, QuickPortTemplateKind, QuickTunnelEntry, QuickTunnelSnapshot,
+    QuickTunnelToast, localize_jump_tunnel_error,
+};
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::SessionId;
-use pawsh_plugin_api::{AsyncRuntimeService, ServiceRegistry};
+use pawsh_plugin_api::{
+    AsyncRuntimeService, EphemeralTunnelRequest, ServiceRegistry, SshJumpHostSummary,
+    SshJumpTunnelError, SshJumpTunnelProvider,
+};
 use pawsh_ssh::{
     LiveSshSession, PortConflictHint, ProfileId, SshConfigLoader, SshConnectOptions, SshProfile,
     SshSessionRegistry, TunnelConfig, TunnelId, TunnelManager, TunnelSpec, TunnelState,
@@ -581,6 +588,7 @@ pub struct TunnelsUiState {
     /// closed smoothly without blanking form fields mid-exit.
     pub closing_draft: Option<TunnelEditorDraft>,
     pub banner: Option<PageNoticeBanner>,
+    pub quick: QuickForwardDraft,
 }
 
 /// Thread-safe orchestration state shared between [`crate::SshTunnelsPlugin`] (zero-UI lifecycle),
@@ -590,6 +598,12 @@ pub struct TunnelsSharedState {
     session_registry: Arc<SshSessionRegistry>,
     runtime: RwLock<Option<tokio::runtime::Handle>>,
     shared_ssh_profiles: RwLock<Option<Arc<RwLock<Vec<SshProfile>>>>>,
+    ssh_jump_provider: RwLock<Option<Arc<dyn SshJumpTunnelProvider>>>,
+    quick_tunnels: RwLock<Vec<QuickTunnelEntry>>,
+    quick_seq: AtomicU64,
+    quick_epoch: AtomicU64,
+    pending_clipboard: Mutex<Option<String>>,
+    quick_toast: RwLock<Option<QuickTunnelToast>>,
     fallback_runtime: Mutex<Option<tokio::runtime::Runtime>>,
     config: RwLock<TunnelsPluginConfig>,
     config_root: RwLock<Option<PathBuf>>,
@@ -630,6 +644,12 @@ impl TunnelsSharedState {
             session_registry,
             runtime: RwLock::new(None),
             shared_ssh_profiles: RwLock::new(None),
+            ssh_jump_provider: RwLock::new(None),
+            quick_tunnels: RwLock::new(Vec::new()),
+            quick_seq: AtomicU64::new(1),
+            quick_epoch: AtomicU64::new(0),
+            pending_clipboard: Mutex::new(None),
+            quick_toast: RwLock::new(None),
             fallback_runtime: Mutex::new(None),
             config: RwLock::new(TunnelsPluginConfig::default()),
             config_root: RwLock::new(None),
@@ -747,6 +767,243 @@ impl TunnelsSharedState {
         {
             *self.shared_ssh_profiles.write() = Some(profiles);
         }
+        let live_jump = services
+            .get::<Arc<dyn SshJumpTunnelProvider>>()
+            .map(|svc| Arc::clone(svc.as_ref()))
+            .filter(|provider| provider.is_available());
+        let needs_jump_update = {
+            let cur = self.ssh_jump_provider.read();
+            match (cur.as_ref(), live_jump.as_ref()) {
+                (None, None) => false,
+                (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+                _ => true,
+            }
+        };
+        if needs_jump_update {
+            *self.ssh_jump_provider.write() = live_jump;
+        }
+    }
+
+    /// Returns `true` when `pawsh.ssh`'s `SshJumpTunnelProvider` is active and ready.
+    pub fn is_ssh_jump_available(&self) -> bool {
+        self.ssh_jump_provider
+            .read()
+            .as_ref()
+            .is_some_and(|provider| provider.is_available())
+    }
+
+    /// Returns saved/imported SSH hosts exposed by `SshJumpTunnelProvider`.
+    pub fn jump_hosts(&self) -> Vec<SshJumpHostSummary> {
+        self.ssh_jump_provider
+            .read()
+            .as_ref()
+            .filter(|provider| provider.is_available())
+            .map_or_else(Vec::new, |provider| provider.list_hosts())
+    }
+
+    /// Snapshots currently active/starting ephemeral quick-template tunnels.
+    pub fn quick_tunnels_snapshot(&self) -> Vec<QuickTunnelSnapshot> {
+        self.quick_tunnels
+            .read()
+            .iter()
+            .filter(|entry| entry.is_alive())
+            .map(QuickTunnelEntry::snapshot)
+            .collect()
+    }
+
+    pub fn quick_toast(&self) -> Option<QuickTunnelToast> {
+        self.quick_toast.read().clone()
+    }
+
+    pub fn set_quick_toast(&self, toast: Option<QuickTunnelToast>) {
+        *self.quick_toast.write() = toast;
+        self.bump_revision();
+    }
+
+    pub fn take_pending_clipboard(&self) -> Option<String> {
+        self.pending_clipboard.lock().take()
+    }
+
+    /// Launches a one-click ephemeral `-L` forward via `SshJumpTunnelProvider`, copies the bound
+    /// `127.0.0.1:<port>` endpoint to the clipboard, and surfaces a bilingual confirmation toast.
+    pub fn launch_quick_template_async(
+        self: &Arc<Self>,
+        kind: QuickPortTemplateKind,
+        preferred_ssh_host_id: Option<&str>,
+        remote_host: &str,
+        remote_port: u16,
+    ) {
+        let locale = pawsh_core::current_locale();
+        let Some(provider) = self
+            .ssh_jump_provider
+            .read()
+            .as_ref()
+            .filter(|p| p.is_available())
+            .cloned()
+        else {
+            self.set_quick_toast(Some(QuickTunnelToast {
+                title: SshTunnelsKey::QuickToastErrorTitle
+                    .resolve(locale)
+                    .to_string(),
+                message: SshTunnelsKey::QuickErrSshDisabled
+                    .resolve(locale)
+                    .to_string(),
+                copy_endpoint: None,
+                is_error: true,
+            }));
+            return;
+        };
+
+        let hosts = provider.list_hosts();
+        let chosen = preferred_ssh_host_id
+            .and_then(|id| hosts.iter().find(|h| h.id == id))
+            .or_else(|| hosts.first())
+            .cloned();
+
+        let Some(host_summary) = chosen else {
+            self.set_quick_toast(Some(QuickTunnelToast {
+                title: SshTunnelsKey::QuickToastErrorTitle
+                    .resolve(locale)
+                    .to_string(),
+                message: SshTunnelsKey::QuickErrNoHost.resolve(locale).to_string(),
+                copy_endpoint: None,
+                is_error: true,
+            }));
+            return;
+        };
+
+        let clean_host = remote_host.trim().to_string();
+        if clean_host.is_empty()
+            || clean_host
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            || remote_port == 0
+        {
+            self.set_quick_toast(Some(QuickTunnelToast {
+                title: SshTunnelsKey::QuickToastErrorTitle
+                    .resolve(locale)
+                    .to_string(),
+                message: SshTunnelsKey::QuickErrInvalidTarget
+                    .resolve(locale)
+                    .to_string(),
+                copy_endpoint: None,
+                is_error: true,
+            }));
+            return;
+        }
+
+        let seq = self.quick_seq.fetch_add(1, Ordering::AcqRel);
+        let entry_id = format!("quick-{}-{seq}", kind.purpose_tag());
+        let launch_epoch = self.quick_epoch.load(Ordering::Acquire);
+        let was_running = self.is_running();
+        let cancel = Arc::new(Notify::new());
+        self.quick_tunnels.write().push(QuickTunnelEntry {
+            id: entry_id.clone(),
+            kind,
+            ssh_host_id: host_summary.id.clone(),
+            ssh_host_label: host_summary.name.clone(),
+            remote_host: clean_host.clone(),
+            remote_port,
+            local_port: None,
+            starting: true,
+            reused_live_session: false,
+            cancel: Arc::clone(&cancel),
+            handle: None,
+        });
+        self.sample_with_conflict_probe(false);
+        self.bump_revision();
+
+        let shared = Arc::clone(self);
+        let handle = self.tokio_handle();
+        handle.spawn(async move {
+            let req = EphemeralTunnelRequest::new(host_summary.id, clean_host, remote_port)
+                .with_timeout(Duration::from_secs(15))
+                .with_purpose(kind.purpose_tag());
+            let open_res = provider.open_tunnel(req, Some(cancel)).await;
+            let still_active = shared.quick_epoch.load(Ordering::Acquire) == launch_epoch
+                && (!was_running || shared.is_running());
+
+            match open_res {
+                Ok(tunnel_handle) => {
+                    let local_port = tunnel_handle.local_addr.port();
+                    let endpoint = QuickPortTemplateKind::format_clipboard_endpoint(local_port);
+                    let host_label = tunnel_handle.ssh_host_label.clone();
+                    let reused = tunnel_handle.reused_live_session;
+                    let mut installed = false;
+                    if still_active {
+                        let mut guard = shared.quick_tunnels.write();
+                        if let Some(slot) = guard.iter_mut().find(|e| e.id == entry_id) {
+                            slot.local_port = Some(local_port);
+                            slot.starting = false;
+                            slot.reused_live_session = reused;
+                            slot.ssh_host_label.clone_from(&host_label);
+                            slot.handle = Some(tunnel_handle);
+                            installed = true;
+                        }
+                    }
+                    if installed {
+                        *shared.pending_clipboard.lock() = Some(endpoint.clone());
+                        let loc = pawsh_core::current_locale();
+                        let tpl_name = kind.key().resolve(loc);
+                        shared.set_quick_toast(Some(QuickTunnelToast {
+                            title: SshTunnelsKey::quick_toast_ready_title(tpl_name)
+                                .format_static(loc),
+                            message: SshTunnelsKey::quick_toast_ready_body(&endpoint, &host_label)
+                                .format_static(loc),
+                            copy_endpoint: Some(endpoint),
+                            is_error: false,
+                        }));
+                    }
+                }
+                Err(err) => {
+                    let was_present = {
+                        let mut guard = shared.quick_tunnels.write();
+                        let before = guard.len();
+                        guard.retain(|e| e.id != entry_id);
+                        guard.len() < before
+                    };
+                    if was_present && still_active && !matches!(err, SshJumpTunnelError::Cancelled)
+                    {
+                        let loc = pawsh_core::current_locale();
+                        shared.set_quick_toast(Some(QuickTunnelToast {
+                            title: SshTunnelsKey::QuickToastErrorTitle.resolve(loc).to_string(),
+                            message: localize_jump_tunnel_error(&err, loc),
+                            copy_endpoint: None,
+                            is_error: true,
+                        }));
+                    }
+                }
+            }
+            shared.sample_with_conflict_probe(false);
+            shared.bump_revision();
+        });
+    }
+
+    /// Deterministically stops a single ephemeral quick tunnel by ID (dropping its RAII handle).
+    pub fn stop_quick_tunnel(&self, id: &str) -> bool {
+        let removed: Option<QuickTunnelEntry> = {
+            let mut guard = self.quick_tunnels.write();
+            guard
+                .iter()
+                .position(|e| e.id == id)
+                .map(|idx| guard.remove(idx))
+        };
+        if let Some(entry) = removed {
+            drop(entry);
+            self.sample_with_conflict_probe(false);
+            self.bump_revision();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deterministically stops every active ephemeral quick tunnel (dropping all RAII handles).
+    pub fn stop_all_quick_tunnels(&self) {
+        let drained: Vec<QuickTunnelEntry> = self.quick_tunnels.write().drain(..).collect();
+        drop(drained);
+        self.sample_with_conflict_probe(false);
+        self.bump_revision();
     }
 
     pub fn set_runtime_handle(&self, handle: tokio::runtime::Handle) {
@@ -805,7 +1062,8 @@ impl TunnelsSharedState {
                 if !shared.is_running() {
                     break;
                 }
-                let has_tunnels = !shared.config.read().tunnels.is_empty();
+                let has_tunnels = !shared.config.read().tunnels.is_empty()
+                    || !shared.quick_tunnels.read().is_empty();
                 if !has_tunnels {
                     // Park with 0 wakeups/sec until tunnels are added or plugin shuts down.
                     let woken = shared.sampler_wake.notified();
@@ -835,6 +1093,7 @@ impl TunnelsSharedState {
     /// Stops the background sampler and shuts down all active tunnels cleanly.
     pub fn stop_all_and_shutdown(&self) {
         self.running.store(false, Ordering::Release);
+        self.quick_epoch.fetch_add(1, Ordering::AcqRel);
         self.sampler_wake.notify_waiters();
         let stop_tx = self.sampler_stop.lock().take();
         if let Some(stop_tx) = stop_tx {
@@ -847,6 +1106,10 @@ impl TunnelsSharedState {
         });
         self.bindings.write().clear();
         self.pending_ops.write().clear();
+        self.stop_all_quick_tunnels();
+        *self.quick_toast.write() = None;
+        *self.pending_clipboard.lock() = None;
+        *self.ssh_jump_provider.write() = None;
         self.bump_revision();
     }
 
@@ -1039,10 +1302,23 @@ impl TunnelsSharedState {
                 Vec::new()
             };
 
+        // Prune any ephemeral quick tunnels closed externally (e.g. pawsh.ssh hot-disabled).
+        let (quick_total, quick_active) = {
+            let mut q = self.quick_tunnels.write();
+            q.retain(QuickTunnelEntry::is_alive);
+            let total = q.len();
+            let active = q
+                .iter()
+                .filter(|e| !e.starting && e.local_port.is_some())
+                .count();
+            (total, active)
+        };
+
         let mut next_traffic: HashMap<TunnelId, TunnelTrafficView> =
             HashMap::with_capacity(cfg.tunnels.len());
         let mut agg = TunnelAggregateStats {
-            total_count: cfg.tunnels.len(),
+            active_count: quick_active,
+            total_count: cfg.tunnels.len() + quick_total,
             ..Default::default()
         };
 
@@ -1240,6 +1516,7 @@ impl TunnelsSharedState {
 
     /// Stops every active tunnel asynchronously.
     pub fn stop_all_async(self: &Arc<Self>) {
+        self.stop_all_quick_tunnels();
         let shared = Arc::clone(self);
         let handle = self.tokio_handle();
         handle.spawn(async move {

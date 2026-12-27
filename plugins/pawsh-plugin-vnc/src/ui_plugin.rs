@@ -101,6 +101,7 @@ pub struct VncDraftState {
     /// Transient session password (never persisted; wiped on connect, cancel, or close).
     pub password: TextEditState,
     pub password_revealed: bool,
+    pub via_ssh_host_id: Option<String>,
     pub security_mode: VncSecurityMode,
     pub tls_cert_policy: VncTlsCertPolicy,
     pub allow_insecure_auth: bool,
@@ -123,6 +124,7 @@ impl VncDraftState {
             username: TextEditState::default(),
             password: TextEditState::default(),
             password_revealed: false,
+            via_ssh_host_id: None,
             security_mode: cfg.default_security_mode,
             tls_cert_policy: cfg.default_tls_cert_policy,
             allow_insecure_auth: false,
@@ -144,6 +146,7 @@ impl VncDraftState {
         self.username
             .set_text(profile.username.clone().unwrap_or_default());
         self.wipe_password();
+        self.via_ssh_host_id.clone_from(&profile.via_ssh_host_id);
         self.security_mode = profile.security_mode;
         self.tls_cert_policy = profile.tls_cert_policy;
         self.allow_insecure_auth = profile.allow_insecure_auth;
@@ -212,6 +215,7 @@ impl VncDraftState {
             let u = self.username.text().trim();
             (!u.is_empty()).then(|| u.to_string())
         };
+        prof.via_ssh_host_id.clone_from(&self.via_ssh_host_id);
         prof.security_mode = self.security_mode;
         prof.tls_cert_policy = self.tls_cert_policy;
         prof.allow_insecure_auth = self.allow_insecure_auth;
@@ -245,6 +249,7 @@ pub enum VncUiMsg {
         cursor: usize,
     },
     ToggleDraftPasswordReveal,
+    SetDraftViaSshHost(Option<String>),
     SetDraftSecurity(VncSecurityMode),
     SetDraftTlsPolicy(VncTlsCertPolicy),
     ToggleDraftAllowInsecureAuth,
@@ -447,6 +452,14 @@ impl VncUiPlugin {
             }
             VncUiMsg::ToggleDraftPasswordReveal => {
                 self.draft.password_revealed = !self.draft.password_revealed;
+                vec![HostAction::NotifyPluginUi]
+            }
+            VncUiMsg::SetDraftViaSshHost(host_id) => {
+                self.draft.via_ssh_host_id = host_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
                 vec![HostAction::NotifyPluginUi]
             }
             VncUiMsg::SetDraftSecurity(sec) => {
@@ -908,12 +921,22 @@ impl VncUiPlugin {
                                 cx,
                             );
                         })
-                        .trailing(
-                            div()
+                        .trailing({
+                            let mut trailing = div()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                            if let Some(ref ssh_id) = host.via_ssh_host_id {
+                                trailing = trailing.child(
+                                    Badge::new(
+                                        crate::via_ssh::saved_row_via_ssh_badge(ssh_id, view),
+                                        ct,
+                                    )
+                                    .tone(Tone::Accent),
+                                );
+                            }
+                            trailing
                                 .child(Badge::new(badge, ct).tone(Tone::Accent))
                                 .child(
                                     IconButton::new(("vnc-edit-btn", idx), IconName::Edit, ct)
@@ -954,8 +977,8 @@ impl VncUiPlugin {
                                                 cx,
                                             );
                                         }),
-                                ),
-                        ),
+                                )
+                        }),
                 );
             }
         }
@@ -1190,6 +1213,12 @@ impl VncUiPlugin {
                     ),
             )
             .child(pw_input)
+            .child(crate::via_ssh::render_via_ssh_picker(
+                self.draft.via_ssh_host_id.as_deref(),
+                view,
+                motion,
+                sink,
+            ))
             .child(labeled_field(
                 view.msg(VncKey::DialogFieldSecurity),
                 sec_seg,
@@ -1838,10 +1867,11 @@ impl UiPlugin for VncUiPlugin {
     fn handle_command(
         &mut self,
         command_id: &CommandId,
-        _view: &WorkspaceRenderView<'_>,
+        view: &WorkspaceRenderView<'_>,
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
+        crate::via_ssh::sync_vnc_ssh_service(&self.shared, view.services);
         match command_id.as_str() {
             CMD_OPEN_CONNECT => self.handle_ui_msg(VncUiMsg::OpenConnectDialog),
             CMD_SETTINGS => vec![HostAction::open_settings_tab(TAB_VNC)],
@@ -1996,6 +2026,7 @@ impl UiPlugin for VncUiPlugin {
         view: &WorkspaceRenderView<'_>,
         sink: &HostActionSink,
     ) -> Option<AnyElement> {
+        crate::via_ssh::sync_vnc_ssh_service(&self.shared, view.services);
         match overlay_id.as_str() {
             OVERLAY_VNC_CONNECT => Some(self.render_connect_modal(view, sink)),
             OVERLAY_VNC_AUTH => self
@@ -2076,6 +2107,9 @@ impl UiPlugin for VncUiPlugin {
 
         let mut badges = div().w_full().flex().flex_wrap().gap(px(4.0));
         if let Some(ref st) = info {
+            if let Some(ref tunnel_badge) = st.via_ssh_badge {
+                badges = badges.child(Badge::new(tunnel_badge.clone(), ct).tone(Tone::Accent));
+            }
             if !st.rfb_version.is_empty() {
                 badges = badges.child(Badge::new(st.rfb_version, ct).tone(Tone::Neutral));
             }
@@ -2287,6 +2321,7 @@ impl UiPlugin for VncUiPlugin {
         view: &WorkspaceRenderView<'_>,
         _sink: &HostActionSink,
     ) -> Vec<AnyElement> {
+        crate::via_ssh::sync_vnc_ssh_service(&self.shared, view.services);
         if align != StatusAlign::Right {
             return Vec::new();
         }
@@ -2302,10 +2337,20 @@ impl UiPlugin for VncUiPlugin {
             return Vec::new();
         };
         let ct = &view.theme.components;
-        let mut pills = vec![
+        let mut pills = Vec::with_capacity(4);
+        if let Some(tunnel_badge) = info.via_ssh_badge {
+            pills.push(
+                Badge::new(tunnel_badge, ct)
+                    .tone(Tone::Accent)
+                    .into_any_element(),
+            );
+        }
+        pills.push(
             Badge::new(info.rfb_version, ct)
                 .tone(Tone::Neutral)
                 .into_any_element(),
+        );
+        pills.push(
             Badge::new(info.security_label, ct)
                 .tone(if info.encrypted {
                     Tone::Success
@@ -2313,7 +2358,7 @@ impl UiPlugin for VncUiPlugin {
                     Tone::Warning
                 })
                 .into_any_element(),
-        ];
+        );
         if info.continuous_updates_active {
             pills.push(Badge::new("CU", ct).tone(Tone::Accent).into_any_element());
         }

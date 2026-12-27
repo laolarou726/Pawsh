@@ -76,6 +76,46 @@ pawsh_core::define_catalog! {
             en: "Prod Windows Server",
             zh_cn: "例如：Windows 生产服务器",
         },
+        DialogFieldViaSsh => "dialog.field_via_ssh" {
+            en: "Via SSH Host",
+            zh_cn: "通过 SSH 主机连接",
+        },
+        DialogViaSshDirect => "dialog.via_ssh_direct" {
+            en: "Direct (None)",
+            zh_cn: "直连（无隧道）",
+        },
+        DialogViaSshUnavailable => "dialog.via_ssh_unavailable" {
+            en: "SSH plugin is disabled — enable SSH in Preferences → Plugins to tunnel RDP via an SSH host.",
+            zh_cn: "SSH 插件未启用 — 请在 设置 → 插件 中启用 SSH 以通过 SSH 主机隧道连接 RDP。",
+        },
+        DialogViaSshNoHosts => "dialog.via_ssh_no_hosts" {
+            en: "No saved SSH hosts yet — add one in the SSH sidebar.",
+            zh_cn: "暂无已保存的 SSH 主机 — 请在 SSH 侧边栏中添加。",
+        },
+        DialogViaSshMissingHost => "dialog.via_ssh_missing_host" {
+            en: "Selected SSH host is no longer saved.",
+            zh_cn: "所选 SSH 主机已不存在。",
+        },
+        DialogViaSshClear => "dialog.via_ssh_clear" {
+            en: "Switch to Direct",
+            zh_cn: "切换为直连",
+        },
+        DialogViaSshBadge => "dialog.via_ssh_badge" {
+            en: "via SSH",
+            zh_cn: "经 SSH",
+        },
+        NoticeTunnelUnavailable => "notice.tunnel_unavailable" {
+            en: "SSH plugin is disabled; cannot open RDP tunnel via SSH host.",
+            zh_cn: "SSH 插件未启用，无法通过 SSH 主机建立 RDP 隧道。",
+        },
+        NoticeTunnelTimedOut => "notice.tunnel_timed_out" (fn notice_tunnel_timed_out(secs)) {
+            en: "SSH tunnel setup timed out after {secs}s.",
+            zh_cn: "SSH 隧道建立超时（{secs} 秒）。",
+        },
+        NoticeTunnelFailed => "notice.tunnel_failed" (fn notice_tunnel_failed(detail)) {
+            en: "SSH tunnel failed: {detail}",
+            zh_cn: "SSH 隧道建立失败：{detail}",
+        },
         DialogFieldHost => "dialog.field_host" {
             en: "Hostname / IP *",
             zh_cn: "主机名 / IP *",

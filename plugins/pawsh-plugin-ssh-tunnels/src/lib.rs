@@ -13,11 +13,17 @@
 
 pub mod i18n;
 pub mod page;
+pub mod quick_templates;
 pub mod state;
 
 pub use i18n::{
     SSH_TUNNELS_BUNDLE_EN, SSH_TUNNELS_BUNDLE_ZH_CN, SSH_TUNNELS_BUNDLES, SshTunnelsCmdKey,
     SshTunnelsKey,
+};
+pub use quick_templates::{
+    CMD_QUICK_CUSTOM, CMD_QUICK_MONGODB, CMD_QUICK_MYSQL, CMD_QUICK_POSTGRES, CMD_QUICK_REDIS,
+    QuickForwardDraft, QuickForwardField, QuickPortTemplateKind, QuickTunnelSnapshot,
+    QuickTunnelToast,
 };
 pub use state::{
     PageNoticeBanner, TunnelAggregateStats, TunnelDraftField, TunnelEditorDraft, TunnelFilter,
@@ -25,7 +31,7 @@ pub use state::{
     format_endpoint_diagram, load_saved_ssh_profiles_from_config_root,
 };
 
-use gpui_kit::{AnyElement, App, Keystroke, Task, Window};
+use gpui_kit::{AnyElement, App, ClipboardItem, Keystroke, Task, Window};
 use pawsh_core::{ConnectionState, PluginId, SessionId};
 use pawsh_plugin_api::{
     CommandId, CommandSpec, HookFlags, HostAction, HostEvent, PawshPlugin, PluginActivateContext,
@@ -34,9 +40,7 @@ use pawsh_plugin_api::{
     TitlebarSlot,
 };
 use pawsh_ssh::{ProfileId, TunnelId};
-use pawsh_ui::{
-    HostActionSink, IconName, UiPlugin, WorkspaceRenderView, spawn_notify_refresh_task,
-};
+use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::path::Path;
 use std::sync::Arc;
@@ -97,6 +101,20 @@ pub enum TunnelsUiMsg {
     SetShowStatusSegment(bool),
     SetStatsIntervalMs(u64),
     DismissBanner,
+    // Quick DB / Generic Port Forward Templates
+    QuickSelectHost(String),
+    QuickToggleCustom,
+    QuickOpenCustom,
+    QuickFocusField(QuickForwardField),
+    QuickSetSelection {
+        field: QuickForwardField,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    QuickLaunchTemplate(QuickPortTemplateKind),
+    QuickStopTunnel(String),
+    QuickCopyEndpoint(String),
+    QuickDismissToast,
 }
 
 /// Constructs the paired domain ([`PawshPlugin`]) and GPUI UI ([`UiPlugin`]) instances for
@@ -198,9 +216,22 @@ impl PawshPlugin for SshTunnelsPlugin {
                 i18n.msg(SshTunnelsCmdKey::ImportConfigTitle).into_owned(),
             )
             .with_description(i18n.msg(SshTunnelsCmdKey::ImportConfigDesc).into_owned())
-            .with_category(cat_network)
+            .with_category(cat_network.clone())
             .with_icon(IconName::FileInput.asset_path()),
         )?;
+
+        for kind in QuickPortTemplateKind::ALL {
+            ctx.register_command(
+                CommandSpec::new(
+                    kind.command_id(),
+                    PLUGIN_ID,
+                    i18n.msg(kind.cmd_title_key()).into_owned(),
+                )
+                .with_description(i18n.msg(kind.cmd_desc_key()).into_owned())
+                .with_category(cat_network.clone())
+                .with_icon(IconName::Zap.asset_path()),
+            )?;
+        }
 
         ctx.subscribe_hooks(
             HookFlags::ON_SESSION_OPENED
@@ -361,6 +392,7 @@ impl SshTunnelsUiPlugin {
             }
             TunnelsUiMsg::StartCreate(mode) => {
                 self.shared.refresh_known_profiles_async();
+                self.ui.quick.focused_field = None;
                 let default_profile = self.shared.known_profiles().first().map(|p| p.id.clone());
                 self.ui.closing_draft = None;
                 self.ui.draft = Some(TunnelEditorDraft::new_for_mode(mode, default_profile));
@@ -368,6 +400,7 @@ impl SshTunnelsUiPlugin {
             }
             TunnelsUiMsg::StartEdit(id) => {
                 self.shared.refresh_known_profiles_async();
+                self.ui.quick.focused_field = None;
                 let cfg = self.shared.config();
                 if let Some(existing) = cfg.tunnels.iter().find(|t| t.id == id) {
                     self.ui.closing_draft = None;
@@ -468,6 +501,87 @@ impl SshTunnelsUiPlugin {
                 self.ui.banner = None;
                 vec![HostAction::NotifyPluginUi]
             }
+            TunnelsUiMsg::QuickSelectHost(host_id) => {
+                self.ui.quick.selected_ssh_host_id = Some(host_id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            TunnelsUiMsg::QuickToggleCustom => {
+                self.ui.quick.custom_expanded = !self.ui.quick.custom_expanded;
+                if self.ui.quick.custom_expanded {
+                    self.ui.quick.focused_field = Some(QuickForwardField::RemotePort);
+                } else {
+                    self.ui.quick.focused_field = None;
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TunnelsUiMsg::QuickOpenCustom => {
+                self.ui.quick.custom_expanded = true;
+                self.ui.quick.focused_field = Some(QuickForwardField::RemotePort);
+                vec![HostAction::NotifyPluginUi]
+            }
+            TunnelsUiMsg::QuickFocusField(field) => {
+                if let Some(ref mut draft) = self.ui.draft {
+                    draft.focused_field = None;
+                }
+                self.ui.quick.focused_field = Some(field);
+                vec![HostAction::NotifyPluginUi]
+            }
+            TunnelsUiMsg::QuickSetSelection {
+                field,
+                anchor,
+                cursor,
+            } => {
+                if let Some(ref mut draft) = self.ui.draft {
+                    draft.focused_field = None;
+                }
+                self.ui.quick.set_field_selection(field, anchor, cursor);
+                vec![HostAction::NotifyPluginUi]
+            }
+            TunnelsUiMsg::QuickLaunchTemplate(kind) => {
+                match self.ui.quick.resolve_target(kind) {
+                    Ok((remote_host, remote_port)) => {
+                        self.shared.launch_quick_template_async(
+                            kind,
+                            self.ui.quick.selected_ssh_host_id.as_deref(),
+                            &remote_host,
+                            remote_port,
+                        );
+                    }
+                    Err(err_key) => {
+                        let loc = pawsh_core::current_locale();
+                        self.shared.set_quick_toast(Some(QuickTunnelToast {
+                            title: SshTunnelsKey::QuickToastErrorTitle.resolve(loc).to_string(),
+                            message: err_key.resolve(loc).to_string(),
+                            copy_endpoint: None,
+                            is_error: true,
+                        }));
+                    }
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
+            TunnelsUiMsg::QuickStopTunnel(id) => {
+                self.shared.stop_quick_tunnel(&id);
+                vec![HostAction::NotifyPluginUi]
+            }
+            TunnelsUiMsg::QuickCopyEndpoint(endpoint) => {
+                let loc = pawsh_core::current_locale();
+                self.shared.set_quick_toast(Some(QuickTunnelToast {
+                    title: SshTunnelsKey::QuickToastCopiedTitle
+                        .resolve(loc)
+                        .to_string(),
+                    message: SshTunnelsKey::quick_toast_copied_body(&endpoint).format_static(loc),
+                    copy_endpoint: Some(endpoint.clone()),
+                    is_error: false,
+                }));
+                vec![
+                    HostAction::WriteClipboard(endpoint),
+                    HostAction::NotifyPluginUi,
+                ]
+            }
+            TunnelsUiMsg::QuickDismissToast => {
+                self.shared.set_quick_toast(None);
+                vec![HostAction::NotifyPluginUi]
+            }
         }
     }
 
@@ -489,11 +603,54 @@ impl SshTunnelsUiPlugin {
             }],
             CMD_STOP_ALL => self.apply_message(TunnelsUiMsg::StopAll),
             CMD_IMPORT_CONFIG => self.apply_message(TunnelsUiMsg::ImportSshConfig),
+            CMD_QUICK_POSTGRES => {
+                self.dispatch_quick_command(QuickPortTemplateKind::Postgres, active_session)
+            }
+            CMD_QUICK_MYSQL => {
+                self.dispatch_quick_command(QuickPortTemplateKind::MySql, active_session)
+            }
+            CMD_QUICK_REDIS => {
+                self.dispatch_quick_command(QuickPortTemplateKind::Redis, active_session)
+            }
+            CMD_QUICK_MONGODB => {
+                self.dispatch_quick_command(QuickPortTemplateKind::MongoDb, active_session)
+            }
+            CMD_QUICK_CUSTOM => {
+                self.dispatch_quick_command(QuickPortTemplateKind::Custom, active_session)
+            }
             _ => Vec::new(),
         }
     }
 
-    /// Pure key-event handler for the inline Create/Edit Tunnel drawer.
+    fn dispatch_quick_command(
+        &mut self,
+        kind: QuickPortTemplateKind,
+        active_session: Option<SessionId>,
+    ) -> Vec<HostAction> {
+        let mut actions = vec![HostAction::OpenPluginTab {
+            plugin_id: PluginId::from(PLUGIN_ID),
+            view_id: VIEW_TUNNELS.to_string(),
+            title: pawsh_core::global_i18n()
+                .msg(SshTunnelsKey::Title)
+                .into_owned(),
+            icon_path: Some(IconName::Route.asset_path().to_string()),
+            bound_session: active_session,
+        }];
+        // Prefer the active SSH session's host when invoking a quick template from Command Palette.
+        if let Some(sid) = active_session
+            && let Some(live) = self.shared.session_registry().get(sid)
+        {
+            self.ui.quick.selected_ssh_host_id = Some(live.profile().id.as_str().to_string());
+        }
+        if kind == QuickPortTemplateKind::Custom {
+            actions.extend(self.apply_message(TunnelsUiMsg::QuickOpenCustom));
+        } else {
+            actions.extend(self.apply_message(TunnelsUiMsg::QuickLaunchTemplate(kind)));
+        }
+        actions
+    }
+
+    /// Pure key-event handler for the inline Create/Edit Tunnel drawer and Quick Forward inputs.
     pub fn apply_key(
         &mut self,
         key: &str,
@@ -501,6 +658,43 @@ impl SshTunnelsUiPlugin {
         ctrl_or_cmd: bool,
         shift: bool,
     ) -> Option<Vec<HostAction>> {
+        if self.ui.quick.focused_field.is_some() {
+            return match key {
+                "escape" => {
+                    self.ui.quick.focused_field = None;
+                    Some(vec![HostAction::NotifyPluginUi])
+                }
+                "enter" => Some(self.apply_message(TunnelsUiMsg::QuickLaunchTemplate(
+                    QuickPortTemplateKind::Custom,
+                ))),
+                "tab" => {
+                    self.ui.quick.focused_field = Some(match self.ui.quick.focused_field {
+                        Some(QuickForwardField::RemoteHost) => QuickForwardField::RemotePort,
+                        _ => QuickForwardField::RemoteHost,
+                    });
+                    Some(vec![HostAction::NotifyPluginUi])
+                }
+                "backspace" => {
+                    self.ui.quick.backspace();
+                    Some(vec![HostAction::NotifyPluginUi])
+                }
+                "u" if ctrl_or_cmd => {
+                    self.ui.quick.clear_focused();
+                    Some(vec![HostAction::NotifyPluginUi])
+                }
+                _ => {
+                    if ctrl_or_cmd {
+                        return None;
+                    }
+                    if let Some(ch) = key_char
+                        && self.ui.quick.insert_text(ch)
+                    {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                    None
+                }
+            };
+        }
         let draft = self.ui.draft.as_mut()?;
         draft.focused_field?;
         match key {
@@ -538,8 +732,15 @@ impl SshTunnelsUiPlugin {
         }
     }
 
-    /// Pure paste handler for the inline Create/Edit Tunnel drawer.
+    /// Pure paste handler for the inline Create/Edit Tunnel drawer and Quick Forward inputs.
     pub fn apply_paste(&mut self, text: &str) -> Option<Vec<HostAction>> {
+        if self.ui.quick.focused_field.is_some() {
+            return if self.ui.quick.insert_text(text) {
+                Some(vec![HostAction::NotifyPluginUi])
+            } else {
+                Some(Vec::new())
+            };
+        }
         let draft = self.ui.draft.as_mut()?;
         draft.focused_field?;
         if draft.insert_text(text) {
@@ -583,14 +784,48 @@ impl UiPlugin for SshTunnelsUiPlugin {
             .set_config(TunnelsPluginConfig::from_toml(config));
         self.shared.start_sampler();
 
-        // Event-driven repaint trigger: zero periodic polling when idle.
+        // Event-driven repaint + clipboard sync trigger: zero periodic polling when idle.
         let shared = Arc::clone(&self.shared);
-        self.ui_refresh_task = Some(spawn_notify_refresh_task(
-            self.shared.ui_notify(),
-            move || shared.is_running().then(|| shared.ui_revision()),
-            window,
-            cx,
-        ));
+        let notify = self.shared.ui_notify();
+        self.ui_refresh_task = Some(if cx.is_test() {
+            Task::ready(())
+        } else {
+            window.spawn(cx, async move |cx: &mut gpui_kit::AsyncWindowContext| {
+                let mut last_rev = shared.ui_revision();
+                loop {
+                    let notified = notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if !shared.is_running() {
+                        break;
+                    }
+                    let current = shared.ui_revision();
+                    if current == last_rev {
+                        notified.await;
+                        if !shared.is_running() {
+                            break;
+                        }
+                    }
+                    let latest = shared.ui_revision();
+                    let pending_clip = shared.take_pending_clipboard();
+                    if latest == last_rev && pending_clip.is_none() {
+                        continue;
+                    }
+                    last_rev = latest;
+                    let res = cx.update(|window, app| {
+                        if let Some(text) = pending_clip
+                            && !text.is_empty()
+                        {
+                            app.write_to_clipboard(ClipboardItem::new_string(text));
+                        }
+                        window.refresh();
+                    });
+                    if res.is_err() {
+                        break;
+                    }
+                }
+            })
+        });
 
         vec![HostAction::NotifyPluginUi]
     }
@@ -600,6 +835,7 @@ impl UiPlugin for SshTunnelsUiPlugin {
         self.ui.draft = None;
         self.ui.closing_draft = None;
         self.ui.banner = None;
+        self.ui.quick = QuickForwardDraft::default();
         self.shared.set_page_open(false);
         self.shared.stop_all_and_shutdown();
         Vec::new()
@@ -610,10 +846,12 @@ impl UiPlugin for SshTunnelsUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
-        self.ui
+        (self
+            .ui
             .draft
             .as_ref()
             .is_some_and(|d| d.focused_field.is_some())
+            || self.ui.quick.focused_field.is_some())
             && !view.settings_open
             && view.active_overlay.is_none()
             && view.active_popover.is_none()
@@ -638,12 +876,21 @@ impl UiPlugin for SshTunnelsUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
-        if matches!(event, HostEvent::ActiveTabChanged(_))
-            && let Some(ref mut draft) = self.ui.draft
-            && draft.focused_field.is_some()
-        {
-            draft.focused_field = None;
-            return vec![HostAction::NotifyPluginUi];
+        if matches!(event, HostEvent::ActiveTabChanged(_)) {
+            let mut changed = false;
+            if let Some(ref mut draft) = self.ui.draft
+                && draft.focused_field.is_some()
+            {
+                draft.focused_field = None;
+                changed = true;
+            }
+            if self.ui.quick.focused_field.is_some() {
+                self.ui.quick.focused_field = None;
+                changed = true;
+            }
+            if changed {
+                return vec![HostAction::NotifyPluginUi];
+            }
         }
         Vec::new()
     }
@@ -674,10 +921,21 @@ impl UiPlugin for SshTunnelsUiPlugin {
             if let Some(ref mut draft) = self.ui.draft {
                 draft.focused_field = None;
             }
+            self.ui.quick.focused_field = None;
             return None;
         }
         let ctrl_or_cmd = keystroke.modifiers.control || keystroke.modifiers.platform;
-        if let Some(ref mut draft) = self.ui.draft
+        if self.ui.quick.focused_field.is_some() {
+            match keystroke.key.as_str() {
+                "escape" | "enter" | "tab" => {}
+                "u" if ctrl_or_cmd => {}
+                _ => {
+                    if self.ui.quick.handle_keystroke(keystroke, cx).is_handled() {
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                }
+            }
+        } else if let Some(ref mut draft) = self.ui.draft
             && draft.focused_field.is_some()
         {
             match keystroke.key.as_str() {
@@ -706,6 +964,9 @@ impl UiPlugin for SshTunnelsUiPlugin {
         {
             return None;
         }
+        if self.ui.quick.focused_field.is_some() {
+            return self.ui.quick.copy_focused_selection();
+        }
         self.ui
             .draft
             .as_ref()
@@ -725,6 +986,7 @@ impl UiPlugin for SshTunnelsUiPlugin {
             if let Some(ref mut draft) = self.ui.draft {
                 draft.focused_field = None;
             }
+            self.ui.quick.focused_field = None;
             return None;
         }
         self.apply_paste(text)

@@ -354,12 +354,22 @@ pub fn render_rdp_connect_modal(
                             cx,
                         );
                     })
-                    .trailing(
-                        div()
+                    .trailing({
+                        let mut trailing = div()
                             .flex()
                             .items_center()
                             .gap(ui_rem(4.0))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                        if let Some(ref ssh_id) = profile.via_ssh_host_id {
+                            trailing = trailing.child(
+                                Badge::new(
+                                    crate::via_ssh::saved_row_via_ssh_badge(ssh_id, view),
+                                    ct,
+                                )
+                                .tone(Tone::Accent),
+                            );
+                        }
+                        trailing
                             .child(
                                 Badge::new(view.msg(profile.security_protocol.message_key()), ct)
                                     .tone(Tone::Neutral),
@@ -397,8 +407,8 @@ pub fn render_rdp_connect_modal(
                                             cx,
                                         );
                                     }),
-                            ),
-                    ),
+                            )
+                    }),
             );
         }
     }
@@ -633,6 +643,12 @@ pub fn render_rdp_connect_modal(
             RdpInputFocus::DraftName,
             focused_input,
             false,
+            view,
+            motion,
+            sink,
+        ))
+        .child(crate::via_ssh::render_via_ssh_picker(
+            draft.via_ssh_host_id.as_deref(),
             view,
             motion,
             sink,

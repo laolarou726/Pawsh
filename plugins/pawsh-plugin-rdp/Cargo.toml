@@ -42,6 +42,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
 pawsh-config.workspace = true
 
 [[bench]]

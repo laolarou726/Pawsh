@@ -10,6 +10,7 @@ pub mod quick_connect;
 pub mod rfb;
 mod ui_insecure_auth;
 pub mod ui_plugin;
+pub mod via_ssh;
 
 pub use config::{
     DEFAULT_COMPRESSION_LEVEL, DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_JPEG_QUALITY,

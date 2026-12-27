@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Connect via SSH Host for RDP & VNC (`pawsh-plugin-api`, `pawsh.ssh`, `pawsh.rdp`, `pawsh.vnc`)**: Added a decoupled `SshJumpTunnelProvider` service in `pawsh-plugin-api` implemented by `pawsh.ssh` and a **Via SSH Host** selector in RDP and VNC connection dialogs (`via_ssh_host_id` on `RdpProfile` / `VncProfile`). Connecting automatically opens a loopback-only ephemeral `-L` forward (`127.0.0.1:<ephemeral>`, reusing active SSH sessions or dialing with full `ProxyJump` support), preserves logical remote hostnames for TLS/TOFU verification, shows a live `via <ssh-host> -> 127.0.0.1:<port>` status badge, and deterministically tears down the tunnel on disconnect, cancellation, error, or SSH plugin disable.
+- **Quick DB Port Forward Templates in SSH Tunnels (`pawsh.ssh_tunnels`, `pawsh.ssh`)**: Added one-click ephemeral local forward templates (plus Command Palette entries) for **PostgreSQL (5432)**, **MySQL (3306)**, **Redis (6379)**, **MongoDB (27017)**, and editable **Custom** ports over any saved SSH host, automatically copying `127.0.0.1:<port>` to the clipboard with bilingual confirmation toasts, in-flight cancellation, and one-click copy/stop controls.
+
 ## [1.10.0] - 2026-12-27
 
 ### Highlights

@@ -55,10 +55,10 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| P4.1 | ZMODEM and trzsz | `pending` | — | |
-| P4.2 | SFTP 2.0 | `pending` | — | |
-| P4.3 | "Connect via SSH host" for RDP, VNC and generic ports | `pending` | — | |
-| P4.4 | SSH config completeness and legacy devices | `pending` | — | |
+| P4.1 | ZMODEM and trzsz | `in_progress` | — | Assigned (`p4-zmodem`) |
+| P4.2 | SFTP 2.0 | `in_progress` | — | Assigned (`p4-sftp2`) |
+| P4.3 | "Connect via SSH host" for RDP, VNC and generic ports | `done` | *(recorded next)* | Decoupled `SshJumpTunnelProvider` (`pawsh-plugin-api`/`pawsh.ssh`), RDP & VNC **Via SSH Host** ephemeral `-L` forward preserving logical TLS/TOFU hostnames + RAII teardown, SSH Tunnels quick DB templates (PostgreSQL/MySQL/Redis/MongoDB/Custom) with clipboard copy & cancel (`p4-via-ssh`) |
+| P4.4 | SSH config completeness and legacy devices | `in_progress` | — | Assigned (`p4-ssh-cfg`) |
 | P4.5 | Authentication improvements | `pending` | — | |
 | P4.6 | Remote UX | `pending` | — | |
 

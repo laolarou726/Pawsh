@@ -14,7 +14,7 @@ use pawsh_plugin_api::{
     AsyncRuntimeService, CommandSpec, HookFlags, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
     PluginInitContext, PluginManifest, PluginResult, ProfileAppearanceLookup,
-    ProfileAppearanceProvider, RemoteCommandRunner, TransportProvider,
+    ProfileAppearanceProvider, RemoteCommandRunner, SshJumpTunnelProvider, TransportProvider,
 };
 use pawsh_ssh::{
     AgentDiscovery, CredentialPolicy, CredentialStore, DiscoveredAgent, ProfileId,
@@ -1116,11 +1116,15 @@ impl TransportProvider for SshTransportProvider {
 /// Zero-UI domain plugin implementing [`PawshPlugin`] for `"pawsh.ssh"`.
 pub struct SshPlugin {
     shared: Arc<RwLock<SshSharedState>>,
+    ephemeral_tunnels: Option<Arc<crate::ephemeral_tunnel::SshEphemeralTunnelProvider>>,
 }
 
 impl SshPlugin {
     pub fn new(shared: Arc<RwLock<SshSharedState>>) -> Self {
-        Self { shared }
+        Self {
+            shared,
+            ephemeral_tunnels: None,
+        }
     }
 
     pub fn shared_state(&self) -> &Arc<RwLock<SshSharedState>> {
@@ -1222,6 +1226,12 @@ impl PawshPlugin for SshPlugin {
                 shared: Arc::clone(&self.shared),
             });
         ctx.register_service::<Arc<dyn ProfileAppearanceProvider>>(Arc::new(appearance_svc))?;
+        let tunnel_provider = Arc::new(crate::ephemeral_tunnel::SshEphemeralTunnelProvider::new(
+            Arc::clone(&self.shared),
+        ));
+        self.ephemeral_tunnels = Some(Arc::clone(&tunnel_provider));
+        let tunnel_svc: Arc<dyn SshJumpTunnelProvider> = tunnel_provider;
+        ctx.register_service::<Arc<dyn SshJumpTunnelProvider>>(Arc::new(tunnel_svc))?;
         ctx.register_service::<SshSessionRegistry>(registry)?;
         ctx.register_service::<RwLock<Vec<SshProfile>>>(shared_profiles)?;
 
@@ -1295,9 +1305,14 @@ impl PawshPlugin for SshPlugin {
     }
 
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
-        let mut st = self.shared.write();
-        st.active = false;
-        st.clear_ephemeral();
+        {
+            let mut st = self.shared.write();
+            st.active = false;
+            st.clear_ephemeral();
+        }
+        if let Some(tunnels) = self.ephemeral_tunnels.take() {
+            tunnels.close_all();
+        }
         Ok(())
     }
 

@@ -555,6 +555,9 @@ pub fn render_tunnels_page(
         .gap(px(14.0))
         .child(header)
         .child(kpi_section)
+        .child(crate::quick_templates::render_quick_templates_section(
+            &ui.quick, shared, view, sink,
+        ))
         .child(filter_bar);
 
     // Optional transient feedback banner

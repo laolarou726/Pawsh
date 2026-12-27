@@ -783,6 +783,9 @@ pub struct RdpProfile {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
+    /// Optional saved SSH host profile ID to tunnel this RDP connection through (`-L 127.0.0.1:<ephemeral>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_ssh_host_id: Option<String>,
     pub security_protocol: RdpSecurityProtocol,
     pub tls_cert_policy: RdpTlsCertPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -829,6 +832,7 @@ impl Default for RdpProfile {
             port: DEFAULT_RDP_PORT,
             username: None,
             domain: None,
+            via_ssh_host_id: None,
             security_protocol: RdpSecurityProtocol::Auto,
             tls_cert_policy: RdpTlsCertPolicy::Tofu,
             client_name: None,
@@ -910,6 +914,12 @@ impl RdpProfile {
     /// Clamps numeric settings into safe protocol bounds.
     pub fn normalize(&mut self) {
         self.host = self.host.trim().to_string();
+        self.via_ssh_host_id = self
+            .via_ssh_host_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
         self.connect_timeout_secs = self.connect_timeout_secs.clamp(1, 120);
         self.dpi_scale_percent = self.dpi_scale_percent.clamp(100, 500);
         if self.target_fps != 0 {
@@ -1478,6 +1488,9 @@ fn apply_query_params(profile: &mut RdpProfile, query: &str) -> Result<(), RdpCo
             "user" | "username" if !val.is_empty() => profile.username = Some(val.to_string()),
             "domain" if !val.is_empty() => profile.domain = Some(val.to_string()),
             "name" if !val.is_empty() => profile.name = val.to_string(),
+            "via_ssh" | "via_ssh_host" | "via_ssh_host_id" if !val.is_empty() => {
+                profile.via_ssh_host_id = Some(val.to_string());
+            }
             "security" | "sec" => {
                 profile.security_protocol = RdpSecurityProtocol::parse(val).ok_or_else(|| {
                     RdpConfigError::InvalidQueryParam {

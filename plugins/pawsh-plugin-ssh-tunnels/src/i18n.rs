@@ -337,6 +337,128 @@ pawsh_core::define_catalog! {
             en: "Close",
             zh_cn: "关闭",
         },
+
+        // Quick DB / Generic Port Forward Templates via SSH Host
+        QuickSectionTitle => "quick.section_title" {
+            en: "QUICK FORWARD VIA SSH HOST",
+            zh_cn: "通过 SSH 主机快速转发端口",
+        },
+        QuickSectionSubtitle => "quick.section_subtitle" {
+            en: "One-click ephemeral 127.0.0.1 local forwards (auto-copied to clipboard)",
+            zh_cn: "一键创建 127.0.0.1 临时本地转发并自动复制地址到剪贴板",
+        },
+        QuickViaSshHost => "quick.via_ssh_host" {
+            en: "Via SSH Host",
+            zh_cn: "通过 SSH 主机",
+        },
+        QuickSshDisabled => "quick.ssh_disabled" {
+            en: "SSH plugin is disabled — enable SSH in Preferences → Plugins to launch quick forwards.",
+            zh_cn: "SSH 插件未启用 — 请在 设置 → 插件 中启用 SSH 以使用快速端口转发。",
+        },
+        QuickNoHosts => "quick.no_hosts" {
+            en: "No saved SSH hosts found — add one in the SSH sidebar.",
+            zh_cn: "未找到已保存的 SSH 主机 — 请先在 SSH 侧边栏中添加。",
+        },
+        QuickTemplatePostgres => "quick.template.postgres" {
+            en: "PostgreSQL",
+            zh_cn: "PostgreSQL",
+        },
+        QuickTemplateMysql => "quick.template.mysql" {
+            en: "MySQL",
+            zh_cn: "MySQL",
+        },
+        QuickTemplateRedis => "quick.template.redis" {
+            en: "Redis",
+            zh_cn: "Redis",
+        },
+        QuickTemplateMongodb => "quick.template.mongodb" {
+            en: "MongoDB",
+            zh_cn: "MongoDB",
+        },
+        QuickTemplateCustom => "quick.template.custom" {
+            en: "Custom Port",
+            zh_cn: "自定义端口",
+        },
+        QuickCustomizeTarget => "quick.customize_target" {
+            en: "Customize Target",
+            zh_cn: "自定义目标",
+        },
+        QuickRemoteHost => "quick.remote_host" {
+            en: "Remote Host",
+            zh_cn: "远程主机",
+        },
+        QuickRemotePort => "quick.remote_port" {
+            en: "Remote Port",
+            zh_cn: "远程端口",
+        },
+        QuickLaunchCustom => "quick.launch_custom" {
+            en: "Forward Port",
+            zh_cn: "启动转发",
+        },
+        QuickCopyEndpoint => "quick.copy_endpoint" {
+            en: "Copy Endpoint",
+            zh_cn: "复制地址",
+        },
+        QuickStop => "quick.stop" {
+            en: "Stop",
+            zh_cn: "停止",
+        },
+        QuickActiveHeading => "quick.active_heading" {
+            en: "ACTIVE QUICK FORWARDS",
+            zh_cn: "运行中的快速转发",
+        },
+        QuickToastReadyTitle => "quick.toast.ready_title" (fn quick_toast_ready_title(template)) {
+            en: "{template} Tunnel Ready",
+            zh_cn: "{template} 隧道已就绪",
+        },
+        QuickToastReadyBody => "quick.toast.ready_body" (fn quick_toast_ready_body(endpoint, host)) {
+            en: "Copied {endpoint} to clipboard (via {host})",
+            zh_cn: "已复制 {endpoint} 到剪贴板（经 {host}）",
+        },
+        QuickToastCopiedTitle => "quick.toast.copied_title" {
+            en: "Endpoint Copied",
+            zh_cn: "已复制连接地址",
+        },
+        QuickToastCopiedBody => "quick.toast.copied_body" (fn quick_toast_copied_body(endpoint)) {
+            en: "Copied {endpoint} to clipboard.",
+            zh_cn: "已将 {endpoint} 复制到剪贴板。",
+        },
+        QuickToastErrorTitle => "quick.toast.error_title" {
+            en: "Quick Forward Failed",
+            zh_cn: "快速转发失败",
+        },
+        QuickErrSshDisabled => "quick.err.ssh_disabled" {
+            en: "SSH plugin is disabled; enable SSH to start quick port forwards.",
+            zh_cn: "SSH 插件未启用，请启用 SSH 插件后再启动快速端口转发。",
+        },
+        QuickErrNoHost => "quick.err.no_host" {
+            en: "Select an SSH host first.",
+            zh_cn: "请先选择一个 SSH 主机。",
+        },
+        QuickErrInvalidTarget => "quick.err.invalid_target" {
+            en: "Enter a valid remote host and port (1–65535).",
+            zh_cn: "请输入有效的远程主机和端口（1–65535）。",
+        },
+        QuickErrHostNotFound => "quick.err.host_not_found" (fn quick_err_host_not_found(host)) {
+            en: "SSH host '{host}' was not found.",
+            zh_cn: "未找到 SSH 主机“{host}”。",
+        },
+        QuickErrInvalidTargetDetail => "quick.err.invalid_target_detail" (fn quick_err_invalid_target_detail(detail)) {
+            en: "Invalid tunnel target: {detail}",
+            zh_cn: "隧道目标无效：{detail}",
+        },
+        QuickErrTimedOut => "quick.err.timed_out" (fn quick_err_timed_out(secs)) {
+            en: "SSH tunnel setup timed out after {secs}s.",
+            zh_cn: "建立 SSH 隧道超时（{secs} 秒）。",
+        },
+        QuickErrCancelled => "quick.err.cancelled" {
+            en: "SSH tunnel setup was cancelled.",
+            zh_cn: "已取消建立 SSH 隧道。",
+        },
+        QuickErrConnectionFailed => "quick.err.connection_failed" (fn quick_err_connection_failed(detail)) {
+            en: "SSH tunnel connection failed: {detail}",
+            zh_cn: "SSH 隧道连接失败：{detail}",
+        },
     }
 }
 
@@ -366,6 +488,46 @@ pawsh_core::define_catalog! {
         ImportConfigDesc => "pawsh.ssh_tunnels.import_config.desc" {
             en: "Import port-forwarding rules from SSH config",
             zh_cn: "从 SSH 配置导入端口转发规则",
+        },
+        QuickPostgresTitle => "pawsh.ssh_tunnels.quick_postgres.title" {
+            en: "SSH Tunnel: Quick PostgreSQL (5432)",
+            zh_cn: "SSH 隧道：快速转发 PostgreSQL (5432)",
+        },
+        QuickPostgresDesc => "pawsh.ssh_tunnels.quick_postgres.desc" {
+            en: "Open ephemeral local forward to remote PostgreSQL :5432 and copy endpoint",
+            zh_cn: "通过 SSH 建立 PostgreSQL :5432 临时本地转发并复制地址",
+        },
+        QuickMysqlTitle => "pawsh.ssh_tunnels.quick_mysql.title" {
+            en: "SSH Tunnel: Quick MySQL (3306)",
+            zh_cn: "SSH 隧道：快速转发 MySQL (3306)",
+        },
+        QuickMysqlDesc => "pawsh.ssh_tunnels.quick_mysql.desc" {
+            en: "Open ephemeral local forward to remote MySQL :3306 and copy endpoint",
+            zh_cn: "通过 SSH 建立 MySQL :3306 临时本地转发并复制地址",
+        },
+        QuickRedisTitle => "pawsh.ssh_tunnels.quick_redis.title" {
+            en: "SSH Tunnel: Quick Redis (6379)",
+            zh_cn: "SSH 隧道：快速转发 Redis (6379)",
+        },
+        QuickRedisDesc => "pawsh.ssh_tunnels.quick_redis.desc" {
+            en: "Open ephemeral local forward to remote Redis :6379 and copy endpoint",
+            zh_cn: "通过 SSH 建立 Redis :6379 临时本地转发并复制地址",
+        },
+        QuickMongodbTitle => "pawsh.ssh_tunnels.quick_mongodb.title" {
+            en: "SSH Tunnel: Quick MongoDB (27017)",
+            zh_cn: "SSH 隧道：快速转发 MongoDB (27017)",
+        },
+        QuickMongodbDesc => "pawsh.ssh_tunnels.quick_mongodb.desc" {
+            en: "Open ephemeral local forward to remote MongoDB :27017 and copy endpoint",
+            zh_cn: "通过 SSH 建立 MongoDB :27017 临时本地转发并复制地址",
+        },
+        QuickCustomTitle => "pawsh.ssh_tunnels.quick_custom.title" {
+            en: "SSH Tunnel: Quick Custom Port Forward",
+            zh_cn: "SSH 隧道：快速转发自定义端口",
+        },
+        QuickCustomDesc => "pawsh.ssh_tunnels.quick_custom.desc" {
+            en: "Forward any remote host:port over an SSH host with ephemeral local port",
+            zh_cn: "通过 SSH 主机转发任意远程主机端口到临时本地端口",
         },
         CategoryNetwork => "category.network" {
             en: "Network",

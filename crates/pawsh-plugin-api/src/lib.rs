@@ -16,6 +16,7 @@ pub mod host;
 pub mod lifecycle;
 pub mod manifest;
 pub mod services;
+pub mod ssh_tunnel;
 pub mod transport;
 
 pub use commands::{
@@ -46,17 +47,18 @@ pub use pawsh_config::{
 };
 pub use services::{
     AdoptedTabGroupInfo, AdoptedTabOrgMetadata, AsyncRuntimeService, BroadcastTargetInfo,
-    CORE_SERVICE_OWNER, CommandExecutionInterceptor, EnvironmentStylePolicy,
-    KeybindingsSnapshotProvider, LocalVaultKeyProvider, ObserverInterest, ProfileAppearanceLookup,
-    ProfileAppearanceProvider, RemoteCommandRunner, SearchOverlayStore, ServiceRegistry,
-    SessionExporter, SettingsSnapshotProvider, ShaderEffectPreset, ShaderVisualSpec,
-    SnippetExecutionMode, SnippetLaunchContext, SnippetProvider, SnippetSummary, SyncContributor,
-    SyncContributorRegistry, SyncScopeDescriptor, TabDragPayload, TabDragVisualMode,
-    TabDropIndicator, TabGroupSnapshot, TabOrgSnapshot, TabOrganizationProvider, TabSlotRect,
-    TerminalOutputObserver, TerminalOutputObserverRegistry, TerminalSessionInspector,
-    ThemeCatalogEntry, ThemeCatalogProvider, TranscriptExportContext, TranscriptExportFormat,
-    VisualEffectsDescriptor, VisualEffectsProvider, WallpaperFitKind, WallpaperVisualSpec,
-    WorkspaceHub, WorkspaceWindowInfo,
+    CORE_SERVICE_OWNER, CommandExecutionInterceptor, EnvironmentStylePolicy, EphemeralTunnelCloser,
+    EphemeralTunnelHandle, EphemeralTunnelRequest, KeybindingsSnapshotProvider,
+    LocalVaultKeyProvider, ObserverInterest, ProfileAppearanceLookup, ProfileAppearanceProvider,
+    RemoteCommandRunner, SearchOverlayStore, ServiceRegistry, SessionExporter,
+    SettingsSnapshotProvider, ShaderEffectPreset, ShaderVisualSpec, SnippetExecutionMode,
+    SnippetLaunchContext, SnippetProvider, SnippetSummary, SshJumpHostSummary, SshJumpTunnelError,
+    SshJumpTunnelProvider, SyncContributor, SyncContributorRegistry, SyncScopeDescriptor,
+    TabDragPayload, TabDragVisualMode, TabDropIndicator, TabGroupSnapshot, TabOrgSnapshot,
+    TabOrganizationProvider, TabSlotRect, TerminalOutputObserver, TerminalOutputObserverRegistry,
+    TerminalSessionInspector, ThemeCatalogEntry, ThemeCatalogProvider, TranscriptExportContext,
+    TranscriptExportFormat, VisualEffectsDescriptor, VisualEffectsProvider, WallpaperFitKind,
+    WallpaperVisualSpec, WorkspaceHub, WorkspaceWindowInfo,
 };
 pub use transport::{
     ConnectionCreateAction, ConnectionProviderMeta, DesktopSessionProvider, QuickConnectEntry,

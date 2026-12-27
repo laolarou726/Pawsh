@@ -1236,6 +1236,11 @@ pub enum ProfileAppearanceLookup {
     Overrides(pawsh_core::AppearanceOverrides),
 }
 
+pub use crate::ssh_tunnel::{
+    EphemeralTunnelCloser, EphemeralTunnelHandle, EphemeralTunnelRequest, SshJumpHostSummary,
+    SshJumpTunnelError, SshJumpTunnelProvider,
+};
+
 /// Optional decoupled service registered by transport plugins (e.g. `pawsh.ssh`) so Core can
 /// query the live persisted [`pawsh_core::AppearanceOverrides`] for an open session's profile ID
 /// whenever the user edits or resets that host/profile while sessions are already running.

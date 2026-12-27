@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **RDP 与 VNC 支持「通过 SSH 主机连接」（`pawsh-plugin-api`、`pawsh.ssh`、`pawsh.rdp`、`pawsh.vnc`）**：在 `pawsh-plugin-api` 中新增解耦的 `SshJumpTunnelProvider` 服务（由 `pawsh.ssh` 实现），并在 RDP / VNC 连接弹窗中新增**通过 SSH 主机连接**选择器（`RdpProfile` / `VncProfile` 向后兼容新增 `via_ssh_host_id`）。连接时自动建立仅监听回环地址的临时 `-L` 端口转发（`127.0.0.1:<ephemeral>`，优先复用已有 SSH 会话或支持完整 `ProxyJump` 拨号），TLS/TOFU 证书校验保持使用逻辑远程主机名，实时展示 `via <ssh-host> -> 127.0.0.1:<port>` 状态徽章，并在断开、取消、出错或热禁用 SSH 插件时确定性释放隧道。
+- **SSH 隧道快捷数据库端口转发模板（`pawsh.ssh_tunnels`、`pawsh.ssh`）**：在 SSH 隧道页面及命令面板新增 **PostgreSQL (5432)**、**MySQL (3306)**、**Redis (6379)**、**MongoDB (27017)** 及可编辑**自定义端口**一键临时转发模板，支持通过任意已保存 SSH 主机（含 `ProxyJump`）启动后自动复制 `127.0.0.1:<port>` 到剪贴板，并提供双语提示、启动中取消、再次复制与一键停止控制。
+
 ## [1.10.0] - 2026-12-27
 
 ### 亮点

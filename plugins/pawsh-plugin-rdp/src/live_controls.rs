@@ -163,6 +163,10 @@ pub fn render_rdp_live_controls(
         );
 
     if let Some(d) = diag {
+        if let Some(ref tunnel_badge) = d.via_ssh_badge {
+            diag_badges =
+                diag_badges.child(Badge::new(tunnel_badge.clone(), ct).tone(Tone::Accent));
+        }
         if d.egfx_active {
             diag_badges = diag_badges
                 .child(Badge::new(view.msg(RdpKey::LiveEgfxActive), ct).tone(Tone::Success));

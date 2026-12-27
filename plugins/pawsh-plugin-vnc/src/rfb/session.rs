@@ -58,6 +58,7 @@ use pawsh_core::{
     DesktopSize, DesktopSpecialKeyCombo, SessionControlEvent, SessionId, SessionNotice,
     SessionTarget, TransportError, key_name_to_xt_scancode, key_to_x11_keysym,
 };
+use pawsh_plugin_api::{EphemeralTunnelHandle, EphemeralTunnelRequest, SshJumpTunnelError};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -487,6 +488,8 @@ async fn run_session_supervisor(mut ctx: WorkerLaunch) {
                         | RfbError::NoSupportedSecurity(_)
                         | RfbError::UnsupportedVersion(_)
                         | RfbError::InvalidDimensions { .. }
+                        | RfbError::TunnelUnavailable(_)
+                        | RfbError::Closed
                 );
                 let can_retry = ctx.profile.auto_reconnect && !fatal_no_retry && attempt < 8;
                 if !can_retry {
@@ -561,7 +564,98 @@ async fn run_single_connection(
     let endpoint = ctx.profile.endpoint_string();
     let timeout = Duration::from_secs(ctx.profile.connect_timeout_secs.clamp(1, 120));
 
-    let tcp = tokio::time::timeout(timeout, TcpStream::connect(&endpoint))
+    // Optional ephemeral `-L` SSH jump tunnel: dial `127.0.0.1:<ephemeral>` while strictly
+    // preserving the logical remote host/endpoint (`ctx.profile.host` / `endpoint`) for TLS
+    // SNI/Strict CA verification, TOFU fingerprint keying, and interactive prompts.
+    let active_tunnel: Option<EphemeralTunnelHandle> = if let Some(ssh_host_id) =
+        ctx.profile.via_ssh_host_id.clone()
+    {
+        let Some(provider) = ctx.shared.read().ssh_tunnel_provider() else {
+            let notice = VncKey::NoticeTunnelUnavailable.resolve(pawsh_core::current_locale());
+            let _ = ctx
+                .control_tx
+                .send(SessionControlEvent::Notice(SessionNotice::warning(
+                    notice.to_string(),
+                    6_500,
+                )));
+            return Err(RfbError::TunnelUnavailable(notice.to_string()));
+        };
+        let tunnel_cancel = Arc::new(Notify::new());
+        let req =
+            EphemeralTunnelRequest::new(ssh_host_id, ctx.profile.host.clone(), ctx.profile.port)
+                .with_timeout(timeout)
+                .with_purpose("vnc");
+        let open_res = tokio::select! {
+            biased;
+            () = wait_for_vnc_close(&mut ctx.cmd_rx, &ctx.closed) => {
+                tunnel_cancel.notify_waiters();
+                return Err(RfbError::Closed);
+            }
+            res = provider.open_tunnel(req, Some(Arc::clone(&tunnel_cancel))) => res,
+        };
+        match open_res {
+            Ok(handle) => Some(handle),
+            Err(SshJumpTunnelError::Cancelled) => return Err(RfbError::Closed),
+            Err(SshJumpTunnelError::ServiceUnavailable) => {
+                let notice = VncKey::NoticeTunnelUnavailable.resolve(pawsh_core::current_locale());
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice.to_string(),
+                        6_500,
+                    )));
+                return Err(RfbError::TunnelUnavailable(notice.to_string()));
+            }
+            Err(SshJumpTunnelError::TimedOut(dur)) => {
+                let secs = dur.as_secs().max(1);
+                let notice = VncKey::notice_tunnel_timed_out(secs)
+                    .format_static(pawsh_core::current_locale());
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice.clone(),
+                        6_500,
+                    )));
+                return Err(RfbError::TunnelFailed(notice));
+            }
+            Err(
+                err @ (SshJumpTunnelError::HostNotFound(_) | SshJumpTunnelError::InvalidTarget(_)),
+            ) => {
+                let detail = err.to_string();
+                let notice = VncKey::notice_tunnel_failed(&detail)
+                    .format_static(pawsh_core::current_locale());
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice.clone(),
+                        6_500,
+                    )));
+                return Err(RfbError::TunnelUnavailable(notice));
+            }
+            Err(err @ SshJumpTunnelError::ConnectionFailed(_)) => {
+                let detail = err.to_string();
+                let notice = VncKey::notice_tunnel_failed(&detail)
+                    .format_static(pawsh_core::current_locale());
+                let _ = ctx
+                    .control_tx
+                    .send(SessionControlEvent::Notice(SessionNotice::warning(
+                        notice.clone(),
+                        6_500,
+                    )));
+                return Err(RfbError::TunnelFailed(notice));
+            }
+        }
+    } else {
+        None
+    };
+    let dial_endpoint = active_tunnel
+        .as_ref()
+        .map_or_else(|| endpoint.clone(), EphemeralTunnelHandle::local_endpoint);
+    let via_ssh_badge = active_tunnel
+        .as_ref()
+        .map(EphemeralTunnelHandle::status_badge_label);
+
+    let tcp = tokio::time::timeout(timeout, TcpStream::connect(&dial_endpoint))
         .await
         .map_err(|_| RfbError::Timeout(ctx.profile.connect_timeout_secs))??;
     // Disable Nagle's algorithm so interactive keystrokes & mouse events never stall 40–200ms.
@@ -694,10 +788,25 @@ async fn run_single_connection(
         sec_outcome.encrypted,
         ctx.initial_viewport,
     );
+    state.via_ssh_badge = via_ssh_badge;
     state.publish_session_info(ctx.session_id, &ctx.shared);
     ctx.framebuffer.update_telemetry(state.telemetry.snapshot());
 
-    run_active_loop(ctx, live, &mut reader, &mut writer, &mut tx_buf, &mut state).await
+    let res = run_active_loop(ctx, live, &mut reader, &mut writer, &mut tx_buf, &mut state).await;
+    drop(active_tunnel);
+    res
+}
+
+async fn wait_for_vnc_close(cmd_rx: &mut mpsc::UnboundedReceiver<WorkerCmd>, closed: &AtomicBool) {
+    loop {
+        if closed.load(Ordering::Acquire) {
+            return;
+        }
+        match cmd_rx.recv().await {
+            None | Some(WorkerCmd::Close) => return,
+            Some(_) => {}
+        }
+    }
 }
 
 struct ActiveRfbState {
@@ -734,6 +843,7 @@ struct ActiveRfbState {
     // Debounced dynamic resize state
     pending_resize: Option<(DesktopSize, Instant)>,
     last_viewport_size: DesktopSize,
+    via_ssh_badge: Option<String>,
 }
 
 impl ActiveRfbState {
@@ -797,6 +907,7 @@ impl ActiveRfbState {
             pending_ping: None,
             pending_resize: None,
             last_viewport_size: initial_viewport,
+            via_ssh_badge: None,
         }
     }
 
@@ -829,6 +940,7 @@ impl ActiveRfbState {
             qemu_extended_keys_supported: self.qemu_extended_keys_supported,
             extended_clipboard_supported: self.extended_clipboard_supported,
             fence_supported: self.fence_supported,
+            via_ssh_badge: self.via_ssh_badge.clone(),
         };
         shared.write().live_sessions.insert(session_id, info);
         shared.read().bump_ui_revision();

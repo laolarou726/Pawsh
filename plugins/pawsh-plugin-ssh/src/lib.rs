@@ -4,6 +4,7 @@
 //! ([`SshUiPlugin`]) backed by a shared `Arc<RwLock<SshSharedState>>` via [`create_plugin`].
 
 pub mod auth_modals;
+pub mod ephemeral_tunnel;
 pub mod host_appearance;
 pub mod host_editor;
 pub mod host_importer;
@@ -17,6 +18,7 @@ pub mod sidebar;
 pub mod state;
 pub mod ui_plugin;
 
+pub use ephemeral_tunnel::SshEphemeralTunnelProvider;
 pub use host_importer::{
     DuplicatePolicy, HostImporterUiState, ImportBanner, ImportFormatChoice, ImportHostsField,
     ImportInputMode, ImportMergeSummary, ImportPreviewEntry,

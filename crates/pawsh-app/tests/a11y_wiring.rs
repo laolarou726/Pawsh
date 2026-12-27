@@ -1095,4 +1095,102 @@ mod tests {
         assert_eq!(reg.msg(AiAgentKey::McpPolicyAsk), "每次询问");
         assert_eq!(reg.msg(AiAgentKey::McpPolicyDeny), "禁止");
     }
+
+    #[cfg(all(
+        feature = "plugin-rdp",
+        feature = "plugin-vnc",
+        feature = "plugin-ssh-tunnels"
+    ))]
+    #[test]
+    fn a11y_wiring_supports_via_ssh_pickers_and_quick_db_templates_bilingual_labels() {
+        use pawsh_plugin_rdp::i18n::RdpKey;
+        use pawsh_plugin_ssh_tunnels::i18n::{SshTunnelsCmdKey, SshTunnelsKey};
+        use pawsh_plugin_vnc::i18n::VncKey;
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_rdp::PLUGIN_ID),
+            pawsh_plugin_rdp::i18n::BUNDLES,
+        );
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_vnc::PLUGIN_ID),
+            pawsh_plugin_vnc::i18n::BUNDLES,
+        );
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_ssh_tunnels::PLUGIN_ID),
+            pawsh_plugin_ssh_tunnels::SSH_TUNNELS_BUNDLES,
+        );
+
+        // English labels
+        assert_eq!(reg.msg(RdpKey::DialogFieldViaSsh), "Via SSH Host");
+        assert_eq!(reg.msg(RdpKey::DialogViaSshDirect), "Direct (None)");
+        assert_eq!(reg.msg(VncKey::DialogFieldViaSsh), "Via SSH Host");
+        assert_eq!(reg.msg(VncKey::DialogViaSshDirect), "Direct (None)");
+        assert_eq!(
+            reg.msg(SshTunnelsKey::QuickSectionTitle),
+            "QUICK FORWARD VIA SSH HOST"
+        );
+        assert_eq!(reg.msg(SshTunnelsKey::QuickTemplatePostgres), "PostgreSQL");
+        assert_eq!(reg.msg(SshTunnelsKey::QuickTemplateMysql), "MySQL");
+        assert_eq!(reg.msg(SshTunnelsKey::QuickTemplateRedis), "Redis");
+        assert_eq!(reg.msg(SshTunnelsKey::QuickTemplateMongodb), "MongoDB");
+        assert_eq!(
+            reg.msg(SshTunnelsCmdKey::QuickPostgresTitle),
+            "SSH Tunnel: Quick PostgreSQL (5432)"
+        );
+
+        // Simplified Chinese labels
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(RdpKey::DialogFieldViaSsh), "通过 SSH 主机连接");
+        assert_eq!(reg.msg(RdpKey::DialogViaSshDirect), "直连（无隧道）");
+        assert_eq!(reg.msg(VncKey::DialogFieldViaSsh), "通过 SSH 主机连接");
+        assert_eq!(reg.msg(VncKey::DialogViaSshDirect), "直连（无隧道）");
+        assert_eq!(
+            reg.msg(SshTunnelsKey::QuickSectionTitle),
+            "通过 SSH 主机快速转发端口"
+        );
+        assert_eq!(reg.msg(SshTunnelsKey::QuickCopyEndpoint), "复制地址");
+        assert_eq!(
+            reg.msg(SshTunnelsCmdKey::QuickPostgresTitle),
+            "SSH 隧道：快速转发 PostgreSQL (5432)"
+        );
+
+        // Verify modal focus-trap lifecycle for RDP & VNC Connect dialogs in both locales.
+        for locale in [Locale::En, Locale::ZhCn] {
+            reg.set_locale(locale);
+            let probe = Arc::new(TestA11yBridge::new());
+            let mut ctrl = A11yController::with_bridge(
+                "Pawsh",
+                locale,
+                Box::new(SharedTestBridge(Arc::clone(&probe))),
+            );
+            let pane_id = PaneId::new();
+            let term_node_id = pane_a11y_node_id(pane_id);
+            sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local — zsh"), locale);
+
+            for title in [
+                reg.msg(RdpKey::DialogTitle).into_owned(),
+                reg.msg(VncKey::DialogTitle).into_owned(),
+            ] {
+                assert_eq!(
+                    push_plugin_overlay_modal_scope(&mut ctrl, &title, locale),
+                    Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+                );
+                assert!(ctrl.focus_manager().is_trapped());
+                ctrl.tree()
+                    .validate()
+                    .expect("A11yTree valid with connect modal mounted");
+                assert_eq!(
+                    pop_modal_scope_with_nodes(
+                        &mut ctrl,
+                        FOCUS_SCOPE_PLUGIN_OVERLAY,
+                        A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+                    ),
+                    Some(term_node_id)
+                );
+                assert!(!ctrl.focus_manager().is_trapped());
+                assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+            }
+        }
+    }
 }

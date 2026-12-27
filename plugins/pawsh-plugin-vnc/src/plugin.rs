@@ -21,7 +21,8 @@ use pawsh_core::{
 use pawsh_plugin_api::{
     CommandSpec, DesktopSessionProvider, HookFlags, HostAction, HostEvent, KeybindingSpec,
     PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
-    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult,
+    PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, ServiceRegistry,
+    SshJumpTunnelProvider,
 };
 use pawsh_ui::IconName;
 use std::collections::HashMap;
@@ -110,6 +111,8 @@ pub struct VncLiveSessionInfo {
     pub qemu_extended_keys_supported: bool,
     pub extended_clipboard_supported: bool,
     pub fence_supported: bool,
+    /// Active SSH jump-tunnel status badge (`"via <ssh-host> -> 127.0.0.1:<port>"`), if tunneled.
+    pub via_ssh_badge: Option<String>,
 }
 
 /// Thread-safe in-memory secret & prompt broker connecting `VncUiPlugin` modals directly to
@@ -339,6 +342,8 @@ pub struct VncSharedState {
     pub config: VncPluginConfig,
     pub broker: Arc<VncPromptBroker>,
     pub live_sessions: HashMap<SessionId, VncLiveSessionInfo>,
+    /// Decoupled ephemeral SSH `-L` tunnel provider resolved dynamically from `ServiceRegistry`.
+    pub ssh_tunnel_provider: Option<Arc<dyn SshJumpTunnelProvider>>,
     pub ui_revision: Arc<AtomicU64>,
     pub ui_notify: Arc<tokio::sync::Notify>,
 }
@@ -350,6 +355,7 @@ impl Default for VncSharedState {
             config: VncPluginConfig::default(),
             broker: Arc::new(VncPromptBroker::default()),
             live_sessions: HashMap::new(),
+            ssh_tunnel_provider: None,
             ui_revision: Arc::new(AtomicU64::new(0)),
             ui_notify: Arc::new(tokio::sync::Notify::new()),
         }
@@ -371,6 +377,22 @@ impl VncSharedState {
     pub fn apply_config(&mut self, cfg: VncPluginConfig) {
         self.config = cfg;
         self.bump_ui_revision();
+    }
+
+    /// Synchronizes the optional `SshJumpTunnelProvider` from `ServiceRegistry`.
+    pub fn sync_services(&mut self, services: &ServiceRegistry) {
+        self.ssh_tunnel_provider = services
+            .get::<Arc<dyn SshJumpTunnelProvider>>()
+            .map(|svc| Arc::clone(svc.as_ref()))
+            .filter(|provider| provider.is_available());
+    }
+
+    /// Returns the active `SshJumpTunnelProvider` if `pawsh.ssh` is enabled and available.
+    pub fn ssh_tunnel_provider(&self) -> Option<Arc<dyn SshJumpTunnelProvider>> {
+        self.ssh_tunnel_provider
+            .as_ref()
+            .filter(|provider| provider.is_available())
+            .cloned()
     }
 
     pub fn upsert_host(&mut self, host: VncProfile) {
@@ -556,7 +578,7 @@ impl PawshPlugin for VncPlugin {
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: vnc_capabilities(),
-            optional_dependencies: &["pawsh.status_bar"],
+            optional_dependencies: &["pawsh.ssh", "pawsh.status_bar"],
             enabled_by_default: true,
         }
     }
@@ -571,6 +593,7 @@ impl PawshPlugin for VncPlugin {
         {
             let mut st = self.shared.write();
             st.apply_config(cfg);
+            st.sync_services(ctx.services());
             st.active = true;
         }
 
@@ -622,6 +645,7 @@ impl PawshPlugin for VncPlugin {
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         let mut st = self.shared.write();
         st.active = false;
+        st.ssh_tunnel_provider = None;
         st.clear_ephemeral();
         Ok(())
     }

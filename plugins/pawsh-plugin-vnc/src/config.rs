@@ -410,6 +410,9 @@ pub struct VncProfile {
     /// Optional username used for VeNCrypt `X509Plain` / `TLSPlain` authentication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// Optional saved SSH host profile ID to tunnel this VNC connection through (`-L 127.0.0.1:<ephemeral>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_ssh_host_id: Option<String>,
     pub security_mode: VncSecurityMode,
     pub tls_cert_policy: VncTlsCertPolicy,
     /// Explicitly permits unencrypted authentication (`VncAuth` / `VeNCrypt Plain` over
@@ -453,6 +456,7 @@ impl Default for VncProfile {
             host: String::new(),
             port: DEFAULT_VNC_PORT,
             username: None,
+            via_ssh_host_id: None,
             security_mode: VncSecurityMode::Auto,
             tls_cert_policy: VncTlsCertPolicy::Tofu,
             allow_insecure_auth: false,
@@ -495,6 +499,12 @@ impl VncProfile {
         self.name = self.name.trim().to_string();
         self.username = self
             .username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        self.via_ssh_host_id = self
+            .via_ssh_host_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1048,6 +1058,9 @@ fn apply_query_params(profile: &mut VncProfile, query: &str) -> Result<(), VncCo
                 profile.target_fps = fps;
             }
             "shared" => profile.shared_session = parse_bool_flag(val),
+            "via_ssh" | "via_ssh_host" | "via_ssh_host_id" if !val.is_empty() => {
+                profile.via_ssh_host_id = Some(val.to_string());
+            }
             "view_only" | "viewonly" => profile.view_only = parse_bool_flag(val),
             "resize" | "dynamic_resize" => profile.dynamic_resize = parse_bool_flag(val),
             "continuous" => profile.continuous_updates = parse_bool_flag(val),

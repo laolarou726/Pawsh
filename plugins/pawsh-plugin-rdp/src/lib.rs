@@ -13,6 +13,7 @@ pub mod quick_connect;
 pub mod rdp;
 pub mod settings_tab;
 pub mod ui_plugin;
+pub mod via_ssh;
 
 pub use config::{
     DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_DPI_SCALE_PERCENT, DEFAULT_RDP_PORT, DEFAULT_TARGET_FPS,

@@ -15,7 +15,7 @@ use pawsh_core::{PluginId, SecretString, SessionId};
 use pawsh_plugin_api::{
     CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec, PawshPlugin,
     PluginActivateContext, PluginCapabilities, PluginCategory, PluginDeactivateContext,
-    PluginInitContext, PluginManifest, PluginResult,
+    PluginInitContext, PluginManifest, PluginResult, ServiceRegistry, SshJumpTunnelProvider,
 };
 use pawsh_ui::IconName;
 use std::collections::{HashMap, VecDeque};
@@ -145,6 +145,8 @@ pub struct RdpSharedState {
     pub prompt_queue: Mutex<VecDeque<ActiveRdpPrompt>>,
     /// Per-session live diagnostics surfaced inside `render_desktop_session_controls` & status bar.
     pub live_diagnostics: HashMap<SessionId, RdpSessionDiagnostics>,
+    /// Decoupled ephemeral SSH `-L` tunnel provider resolved dynamically from `ServiceRegistry`.
+    pub ssh_tunnel_provider: Option<Arc<dyn SshJumpTunnelProvider>>,
     /// Monotonic revision bumped whenever UI-visible state changes.
     pub ui_revision: Arc<AtomicU64>,
     /// Event-driven wakeup handle consumed by `pawsh_ui::spawn_notify_refresh_task`.
@@ -170,6 +172,7 @@ impl Default for RdpSharedState {
             launch_secrets: Mutex::new(PendingLaunchSecretStore::default()),
             prompt_queue: Mutex::new(VecDeque::new()),
             live_diagnostics: HashMap::new(),
+            ssh_tunnel_provider: None,
             ui_revision: Arc::new(AtomicU64::new(0)),
             ui_notify: Arc::new(tokio::sync::Notify::new()),
         }
@@ -184,6 +187,22 @@ impl RdpSharedState {
     pub fn apply_config(&mut self, config: RdpPluginConfig) {
         self.config = config;
         self.bump_ui_revision();
+    }
+
+    /// Synchronizes the optional `SshJumpTunnelProvider` from `ServiceRegistry`.
+    pub fn sync_services(&mut self, services: &ServiceRegistry) {
+        self.ssh_tunnel_provider = services
+            .get::<Arc<dyn SshJumpTunnelProvider>>()
+            .map(|svc| Arc::clone(svc.as_ref()))
+            .filter(|provider| provider.is_available());
+    }
+
+    /// Returns the active `SshJumpTunnelProvider` if `pawsh.ssh` is enabled and available.
+    pub fn ssh_tunnel_provider(&self) -> Option<Arc<dyn SshJumpTunnelProvider>> {
+        self.ssh_tunnel_provider
+            .as_ref()
+            .filter(|provider| provider.is_available())
+            .cloned()
     }
 
     pub fn upsert_profile(&mut self, mut profile: RdpProfile) {
@@ -280,7 +299,7 @@ impl PawshPlugin for RdpPlugin {
             author: "Pawsh",
             category: PluginCategory::Transport,
             capabilities: rdp_capabilities(),
-            optional_dependencies: &["pawsh.status_bar"],
+            optional_dependencies: &["pawsh.ssh", "pawsh.status_bar"],
             enabled_by_default: true,
         }
     }
@@ -295,6 +314,7 @@ impl PawshPlugin for RdpPlugin {
         {
             let mut st = self.shared.write();
             st.apply_config(cfg);
+            st.sync_services(ctx.services());
             st.active = true;
         }
 
@@ -341,6 +361,7 @@ impl PawshPlugin for RdpPlugin {
     fn deactivate(&mut self, _ctx: &mut PluginDeactivateContext) -> PluginResult<()> {
         let mut st = self.shared.write();
         st.active = false;
+        st.ssh_tunnel_provider = None;
         st.clear_ephemeral();
         Ok(())
     }
@@ -529,6 +550,7 @@ mod tests {
             width: 1920,
             height: 1080,
             color_depth_bits: 32,
+            via_ssh_badge: None,
         };
         let actions = plugin.on_host_event(&HostEvent::SessionTransportEvent(
             RdpPluginEvent::DiagnosticsUpdated(diag.clone()).into_plugin_event(sid),

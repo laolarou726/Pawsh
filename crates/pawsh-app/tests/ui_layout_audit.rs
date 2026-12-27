@@ -6396,4 +6396,397 @@ mod tests {
             }
         }
     }
+
+    #[cfg(all(
+        feature = "plugin-rdp",
+        feature = "plugin-vnc",
+        feature = "plugin-ssh-tunnels"
+    ))]
+    #[gpui_kit::test]
+    fn p4_3_via_ssh_pickers_and_quick_db_templates_audit_matrix(cx: &mut TestAppContext) {
+        use parking_lot::RwLock;
+        use pawsh_core::{PluginId, ThemeColors};
+        use pawsh_plugin_api::{
+            EphemeralTunnelHandle, EphemeralTunnelRequest, OverlayId, SshJumpHostSummary,
+            SshJumpTunnelError, SshJumpTunnelProvider,
+        };
+        use pawsh_plugin_rdp::connect_modal::render_rdp_connect_modal;
+        use pawsh_plugin_rdp::{RdpPluginConfig, RdpProfile, RdpProfileDraft};
+        use pawsh_plugin_ssh_tunnels::page::render_tunnels_page;
+        use pawsh_plugin_ssh_tunnels::{QuickTunnelToast, TunnelsSharedState, TunnelsUiState};
+        use pawsh_plugin_vnc::{OVERLAY_VNC_CONNECT, VncProfile, VncSharedState, VncUiPlugin};
+        use pawsh_ui::UiPlugin as _;
+        use std::future::Future;
+        use std::pin::Pin;
+        use tokio::sync::Notify;
+
+        struct AuditJumpProvider {
+            available: bool,
+        }
+
+        impl SshJumpTunnelProvider for AuditJumpProvider {
+            fn is_available(&self) -> bool {
+                self.available
+            }
+
+            fn list_hosts(&self) -> Vec<SshJumpHostSummary> {
+                if !self.available {
+                    return Vec::new();
+                }
+                vec![
+                    SshJumpHostSummary {
+                        id: "prod-bastion".to_string(),
+                        name: "Prod Bastion".to_string(),
+                        host: "bastion.prod.example.com".to_string(),
+                        port: 22,
+                        username: "ops".to_string(),
+                        jump_host: Some("edge-gw".to_string()),
+                        has_live_session: true,
+                    },
+                    SshJumpHostSummary {
+                        id: "staging-gw".to_string(),
+                        name: "Staging Gateway".to_string(),
+                        host: "10.20.0.5".to_string(),
+                        port: 2222,
+                        username: "deploy".to_string(),
+                        jump_host: None,
+                        has_live_session: false,
+                    },
+                ]
+            }
+
+            fn open_tunnel<'a>(
+                &'a self,
+                _req: EphemeralTunnelRequest,
+                _cancel: Option<Arc<Notify>>,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<EphemeralTunnelHandle, SshJumpTunnelError>>
+                        + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async { Err(SshJumpTunnelError::ServiceUnavailable) })
+            }
+        }
+
+        enum AuditSurface {
+            RdpModal,
+            VncModal,
+            TunnelsPage,
+        }
+
+        struct P43AuditHarness {
+            surface: AuditSurface,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            rdp_cfg: RdpPluginConfig,
+            rdp_draft: RdpProfileDraft,
+            vnc_ui: VncUiPlugin,
+            tunnels_ui: TunnelsUiState,
+            tunnels_shared: Arc<TunnelsSharedState>,
+            captured_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for P43AuditHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+                let tab_id = TabId::new();
+                let overlay = match self.surface {
+                    AuditSurface::RdpModal => {
+                        Some(OverlayId::new(pawsh_plugin_rdp::OVERLAY_RDP_CONNECT))
+                    }
+                    AuditSurface::VncModal => Some(OverlayId::new(OVERLAY_VNC_CONNECT)),
+                    AuditSurface::TunnelsPage => None,
+                };
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: tab_id,
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: overlay.as_ref(),
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let rendered = match self.surface {
+                    AuditSurface::RdpModal => {
+                        render_rdp_connect_modal(&self.rdp_cfg, &self.rdp_draft, None, &view, &sink)
+                    }
+                    AuditSurface::VncModal => self
+                        .vnc_ui
+                        .render_overlay(&OverlayId::new(OVERLAY_VNC_CONNECT), &view, &sink)
+                        .expect("vnc connect modal renders"),
+                    AuditSurface::TunnelsPage => {
+                        self.tunnels_shared.sync_services(&self.services);
+                        render_tunnels_page(
+                            &self.tunnels_ui,
+                            &self.tunnels_shared,
+                            None,
+                            &view,
+                            &sink,
+                        )
+                    }
+                };
+                let cb = Rc::clone(&self.captured_bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .text_size(px(16.0 * self.ui_scale))
+                    .child(rendered)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_rdp::PLUGIN_ID),
+            pawsh_plugin_rdp::i18n::BUNDLES,
+        );
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_vnc::PLUGIN_ID),
+            pawsh_plugin_vnc::i18n::BUNDLES,
+        );
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_ssh_tunnels::PLUGIN_ID),
+            pawsh_plugin_ssh_tunnels::SSH_TUNNELS_BUNDLES,
+        );
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        for ssh_enabled in [true, false] {
+                            for surface_tag in ["rdp-modal", "vnc-modal", "tunnels-quick"] {
+                                let (vp_w, vp_h) = (1140.0_f32, 760.0_f32);
+                                let services = ServiceRegistry::new();
+                                if ssh_enabled {
+                                    let svc: Arc<dyn SshJumpTunnelProvider> =
+                                        Arc::new(AuditJumpProvider { available: true });
+                                    services.register(PluginId::from("pawsh.ssh"), Arc::new(svc));
+                                }
+
+                                let mut rdp_cfg = RdpPluginConfig::default();
+                                let mut rdp_saved = RdpProfile::new("win-srv.corp.local", 3389);
+                                rdp_saved.name = "Prod Windows".to_string();
+                                rdp_saved.via_ssh_host_id = Some("prod-bastion".to_string());
+                                rdp_cfg.profiles.push(rdp_saved.clone());
+                                let mut rdp_draft = RdpProfileDraft::from_defaults(&rdp_cfg);
+                                rdp_draft.load_profile(&rdp_saved);
+
+                                let vnc_shared = Arc::new(RwLock::new(VncSharedState::default()));
+                                let mut vnc_saved = VncProfile::new("desktop.corp.local", 5900);
+                                vnc_saved.name = "Prod Desktop".to_string();
+                                vnc_saved.via_ssh_host_id = Some("prod-bastion".to_string());
+                                vnc_shared.write().upsert_host(vnc_saved.clone());
+                                let mut vnc_ui = VncUiPlugin::new(Arc::clone(&vnc_shared));
+                                vnc_ui
+                                    .handle_ui_msg(pawsh_plugin_vnc::VncUiMsg::EditHost(vnc_saved));
+
+                                let tunnels_shared = Arc::new(TunnelsSharedState::new());
+                                tunnels_shared.set_quick_toast(Some(QuickTunnelToast {
+                                    title: "PostgreSQL Tunnel Ready".to_string(),
+                                    message:
+                                        "Copied 127.0.0.1:54321 to clipboard (via Prod Bastion)"
+                                            .to_string(),
+                                    copy_endpoint: Some("127.0.0.1:54321".to_string()),
+                                    is_error: false,
+                                }));
+                                let mut tunnels_ui = TunnelsUiState::default();
+                                tunnels_ui.quick.custom_expanded = true;
+
+                                let surface = match surface_tag {
+                                    "rdp-modal" => AuditSurface::RdpModal,
+                                    "vnc-modal" => AuditSurface::VncModal,
+                                    _ => AuditSurface::TunnelsPage,
+                                };
+                                let captured_bounds = Rc::new(RefCell::new(None));
+                                let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                                    let theme = Arc::clone(&theme);
+                                    let cb = Rc::clone(&captured_bounds);
+                                    move |_, _| P43AuditHarness {
+                                        surface,
+                                        locale,
+                                        theme,
+                                        ui_scale,
+                                        vp_w,
+                                        vp_h,
+                                        commands: CommandRegistry::new(),
+                                        services,
+                                        rdp_cfg,
+                                        rdp_draft,
+                                        vnc_ui,
+                                        tunnels_ui,
+                                        tunnels_shared,
+                                        captured_bounds: cb,
+                                    }
+                                });
+                                cx.run_until_parked();
+                                cx.update_window(win.into(), |_, window, cx| {
+                                    window.draw(cx).clear(cx);
+                                })
+                                .expect("draw p4.3 layout audit");
+
+                                let b = captured_bounds
+                                    .borrow()
+                                    .expect("p4.3 surface should prepaint cleanly");
+                                let w = f32::from(b.size.width);
+                                let h = f32::from(b.size.height);
+                                assert!(
+                                    w >= 320.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                                    "[p4.3 {surface_tag} ssh={ssh_enabled} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
