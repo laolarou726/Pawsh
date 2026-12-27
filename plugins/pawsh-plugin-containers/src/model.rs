@@ -499,6 +499,100 @@ impl ContainerTargetSpec {
         }
     }
 
+    /// Returns `true` when `self` and `other` refer to the same container/pod endpoint,
+    /// runtime, session mode (`Exec` vs `Logs`), and remote host session.
+    ///
+    /// Ignores ephemeral launch options such as `shell`, `fallback_shell`, `user`, `tail_lines`,
+    /// `follow`, `timestamps`, and `remote_label`.
+    pub fn matches_session(&self, other: &Self) -> bool {
+        fn normalize_opt(opt: Option<&str>) -> Option<&str> {
+            opt.map(str::trim).filter(|s| !s.is_empty())
+        }
+
+        fn ids_match(a: &str, b: &str) -> bool {
+            !a.is_empty()
+                && !b.is_empty()
+                && (a == b
+                    || (a.len() >= 12 && b.starts_with(a))
+                    || (b.len() >= 12 && a.starts_with(b)))
+        }
+
+        match (self, other) {
+            (
+                Self::Container {
+                    runtime: rt_a,
+                    container_id: id_a,
+                    container_name: name_a,
+                    mode: mode_a,
+                    remote_session_id: rem_a,
+                    ..
+                },
+                Self::Container {
+                    runtime: rt_b,
+                    container_id: id_b,
+                    container_name: name_b,
+                    mode: mode_b,
+                    remote_session_id: rem_b,
+                    ..
+                },
+            ) => {
+                if rt_a != rt_b || mode_a != mode_b || rem_a != rem_b {
+                    return false;
+                }
+                let id_a = id_a.trim();
+                let id_b = id_b.trim();
+                let name_a = name_a.trim().trim_start_matches('/');
+                let name_b = name_b.trim().trim_start_matches('/');
+
+                let a_has_distinct_id = !id_a.is_empty() && id_a != name_a;
+                let b_has_distinct_id = !id_b.is_empty() && id_b != name_b;
+                if a_has_distinct_id && b_has_distinct_id {
+                    ids_match(id_a, id_b)
+                } else {
+                    ids_match(id_a, id_b)
+                        || (!name_a.is_empty() && name_a == name_b)
+                        || (!id_a.is_empty() && id_a == name_b)
+                        || (!name_a.is_empty() && name_a == id_b)
+                }
+            }
+            (
+                Self::Kubernetes {
+                    context: ctx_a,
+                    namespace: ns_a,
+                    pod: pod_a,
+                    container: c_a,
+                    mode: mode_a,
+                    remote_session_id: rem_a,
+                    ..
+                },
+                Self::Kubernetes {
+                    context: ctx_b,
+                    namespace: ns_b,
+                    pod: pod_b,
+                    container: c_b,
+                    mode: mode_b,
+                    remote_session_id: rem_b,
+                    ..
+                },
+            ) => {
+                if mode_a != mode_b || rem_a != rem_b {
+                    return false;
+                }
+                let pod_a = pod_a.trim();
+                let pod_b = pod_b.trim();
+                if pod_a.is_empty() || pod_a != pod_b {
+                    return false;
+                }
+                let ns_a = normalize_opt(Some(ns_a.as_str())).unwrap_or("default");
+                let ns_b = normalize_opt(Some(ns_b.as_str())).unwrap_or("default");
+                normalize_opt(ctx_a.as_deref()) == normalize_opt(ctx_b.as_deref())
+                    && ns_a == ns_b
+                    && normalize_opt(c_a.as_deref()) == normalize_opt(c_b.as_deref())
+            }
+            _ => false,
+        }
+    }
+
     /// Formats a concise tab/title label for this container session.
     pub fn display_label(&self) -> String {
         let base = match self {
@@ -1041,5 +1135,171 @@ mod tests {
         let legacy_cfg = ContainersPluginConfig::from_toml(Some(&legacy_val));
         assert!(legacy_cfg.remote_discovery_enabled);
         assert!(legacy_cfg.follow_active_remote);
+    }
+
+    #[test]
+    fn matches_session_compares_endpoint_mode_host_and_ids() {
+        let remote_a = SessionId::new();
+        let remote_b = SessionId::new();
+        let full_id = "d65a83cb97520123456789abcdef0123456789abcdef0123456789abcdef0123";
+        let short_id = "d65a83cb9752";
+
+        let make_ctr = |runtime,
+                        id: &str,
+                        name: &str,
+                        mode,
+                        remote_session_id,
+                        remote_label: Option<&str>,
+                        shell: Option<&str>,
+                        tail_lines| ContainerTargetSpec::Container {
+            runtime,
+            container_id: id.to_string(),
+            container_name: name.to_string(),
+            mode,
+            shell: shell.map(ToString::to_string),
+            fallback_shell: None,
+            user: None,
+            tail_lines,
+            follow: true,
+            timestamps: false,
+            remote_session_id,
+            remote_label: remote_label.map(ToString::to_string),
+        };
+
+        let exec_full = make_ctr(
+            ContainerRuntime::Docker,
+            full_id,
+            "brave_ramanujan",
+            ContainerSessionMode::Exec,
+            Some(remote_a),
+            Some("vps-a"),
+            Some("/bin/bash"),
+            200,
+        );
+        let exec_short_diff_opts = make_ctr(
+            ContainerRuntime::Docker,
+            short_id,
+            "/brave_ramanujan",
+            ContainerSessionMode::Exec,
+            Some(remote_a),
+            Some("renamed-vps"),
+            Some("/bin/sh"),
+            500,
+        );
+        let logs_full = make_ctr(
+            ContainerRuntime::Docker,
+            full_id,
+            "brave_ramanujan",
+            ContainerSessionMode::Logs,
+            Some(remote_a),
+            Some("vps-a"),
+            Some("/bin/bash"),
+            200,
+        );
+        let exec_local = make_ctr(
+            ContainerRuntime::Docker,
+            full_id,
+            "brave_ramanujan",
+            ContainerSessionMode::Exec,
+            None,
+            None,
+            Some("/bin/bash"),
+            200,
+        );
+        let exec_remote_b = make_ctr(
+            ContainerRuntime::Docker,
+            full_id,
+            "brave_ramanujan",
+            ContainerSessionMode::Exec,
+            Some(remote_b),
+            Some("vps-b"),
+            Some("/bin/bash"),
+            200,
+        );
+        let uri_name_only = make_ctr(
+            ContainerRuntime::Docker,
+            "brave_ramanujan",
+            "brave_ramanujan",
+            ContainerSessionMode::Exec,
+            Some(remote_a),
+            None,
+            None,
+            200,
+        );
+        let recreated_distinct_id = make_ctr(
+            ContainerRuntime::Docker,
+            "9999888877776666555544443333222211110000aaaabbbbccccddddeeeeffff",
+            "brave_ramanujan",
+            ContainerSessionMode::Exec,
+            Some(remote_a),
+            Some("vps-a"),
+            Some("/bin/bash"),
+            200,
+        );
+
+        assert!(exec_full.matches_session(&exec_short_diff_opts));
+        assert!(exec_short_diff_opts.matches_session(&exec_full));
+        assert!(exec_full.matches_session(&uri_name_only));
+        assert!(uri_name_only.matches_session(&exec_full));
+        assert!(!exec_full.matches_session(&logs_full));
+        assert!(!exec_full.matches_session(&exec_local));
+        assert!(!exec_full.matches_session(&exec_remote_b));
+        assert!(!exec_full.matches_session(&recreated_distinct_id));
+        assert!(!exec_full.matches_session(&make_ctr(
+            ContainerRuntime::Podman,
+            full_id,
+            "brave_ramanujan",
+            ContainerSessionMode::Exec,
+            Some(remote_a),
+            Some("vps-a"),
+            Some("/bin/bash"),
+            200,
+        )));
+
+        let k8s_a = ContainerTargetSpec::Kubernetes {
+            context: Some(" prod ".to_string()),
+            namespace: " ".to_string(),
+            pod: "api-0".to_string(),
+            container: Some("app".to_string()),
+            mode: ContainerSessionMode::Exec,
+            shell: Some("/bin/bash".to_string()),
+            fallback_shell: None,
+            tail_lines: 100,
+            follow: true,
+            timestamps: false,
+            remote_session_id: None,
+            remote_label: None,
+        };
+        let k8s_b = ContainerTargetSpec::Kubernetes {
+            context: Some("prod".to_string()),
+            namespace: "default".to_string(),
+            pod: "api-0".to_string(),
+            container: Some("app".to_string()),
+            mode: ContainerSessionMode::Exec,
+            shell: Some("/bin/sh".to_string()),
+            fallback_shell: None,
+            tail_lines: 500,
+            follow: false,
+            timestamps: true,
+            remote_session_id: None,
+            remote_label: None,
+        };
+        let k8s_sidecar = ContainerTargetSpec::Kubernetes {
+            context: Some("prod".to_string()),
+            namespace: "default".to_string(),
+            pod: "api-0".to_string(),
+            container: Some("sidecar".to_string()),
+            mode: ContainerSessionMode::Exec,
+            shell: Some("/bin/sh".to_string()),
+            fallback_shell: None,
+            tail_lines: 500,
+            follow: false,
+            timestamps: true,
+            remote_session_id: None,
+            remote_label: None,
+        };
+        assert!(k8s_a.matches_session(&k8s_b));
+        assert!(!k8s_a.matches_session(&k8s_sidecar));
+        assert!(!k8s_a.matches_session(&exec_local));
     }
 }

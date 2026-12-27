@@ -55,6 +55,16 @@ pub fn resolve_remote_runner(services: &ServiceRegistry) -> Option<Arc<dyn Remot
         .map(|outer| Arc::clone(&*outer))
 }
 
+/// Controls whether a discovery refresh surfaces an explicit refreshing indicator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiscoveryRefreshMode {
+    /// User-triggered refresh (Refresh button, kube filter switch): shows refreshing state.
+    Interactive,
+    /// Periodic poll or silent reopen refresh: avoids flashing/layout jitter when data is unchanged.
+    #[default]
+    Background,
+}
+
 /// Thread-safe state shared between [`ContainersPlugin`] (domain, transport & quick-connect)
 /// and [`crate::ContainersUiPlugin`] (GPUI foreground thread).
 pub struct ContainersSharedState {
@@ -66,6 +76,12 @@ pub struct ContainersSharedState {
     pub remote_snapshots: HashMap<SessionId, DiscoverySnapshot>,
     /// Per-remote-session ephemeral Kubernetes context/namespace filters.
     pub remote_kube_selections: HashMap<SessionId, RemoteKubeSelection>,
+    /// Open container/pod sessions indexed by `SessionId` for duplicate-tab avoidance.
+    pub open_sessions: HashMap<SessionId, ContainerTargetSpec>,
+    /// In-flight guard for local discovery (decoupled from visible `snapshot.refreshing`).
+    pub in_flight_local: bool,
+    /// In-flight guards for remote discovery (decoupled from visible `snapshot.refreshing`).
+    pub in_flight_remotes: HashSet<SessionId>,
     /// Currently displayed discovery source (`Local` or a connected remote session).
     pub active_source: DiscoverySource,
     /// Optional manually pinned discovery source (`None` = auto-follow active session).
@@ -108,6 +124,9 @@ impl Default for ContainersSharedState {
             snapshot: DiscoverySnapshot::default(),
             remote_snapshots: HashMap::new(),
             remote_kube_selections: HashMap::new(),
+            open_sessions: HashMap::new(),
+            in_flight_local: false,
+            in_flight_remotes: HashSet::new(),
             active_source: DiscoverySource::Local,
             pinned_source: None,
             available_remote_sessions: Vec::new(),
@@ -204,6 +223,9 @@ impl ContainersSharedState {
         self.snapshot = DiscoverySnapshot::default();
         self.remote_snapshots.clear();
         self.remote_kube_selections.clear();
+        self.open_sessions.clear();
+        self.in_flight_local = false;
+        self.in_flight_remotes.clear();
         self.available_remote_sessions.clear();
         self.pinned_source = None;
         self.active_source = DiscoverySource::Local;
@@ -226,11 +248,14 @@ impl ContainersSharedState {
     /// Returns `true` when the active source currently has a background discovery probe running.
     pub fn is_active_source_refreshing(&self) -> bool {
         match &self.active_source {
-            DiscoverySource::Local => self.snapshot.refreshing,
-            DiscoverySource::Remote(r) => self
-                .remote_snapshots
-                .get(&r.session_id)
-                .is_some_and(|s| s.refreshing),
+            DiscoverySource::Local => self.in_flight_local || self.snapshot.refreshing,
+            DiscoverySource::Remote(r) => {
+                self.in_flight_remotes.contains(&r.session_id)
+                    || self
+                        .remote_snapshots
+                        .get(&r.session_id)
+                        .is_some_and(|s| s.refreshing)
+            }
         }
     }
 
@@ -256,8 +281,35 @@ impl ContainersSharedState {
         }
     }
 
-    /// Removes all cached remote state associated with a closed session.
-    pub fn remove_session(&mut self, session_id: SessionId) -> bool {
+    /// Records a parsed container target specification for an open `session_id`.
+    /// Returns `true` when the entry was newly inserted or changed.
+    pub fn record_open_spec(&mut self, session_id: SessionId, spec: ContainerTargetSpec) -> bool {
+        match self.open_sessions.get(&session_id) {
+            Some(existing) if existing == &spec => false,
+            _ => {
+                self.open_sessions.insert(session_id, spec);
+                true
+            }
+        }
+    }
+
+    /// Parses and records `target` when it belongs to one of the container transport schemes.
+    pub fn record_open_session(&mut self, session_id: SessionId, target: &SessionTarget) -> bool {
+        if !matches!(
+            target.transport_id.as_str(),
+            SCHEME_DOCKER | SCHEME_PODMAN | SCHEME_K8S
+        ) {
+            return false;
+        }
+        let Ok(spec) = ContainerTargetSpec::from_session_target(target) else {
+            return false;
+        };
+        self.record_open_spec(session_id, spec)
+    }
+
+    /// Removes cached remote discovery state associated with a disconnected/closed parent session
+    /// without evicting `open_sessions` (so disconnected container/log tabs remain reusable).
+    pub fn remove_remote_session(&mut self, session_id: SessionId) -> bool {
         let mut changed = false;
         if self.remote_snapshots.remove(&session_id).is_some() {
             changed = true;
@@ -265,6 +317,7 @@ impl ContainersSharedState {
         if self.remote_kube_selections.remove(&session_id).is_some() {
             changed = true;
         }
+        self.in_flight_remotes.remove(&session_id);
         let before = self.available_remote_sessions.len();
         self.available_remote_sessions
             .retain(|r| r.session_id != session_id);
@@ -288,6 +341,16 @@ impl ContainersSharedState {
             self.bump_revision();
         }
         changed
+    }
+
+    /// Removes all cached remote state and tracked container session metadata for a closed session.
+    pub fn remove_session(&mut self, session_id: SessionId) -> bool {
+        let removed_open = self.open_sessions.remove(&session_id).is_some();
+        let removed_remote = self.remove_remote_session(session_id);
+        if removed_open && !removed_remote {
+            self.bump_revision();
+        }
+        removed_open || removed_remote
     }
 
     /// Synchronizes live remote session candidates and active-source auto-follow state.
@@ -407,12 +470,17 @@ impl ContainersSharedState {
 
         let needs_initial_refresh = match &self.active_source {
             DiscoverySource::Local => {
-                self.snapshot.last_refreshed_epoch_secs.is_none() && !self.snapshot.refreshing
+                self.snapshot.last_refreshed_epoch_secs.is_none()
+                    && !self.in_flight_local
+                    && !self.snapshot.refreshing
             }
-            DiscoverySource::Remote(r) => self
-                .remote_snapshots
-                .get(&r.session_id)
-                .is_none_or(|s| s.last_refreshed_epoch_secs.is_none() && !s.refreshing),
+            DiscoverySource::Remote(r) => {
+                !self.in_flight_remotes.contains(&r.session_id)
+                    && self
+                        .remote_snapshots
+                        .get(&r.session_id)
+                        .is_none_or(|s| s.last_refreshed_epoch_secs.is_none() && !s.refreshing)
+            }
         };
         source_changed && needs_initial_refresh
     }
@@ -436,8 +504,22 @@ pub fn spawn_background_discovery(
     shared: Arc<RwLock<ContainersSharedState>>,
     on_complete: Option<Box<dyn FnOnce() + Send>>,
 ) {
+    spawn_background_discovery_with_mode(
+        shared,
+        DiscoveryRefreshMode::Background,
+        on_complete.map(|cb| Box::new(move |_| cb()) as Box<dyn FnOnce(bool) + Send>),
+    );
+}
+
+/// Spawns a non-blocking discovery task for the currently active source with an explicit
+/// [`DiscoveryRefreshMode`]. The callback receives `true` only when visible snapshot state changed.
+pub fn spawn_background_discovery_with_mode(
+    shared: Arc<RwLock<ContainersSharedState>>,
+    mode: DiscoveryRefreshMode,
+    on_complete: Option<Box<dyn FnOnce(bool) + Send>>,
+) {
     let source = shared.read().active_source.clone();
-    spawn_background_discovery_for_source(shared, source, on_complete);
+    spawn_background_discovery_for_source_with_mode(shared, source, mode, on_complete);
 }
 
 /// Spawns a non-blocking discovery task targeting an explicit [`DiscoverySource`].
@@ -446,31 +528,57 @@ pub fn spawn_background_discovery_for_source(
     source: DiscoverySource,
     on_complete: Option<Box<dyn FnOnce() + Send>>,
 ) {
+    spawn_background_discovery_for_source_with_mode(
+        shared,
+        source,
+        DiscoveryRefreshMode::Background,
+        on_complete.map(|cb| Box::new(move |_| cb()) as Box<dyn FnOnce(bool) + Send>),
+    );
+}
+
+/// Spawns a non-blocking discovery task targeting an explicit [`DiscoverySource`] and
+/// [`DiscoveryRefreshMode`]. The callback receives `true` only when visible snapshot state changed.
+pub fn spawn_background_discovery_for_source_with_mode(
+    shared: Arc<RwLock<ContainersSharedState>>,
+    source: DiscoverySource,
+    mode: DiscoveryRefreshMode,
+    on_complete: Option<Box<dyn FnOnce(bool) + Send>>,
+) {
     match source {
         DiscoverySource::Local => {
             let (handle, config) = {
                 let mut st = shared.write();
-                if !st.active || st.snapshot.refreshing {
+                if !st.active || st.in_flight_local {
                     return;
                 }
-                st.snapshot.refreshing = true;
-                st.bump_revision();
+                st.in_flight_local = true;
+                let show_refreshing = mode == DiscoveryRefreshMode::Interactive
+                    || st.snapshot.last_refreshed_epoch_secs.is_none();
+                if show_refreshing {
+                    st.snapshot.refreshing = true;
+                    st.bump_revision();
+                }
                 (st.tokio_handle(), st.config.clone())
             };
 
             handle.spawn(async move {
                 let discovered = discover_all(&config).await;
-                {
+                let changed = {
                     let mut st = shared.write();
+                    st.in_flight_local = false;
                     if st.active {
-                        st.snapshot = discovered;
-                        st.bump_revision();
+                        let changed = st.snapshot.apply_refresh(discovered);
+                        if changed {
+                            st.bump_revision();
+                        }
+                        changed
                     } else {
                         st.snapshot.refreshing = false;
+                        false
                     }
-                }
+                };
                 if let Some(cb) = on_complete {
-                    cb();
+                    cb(changed);
                 }
             });
         }
@@ -478,17 +586,24 @@ pub fn spawn_background_discovery_for_source(
             let sid = remote.session_id;
             let (handle, config, runner, kube_sel) = {
                 let mut st = shared.write();
-                if !st.active || !st.config.remote_discovery_enabled {
+                if !st.active
+                    || !st.config.remote_discovery_enabled
+                    || st.in_flight_remotes.contains(&sid)
+                {
                     return;
                 }
                 let Some(runner) = st.remote_runner.clone() else {
                     return;
                 };
-                if st.remote_snapshots.get(&sid).is_some_and(|s| s.refreshing) {
-                    return;
+                st.in_flight_remotes.insert(sid);
+                let is_initial = st
+                    .remote_snapshots
+                    .get(&sid)
+                    .is_none_or(|s| s.last_refreshed_epoch_secs.is_none());
+                if mode == DiscoveryRefreshMode::Interactive || is_initial {
+                    st.remote_snapshots.entry(sid).or_default().refreshing = true;
+                    st.bump_revision();
                 }
-                st.remote_snapshots.entry(sid).or_default().refreshing = true;
-                st.bump_revision();
                 let kube_sel = st
                     .remote_kube_selections
                     .get(&sid)
@@ -500,22 +615,32 @@ pub fn spawn_background_discovery_for_source(
             handle.spawn(async move {
                 let discovered =
                     discover_remote_all(sid, runner.as_ref(), &config, &kube_sel).await;
-                {
+                let changed = {
                     let mut st = shared.write();
+                    st.in_flight_remotes.remove(&sid);
                     let still_valid = st.active
                         && st
                             .remote_runner
                             .as_ref()
                             .is_some_and(|r| r.supports_session(sid));
                     if still_valid {
-                        st.remote_snapshots.insert(sid, discovered);
+                        let changed = st
+                            .remote_snapshots
+                            .entry(sid)
+                            .or_default()
+                            .apply_refresh(discovered);
+                        if changed {
+                            st.bump_revision();
+                        }
+                        changed
                     } else {
                         st.remote_snapshots.remove(&sid);
+                        st.bump_revision();
+                        true
                     }
-                    st.bump_revision();
-                }
+                };
                 if let Some(cb) = on_complete {
-                    cb();
+                    cb(changed);
                 }
             });
         }
@@ -648,6 +773,15 @@ impl PawshPlugin for ContainersPlugin {
                 self.shared.write().bump_revision();
                 vec![HostAction::NotifyPluginUi]
             }
+            HostEvent::SessionOpened { session_id, target } => {
+                let mut st = self.shared.write();
+                if st.record_open_session(*session_id, target) && st.config.sidebar_open {
+                    st.bump_revision();
+                    vec![HostAction::NotifyPluginUi]
+                } else {
+                    Vec::new()
+                }
+            }
             HostEvent::SessionClosed { session_id } => {
                 if self.shared.write().remove_session(*session_id) {
                     vec![HostAction::NotifyPluginUi]
@@ -658,7 +792,7 @@ impl PawshPlugin for ContainersPlugin {
             HostEvent::SessionStateChanged { session_id, state } => {
                 match state {
                     ConnectionState::Disconnected { .. } | ConnectionState::Failed { .. } => {
-                        if self.shared.write().remove_session(*session_id) {
+                        if self.shared.write().remove_remote_session(*session_id) {
                             return vec![HostAction::NotifyPluginUi];
                         }
                     }

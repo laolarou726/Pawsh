@@ -493,15 +493,18 @@ impl TransportProvider for ContainerTransportProvider {
                 ));
             }
             let remote_cmd = build_remote_shell_command(&spec, &config)?;
-            return runner.create_exec_transport(
+            let transport = runner.create_exec_transport(
                 session_id,
                 host_session_id,
                 target.clone(),
                 remote_cmd,
                 true,
-            );
+            )?;
+            self.shared.write().record_open_spec(session_id, spec);
+            return Ok(transport);
         }
         let command = build_container_command(&spec, &config)?;
+        self.shared.write().record_open_spec(session_id, spec);
         Ok(Box::new(ContainerPtyTransport::new(
             session_id,
             target.clone(),

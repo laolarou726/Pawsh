@@ -202,9 +202,17 @@ pawsh_core::define_catalog! {
             en: "Open Shell",
             zh_cn: "打开容器终端",
         },
+        TooltipSwitchExecShell => "tooltip.switch_exec_shell" {
+            en: "Switch to open shell",
+            zh_cn: "切换到已打开的容器终端",
+        },
         TooltipStreamLogs => "tooltip.stream_logs" {
             en: "View Logs",
             zh_cn: "查看容器日志",
+        },
+        TooltipSwitchLogs => "tooltip.switch_logs" {
+            en: "Switch to open logs",
+            zh_cn: "切换到已打开的容器日志",
         },
         TooltipExecSplit => "tooltip.exec_split" {
             en: "Open shell in split pane",

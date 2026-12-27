@@ -76,6 +76,55 @@ impl DiscoverySnapshot {
     pub fn total_items(&self) -> usize {
         self.docker_containers.len() + self.podman_containers.len() + self.kube_pods.len()
     }
+
+    /// Returns `true` when every UI-visible field of `self` matches `other`, ignoring
+    /// `last_refreshed_epoch_secs` and `refreshing`.
+    pub fn content_eq(&self, other: &Self) -> bool {
+        self.docker_available == other.docker_available
+            && self.docker_error == other.docker_error
+            && self.docker_containers == other.docker_containers
+            && self.podman_available == other.podman_available
+            && self.podman_error == other.podman_error
+            && self.podman_containers == other.podman_containers
+            && self.kubectl_available == other.kubectl_available
+            && self.kubectl_error == other.kubectl_error
+            && self.kube_contexts == other.kube_contexts
+            && self.current_context == other.current_context
+            && self.kube_namespaces == other.kube_namespaces
+            && self.kube_pods == other.kube_pods
+            && self.remote_error == other.remote_error
+    }
+
+    /// Applies a completed discovery refresh, returning `true` only when the UI should repaint.
+    ///
+    /// Preserves already-discovered containers/pods across transient remote probe failures so
+    /// the sidebar shows a warning banner instead of flashing to the empty state.
+    pub fn apply_refresh(&mut self, mut incoming: Self) -> bool {
+        incoming.refreshing = false;
+
+        let had_runtimes = self.docker_available || self.podman_available || self.kubectl_available;
+        let incoming_empty_with_remote_err = incoming.remote_error.is_some()
+            && self.last_refreshed_epoch_secs.is_some()
+            && had_runtimes
+            && !incoming.docker_available
+            && !incoming.podman_available
+            && !incoming.kubectl_available;
+
+        if incoming_empty_with_remote_err {
+            let changed = self.refreshing || self.remote_error != incoming.remote_error;
+            self.remote_error = incoming.remote_error;
+            self.last_refreshed_epoch_secs = incoming.last_refreshed_epoch_secs;
+            self.refreshing = false;
+            return changed;
+        }
+
+        let changed = self.refreshing
+            || (self.last_refreshed_epoch_secs.is_none()
+                && incoming.last_refreshed_epoch_secs.is_some())
+            || !self.content_eq(&incoming);
+        *self = incoming;
+        changed
+    }
 }
 
 /// Returns `true` when `path` has a Windows CLI executable extension (`.exe`, `.com`, `.cmd`, `.bat`).
@@ -1878,5 +1927,87 @@ permission denied connecting to podman socket\n"
             resolve_binary_windows("nerdctl", &[pe_only_dir], standard_pathext),
             Some(extensionless_pe)
         );
+    }
+
+    #[test]
+    fn snapshot_content_eq_and_apply_refresh_suppress_noop_and_preserve_on_transient_remote_error()
+    {
+        let ctr = ContainerInfo {
+            runtime: ContainerRuntime::Docker,
+            id: "d65a83cb9752".to_string(),
+            short_id: "d65a83cb9752".to_string(),
+            name: "brave_ramanujan".to_string(),
+            image: "nginx:alpine".to_string(),
+            status: "Up 2m".to_string(),
+            state: ContainerState::Running,
+            ports: vec!["80/tcp".to_string()],
+            compose_project: None,
+        };
+
+        let mut snap = DiscoverySnapshot::default();
+        let initial = DiscoverySnapshot {
+            docker_available: true,
+            docker_containers: vec![ctr.clone()],
+            last_refreshed_epoch_secs: Some(100),
+            refreshing: false,
+            ..Default::default()
+        };
+        assert!(!snap.content_eq(&initial));
+        assert!(snap.apply_refresh(initial.clone()));
+        assert_eq!(snap.docker_containers.len(), 1);
+        assert!(!snap.refreshing);
+
+        // Identical content with newer timestamp -> no repaint needed.
+        let same_later = DiscoverySnapshot {
+            last_refreshed_epoch_secs: Some(115),
+            ..initial.clone()
+        };
+        assert!(snap.content_eq(&same_later));
+        assert!(!snap.apply_refresh(same_later));
+        assert_eq!(snap.last_refreshed_epoch_secs, Some(115));
+
+        // Transitioning refreshing: true -> false forces repaint even with identical content.
+        snap.refreshing = true;
+        assert!(snap.apply_refresh(DiscoverySnapshot {
+            last_refreshed_epoch_secs: Some(120),
+            ..initial.clone()
+        }));
+        assert!(!snap.refreshing);
+
+        // Transient remote error keeps previously discovered containers intact.
+        let transient_err = DiscoverySnapshot {
+            last_refreshed_epoch_secs: Some(135),
+            remote_error: Some("Failed to open channel".to_string()),
+            ..Default::default()
+        };
+        assert!(snap.apply_refresh(transient_err));
+        assert!(snap.docker_available);
+        assert_eq!(snap.docker_containers.len(), 1);
+        assert_eq!(snap.remote_error.as_deref(), Some("Failed to open channel"));
+
+        // Repeating the same transient error does not churn the UI.
+        let same_err = DiscoverySnapshot {
+            last_refreshed_epoch_secs: Some(150),
+            remote_error: Some("Failed to open channel".to_string()),
+            ..Default::default()
+        };
+        assert!(!snap.apply_refresh(same_err));
+
+        // Recovery clears the warning banner and reports changed.
+        assert!(snap.apply_refresh(DiscoverySnapshot {
+            last_refreshed_epoch_secs: Some(165),
+            ..initial.clone()
+        }));
+        assert!(snap.remote_error.is_none());
+
+        // Container state change reports changed.
+        let mut stopped_ctr = ctr;
+        stopped_ctr.state = ContainerState::Exited;
+        assert!(snap.apply_refresh(DiscoverySnapshot {
+            docker_containers: vec![stopped_ctr],
+            last_refreshed_epoch_secs: Some(180),
+            ..initial
+        }));
+        assert_eq!(snap.docker_containers[0].state, ContainerState::Exited);
     }
 }

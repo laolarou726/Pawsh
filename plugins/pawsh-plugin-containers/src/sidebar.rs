@@ -3,15 +3,15 @@
 use crate::discovery::DiscoverySnapshot;
 use crate::i18n::ContainersKey;
 use crate::model::{
-    ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainersPluginConfig,
-    DiscoverySource, KubePodInfo, KubePodPhase, RemoteSessionRef,
+    ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainerTargetSpec,
+    ContainersPluginConfig, DiscoverySource, KubePodInfo, KubePodPhase, RemoteSessionRef,
 };
 use crate::ui_plugin::{ACTIONS, ContainersRuntimeFilter, ContainersUiMsg, ContainersUiState};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, px,
 };
-use pawsh_core::{CoreKey, SplitDirection};
+use pawsh_core::{CoreKey, SessionId, SplitDirection};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ControlSize, EmptyState, IconButton, SearchInput,
@@ -23,21 +23,34 @@ use pawsh_ui::{
     HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme, WorkspaceRenderView,
     render_icon,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+
+fn has_open_session_in_window<S: std::hash::BuildHasher>(
+    spec: &ContainerTargetSpec,
+    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
+    view: &WorkspaceRenderView<'_>,
+) -> bool {
+    view.all_sessions.iter().any(|sess| {
+        open_sessions
+            .get(&sess.session_id)
+            .is_some_and(|existing| existing.matches_session(spec))
+    })
+}
 
 /// Renders the collapsible Containers sidebar panel.
 #[allow(
     clippy::too_many_arguments,
-    reason = "sidebar renderer accepts config, snapshot, source state, remote sessions, kube selection, UI state, view, and sink"
+    reason = "sidebar renderer accepts config, snapshot, source state, remote sessions, kube selection, open sessions, UI state, view, and sink"
 )]
-pub fn render_containers_sidebar(
+pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
     config: &ContainersPluginConfig,
     snapshot: &DiscoverySnapshot,
     active_source: &DiscoverySource,
     pinned_source: Option<&DiscoverySource>,
     available_remote_sessions: &[RemoteSessionRef],
     kube_selection: &(Option<String>, Option<String>, bool),
+    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
     ui_state: &ContainersUiState,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -207,7 +220,8 @@ pub fn render_containers_sidebar(
         );
     }
 
-    if snapshot.refreshing {
+    let is_initial_load = snapshot.last_refreshed_epoch_secs.is_none();
+    if snapshot.refreshing && is_initial_load {
         scroll = scroll.child(
             div()
                 .px(px(10.0))
@@ -220,7 +234,7 @@ pub fn render_containers_sidebar(
     let none_available =
         !snapshot.docker_available && !snapshot.podman_available && !snapshot.kubectl_available;
 
-    if none_available && !snapshot.refreshing && snapshot.last_refreshed_epoch_secs.is_some() {
+    if none_available && snapshot.last_refreshed_epoch_secs.is_some() {
         let retry_sink = Rc::clone(sink);
         let (empty_title, empty_desc) = if let Some(remote) = remote_ref {
             (
@@ -286,6 +300,7 @@ pub fn render_containers_sidebar(
                 &filtered,
                 config,
                 remote_ref,
+                open_sessions,
                 view,
                 theme,
                 motion,
@@ -312,6 +327,7 @@ pub fn render_containers_sidebar(
                 &filtered,
                 config,
                 remote_ref,
+                open_sessions,
                 view,
                 theme,
                 motion,
@@ -333,6 +349,7 @@ pub fn render_containers_sidebar(
                 config,
                 remote_ref,
                 kube_selection,
+                open_sessions,
                 view,
                 theme,
                 motion,
@@ -544,15 +561,16 @@ fn filter_pods<'a>(pods: &'a [KubePodInfo], query_lower: &str) -> Vec<&'a KubePo
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "runtime section renderer accepts runtime metadata, error state, containers, config, remote ref, view, theme, motion, and sink"
+    reason = "runtime section renderer accepts runtime metadata, error state, containers, config, remote ref, open sessions, view, theme, motion, and sink"
 )]
-fn render_runtime_section(
+fn render_runtime_section<S: std::hash::BuildHasher>(
     runtime: ContainerRuntime,
     available: bool,
     error: Option<&str>,
     containers: &[&ContainerInfo],
     config: &ContainersPluginConfig,
     remote_ref: Option<&RemoteSessionRef>,
+    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -649,7 +667,15 @@ fn render_runtime_section(
 
         for container in items {
             sec = sec.child(render_container_row(
-                container, row_idx, config, remote_ref, view, theme, motion, sink,
+                container,
+                row_idx,
+                config,
+                remote_ref,
+                open_sessions,
+                view,
+                theme,
+                motion,
+                sink,
             ));
             row_idx += 1;
         }
@@ -660,13 +686,14 @@ fn render_runtime_section(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "container row renderer accepts container info, index, config, remote ref, view, theme, motion, and sink"
+    reason = "container row renderer accepts container info, index, config, remote ref, open sessions, view, theme, motion, and sink"
 )]
-fn render_container_row(
+fn render_container_row<S: std::hash::BuildHasher>(
     container: &ContainerInfo,
     row_idx: usize,
     config: &ContainersPluginConfig,
     remote_ref: Option<&RemoteSessionRef>,
+    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -675,14 +702,15 @@ fn render_container_row(
     let ct = &theme.components;
     let tone = container_state_tone(container.state);
     let state_label = view.msg(container.state.message_key());
+    let elem_id = (container.runtime as usize) * 10_000 + row_idx;
 
-    let exec_target = container
-        .to_target_spec_for_source(ContainerSessionMode::Exec, config, remote_ref)
-        .to_session_target();
-    let split_target = exec_target.clone();
-    let logs_target = container
-        .to_target_spec_for_source(ContainerSessionMode::Logs, config, remote_ref)
-        .to_session_target();
+    let exec_spec =
+        container.to_target_spec_for_source(ContainerSessionMode::Exec, config, remote_ref);
+    let split_target = exec_spec.to_session_target();
+    let logs_spec =
+        container.to_target_spec_for_source(ContainerSessionMode::Logs, config, remote_ref);
+    let exec_open = has_open_session_in_window(&exec_spec, open_sessions, view);
+    let logs_open = has_open_session_in_window(&logs_spec, open_sessions, view);
 
     let exec_sink = Rc::clone(sink);
     let split_sink = Rc::clone(sink);
@@ -701,23 +729,32 @@ fn render_container_row(
     if container.state.is_running() {
         actions = actions.child(
             Button::new(
-                ("ctr-exec", row_idx),
+                ("ctr-exec", elem_id),
                 view.msg(ContainersKey::SidebarActionExec),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
             .size(ControlSize::Xs)
             .icon(IconName::Terminal)
-            .tooltip(view.msg(ContainersKey::TooltipExecShell))
+            .selected(exec_open)
+            .tooltip(view.msg(if exec_open {
+                ContainersKey::TooltipSwitchExecShell
+            } else {
+                ContainersKey::TooltipExecShell
+            }))
             .motion(motion)
             .on_click(move |window, cx| {
                 cx.stop_propagation();
-                exec_sink(HostAction::OpenTab(exec_target.clone()), window, cx);
+                exec_sink(
+                    ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(exec_spec.clone())),
+                    window,
+                    cx,
+                );
             }),
         );
         if split_enabled {
             actions = actions.child(
-                IconButton::new(("ctr-split", row_idx), IconName::SplitHorizontal, ct)
+                IconButton::new(("ctr-split", elem_id), IconName::SplitHorizontal, ct)
                     .variant(ButtonVariant::Ghost)
                     .box_size(20.0)
                     .icon_size(12.0)
@@ -740,17 +777,26 @@ fn render_container_row(
 
     actions = actions.child(
         Button::new(
-            ("ctr-logs", row_idx),
+            ("ctr-logs", elem_id),
             view.msg(ContainersKey::SidebarActionLogs),
             ct,
         )
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Xs)
-        .tooltip(view.msg(ContainersKey::TooltipStreamLogs))
+        .selected(logs_open)
+        .tooltip(view.msg(if logs_open {
+            ContainersKey::TooltipSwitchLogs
+        } else {
+            ContainersKey::TooltipStreamLogs
+        }))
         .motion(motion)
         .on_click(move |window, cx| {
             cx.stop_propagation();
-            logs_sink(HostAction::OpenTab(logs_target.clone()), window, cx);
+            logs_sink(
+                ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(logs_spec.clone())),
+                window,
+                cx,
+            );
         }),
     );
 
@@ -761,7 +807,7 @@ fn render_container_row(
     };
 
     div()
-        .id(("container-card", row_idx))
+        .id(("container-card", elem_id))
         .mx(ui_rem(8.0))
         .px(ui_rem(8.0))
         .py(ui_rem(view.density().sidebar_row_py))
@@ -836,14 +882,15 @@ fn render_container_row(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "Kubernetes section renderer accepts snapshot, pods, config, remote ref, selection, view, theme, motion, and sink"
+    reason = "Kubernetes section renderer accepts snapshot, pods, config, remote ref, selection, open sessions, view, theme, motion, and sink"
 )]
-fn render_kubernetes_section(
+fn render_kubernetes_section<S: std::hash::BuildHasher>(
     snapshot: &DiscoverySnapshot,
     pods: &[&KubePodInfo],
     config: &ContainersPluginConfig,
     remote_ref: Option<&RemoteSessionRef>,
     kube_selection: &(Option<String>, Option<String>, bool),
+    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -1013,7 +1060,15 @@ fn render_kubernetes_section(
 
     for (idx, pod) in pods.iter().enumerate() {
         sec = sec.child(render_pod_card(
-            pod, idx, config, remote_ref, view, theme, motion, sink,
+            pod,
+            idx,
+            config,
+            remote_ref,
+            open_sessions,
+            view,
+            theme,
+            motion,
+            sink,
         ));
     }
 
@@ -1022,13 +1077,14 @@ fn render_kubernetes_section(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "pod card renderer accepts pod info, index, config, remote ref, view, theme, motion, and sink"
+    reason = "pod card renderer accepts pod info, index, config, remote ref, open sessions, view, theme, motion, and sink"
 )]
-fn render_pod_card(
+fn render_pod_card<S: std::hash::BuildHasher>(
     pod: &KubePodInfo,
     pod_idx: usize,
     config: &ContainersPluginConfig,
     remote_ref: Option<&RemoteSessionRef>,
+    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
     view: &WorkspaceRenderView<'_>,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
@@ -1093,17 +1149,16 @@ fn render_pod_card(
 
     if pod.containers.len() <= 1 {
         let single_c = pod.containers.first().cloned();
-        let exec_target = pod
-            .to_target_spec_for_source(
-                single_c.clone(),
-                ContainerSessionMode::Exec,
-                config,
-                remote_ref,
-            )
-            .to_session_target();
-        let logs_target = pod
-            .to_target_spec_for_source(single_c, ContainerSessionMode::Logs, config, remote_ref)
-            .to_session_target();
+        let exec_spec = pod.to_target_spec_for_source(
+            single_c.clone(),
+            ContainerSessionMode::Exec,
+            config,
+            remote_ref,
+        );
+        let logs_spec =
+            pod.to_target_spec_for_source(single_c, ContainerSessionMode::Logs, config, remote_ref);
+        let exec_open = has_open_session_in_window(&exec_spec, open_sessions, view);
+        let logs_open = has_open_session_in_window(&logs_spec, open_sessions, view);
         let exec_sink = Rc::clone(sink);
         let logs_sink = Rc::clone(sink);
         card = card.child(
@@ -1122,9 +1177,19 @@ fn render_pod_card(
                     .variant(ButtonVariant::Subtle)
                     .size(ControlSize::Xs)
                     .icon(IconName::Terminal)
+                    .selected(exec_open)
+                    .tooltip(view.msg(if exec_open {
+                        ContainersKey::TooltipSwitchExecShell
+                    } else {
+                        ContainersKey::TooltipExecShell
+                    }))
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        exec_sink(HostAction::OpenTab(exec_target.clone()), window, cx);
+                        exec_sink(
+                            ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(exec_spec.clone())),
+                            window,
+                            cx,
+                        );
                     }),
                 )
                 .child(
@@ -1135,31 +1200,39 @@ fn render_pod_card(
                     )
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Xs)
+                    .selected(logs_open)
+                    .tooltip(view.msg(if logs_open {
+                        ContainersKey::TooltipSwitchLogs
+                    } else {
+                        ContainersKey::TooltipStreamLogs
+                    }))
                     .motion(motion)
                     .on_click(move |window, cx| {
-                        logs_sink(HostAction::OpenTab(logs_target.clone()), window, cx);
+                        logs_sink(
+                            ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(logs_spec.clone())),
+                            window,
+                            cx,
+                        );
                     }),
                 ),
         );
     } else {
         // Multi-container pod: explicit per-container Exec & Logs controls
         for (c_idx, cname) in pod.containers.iter().enumerate() {
-            let exec_target = pod
-                .to_target_spec_for_source(
-                    Some(cname.clone()),
-                    ContainerSessionMode::Exec,
-                    config,
-                    remote_ref,
-                )
-                .to_session_target();
-            let logs_target = pod
-                .to_target_spec_for_source(
-                    Some(cname.clone()),
-                    ContainerSessionMode::Logs,
-                    config,
-                    remote_ref,
-                )
-                .to_session_target();
+            let exec_spec = pod.to_target_spec_for_source(
+                Some(cname.clone()),
+                ContainerSessionMode::Exec,
+                config,
+                remote_ref,
+            );
+            let logs_spec = pod.to_target_spec_for_source(
+                Some(cname.clone()),
+                ContainerSessionMode::Logs,
+                config,
+                remote_ref,
+            );
+            let exec_open = has_open_session_in_window(&exec_spec, open_sessions, view);
+            let logs_open = has_open_session_in_window(&logs_spec, open_sessions, view);
             let exec_sink = Rc::clone(sink);
             let logs_sink = Rc::clone(sink);
             let elem_key = pod_idx * 32 + c_idx;
@@ -1195,9 +1268,21 @@ fn render_pod_card(
                                 )
                                 .variant(ButtonVariant::Subtle)
                                 .size(ControlSize::Xs)
+                                .selected(exec_open)
+                                .tooltip(view.msg(if exec_open {
+                                    ContainersKey::TooltipSwitchExecShell
+                                } else {
+                                    ContainersKey::TooltipExecShell
+                                }))
                                 .motion(motion)
                                 .on_click(move |window, cx| {
-                                    exec_sink(HostAction::OpenTab(exec_target.clone()), window, cx);
+                                    exec_sink(
+                                        ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(
+                                            exec_spec.clone(),
+                                        )),
+                                        window,
+                                        cx,
+                                    );
                                 }),
                             )
                             .child(
@@ -1208,9 +1293,21 @@ fn render_pod_card(
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ControlSize::Xs)
+                                .selected(logs_open)
+                                .tooltip(view.msg(if logs_open {
+                                    ContainersKey::TooltipSwitchLogs
+                                } else {
+                                    ContainersKey::TooltipStreamLogs
+                                }))
                                 .motion(motion)
                                 .on_click(move |window, cx| {
-                                    logs_sink(HostAction::OpenTab(logs_target.clone()), window, cx);
+                                    logs_sink(
+                                        ACTIONS.message(ContainersUiMsg::OpenOrFocusTarget(
+                                            logs_spec.clone(),
+                                        )),
+                                        window,
+                                        cx,
+                                    );
                                 }),
                             ),
                     ),

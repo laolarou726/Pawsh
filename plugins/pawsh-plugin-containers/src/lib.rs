@@ -35,8 +35,10 @@ pub use model::{
     parse_container_uri,
 };
 pub use plugin::{
-    ContainersPlugin, ContainersSharedState, RemoteSessionCandidate, containers_capabilities,
-    resolve_remote_runner, spawn_background_discovery, spawn_background_discovery_for_source,
+    ContainersPlugin, ContainersSharedState, DiscoveryRefreshMode, RemoteSessionCandidate,
+    containers_capabilities, resolve_remote_runner, spawn_background_discovery,
+    spawn_background_discovery_for_source, spawn_background_discovery_for_source_with_mode,
+    spawn_background_discovery_with_mode,
 };
 pub use quick_connect::ContainersQuickConnectProvider;
 pub use transport::{ContainerPtyTransport, ContainerTransportProvider};

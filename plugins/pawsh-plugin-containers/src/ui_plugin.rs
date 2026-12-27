@@ -1,10 +1,10 @@
 //! GPUI 0.3 [`UiPlugin`] implementation for `"pawsh.containers"`.
 
 use crate::i18n::ContainersKey;
-use crate::model::DiscoverySource;
+use crate::model::{ContainerSessionMode, ContainerTargetSpec, DiscoverySource};
 use crate::plugin::{
-    ContainersSharedState, RemoteSessionCandidate, containers_capabilities,
-    spawn_background_discovery, spawn_background_discovery_for_source,
+    ContainersSharedState, DiscoveryRefreshMode, RemoteSessionCandidate, containers_capabilities,
+    spawn_background_discovery_for_source_with_mode, spawn_background_discovery_with_mode,
 };
 use crate::settings_tab::render_containers_settings_tab;
 use crate::sidebar::render_containers_sidebar;
@@ -14,7 +14,7 @@ use gpui_kit::{
     Styled, Task, Window, div,
 };
 use parking_lot::RwLock;
-use pawsh_core::{ConnectionState, PluginId};
+use pawsh_core::{ConnectionState, PaneId, PluginId, SessionId, TabId};
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, PluginActions, PluginCapabilities,
     SettingsSearchItem, SettingsTabDescriptor, TitlebarSlot,
@@ -69,6 +69,16 @@ pub enum ContainersUiMsg {
     ToggleShowStopped,
     ToggleRemoteDiscovery,
     ToggleFollowActiveRemote,
+    OpenOrFocusTarget(ContainerTargetSpec),
+}
+
+#[derive(Clone, Debug)]
+struct WindowSessionEntry {
+    tab_id: TabId,
+    pane_id: Option<PaneId>,
+    session_id: SessionId,
+    connection_state: ConnectionState,
+    is_active: bool,
 }
 
 /// Foreground GPUI state for the Containers sidebar.
@@ -83,10 +93,11 @@ pub struct ContainersUiState {
 pub struct ContainersUiPlugin {
     shared: Arc<RwLock<ContainersSharedState>>,
     ui_state: ContainersUiState,
+    window_sessions: Vec<WindowSessionEntry>,
     sidebar_presence: PresenceController,
     poll_task: Option<Task<()>>,
     ui_refresh_task: Option<Task<()>>,
-    pending_refresh: bool,
+    pending_refresh: Option<DiscoveryRefreshMode>,
 }
 
 impl ContainersUiPlugin {
@@ -95,16 +106,59 @@ impl ContainersUiPlugin {
         Self {
             shared,
             ui_state: ContainersUiState::default(),
+            window_sessions: Vec::new(),
             sidebar_presence: PresenceController::new(initially_open, &MotionPolicy::instant())
                 .with_spring(SpringPreset::Smooth),
             poll_task: None,
             ui_refresh_task: None,
-            pending_refresh: false,
+            pending_refresh: None,
         }
     }
 
     pub fn ui_state(&self) -> &ContainersUiState {
         &self.ui_state
+    }
+
+    fn queue_refresh(&mut self, mode: DiscoveryRefreshMode) {
+        self.pending_refresh = match (self.pending_refresh, mode) {
+            (Some(DiscoveryRefreshMode::Interactive), _)
+            | (_, DiscoveryRefreshMode::Interactive) => Some(DiscoveryRefreshMode::Interactive),
+            _ => Some(DiscoveryRefreshMode::Background),
+        };
+    }
+
+    fn find_matching_window_session(
+        &self,
+        spec: &ContainerTargetSpec,
+    ) -> Option<WindowSessionEntry> {
+        let matched_ids: Vec<SessionId> = {
+            let st = self.shared.read();
+            self.window_sessions
+                .iter()
+                .filter(|entry| {
+                    st.open_sessions
+                        .get(&entry.session_id)
+                        .is_some_and(|existing| existing.matches_session(spec))
+                })
+                .map(|entry| entry.session_id)
+                .collect()
+        };
+        if matched_ids.is_empty() {
+            return None;
+        }
+        let state_rank = |state: &ConnectionState| match state {
+            ConnectionState::Connecting
+            | ConnectionState::Authenticating
+            | ConnectionState::Connected
+            | ConnectionState::Reconnecting { .. } => 0u8,
+            ConnectionState::Disconnected { .. } => 1u8,
+            ConnectionState::Failed { .. } => 2u8,
+        };
+        self.window_sessions
+            .iter()
+            .filter(|entry| matched_ids.contains(&entry.session_id))
+            .min_by_key(|entry| (state_rank(&entry.connection_state), !entry.is_active))
+            .cloned()
     }
 
     /// Pure message processor callable from both GPUI `handle_message` and headless unit tests.
@@ -119,14 +173,14 @@ impl ContainersUiPlugin {
                     (st.config.sidebar_open, st.config.to_toml())
                 };
                 if opening {
-                    self.pending_refresh = true;
+                    self.queue_refresh(DiscoveryRefreshMode::Background);
                 } else {
                     self.ui_state.search_focused = false;
                 }
                 ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::RefreshNow => {
-                self.pending_refresh = true;
+                self.queue_refresh(DiscoveryRefreshMode::Interactive);
                 self.shared.read().wake_poll_loop();
                 vec![HostAction::NotifyPluginUi]
             }
@@ -138,7 +192,7 @@ impl ContainersUiPlugin {
                     st.bump_revision();
                     st.wake_poll_loop();
                 }
-                self.pending_refresh = true;
+                self.queue_refresh(DiscoveryRefreshMode::Background);
                 vec![HostAction::NotifyPluginUi]
             }
             ContainersUiMsg::FollowActiveSource => {
@@ -148,7 +202,7 @@ impl ContainersUiPlugin {
                     st.bump_revision();
                     st.wake_poll_loop();
                 }
-                self.pending_refresh = true;
+                self.queue_refresh(DiscoveryRefreshMode::Background);
                 vec![HostAction::NotifyPluginUi]
             }
             ContainersUiMsg::SetRuntimeFilter(filter) => {
@@ -186,7 +240,7 @@ impl ContainersUiPlugin {
                         Some(st.config.to_toml())
                     }
                 };
-                self.pending_refresh = true;
+                self.queue_refresh(DiscoveryRefreshMode::Interactive);
                 match cfg_to_save {
                     Some(cfg) => ACTIONS.save_config_and_notify(cfg),
                     None => vec![HostAction::NotifyPluginUi],
@@ -210,7 +264,7 @@ impl ContainersUiPlugin {
                         Some(st.config.to_toml())
                     }
                 };
-                self.pending_refresh = true;
+                self.queue_refresh(DiscoveryRefreshMode::Interactive);
                 match cfg_to_save {
                     Some(cfg) => ACTIONS.save_config_and_notify(cfg),
                     None => vec![HostAction::NotifyPluginUi],
@@ -232,7 +286,7 @@ impl ContainersUiPlugin {
                         Some(st.config.to_toml())
                     }
                 };
-                self.pending_refresh = true;
+                self.queue_refresh(DiscoveryRefreshMode::Interactive);
                 match cfg_to_save {
                     Some(cfg) => ACTIONS.save_config_and_notify(cfg),
                     None => vec![HostAction::NotifyPluginUi],
@@ -305,7 +359,7 @@ impl ContainersUiPlugin {
                     st.wake_poll_loop();
                     st.config.to_toml()
                 };
-                self.pending_refresh = true;
+                self.queue_refresh(DiscoveryRefreshMode::Background);
                 ACTIONS.save_config_and_notify(cfg)
             }
             ContainersUiMsg::ToggleFollowActiveRemote => {
@@ -320,12 +374,110 @@ impl ContainersUiPlugin {
                 };
                 ACTIONS.save_config_and_notify(cfg)
             }
+            ContainersUiMsg::OpenOrFocusTarget(spec) => {
+                if let Some(existing) = self.find_matching_window_session(&spec) {
+                    let focus_action = match existing.pane_id {
+                        Some(pane_id) => HostAction::FocusSession {
+                            tab_id: existing.tab_id,
+                            pane_id,
+                        },
+                        None => HostAction::SelectTab(existing.tab_id),
+                    };
+                    let should_reconnect = match &existing.connection_state {
+                        ConnectionState::Failed { .. } => true,
+                        ConnectionState::Disconnected { reason } => {
+                            spec.mode() == ContainerSessionMode::Exec || reason.is_some()
+                        }
+                        _ => false,
+                    };
+                    if should_reconnect {
+                        vec![
+                            focus_action,
+                            HostAction::ReconnectSession(existing.session_id),
+                        ]
+                    } else {
+                        vec![focus_action]
+                    }
+                } else {
+                    vec![HostAction::OpenTab(spec.to_session_target())]
+                }
+            }
         }
     }
 
-    fn sync_view_state(&self, view: &WorkspaceRenderView<'_>) -> bool {
+    /// Pure lifecycle event processor callable from both GPUI `handle_event` and unit tests.
+    pub fn process_host_event(
+        &mut self,
+        event: &HostEvent,
+    ) -> (Vec<HostAction>, Option<DiscoverySource>) {
+        match event {
+            HostEvent::SessionOpened { session_id, target } => {
+                let _ = self.shared.write().record_open_session(*session_id, target);
+            }
+            HostEvent::TabOpened { tab_id, session_id } => {
+                if !self
+                    .window_sessions
+                    .iter()
+                    .any(|e| e.session_id == *session_id)
+                {
+                    self.window_sessions.push(WindowSessionEntry {
+                        tab_id: *tab_id,
+                        pane_id: None,
+                        session_id: *session_id,
+                        connection_state: ConnectionState::Connecting,
+                        is_active: true,
+                    });
+                }
+            }
+            HostEvent::TabClosed { tab_id } => {
+                self.window_sessions.retain(|e| e.tab_id != *tab_id);
+            }
+            HostEvent::SessionClosed { session_id } => {
+                self.window_sessions.retain(|e| e.session_id != *session_id);
+                if self.shared.write().remove_session(*session_id) {
+                    return (vec![HostAction::NotifyPluginUi], None);
+                }
+            }
+            HostEvent::SessionStateChanged { session_id, state } => {
+                for entry in &mut self.window_sessions {
+                    if entry.session_id == *session_id {
+                        entry.connection_state = state.clone();
+                    }
+                }
+                match state {
+                    ConnectionState::Disconnected { .. } | ConnectionState::Failed { .. } => {
+                        if self.shared.write().remove_remote_session(*session_id) {
+                            return (vec![HostAction::NotifyPluginUi], None);
+                        }
+                    }
+                    ConnectionState::Connected => {
+                        let target_source = {
+                            let st = self.shared.read();
+                            if st.config.sidebar_open
+                                && st.config.remote_discovery_enabled
+                                && st.active_source.remote_session_id() == Some(*session_id)
+                            {
+                                Some(st.active_source.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        return (Vec::new(), target_source);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        (Vec::new(), None)
+    }
+
+    fn sync_shared_view_state(&self, view: &WorkspaceRenderView<'_>) -> bool {
         let mut st = self.shared.write();
         st.sync_services(view.services);
+        if let Some(sess) = view.active_session {
+            let _ = st.record_open_session(sess.id, &sess.target);
+        }
         let active = view.active_session.map(|sess| {
             (
                 sess.id,
@@ -348,6 +500,21 @@ impl ContainersUiPlugin {
         st.sync_from_workspace_sessions(active, &candidates)
     }
 
+    fn sync_view_state(&mut self, view: &WorkspaceRenderView<'_>) -> bool {
+        self.window_sessions = view
+            .all_sessions
+            .iter()
+            .map(|sess| WindowSessionEntry {
+                tab_id: sess.tab_id,
+                pane_id: Some(sess.pane_id),
+                session_id: sess.session_id,
+                connection_state: sess.connection_state.clone(),
+                is_active: sess.is_active,
+            })
+            .collect();
+        self.sync_shared_view_state(view)
+    }
+
     fn ensure_ui_refresh_task(&mut self, window: &mut Window, cx: &mut App) {
         if self.ui_refresh_task.is_some() {
             return;
@@ -366,10 +533,9 @@ impl ContainersUiPlugin {
     }
 
     fn flush_pending_refresh(&mut self, window: &Window, cx: &mut App) {
-        if !self.pending_refresh {
+        let Some(mode) = self.pending_refresh.take() else {
             return;
-        }
-        self.pending_refresh = false;
+        };
         // Under GPUI `TestScheduler`, external OS discovery threads waking a GPUI task's
         // `Waker` via `oneshot::Sender::send` trip `TestScheduler::assert_correct_thread()`.
         if cx.is_test() {
@@ -377,18 +543,21 @@ impl ContainersUiPlugin {
         }
         let window_handle = window.window_handle();
         let shared = Arc::clone(&self.shared);
-        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-        spawn_background_discovery(
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        spawn_background_discovery_with_mode(
             shared,
-            Some(Box::new(move || {
-                let _ = tx.send(());
+            mode,
+            Some(Box::new(move |changed| {
+                let _ = tx.send(changed);
             })),
         );
         cx.spawn(async move |cx| {
-            let _ = cx.background_executor().spawn(rx).await;
-            let _ = window_handle.update(cx, |_, window, _| {
-                window.refresh();
-            });
+            let changed = cx.background_executor().spawn(rx).await.unwrap_or(false);
+            if changed {
+                let _ = window_handle.update(cx, |_, window, _| {
+                    window.refresh();
+                });
+            }
         })
         .detach();
     }
@@ -435,19 +604,21 @@ impl ContainersUiPlugin {
                     continue;
                 }
 
-                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-                spawn_background_discovery(
+                let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+                spawn_background_discovery_with_mode(
                     Arc::clone(&shared),
-                    Some(Box::new(move || {
-                        let _ = tx.send(());
+                    DiscoveryRefreshMode::Background,
+                    Some(Box::new(move |changed| {
+                        let _ = tx.send(changed);
                     })),
                 );
-                let _ = bg.spawn(rx).await;
-                if window_handle
-                    .update(cx, |_, window, _| {
-                        window.refresh();
-                    })
-                    .is_err()
+                let changed = bg.spawn(rx).await.unwrap_or(false);
+                if changed
+                    && window_handle
+                        .update(cx, |_, window, _| {
+                            window.refresh();
+                        })
+                        .is_err()
                 {
                     break;
                 }
@@ -521,7 +692,7 @@ impl UiPlugin for ContainersUiPlugin {
     ) -> Vec<HostAction> {
         self.ensure_ui_refresh_task(window, cx);
         self.ensure_poll_task(window, cx);
-        self.pending_refresh = true;
+        self.queue_refresh(DiscoveryRefreshMode::Background);
         self.flush_pending_refresh(window, cx);
         Vec::new()
     }
@@ -535,7 +706,10 @@ impl UiPlugin for ContainersUiPlugin {
     }
 
     fn subscribed_events(&self) -> HookFlags {
-        HookFlags::ON_SESSION_CLOSED | HookFlags::ON_STATE_CHANGED
+        HookFlags::ON_SESSION_OPENED
+            | HookFlags::ON_SESSION_CLOSED
+            | HookFlags::ON_STATE_CHANGED
+            | HookFlags::ON_TAB_LIFECYCLE
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
@@ -552,35 +726,25 @@ impl UiPlugin for ContainersUiPlugin {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<HostAction> {
-        match event {
-            HostEvent::SessionClosed { session_id } => {
-                if self.shared.write().remove_session(*session_id) {
-                    return vec![HostAction::NotifyPluginUi];
-                }
-            }
+        let (actions, refresh_source) = self.process_host_event(event);
+        if let Some(source) = refresh_source {
+            spawn_background_discovery_for_source_with_mode(
+                Arc::clone(&self.shared),
+                source,
+                DiscoveryRefreshMode::Background,
+                None,
+            );
+            self.ensure_ui_refresh_task(window, cx);
+        } else if matches!(
+            event,
             HostEvent::SessionStateChanged {
-                session_id,
                 state: ConnectionState::Connected,
-            } => {
-                let target_source = {
-                    let st = self.shared.read();
-                    if st.config.sidebar_open
-                        && st.config.remote_discovery_enabled
-                        && st.active_source.remote_session_id() == Some(*session_id)
-                    {
-                        Some(st.active_source.clone())
-                    } else {
-                        None
-                    }
-                };
-                if let Some(source) = target_source {
-                    spawn_background_discovery_for_source(Arc::clone(&self.shared), source, None);
-                }
-                self.ensure_ui_refresh_task(window, cx);
+                ..
             }
-            _ => {}
+        ) {
+            self.ensure_ui_refresh_task(window, cx);
         }
-        Vec::new()
+        actions
     }
 
     fn handle_message(
@@ -726,10 +890,22 @@ impl UiPlugin for ContainersUiPlugin {
 
         let needs_refresh = self.sync_view_state(view);
         if needs_refresh {
-            spawn_background_discovery(Arc::clone(&self.shared), None);
+            spawn_background_discovery_with_mode(
+                Arc::clone(&self.shared),
+                DiscoveryRefreshMode::Background,
+                None,
+            );
         }
 
-        let (config, snapshot, active_source, pinned_source, available_remotes, kube_selection) = {
+        let (
+            config,
+            snapshot,
+            active_source,
+            pinned_source,
+            available_remotes,
+            kube_selection,
+            open_sessions,
+        ) = {
             let st = self.shared.read();
             (
                 st.config.clone(),
@@ -738,6 +914,7 @@ impl UiPlugin for ContainersUiPlugin {
                 st.pinned_source.clone(),
                 st.available_remote_sessions.clone(),
                 st.active_kube_selection(),
+                st.open_sessions.clone(),
             )
         };
         let target_width = view
@@ -752,6 +929,7 @@ impl UiPlugin for ContainersUiPlugin {
             pinned_source.as_ref(),
             &available_remotes,
             &kube_selection,
+            &open_sessions,
             &self.ui_state,
             view,
             sink,
@@ -832,7 +1010,7 @@ impl UiPlugin for ContainersUiPlugin {
         if tab_id != TAB_CONTAINERS {
             return None;
         }
-        let _ = self.sync_view_state(view);
+        let _ = self.sync_shared_view_state(view);
         let (config, snapshot, active_source) = {
             let st = self.shared.read();
             (
@@ -904,7 +1082,10 @@ mod tests {
         assert_eq!(tabs[0].label, "containers.settings.tab_label");
         assert_eq!(
             ui.subscribed_events(),
-            HookFlags::ON_SESSION_CLOSED | HookFlags::ON_STATE_CHANGED
+            HookFlags::ON_SESSION_OPENED
+                | HookFlags::ON_SESSION_CLOSED
+                | HookFlags::ON_STATE_CHANGED
+                | HookFlags::ON_TAB_LIFECYCLE
         );
     }
 
@@ -972,7 +1153,7 @@ mod tests {
             active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
             chrome_layout: pawsh_ui::ChromeLayoutState::default(),
             tabs: &[],
-            active_tab: pawsh_core::TabId::new(),
+            active_tab: TabId::new(),
             active_pane: None,
             active_session: None,
             active_cursor: None,
@@ -1014,7 +1195,7 @@ mod tests {
     fn ui_plugin_isolates_remote_kube_selection_and_source_toggles() {
         let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
         let mut ui = ContainersUiPlugin::new(Arc::clone(&shared));
-        let remote_sid = pawsh_core::SessionId::new();
+        let remote_sid = SessionId::new();
         let remote_src = DiscoverySource::Remote(crate::model::RemoteSessionRef {
             session_id: remote_sid,
             label: "staging".to_string(),
@@ -1063,5 +1244,227 @@ mod tests {
         ui.process_message(ContainersUiMsg::ToggleFollowActiveRemote);
         assert!(shared.read().config.follow_active_remote);
         assert!(shared.read().pinned_source.is_none());
+    }
+
+    #[test]
+    fn open_or_focus_target_reuses_existing_sessions_and_reconnects_when_needed() {
+        use crate::model::{ContainerRuntime, ContainerTargetSpec, RemoteSessionRef};
+        use pawsh_ui::ActiveSessionSummary;
+
+        let shared = Arc::new(RwLock::new(ContainersSharedState::default()));
+        let mut ui = ContainersUiPlugin::new(Arc::clone(&shared));
+        let remote_sid = SessionId::new();
+        let remote = RemoteSessionRef {
+            session_id: remote_sid,
+            label: "vps".to_string(),
+            subtitle: None,
+        };
+        let make_spec = |mode| ContainerTargetSpec::Container {
+            runtime: ContainerRuntime::Docker,
+            container_id: "d65a83cb975200001111".to_string(),
+            container_name: "brave_ramanujan".to_string(),
+            mode,
+            shell: Some("/bin/bash".to_string()),
+            fallback_shell: Some("/bin/sh".to_string()),
+            user: None,
+            tail_lines: 200,
+            follow: true,
+            timestamps: false,
+            remote_session_id: Some(remote.session_id),
+            remote_label: Some(remote.label.clone()),
+        };
+
+        let exec_spec = make_spec(ContainerSessionMode::Exec);
+        let logs_spec = make_spec(ContainerSessionMode::Logs);
+
+        // 1. First click emits OpenTab.
+        let actions = ui.process_message(ContainersUiMsg::OpenOrFocusTarget(exec_spec.clone()));
+        assert!(matches!(actions.as_slice(), [HostAction::OpenTab(_)]));
+
+        // 2. Immediately after SessionOpened + TabOpened (before render_sidebar), repeated click
+        //    emits SelectTab instead of creating a duplicate tab.
+        let exec_tab = TabId::new();
+        let exec_sess = SessionId::new();
+        let _ = ui.process_host_event(&HostEvent::SessionOpened {
+            session_id: exec_sess,
+            target: exec_spec.to_session_target(),
+        });
+        let _ = ui.process_host_event(&HostEvent::TabOpened {
+            tab_id: exec_tab,
+            session_id: exec_sess,
+        });
+
+        let actions = ui.process_message(ContainersUiMsg::OpenOrFocusTarget(exec_spec.clone()));
+        assert!(matches!(
+            actions.as_slice(),
+            [HostAction::SelectTab(tid)] if *tid == exec_tab
+        ));
+
+        // Logs mode still opens its own separate tab.
+        let logs_actions =
+            ui.process_message(ContainersUiMsg::OpenOrFocusTarget(logs_spec.clone()));
+        assert!(matches!(logs_actions.as_slice(), [HostAction::OpenTab(_)]));
+
+        let logs_tab = TabId::new();
+        let logs_sess = SessionId::new();
+        let _ = ui.process_host_event(&HostEvent::SessionOpened {
+            session_id: logs_sess,
+            target: logs_spec.to_session_target(),
+        });
+        let _ = ui.process_host_event(&HostEvent::TabOpened {
+            tab_id: logs_tab,
+            session_id: logs_sess,
+        });
+
+        // 3. After sync_view_state populates pane_id, clicks emit FocusSession { tab_id, pane_id }.
+        let exec_pane = PaneId::new();
+        let logs_pane = PaneId::new();
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = MotionPolicy::instant();
+        let sessions = vec![
+            ActiveSessionSummary {
+                tab_id: exec_tab,
+                pane_id: exec_pane,
+                session_id: exec_sess,
+                transport_id: "docker".to_string(),
+                icon_path: None,
+                title: "brave_ramanujan @ vps".to_string(),
+                subtitle: String::new(),
+                connection_state: ConnectionState::Connected,
+                is_active: false,
+            },
+            ActiveSessionSummary {
+                tab_id: logs_tab,
+                pane_id: logs_pane,
+                session_id: logs_sess,
+                transport_id: "docker".to_string(),
+                icon_path: None,
+                title: "brave_ramanujan (logs) @ vps".to_string(),
+                subtitle: String::new(),
+                connection_state: ConnectionState::Disconnected { reason: None },
+                is_active: false,
+            },
+        ];
+        let view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: exec_tab,
+            active_pane: Some(exec_pane),
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &sessions,
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1200.0), gpui_kit::px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let _ = ui.sync_view_state(&view);
+
+        // Connected Exec -> FocusSession only.
+        let actions = ui.process_message(ContainersUiMsg::OpenOrFocusTarget(exec_spec.clone()));
+        assert!(matches!(
+            actions.as_slice(),
+            [HostAction::FocusSession { tab_id, pane_id }]
+                if *tab_id == exec_tab && *pane_id == exec_pane
+        ));
+
+        // Cleanly exited Logs -> FocusSession only (do not re-run logs unexpectedly).
+        let actions = ui.process_message(ContainersUiMsg::OpenOrFocusTarget(logs_spec.clone()));
+        assert!(matches!(
+            actions.as_slice(),
+            [HostAction::FocusSession { tab_id, pane_id }]
+                if *tab_id == logs_tab && *pane_id == logs_pane
+        ));
+
+        // Disconnected Exec -> FocusSession + ReconnectSession.
+        let _ = ui.process_host_event(&HostEvent::SessionStateChanged {
+            session_id: exec_sess,
+            state: ConnectionState::Disconnected { reason: None },
+        });
+        let actions = ui.process_message(ContainersUiMsg::OpenOrFocusTarget(exec_spec.clone()));
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                HostAction::FocusSession { tab_id, pane_id },
+                HostAction::ReconnectSession(sid)
+            ] if *tab_id == exec_tab && *pane_id == exec_pane && *sid == exec_sess
+        ));
+
+        // Failed Logs -> FocusSession + ReconnectSession.
+        let _ = ui.process_host_event(&HostEvent::SessionStateChanged {
+            session_id: logs_sess,
+            state: ConnectionState::Failed {
+                error: "channel limit".to_string(),
+            },
+        });
+        let actions = ui.process_message(ContainersUiMsg::OpenOrFocusTarget(logs_spec));
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                HostAction::FocusSession { tab_id, pane_id },
+                HostAction::ReconnectSession(sid)
+            ] if *tab_id == logs_tab && *pane_id == logs_pane && *sid == logs_sess
+        ));
+
+        // 4. Closing Exec session allows opening a new tab on next click.
+        let _ = ui.process_host_event(&HostEvent::SessionClosed {
+            session_id: exec_sess,
+        });
+        let actions = ui.process_message(ContainersUiMsg::OpenOrFocusTarget(exec_spec));
+        assert!(matches!(actions.as_slice(), [HostAction::OpenTab(_)]));
+    }
+
+    #[tokio::test]
+    async fn background_refresh_on_unchanged_snapshot_does_not_flicker_or_bump_revision() {
+        let shared = Arc::new(RwLock::new(ContainersSharedState {
+            active: true,
+            ..Default::default()
+        }));
+        {
+            let mut st = shared.write();
+            st.set_runtime_handle(tokio::runtime::Handle::current());
+            st.config.docker_binary = "pawsh-missing-docker-cli-9999".to_string();
+            st.config.podman_binary = "pawsh-missing-podman-cli-9999".to_string();
+            st.config.kubectl_binary = "pawsh-missing-kubectl-cli-9999".to_string();
+            st.snapshot.last_refreshed_epoch_secs = Some(1);
+            st.snapshot.refreshing = false;
+        }
+        let rev_before = shared.read().revision;
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        spawn_background_discovery_with_mode(
+            Arc::clone(&shared),
+            DiscoveryRefreshMode::Background,
+            Some(Box::new(move |changed| {
+                let _ = tx.send(changed);
+            })),
+        );
+        let changed = rx.await.expect("background discovery completed");
+        assert!(!changed);
+        let st = shared.read();
+        assert!(!st.snapshot.refreshing);
+        assert!(!st.in_flight_local);
+        assert_eq!(st.revision, rev_before);
     }
 }
