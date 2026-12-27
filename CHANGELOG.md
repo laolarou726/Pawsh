@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-27
+
+### Highlights
+
+Delivers Phase 3 — **AI Assistant 2.0** across all 5 BYOK providers (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama): upgrades responses to **pure-Rust real-time SSE/NDJSON streaming** with Stop/Esc cancellation and collapsible `<think>`/reasoning disclosures; launches an interactive **multi-turn Chat mode** with per-session and per-workspace Cloud Sync Vault–encrypted persistence, 5 P1.5-redacted terminal context chips, and streaming-safe Markdown code blocks; adds **per-provider `max_tokens`/`temperature`**, an async **Fetch Models** picker, RFC 9110 **`Retry-After` 429/5xx backoff**, and **token usage + USD cost tracking**; introduces an **approval-gated AI Agent mode** with a pure-Rust **MCP client** (stdio & Streamable HTTP), an opt-in **`pawsh mcp` IPC server** protected by timed default-deny approval modals, and a rotating `0o600` JSONL audit log; and hardens the AI plugin with a **123-test** comprehensive verification suite alongside titlebar button visibility controls, middle-click context menus, and terminal/protocol fixes.
+
 ### Added
 
 - **Approval-Gated AI Agent Mode & Audit Log (`pawsh.ai`)**: Added `Agent` mode (`pawsh.ai.agent`) to the AI overlay and Command Palette proposing structured multi-step plans (`RunCommand`, `ReadFile`, `McpTool`, `Complete`) with mandatory explicit per-step approval (never auto-executing), 4-tier hazard classification with `PROD`/`STAGING` checkbox + typed confirmation double-confirm (locking Insert until confirmed), bounded symlink-safe (`O_NOFOLLOW`) 64 KiB binary-guarded file reads with P1.5 secret redaction before model feedback, bounded cancellable post-exit pipe draining, immediate stop on failure/reject/cancel/`max_agent_steps`/hot-disable, and a serialized private (`0o600`) rotating JSONL audit log (`ai-agent-audit.jsonl`).
@@ -20,10 +26,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **AI Automatic 429/5xx Backoff & `Retry-After` Resilience (`pawsh.ai`)**: Added configurable pre-stream retry with exponential backoff, bounded jitter, and RFC 9110 `Retry-After` (delta-seconds and HTTP-date, capped at 60s) for HTTP 429/5xx (including Anthropic 529) and transient connection drops, with live retry countdown indicators and immediate cancellation on Stop/Esc/disable.
 - **AI Token Usage & Estimated Cost Tracking (`pawsh.ai`)**: Captured prompt, completion, reasoning, and cached input token usage across all 5 providers' streaming and non-streaming responses; added per-message and per-session cumulative token + estimated USD cost badges in the AI drawer/overlay and an editable, resettable USD/1M pricing table in **Preferences → AI** (`$0.00` for local Ollama, tokens-only display for unpriced custom models).
 - **AI Assistant Real-Time Streaming, Cancellation & Reasoning Blocks (`pawsh.ai`)**: Upgraded all 5 BYOK providers (OpenAI, Anthropic, Gemini, OpenAI-Compatible, Ollama) to incremental pure-Rust SSE/NDJSON streaming with bounded buffer limits, UTF-8/CRLF chunk-boundary safety, idle/overall timeouts, a bilingual Stop button (`Esc`) that aborts in-flight requests cleanly while preserving partial output, and a collapsible Reasoning disclosure for structured thinking deltas and `<think>` blocks strictly stripped from extracted shell commands.
+- **Titlebar Toolbar Button Visibility & Middle-Click Context Menu (`pawsh-config`, `pawsh-ui`, `pawsh-app`)**: Added **Preferences → Workspace & Window** settings to show, hide, or reset individual left/right titlebar toolbar buttons, and added a `ContextMenu` option to `terminal.middle_click_action` (#18).
 
 ### Fixed
 
 - **AI Assistant Test Hardening & Edge-Case Fixes (`pawsh.ai`)**: Expanded the `pawsh-plugin-ai` test suite to 123 tests covering all 5 provider streaming parsers (SSE/NDJSON, split UTF-8, `<think>` separation, error envelopes), P1.5 secret redaction across all 5 AI workflows, shell hazard classification (`dd of=/dev/*`, segment-scoped base64-piped execution, split/long-flag `rm`, chained commands, `PROD`/`STAGING` double-confirm), encrypted chat persistence tamper/no-downgrade guards, approval-gated Agent Mode (`ReadFile`/`RunCommand`/`McpTool`/audit log), and mock stdio/Streamable HTTP MCP servers; fixed Anthropic cached-input token merge, Gemini `promptFeedback.blockReason` fallback, JSON-escaped MCP secret preview redaction, unclosed-PEM truncation scrubbing (`[A-Z0-9 ]*` marker grammar), and shell safety rule gaps.
+- **Terminal Rendering, Containers & Protocol Connection UI Fixes (`pawsh-components`, `pawsh-app`, `pawsh.containers`, `pawsh.rdp`, `pawsh.vnc`, `pawsh.telnet`, `pawsh.serial`, `pawsh.mosh`, `pawsh.ssh`, `pawsh.command_palette`)**: Locked Tier 2 terminal glyph columns and guarded grid-compressing ligatures; reused existing container tabs and eliminated container sidebar refresh flicker (#17); and fixed protocol connection edit/delete actions and button click propagation across quick-connect surfaces.
 
 ## [1.9.0] - 2026-12-27
 

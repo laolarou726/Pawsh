@@ -39,7 +39,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 ---
 
-## Phase 3 — AI Assistant 2.0 (target `v1.10.0`)
+## Phase 3 — AI Assistant 2.0 (`v1.10.0` — complete, 5/5)
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -47,7 +47,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | P3.2 | Multi-turn chat | `done` | `b3575b4` | Multi-turn Chat mode (`pawsh.ai.chat`), per-session & per-workspace atomic `0o600` persistence with Cloud Sync Vault `ring` AES-256-GCM + HKDF-SHA256 encryption, 5 P1.5-redacted context chips (Selection/Last Cmd/CWD/async Git/Errors), streaming-safe Markdown with safe Insert/Copy code blocks, unified P3.3 limits/retry/usage (`p3-ai-chat`) |
 | P3.3 | Limits, retries and usage | `done` | `d292f47` | Per-provider `max_tokens`/`temperature`, async 5-provider Model Picker, pre-stream HTTP 429/5xx/529 `Retry-After` exponential backoff + cancel, per-message & per-session token usage + editable USD/1M price table (`p3-ai-limits`) |
 | P3.4 | Agent mode with MCP | `done` | `0eac3b0` | Approval-gated `Agent` mode (`pawsh.ai.agent`, 4-tier hazard + `PROD`/`STAGING` double-confirm, `O_NOFOLLOW`/64 KiB P1.5-redacted `ReadFile`, stop-on-error/reject/cap/hot-disable, `0o600` serialized rotating `ai-agent-audit.jsonl`), pure-Rust stdio + Streamable HTTP MCP client + Preferences CRUD/tool policies, opt-in `pawsh mcp` local IPC server with timed bilingual default-deny approval modal (`p3-ai-agent`) |
-| P3.5 | Tests | `done` | *(recorded next)* | Expanded `pawsh-plugin-ai` suite to 123 tests across 6 hardening modules (5-provider streaming parsers, 5-flow P1.5 redaction, safety classifier, encrypted chat persistence, Agent state machine/executors/audit, stdio & HTTP MCP mock servers) + edge-case security/parser fixes (`p3-ai-tests`) |
+| P3.5 | Tests | `done` | `a2eb14e` | Expanded `pawsh-plugin-ai` suite to 123 tests across 6 hardening modules (5-provider streaming parsers, 5-flow P1.5 redaction, safety classifier, encrypted chat persistence, Agent state machine/executors/audit, stdio & HTTP MCP mock servers) + edge-case security/parser fixes (`p3-ai-tests`) |
 
 ---
 

@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-27
+
+### 亮点
+
+全面交付第三阶段 **AI 助手 2.0**，覆盖全部 5 家 BYOK 模型服务商（OpenAI、Anthropic、Gemini、OpenAI 兼容接口、Ollama）：升级**纯 Rust 实时 SSE/NDJSON 流式传输**，支持停止/Esc 即时中断与可折叠 `<think>` 思考过程；推出**多轮对话模式**，内置按会话/工作区隔离且支持云同步保险库加密的本地持久化、5 类 P1.5 脱敏终端上下文标签与流式安全 Markdown 代码块；新增**按服务商可配置的 `max_tokens`/`temperature`**、异步**获取模型列表**选择器、RFC 9110 **`Retry-After` 429/5xx 指数退避**与 **Token 用量及预估美元费用统计**；推出**逐步骤人工审批的 AI Agent 模式**、纯 Rust **MCP 客户端**（stdio 与 Streamable HTTP）、默认关闭并由超时默认拒绝弹窗保护的 **`pawsh mcp` 本地 IPC 服务器**以及 `0o600` 滚动 JSONL 审计日志；并通过 **123 项**专项测试全面加固 AI 插件，同时附带标题栏按钮显隐配置、中键右键菜单与终端/协议体验修复。
+
 ### 新增
 
 - **逐步骤审批式 AI Agent 模式与审计日志（`pawsh.ai`）**：为 AI 浮层与命令面板新增 `Agent` 代理模式（`pawsh.ai.agent`），支持结构化多步提议（`RunCommand`、`ReadFile`、`McpTool`、`Complete`），每一步均强制要求用户显式审批（绝不自动执行）；集成四级风险分级与 `PROD`/`STAGING` 勾选+口令双重确认（确认前锁定填入终端按钮）、防符号链接（`O_NOFOLLOW`）且上限 64 KiB 带二进制保护与 P1.5 脱敏的文件读取、进程退出后有界可取消管道排空、遇失败/拒绝/取消/步数上限/热停用立即中止，以及线程串行化、`0o600` 权限、按大小轮转的 JSONL 审计日志（`ai-agent-audit.jsonl`）。
@@ -20,10 +26,12 @@
 - **AI 429/5xx 指数退避与 `Retry-After` 自动重试（`pawsh.ai`）**：为请求阶段新增可配置的自动重试策略，支持 HTTP 429/5xx（含 Anthropic 529）及临时断连重试，完整解析 RFC 9110 `Retry-After`（相对秒数与 HTTP-date，单次上限 60 秒）并配合带抖动的指数退避，流式卡片实时显示重试倒计时且点击停止/按 Esc/停用插件时立即中止等待。
 - **AI Token 用量与预估费用统计（`pawsh.ai`）**：全面采集 5 家服务商流式与非流式响应中的输入、输出、推理及缓存命中 Token 数，在 AI 面板展示单条与本会话累计 Token 及预估美元费用徽章，并在「偏好设置 → AI 助手」提供可查看、添加、编辑与重置的模型价格表（本地 Ollama 默认 `$0.00`，未知模型优雅仅显示 Token 数）。
 - **AI 助手实时流式输出、即时中断与可折叠思考过程（`pawsh.ai`）**：为全部 5 个 BYOK 模型服务商（OpenAI、Anthropic、Gemini、OpenAI 兼容接口、Ollama）升级纯 Rust SSE/NDJSON 增量流式传输，支持有界缓冲限额、UTF-8/CRLF 跨分片边界保护、空闲与总超时控制、可保留已生成内容的「停止」按钮（`Esc`）与热禁用即时中止，以及可折叠的思考过程区域（兼容结构化推理流与 `<think>` 标签，并严格从提取/填入的 Shell 命令中剔除思考内容）。
+- **标题栏按钮显隐设置与鼠标中键上下文菜单（`pawsh-config`、`pawsh-ui`、`pawsh-app`）**：在「偏好设置 → 工作区与窗口」新增左右标题栏工具按钮的逐项显隐与重置选项，并为 `terminal.middle_click_action` 新增 `ContextMenu` 上下文菜单动作（#18）。
 
 ### 修复
 
 - **AI 助手测试加固与边界缺陷修复（`pawsh.ai`）**：将 `pawsh-plugin-ai` 测试套件扩展至 123 项测试，全面覆盖全部 5 个供应商的流式解析（SSE/NDJSON、UTF-8 分片、`<think>` 分离与错误帧）、5 大 AI 流程的 P1.5 敏感信息脱敏、高危命令分类（`dd of=/dev/*`、分段作用域 base64 管道执行、拆分/长参数 `rm`、链式命令与 `PROD`/`STAGING` 双重确认）、加密对话持久化防篡改/防降级保护、人工审批驱动的 Agent 模式（`ReadFile`/`RunCommand`/`McpTool`/审计日志）及 Mock stdio / Streamable HTTP MCP 服务器；同步修复了 Anthropic 缓存输入 Token 合并覆盖、Gemini `promptFeedback.blockReason` 兜底、MCP JSON 转义导致敏感参数预览漏脱敏、按 `[A-Z0-9 ]*` 严格校验的截断 PEM 私钥正文防泄漏以及危险命令规则遗漏问题。
+- **终端字形对齐、容器标签页复用与协议连接交互修复（`pawsh-components`、`pawsh-app`、`pawsh.containers`、`pawsh.rdp`、`pawsh.vnc`、`pawsh.telnet`、`pawsh.serial`、`pawsh.mosh`、`pawsh.ssh`、`pawsh.command_palette`）**：锁定 Tier 2 终端字形列边界并防止连字压缩网格；复用已打开的容器标签页并消除容器侧边栏刷新闪烁（#17）；修复多协议连接编辑/删除与快捷连接界面的按钮点击事件冒泡问题。
 
 ## [1.9.0] - 2026-12-27
 
