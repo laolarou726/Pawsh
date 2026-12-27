@@ -1674,4 +1674,102 @@ mod tests {
             }
         }
     }
+
+    #[cfg(feature = "plugin-runbooks")]
+    #[test]
+    fn a11y_wiring_supports_runbooks_bilingual_labels_guarded_step_alert_and_editor_focus_trap() {
+        use pawsh_plugin_runbooks::i18n::{BUNDLES as RUNBOOKS_BUNDLES, RunbooksKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_runbooks::PLUGIN_ID),
+            RUNBOOKS_BUNDLES,
+        );
+
+        assert_eq!(reg.msg(RunbooksKey::DrawerTitle), "Runbooks");
+        assert_eq!(reg.msg(RunbooksKey::ActionRun), "Run");
+        assert_eq!(reg.msg(RunbooksKey::ActionInsert), "Insert");
+        assert_eq!(reg.msg(RunbooksKey::ActionCopy), "Copy");
+        assert_eq!(reg.msg(RunbooksKey::ActionImportMd), "Import .md");
+        assert_eq!(reg.msg(RunbooksKey::ActionImportWarp), "Import Warp");
+        assert_eq!(reg.msg(RunbooksKey::ActionExportMd), "Export .md");
+        assert_eq!(reg.msg(RunbooksKey::EditorTitleNew), "New Runbook");
+
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(reg.msg(RunbooksKey::DrawerTitle), "操作手册");
+        assert_eq!(reg.msg(RunbooksKey::ActionRun), "运行");
+        assert_eq!(reg.msg(RunbooksKey::ActionInsert), "插入");
+        assert_eq!(reg.msg(RunbooksKey::ActionCopy), "复制");
+        assert_eq!(reg.msg(RunbooksKey::ActionImportMd), "导入 .md");
+        assert_eq!(reg.msg(RunbooksKey::ActionImportWarp), "导入 Warp");
+        assert_eq!(reg.msg(RunbooksKey::ActionExportMd), "导出 .md");
+        assert_eq!(reg.msg(RunbooksKey::EditorTitleNew), "新建操作手册");
+
+        // Verify Runbook Editor overlay modal focus-trap push/pop and Command-Guard assertive alert.
+        let probe = Arc::new(TestA11yBridge::new());
+        let mut ctrl = A11yController::with_bridge(
+            "Pawsh",
+            Locale::ZhCn,
+            Box::new(SharedTestBridge(Arc::clone(&probe))),
+        );
+        let pane_id = PaneId::new();
+        let term_node_id = pane_a11y_node_id(pane_id);
+        sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("prod — ssh"), Locale::ZhCn);
+
+        assert_eq!(
+            push_plugin_overlay_modal_scope(
+                &mut ctrl,
+                reg.msg(RunbooksKey::EditorTitleNew).as_ref(),
+                Locale::ZhCn,
+            ),
+            Some(A11Y_NODE_PLUGIN_OVERLAY_INPUT)
+        );
+        assert!(ctrl.focus_manager().is_trapped());
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_LIST)
+        );
+        assert_eq!(
+            ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+            FocusMoveOutcome::Moved(A11Y_NODE_PLUGIN_OVERLAY_CLOSE)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid with Runbooks editor modal mounted");
+
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_PLUGIN_OVERLAY,
+                A11Y_NODE_PLUGIN_OVERLAY_DIALOG,
+            ),
+            Some(term_node_id)
+        );
+        assert!(!ctrl.focus_manager().is_trapped());
+        assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+
+        // Guarded Runbook step execution triggers assertive CommandGuard modal scope cleanly.
+        ensure_a11y_i18n_registered();
+        let summary = format_danger_guard_summary(
+            "PROD",
+            "kubectl rollout restart",
+            "production guard required",
+        );
+        assert_eq!(
+            push_command_guard_modal_scope(&mut ctrl, &summary, true, false, true, Locale::ZhCn),
+            Some(A11Y_NODE_COMMAND_GUARD_INPUT)
+        );
+        assert!(ctrl.focus_manager().is_trapped());
+        assert_eq!(
+            pop_modal_scope_with_nodes(
+                &mut ctrl,
+                FOCUS_SCOPE_COMMAND_GUARD,
+                A11Y_NODE_COMMAND_GUARD_DIALOG,
+            ),
+            Some(term_node_id)
+        );
+        ctrl.tree()
+            .validate()
+            .expect("A11yTree valid after closing Runbook CommandGuard modal");
+    }
 }

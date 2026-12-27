@@ -6521,6 +6521,7 @@ dependencies = [
  "pawsh-plugin-quick-launch",
  "pawsh-plugin-rdp",
  "pawsh-plugin-recorder",
+ "pawsh-plugin-runbooks",
  "pawsh-plugin-runtime",
  "pawsh-plugin-scp",
  "pawsh-plugin-search",
@@ -6993,6 +6994,24 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+]
+
+[[package]]
+name = "pawsh-plugin-runbooks"
+version = "1.11.0"
+dependencies = [
+ "dirs 7.0.0",
+ "gpui-kit",
+ "parking_lot 0.13.0",
+ "pawsh-core",
+ "pawsh-plugin-api",
+ "pawsh-ui",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

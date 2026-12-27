@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Shared Parameterized Template Engine (`pawsh-core`)**: Extracted and extended Pawsh's pure-Rust template engine (`pawsh_core::template`) supporting `{{var|prompt|default}}`, `{{var:default}}`, choice/enum variables (`{{env|choice:dev,staging,prod}}` with optional prompts and defaults), escaped `\{{` literals, and built-in session context variables (`{{host}}`, `{{user}}`, `{{cwd}}`, `{{session}}`, `{{date}}`, `{{time}}`).
+- **Interactive Workflows & Runbooks Plugin (`pawsh.runbooks`, `pawsh-plugin-api`)**: Added a toggleable built-in Runbooks drawer (`⌘⌥J` / `Ctrl+Alt+J`) and Create/Edit Runbook modal with native Markdown (`.md` frontmatter + ordered `## Step` fenced code blocks) lossless import/export, pure-Rust Warp workflow YAML (`.yaml`/`.yml`, single- and multi-document) import, live parameterized command previews, conflict-aware off-UI-thread atomic persistence, decoupled `RunbooksSyncProvider` / `SyncContributor` (`scope: "runbooks"`) hooks for Cloud Sync, safe non-executing multi-line prompt **Insert**, and command-guard-enforced per-step **Run** (`HostAction::ExecuteGuardedCommand`) that always routes through `pawsh.env_isolation` PROD/STAGING protection.
+
 ## [1.11.0] - 2026-12-27
 
 ### Highlights

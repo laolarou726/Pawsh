@@ -1241,6 +1241,17 @@ pub use crate::ssh_tunnel::{
     SshJumpTunnelError, SshJumpTunnelProvider,
 };
 
+/// Optional decoupled service registered by `pawsh.runbooks` in [`ServiceRegistry`] so Cloud Sync
+/// can export and merge runbooks with zero plugin-to-plugin crate coupling.
+pub trait RunbooksSyncProvider: Send + Sync {
+    /// Exports the current runbooks library as versioned UTF-8 JSON bytes.
+    fn export_runbooks_json(&self) -> Result<Vec<u8>, String>;
+
+    /// Imports and merges a versioned UTF-8 JSON runbooks bundle, returning how many runbooks
+    /// were added or updated.
+    fn merge_runbooks_json(&self, payload: &[u8]) -> Result<usize, String>;
+}
+
 /// Optional decoupled service registered by transport plugins (e.g. `pawsh.ssh`) so Core can
 /// query the live persisted [`pawsh_core::AppearanceOverrides`] for an open session's profile ID
 /// whenever the user edits or resets that host/profile while sessions are already running.

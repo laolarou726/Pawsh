@@ -200,6 +200,13 @@ pub fn create_builtin_plugins(config_root: &Path) -> BuiltinPluginBundle {
         ui.push(u);
     }
 
+    #[cfg(feature = "plugin-runbooks")]
+    {
+        let (p, u) = pawsh_plugin_runbooks::create_plugin(config_root);
+        domain.push(p);
+        ui.push(u);
+    }
+
     #[cfg(feature = "plugin-triggers")]
     {
         let (p, u) = pawsh_plugin_triggers::create_plugin();

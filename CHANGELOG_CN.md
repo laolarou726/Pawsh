@@ -8,6 +8,11 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **共享参数化模板引擎（`pawsh-core`）**：抽离并增强纯 Rust 模板引擎（`pawsh_core::template`），完整支持 `{{var|prompt|default}}`、`{{var:default}}`、枚举选择变量（`{{env|choice:dev,staging,prod}}`，支持可选提示语与默认值）、`\{{` 字面量转义，以及内置会话上下文变量（`{{host}}`、`{{user}}`、`{{cwd}}`、`{{session}}`、`{{date}}`、`{{time}}`）。
+- **交互式工作流与操作手册插件（`pawsh.runbooks`、`pawsh-plugin-api`）**：新增可热开关的内置操作手册抽屉（`⌘⌥J` / `Ctrl+Alt+J`）与新建/编辑手册弹窗，支持原生 Markdown（`.md` YAML Frontmatter + 有序 `## Step` 代码块）无损导入/导出、纯 Rust Warp 工作流 YAML（`.yaml`/`.yml`，支持单文档与多文档）导入、实时参数化命令预览、带冲突策略（重命名/跳过/覆盖）的非阻塞原子持久化、面向云同步解耦的 `RunbooksSyncProvider` / `SyncContributor`（`scope: "runbooks"`）、防误执行的单行化安全**插入**，以及强制经过 `pawsh.env_isolation` PROD/STAGING 危险命令守卫的逐步骤**运行**（`HostAction::ExecuteGuardedCommand`）。
+
 ## [1.11.0] - 2026-12-27
 
 ### 亮点

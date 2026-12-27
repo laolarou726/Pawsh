@@ -1117,6 +1117,33 @@ fn rerun_last_command_and_command_block_rerun_enforce_env_isolation_command_guar
     let after_safe = wait_for_written_count(&rt, &written, &write_notify, 2);
     assert_eq!(after_safe[1], b"ls -la\r");
 
+    // 3b. Runbook step execution (`HostAction::ExecuteGuardedCommand`) on a dangerous PROD
+    //     command MUST trigger the exact same command guard and send zero bytes until confirmed!
+    win.update(cx, |wb, window, cx| {
+        wb.dispatch_host_action(
+            HostAction::ExecuteGuardedCommand {
+                session_id: session_2,
+                command: "rm -rf /var/data".to_string(),
+            },
+            window,
+            cx,
+        );
+        let pending = wb
+            .command_guard_pending
+            .as_ref()
+            .expect("ExecuteGuardedCommand on dangerous PROD command must open guard modal");
+        assert_eq!(pending.command, "rm -rf /var/data");
+        assert!(!pending.command_already_on_prompt);
+    })
+    .unwrap();
+    assert_eq!(written.lock().len(), 2);
+    win.update(cx, |wb, window, cx| {
+        wb.handle_command_guard_action(CommandGuardAction::Cancel, window, cx);
+        assert!(wb.command_guard_pending.is_none());
+    })
+    .unwrap();
+    assert_eq!(written.lock().len(), 2);
+
     // 4. Deactivating the guard plugin lets dangerous reruns dispatch cleanly with zero modal.
     win.update(cx, |wb, window, cx| {
         wb.plugin_host

@@ -536,6 +536,10 @@ pawsh_core::define_catalog! {
             en: "Templates",
             zh_cn: "命令模板",
         },
+        TagRunbooks => "tag.runbooks" {
+            en: "Runbooks",
+            zh_cn: "操作手册",
+        },
         TagTriggers => "tag.triggers" {
             en: "Automation",
             zh_cn: "自动触发",

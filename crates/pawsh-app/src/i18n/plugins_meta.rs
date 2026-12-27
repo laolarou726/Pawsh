@@ -326,6 +326,13 @@ define_builtin_plugins_meta! {
         desc_en: "Reusable command templates with {{var}} placeholders",
         desc_zh: "支持 {{变量}} 占位符的命令模板",
     },
+    "pawsh.runbooks" => "runbooks" {
+        category: PluginDisplayCategory::Productivity,
+        name_en: "Workflows & Runbooks",
+        name_zh: "工作流与操作手册",
+        desc_en: "Interactive Markdown runbooks with guarded step runner and Warp YAML import",
+        desc_zh: "支持受保护分步执行与 Warp 工作流 YAML 导入的 Markdown 操作手册",
+    },
     "pawsh.triggers" => "triggers" {
         category: PluginDisplayCategory::Productivity,
         name_en: "Output Triggers & Automation",
@@ -529,8 +536,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     #[test]
-    fn builtin_plugins_meta_has_35_unique_non_empty_entries() {
-        assert_eq!(BUILTIN_PLUGINS_META.len(), 35);
+    fn builtin_plugins_meta_has_36_unique_non_empty_entries() {
+        assert_eq!(BUILTIN_PLUGINS_META.len(), 36);
         let mut ids = BTreeSet::new();
         let mut slugs = BTreeSet::new();
         for entry in BUILTIN_PLUGINS_META {

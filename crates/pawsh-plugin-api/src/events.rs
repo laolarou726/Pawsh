@@ -838,6 +838,14 @@ pub enum HostAction {
         session_id: SessionId,
         block_id: CommandBlockId,
     },
+    /// Requests guarded execution of `command` in `session_id` (e.g. from a Runbook step).
+    /// Core ALWAYS routes this through the active `ON_COMMAND_INTERCEPT` command guard
+    /// (e.g. `pawsh.env_isolation`) and refuses alternate-screen injection before writing
+    /// a single byte to the PTY/SSH transport.
+    ExecuteGuardedCommand {
+        session_id: SessionId,
+        command: String,
+    },
     ExternalFilesDropped {
         pane_id: PaneId,
         session_id: SessionId,
@@ -1173,6 +1181,14 @@ impl fmt::Debug for HostAction {
                 .debug_struct("RerunCommandBlock")
                 .field("session_id", session_id)
                 .field("block_id", block_id)
+                .finish(),
+            Self::ExecuteGuardedCommand {
+                session_id,
+                command,
+            } => f
+                .debug_struct("ExecuteGuardedCommand")
+                .field("session_id", session_id)
+                .field("command_len", &command.len())
                 .finish(),
             Self::ExternalFilesDropped {
                 pane_id,

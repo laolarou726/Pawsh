@@ -332,6 +332,7 @@ username = "deploy"
     feature = "plugin-cloud-sync",
     feature = "plugin-shortcuts-hud",
     feature = "plugin-snippets",
+    feature = "plugin-runbooks",
     feature = "plugin-triggers",
     feature = "plugin-recorder",
     feature = "plugin-ai",
@@ -361,14 +362,14 @@ mod full_plugin_suite {
     };
     use pawsh_plugin_api::{
         AsyncRuntimeService, CommandId, HostEvent, PluginState, RemoteCommandRunner,
-        SnippetProvider, WorkspaceHub,
+        RunbooksSyncProvider, SnippetProvider, WorkspaceHub,
     };
     use pawsh_term::{ExportFormat, TerminalEngine};
     use rustc_hash::FxHasher;
     use std::hash::{Hash, Hasher};
     use std::sync::Arc;
 
-    const ALL_PLUGIN_IDS: [&str; 34] = [
+    const ALL_PLUGIN_IDS: [&str; 35] = [
         "pawsh.themes",
         "pawsh.window_effects",
         "pawsh.motion",
@@ -392,6 +393,7 @@ mod full_plugin_suite {
         "pawsh.cloud_sync",
         "pawsh.shortcuts_hud",
         "pawsh.snippets",
+        "pawsh.runbooks",
         "pawsh.triggers",
         "pawsh.recorder",
         "pawsh.ai",
@@ -434,11 +436,11 @@ mod full_plugin_suite {
     }
 
     #[test]
-    fn all_thirty_four_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
-        let root = temp_config_dir("full-suite-34");
+    fn all_thirty_five_plugins_register_activate_toggle_individually_and_enter_core_only_mode() {
+        let root = temp_config_dir("full-suite-35");
         let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
-        assert_eq!(domain_plugins.len(), 34);
-        assert_eq!(ui_plugins.len(), 34);
+        assert_eq!(domain_plugins.len(), 35);
+        assert_eq!(ui_plugins.len(), 35);
 
         let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
         i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
@@ -457,7 +459,7 @@ mod full_plugin_suite {
         for plugin in domain_plugins {
             host.register(plugin).expect("register built-in plugin");
         }
-        assert_eq!(host.total_count(), 34);
+        assert_eq!(host.total_count(), 35);
         assert_eq!(host.active_count(), 0);
 
         // Verify paired UI plugins expose expected extension points.
@@ -629,7 +631,7 @@ mod full_plugin_suite {
         //    strictly INACTIVE (`enabled_by_default: false`, zero runtime overhead!).
         let default_cfg = PluginsConfig::default();
         host.activate_configured(&default_cfg, &root);
-        assert_eq!(host.active_count(), 33);
+        assert_eq!(host.active_count(), 34);
         assert_eq!(
             host.state_of(&PluginId::new("pawsh.ai")),
             Some(PluginState::Inactive),
@@ -648,12 +650,12 @@ mod full_plugin_suite {
             "disabled pawsh.ai must not register AI commands"
         );
 
-        // Explicitly enable `pawsh.ai` so all 34 plugins are active for full-suite checks.
+        // Explicitly enable `pawsh.ai` so all 35 plugins are active for full-suite checks.
         let mut all_cfg = default_cfg.clone();
         all_cfg.set_enabled("pawsh.ai", true);
         host.activate_plugin(&PluginId::new("pawsh.ai"), &all_cfg, &root)
             .expect("activate opt-in pawsh.ai plugin");
-        assert_eq!(host.active_count(), 34);
+        assert_eq!(host.active_count(), 35);
         for id in ALL_PLUGIN_IDS {
             assert_eq!(
                 host.state_of(&PluginId::new(id)),
@@ -662,7 +664,7 @@ mod full_plugin_suite {
             );
         }
 
-        // Verify cross-plugin ServiceRegistry & transport wiring across all 31 plugins.
+        // Verify cross-plugin ServiceRegistry & transport wiring across all 35 plugins.
         assert!(host.services().get::<AsyncRuntimeService>().is_some());
         assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
         assert!(
@@ -671,6 +673,11 @@ mod full_plugin_suite {
                 .is_some()
         );
         assert!(host.services().get::<Arc<dyn SnippetProvider>>().is_some());
+        assert!(
+            host.services()
+                .get::<Arc<dyn RunbooksSyncProvider>>()
+                .is_some()
+        );
         assert!(
             host.services()
                 .get::<pawsh_plugin_recorder::RecorderService>()
@@ -719,13 +726,13 @@ mod full_plugin_suite {
         fx_ui.decorate_surface(&mut decorated);
         assert_eq!(decorated.backdrop_mode, BackdropMode::Acrylic);
 
-        // 2. Toggle EACH of the 34 plugins OFF individually and verify exact purge + zero blast radius.
+        // 2. Toggle EACH of the 35 plugins OFF individually and verify exact purge + zero blast radius.
         for target_id in ALL_PLUGIN_IDS {
             let pid = PluginId::new(target_id);
             host.deactivate_plugin(&pid)
                 .expect("deactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Inactive));
-            assert_eq!(host.active_count(), 33);
+            assert_eq!(host.active_count(), 34);
 
             if target_id == "pawsh.ssh" {
                 assert!(host.transport_provider("ssh").is_none());
@@ -748,6 +755,13 @@ mod full_plugin_suite {
             }
             if target_id == "pawsh.snippets" {
                 assert!(host.services().get::<Arc<dyn SnippetProvider>>().is_none());
+            }
+            if target_id == "pawsh.runbooks" {
+                assert!(
+                    host.services()
+                        .get::<Arc<dyn RunbooksSyncProvider>>()
+                        .is_none()
+                );
             }
             if target_id == "pawsh.ai" {
                 assert!(
@@ -778,10 +792,10 @@ mod full_plugin_suite {
             host.activate_plugin(&pid, &all_cfg, &root)
                 .expect("reactivate individual plugin");
             assert_eq!(host.state_of(&pid), Some(PluginState::Active));
-            assert_eq!(host.active_count(), 34);
+            assert_eq!(host.active_count(), 35);
         }
 
-        // 3. Disable ALL 34 plugins -> pure Core-Only Mode!
+        // 3. Disable ALL 35 plugins -> pure Core-Only Mode!
         host.deactivate_all();
         assert_eq!(host.active_count(), 0);
         assert!(host.hook_mask().is_empty());
@@ -803,6 +817,11 @@ mod full_plugin_suite {
                 .is_none()
         );
         assert!(host.services().get::<Arc<dyn SnippetProvider>>().is_none());
+        assert!(
+            host.services()
+                .get::<Arc<dyn RunbooksSyncProvider>>()
+                .is_none()
+        );
         assert!(host.services().get::<Arc<dyn WorkspaceHub>>().is_some());
         assert_eq!(host.commands().all().len(), core_cmd_count);
         for id in ALL_PLUGIN_IDS {
@@ -812,9 +831,9 @@ mod full_plugin_suite {
             );
         }
 
-        // 4. Re-enable default plugins live -> 33 active (with pawsh.ai still opt-in).
+        // 4. Re-enable default plugins live -> 34 active (with pawsh.ai still opt-in).
         host.activate_configured(&default_cfg, &root);
-        assert_eq!(host.active_count(), 33);
+        assert_eq!(host.active_count(), 34);
         assert_eq!(
             host.state_of(&PluginId::new("pawsh.ai")),
             Some(PluginState::Inactive)
@@ -836,11 +855,11 @@ mod full_plugin_suite {
     }
 
     #[test]
-    fn all_thirty_four_builtin_plugins_and_core_have_zero_default_keybinding_conflicts_on_both_platforms()
+    fn all_thirty_five_builtin_plugins_and_core_have_zero_default_keybinding_conflicts_on_both_platforms()
      {
-        let root = temp_config_dir("keybinding-conflicts-34");
+        let root = temp_config_dir("keybinding-conflicts-35");
         let (domain_plugins, _) = create_builtin_plugins(&root);
-        assert_eq!(domain_plugins.len(), 34);
+        assert_eq!(domain_plugins.len(), 35);
 
         let mut host = PluginHost::new();
         register_core_commands(host.commands_mut());
@@ -853,11 +872,11 @@ mod full_plugin_suite {
         for plugin in domain_plugins {
             host.register(plugin).expect("register built-in plugin");
         }
-        // Enable ALL 34 plugins (including opt-in `pawsh.ai`) to test worst-case conflict surface!
+        // Enable ALL 35 plugins (including opt-in `pawsh.ai`) to test worst-case conflict surface!
         let mut all_cfg = PluginsConfig::default();
         all_cfg.set_enabled("pawsh.ai", true);
         host.activate_configured(&all_cfg, &root);
-        assert_eq!(host.active_count(), 34);
+        assert_eq!(host.active_count(), 35);
 
         let overrides = KeybindingsConfig::new();
         for platform in [KeybindingPlatform::MacOs, KeybindingPlatform::Other] {
@@ -1929,8 +1948,8 @@ mod full_plugin_suite {
 
         let root = temp_config_dir("icon-audit");
         let (domain_plugins, ui_plugins) = create_builtin_plugins(&root);
-        assert_eq!(domain_plugins.len(), 34);
-        assert_eq!(ui_plugins.len(), 34);
+        assert_eq!(domain_plugins.len(), 35);
+        assert_eq!(ui_plugins.len(), 35);
 
         let i18n = Arc::new(I18nRegistry::with_core_bundles(Locale::En));
         i18n.register_bundles(&PluginId::new(APP_I18N_OWNER), APP_BUNDLES);
@@ -1950,7 +1969,7 @@ mod full_plugin_suite {
         let mut all_cfg = PluginsConfig::default();
         all_cfg.set_enabled("pawsh.ai", true);
         host.activate_configured(&all_cfg, &root);
-        assert_eq!(host.active_count(), 34);
+        assert_eq!(host.active_count(), 35);
 
         let assets = PawshAssets::new();
         assets.register_plugin_assets(host.svg_assets());

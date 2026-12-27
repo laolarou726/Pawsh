@@ -28,6 +28,7 @@ pub mod num;
 pub mod palette;
 pub mod redaction;
 pub mod session;
+pub mod template;
 pub mod terminal;
 pub mod time;
 pub mod transport;
@@ -127,6 +128,10 @@ pub use session::{
     TERMINAL_EVENT_SOURCE_ID, TerminalProtocolEvent, TransportControl, TransportPluginEvent,
     TransportStreams, Utf8LocaleEnvPlan, is_bare_utf8_locale, is_utf8_lesscharset,
     is_valid_utf8_locale, merge_wslenv_entries, plan_utf8_pty_locale_env,
+};
+pub use template::{
+    BuiltinVar, ParsedTemplate, TemplateContext, TemplateToken, TemplateVarSpec,
+    extract_interactive_vars, parse_template, render_template,
 };
 pub use terminal::{
     AmbiguousWidth, CellExtra, CellFlags, ClipboardLoadRequest, ClipboardTarget, CommandBlock,

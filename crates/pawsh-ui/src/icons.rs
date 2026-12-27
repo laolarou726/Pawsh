@@ -579,6 +579,7 @@ impl IconName {
             "pawsh.cloud_sync" => Some(Self::CloudSync),
             "pawsh.shortcuts_hud" => Some(Self::Keyboard),
             "pawsh.snippets" => Some(Self::Code),
+            "pawsh.runbooks" => Some(Self::FileText),
             "pawsh.triggers" => Some(Self::Zap),
             "pawsh.recorder" => Some(Self::CircleDot),
             "pawsh.ai" => Some(Self::Sparkles),

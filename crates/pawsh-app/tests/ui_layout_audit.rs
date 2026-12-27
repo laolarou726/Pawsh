@@ -9354,4 +9354,412 @@ mod tests {
         assert!(containers_shared.read().stats_modal.is_none());
         assert_eq!(containers_shared.read().port_forwards.list().len(), 0);
     }
+
+    #[cfg(feature = "plugin-runbooks")]
+    #[gpui_kit::test]
+    fn p52_runbooks_drawer_and_editor_modal_layout_and_hot_disable_audit(cx: &mut TestAppContext) {
+        use pawsh_core::{
+            ConnectionState, PaneId, PluginId, SessionId, SessionTarget, TabId, TerminalSize,
+            ThemeColors,
+        };
+        use pawsh_plugin_api::{OverlayId, TitlebarSlot};
+        use pawsh_plugin_runbooks::drawer::{render_runbooks_drawer, render_titlebar_toggle};
+        use pawsh_plugin_runbooks::editor_modal::render_editor_modal;
+        use pawsh_plugin_runbooks::{
+            BannerTone, DrawerBanner, OVERLAY_EDITOR, PLUGIN_ID as RUNBOOKS_PLUGIN_ID,
+            RunbookEditorState, RunbooksSharedState, RunbooksUiPlugin,
+        };
+        use pawsh_ui::{ActiveSessionSummary, SessionSummary, TabSummary, UiPlugin as _};
+
+        struct RunbooksAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            shared: Arc<RunbooksSharedState>,
+            editor: RunbookEditorState,
+            active_session: SessionSummary,
+            tab_summary: TabSummary,
+            active_sessions: Vec<ActiveSessionSummary>,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            toggle_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            drawer_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+            modal_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for RunbooksAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                UiScale::new(self.ui_scale).apply_to_window(window);
+                let motion = MotionPolicy::instant();
+                let i18n = make_i18n(self.locale);
+                let terminal_settings = TerminalSettings::default();
+                let overlay_id = OverlayId::new(OVERLAY_EDITOR);
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: if self.theme.palette.is_light {
+                        ThemeTone::Light
+                    } else {
+                        ThemeTone::Dark
+                    },
+                    system_accent: None,
+                    terminal_settings: &terminal_settings,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: std::slice::from_ref(&self.tab_summary),
+                    active_tab: self.tab_summary.id,
+                    active_pane: Some(self.active_sessions[0].pane_id),
+                    active_session: Some(&self.active_session),
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &self.active_sessions,
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: Some(&overlay_id),
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+                let sink = host_action_sink(|_, _, _| {});
+                let guard = self.shared.read();
+
+                let tg_slot = Rc::clone(&self.toggle_bounds);
+                let dr_slot = Rc::clone(&self.drawer_bounds);
+                let md_slot = Rc::clone(&self.modal_bounds);
+
+                let toggle = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(render_titlebar_toggle(true, &view, &sink))
+                    .child(
+                        canvas(
+                            move |b, _, _| *tg_slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let drawer = div()
+                    .relative()
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(render_runbooks_drawer(&guard, 1.0, &view, &sink))
+                    .child(
+                        canvas(
+                            move |b, _, _| *dr_slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let modal = div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(render_editor_modal(&self.editor, &view, &sink))
+                    .child(
+                        canvas(
+                            move |b, _, _| *md_slot.borrow_mut() = Some(b),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                div()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .flex()
+                    .flex_row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(toggle)
+                            .child(modal),
+                    )
+                    .child(drawer)
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(RUNBOOKS_PLUGIN_ID),
+            pawsh_plugin_runbooks::i18n::BUNDLES,
+        );
+
+        let temp_root =
+            std::env::temp_dir().join(format!("pawsh-p52-audit-{}", std::process::id()));
+        let shared = Arc::new(RunbooksSharedState::new(&temp_root));
+        {
+            let mut g = shared.write();
+            g.activate_with(None, &temp_root);
+            g.drawer_open = true;
+            g.banner = Some(DrawerBanner {
+                tone: BannerTone::Success,
+                message: "Imported 1 runbook(s) (0 skipped).".to_string(),
+            });
+            if let Some(sel) = g.selected_runbook_id.clone() {
+                g.ensure_param_edits(&sel);
+            }
+        }
+        let editor = shared
+            .read()
+            .selected_runbook()
+            .map(RunbookEditorState::from_runbook)
+            .expect("starter runbook selected");
+
+        let sid = SessionId::new();
+        let tab_id = TabId::new();
+        let pane_id = PaneId::new();
+        let active_session = SessionSummary {
+            id: sid,
+            target: SessionTarget::local_default(),
+            title: "prod-ops".into(),
+            detail_text: Some("deploy@prod-api-01".into()),
+            connection_state: ConnectionState::Connected,
+            size: TerminalSize::new(100, 30),
+        };
+        let tab_summary = TabSummary {
+            id: tab_id,
+            title: "prod-ops".into(),
+            transport_id: "local".into(),
+            icon_path: Some("icons/terminal.svg".into()),
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: Some(sid),
+            has_custom_title: false,
+            is_plugin_view: false,
+            running_command: None,
+        };
+        let active_sessions = vec![ActiveSessionSummary {
+            tab_id,
+            pane_id,
+            session_id: sid,
+            transport_id: "local".into(),
+            icon_path: Some("icons/terminal.svg".into()),
+            title: "prod-ops".into(),
+            subtitle: "deploy@prod-api-01".into(),
+            connection_state: ConnectionState::Connected,
+            is_active: true,
+        }];
+
+        let make_hc =
+            |id: &str, name: &str, is_light: bool, bg: u32, fg: u32, accent: u32, border: u32| {
+                let mut p = if is_light {
+                    ThemePalette::core_high_contrast_light()
+                } else {
+                    ThemePalette::core_high_contrast_dark()
+                };
+                p.id = id.to_string();
+                p.name = name.to_string();
+                p.is_light = is_light;
+                p.high_contrast = true;
+                p.colors = ThemeColors {
+                    term_bg: RgbColor::from_u32(bg),
+                    term_fg: RgbColor::from_u32(fg),
+                    accent: RgbColor::from_u32(accent),
+                    border: RgbColor::from_u32(border),
+                    ..p.colors
+                };
+                Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+            };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0xFFFFFF,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0x000000,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0xFFF5CC,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0x14100A,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let (vp_w, vp_h) = (1240.0_f32, 820.0_f32);
+        for (theme_name, base_theme) in &themes {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let toggle_bounds = Rc::new(RefCell::new(None));
+                        let drawer_bounds = Rc::new(RefCell::new(None));
+                        let modal_bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let theme = Arc::clone(&theme);
+                            let shared = Arc::clone(&shared);
+                            let editor = editor.clone();
+                            let active_session = active_session.clone();
+                            let tab_summary = tab_summary.clone();
+                            let active_sessions = active_sessions.clone();
+                            let tg = Rc::clone(&toggle_bounds);
+                            let dr = Rc::clone(&drawer_bounds);
+                            let md = Rc::clone(&modal_bounds);
+                            move |_, _| RunbooksAuditHarness {
+                                locale,
+                                theme,
+                                ui_scale,
+                                vp_w,
+                                vp_h,
+                                shared,
+                                editor,
+                                active_session,
+                                tab_summary,
+                                active_sessions,
+                                commands: CommandRegistry::new(),
+                                services: ServiceRegistry::new(),
+                                toggle_bounds: tg,
+                                drawer_bounds: dr,
+                                modal_bounds: md,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                        })
+                        .expect("draw p5.2 runbooks audit");
+
+                        let tg = toggle_bounds.borrow().expect("toggle prepainted");
+                        let dr = drawer_bounds.borrow().expect("drawer prepainted");
+                        let md = modal_bounds.borrow().expect("editor modal prepainted");
+                        assert!(
+                            f32::from(tg.size.width) >= 20.0 && f32::from(tg.size.height) >= 20.0,
+                            "[p5.2 {theme_name} scale={ui_scale} compact={compact} {locale:?}] toggle bounds: {tg:?}"
+                        );
+                        assert!(
+                            f32::from(dr.size.width) >= 280.0
+                                && f32::from(dr.size.width) <= vp_w * 0.55
+                                && f32::from(dr.size.height) >= 400.0,
+                            "[p5.2 {theme_name} scale={ui_scale} compact={compact} {locale:?}] drawer bounds: {dr:?}"
+                        );
+                        assert!(
+                            f32::from(md.size.width) >= 320.0 && f32::from(md.size.height) >= 200.0,
+                            "[p5.2 {theme_name} scale={ui_scale} compact={compact} {locale:?}] editor modal bounds: {md:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // Verify hot-disable cleanly removes ALL Runbooks UI surfaces!
+        let ui = RunbooksUiPlugin::with_shared(Arc::clone(&shared));
+        let theme = make_dark_acrylic_theme();
+        let motion = MotionPolicy::instant();
+        let i18n = make_i18n(Locale::En);
+        let terminal_settings = TerminalSettings::default();
+        let commands = CommandRegistry::new();
+        let services = ServiceRegistry::new();
+        let overlay_id = OverlayId::new(OVERLAY_EDITOR);
+        let sink = host_action_sink(|_, _, _| {});
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: std::slice::from_ref(&tab_summary),
+            active_tab: tab_summary.id,
+            active_pane: Some(pane_id),
+            active_session: Some(&active_session),
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &active_sessions,
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(vp_w), px(vp_h)),
+            active_overlay: Some(&overlay_id),
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        shared.write().editor = Some(editor);
+        assert!(ui.wants_input(&view));
+        assert!(
+            !ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
+                .is_empty()
+        );
+        assert!(ui.render_overlay(&overlay_id, &view, &sink).is_some());
+
+        shared.write().deactivate();
+        assert!(!ui.wants_input(&view));
+        assert!(
+            ui.render_titlebar_slot(TitlebarSlot::Right, &view, &sink)
+                .is_empty()
+        );
+        assert!(ui.render_overlay(&overlay_id, &view, &sink).is_none());
+    }
 }

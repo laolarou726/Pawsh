@@ -34,6 +34,7 @@ members = [
     "plugins/pawsh-plugin-cloud-sync",
     "plugins/pawsh-plugin-shortcuts-hud",
     "plugins/pawsh-plugin-snippets",
+    "plugins/pawsh-plugin-runbooks",
     "plugins/pawsh-plugin-triggers",
     "plugins/pawsh-plugin-recorder",
     "plugins/pawsh-plugin-ai",
@@ -89,6 +90,7 @@ pawsh-plugin-notifications = { path = "plugins/pawsh-plugin-notifications" }
 pawsh-plugin-cloud-sync = { path = "plugins/pawsh-plugin-cloud-sync" }
 pawsh-plugin-shortcuts-hud = { path = "plugins/pawsh-plugin-shortcuts-hud" }
 pawsh-plugin-snippets = { path = "plugins/pawsh-plugin-snippets" }
+pawsh-plugin-runbooks = { path = "plugins/pawsh-plugin-runbooks" }
 pawsh-plugin-triggers = { path = "plugins/pawsh-plugin-triggers" }
 pawsh-plugin-recorder = { path = "plugins/pawsh-plugin-recorder" }
 pawsh-plugin-ai = { path = "plugins/pawsh-plugin-ai" }

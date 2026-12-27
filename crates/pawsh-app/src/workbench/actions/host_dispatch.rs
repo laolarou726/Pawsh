@@ -489,6 +489,18 @@ impl PawshWorkbench {
             } => {
                 self.rerun_command_block(session_id, block_id, window, cx);
             }
+            HostAction::ExecuteGuardedCommand {
+                session_id,
+                command,
+            } => {
+                if !self.close_confirm_open
+                    && self.command_guard_pending.is_none()
+                    && self.mcp_approval_pending.is_none()
+                {
+                    let pane_id = self.tab_and_pane_for_session(session_id).map(|(_, p)| p);
+                    self.execute_guarded_command_rerun(session_id, pane_id, &command, window, cx);
+                }
+            }
             HostAction::ExternalFilesDropped {
                 pane_id,
                 session_id,

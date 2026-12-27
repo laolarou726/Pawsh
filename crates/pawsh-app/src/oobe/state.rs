@@ -948,6 +948,15 @@ pub fn full_catalog_plugin_options() -> Vec<OobePluginOption> {
         )
         .with_feature_tags(["oobe.tag.snippets"]),
         OobePluginOption::new(
+            "pawsh.runbooks",
+            "oobe.plugin.runbooks.name",
+            "oobe.plugin.runbooks.desc",
+            OobePluginCategory::Productivity,
+            true,
+            false,
+        )
+        .with_feature_tags(["oobe.tag.runbooks"]),
+        OobePluginOption::new(
             "pawsh.triggers",
             "oobe.plugin.triggers.name",
             "oobe.plugin.triggers.desc",
@@ -1177,6 +1186,7 @@ fn is_plugin_compiled(plugin_id: &str) -> bool {
         "pawsh.cloud_sync" => cfg!(feature = "plugin-cloud-sync"),
         "pawsh.shortcuts_hud" => cfg!(feature = "plugin-shortcuts-hud"),
         "pawsh.snippets" => cfg!(feature = "plugin-snippets"),
+        "pawsh.runbooks" => cfg!(feature = "plugin-runbooks"),
         "pawsh.triggers" => cfg!(feature = "plugin-triggers"),
         "pawsh.recorder" => cfg!(feature = "plugin-recorder"),
         "pawsh.ai" => cfg!(feature = "plugin-ai"),
@@ -1862,7 +1872,7 @@ mod tests {
     #[test]
     fn plugin_presets_recommended_minimal_and_full_suite_behave_accurately() {
         let mut state = sample_state();
-        assert_eq!(state.plugins.len(), 35);
+        assert_eq!(state.plugins.len(), 36);
 
         // Initialized to Recommended (18 core-polish & productivity plugins, not cluttered)
         assert_eq!(state.active_preset(), Some(OobePresetBundle::Recommended));
@@ -1899,10 +1909,10 @@ mod tests {
             .expect("pawsh.ai in catalog");
         assert!(!ai_opt.default_enabled);
 
-        // FullSuite enables all 35
+        // FullSuite enables all 36
         state.apply_preset(OobePresetBundle::FullSuite);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
-        assert_eq!(state.enabled_plugin_count(), 35);
+        assert_eq!(state.enabled_plugin_count(), 36);
 
         // Minimal keeps terminal ultra-clean (only pawsh.themes so Step 2 palette applies)
         state.apply_preset(OobePresetBundle::Minimal);
@@ -1918,7 +1928,7 @@ mod tests {
 
         // enable_all_plugins restores FullSuite
         state.enable_all_plugins();
-        assert_eq!(state.enabled_plugin_count(), 35);
+        assert_eq!(state.enabled_plugin_count(), 36);
         assert_eq!(state.active_preset(), Some(OobePresetBundle::FullSuite));
     }
 

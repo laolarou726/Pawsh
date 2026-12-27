@@ -39,6 +39,7 @@ default = [
     "plugin-cloud-sync",
     "plugin-shortcuts-hud",
     "plugin-snippets",
+    "plugin-runbooks",
     "plugin-triggers",
     "plugin-recorder",
     "plugin-ai",
@@ -75,6 +76,7 @@ plugin-notifications = ["dep:pawsh-plugin-notifications"]
 plugin-cloud-sync = ["dep:pawsh-plugin-cloud-sync"]
 plugin-shortcuts-hud = ["dep:pawsh-plugin-shortcuts-hud"]
 plugin-snippets = ["dep:pawsh-plugin-snippets"]
+plugin-runbooks = ["dep:pawsh-plugin-runbooks"]
 plugin-triggers = ["dep:pawsh-plugin-triggers"]
 plugin-recorder = ["dep:pawsh-plugin-recorder"]
 plugin-ai = ["dep:pawsh-plugin-ai"]
@@ -150,6 +152,7 @@ pawsh-plugin-notifications = { workspace = true, optional = true }
 pawsh-plugin-cloud-sync = { workspace = true, optional = true }
 pawsh-plugin-shortcuts-hud = { workspace = true, optional = true }
 pawsh-plugin-snippets = { workspace = true, optional = true }
+pawsh-plugin-runbooks = { workspace = true, optional = true }
 pawsh-plugin-triggers = { workspace = true, optional = true }
 pawsh-plugin-recorder = { workspace = true, optional = true }
 pawsh-plugin-ai = { workspace = true, optional = true }

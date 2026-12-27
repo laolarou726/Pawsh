@@ -69,7 +69,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
 | P5.1 | Launch configs and project workspaces | `in_progress` | — | Approved (`#236`, held pending `v1.11.0`) |
-| P5.2 | Workflows and runbooks | `in_progress` | — | Approved (`#231`, held pending `v1.11.0`) |
+| P5.2 | Workflows and runbooks | `done` | *(recorded next)* | Shared `pawsh_core::template` engine (defaults/choices/built-in session vars/`\{{` escape), `HostAction::ExecuteGuardedCommand` + `RunbooksSyncProvider` in `pawsh-plugin-api`, toggleable `pawsh.runbooks` drawer (`⌘⌥J`/`Ctrl+Alt+J`) with lossless Markdown `.md` & pure-Rust Warp YAML import/export, safe non-executing Insert, and env-isolation-guarded Run (`p4-ssh-cfg`) |
 | P5.3 | Snippets and triggers | `in_progress` | — | Approved (`#204`, held pending `v1.11.0`) |
 | P5.4 | Notifications | `in_progress` | — | Approved (`#193`, held pending `v1.11.0`) |
 | P5.5 | Cloud Sync | `pending` | — | |
