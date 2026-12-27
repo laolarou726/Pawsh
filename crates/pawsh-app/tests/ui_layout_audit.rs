@@ -11160,4 +11160,505 @@ mod tests {
             0
         );
     }
+
+    #[cfg(feature = "plugin-notifications")]
+    #[gpui_kit::test]
+    fn notifications_2_settings_badges_status_toast_and_hot_disable_audit_across_themes_scales_densities_and_locales(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_core::{ConnectionState, PluginId, SessionTarget, TerminalSize, ThemeColors};
+        use pawsh_plugin_api::{PluginHost, StatusAlign};
+        use pawsh_plugin_notifications::{
+            ActiveAlertToast, AlertToastTone, ChannelDeliveryStatus, HistoryRecordInput,
+            NotificationHistoryKind, NotificationsCredentialVault, NotificationsMessage,
+            NotificationsUiPlugin, PushChannelKind, PushFeedbackBanner, TAB_NOTIFICATIONS,
+            create_plugin_pair_with_vault,
+        };
+        use pawsh_ui::{PaneOverlayContext, SessionSummary, TabSummary, UiPlugin};
+        use std::time::Instant;
+
+        struct NotificationsAuditHarness {
+            ui: NotificationsUiPlugin,
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            vp_w: f32,
+            vp_h: f32,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            tab_active: TabId,
+            tab_silent: TabId,
+            pane_active: PaneId,
+            session_active: SessionId,
+            session_silent: SessionId,
+            captured_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for NotificationsAuditHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+                let target = SessionTarget::local_default();
+                let active_session = SessionSummary {
+                    id: self.session_active,
+                    target: target.clone(),
+                    title: "build-shell".to_string(),
+                    detail_text: None,
+                    connection_state: ConnectionState::Connected,
+                    size: TerminalSize::new(100, 30),
+                };
+                let tabs = [
+                    TabSummary {
+                        id: self.tab_active,
+                        title: "build-shell".to_string(),
+                        transport_id: "local".to_string(),
+                        icon_path: None,
+                        color_tag: None,
+                        connection_state: ConnectionState::Connected,
+                        pane_count: 1,
+                        is_active: true,
+                        focused_session_id: Some(self.session_active),
+                        has_custom_title: false,
+                        is_plugin_view: false,
+                        running_command: None,
+                    },
+                    TabSummary {
+                        id: self.tab_silent,
+                        title: "prod-worker".to_string(),
+                        transport_id: "ssh".to_string(),
+                        icon_path: None,
+                        color_tag: None,
+                        connection_state: ConnectionState::Connected,
+                        pane_count: 1,
+                        is_active: false,
+                        focused_session_id: Some(self.session_silent),
+                        has_custom_title: false,
+                        is_plugin_view: false,
+                        running_command: None,
+                    },
+                ];
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &tabs,
+                    active_tab: self.tab_active,
+                    active_pane: Some(self.pane_active),
+                    active_session: Some(&active_session),
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(self.vp_w), px(self.vp_h)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(TAB_NOTIFICATIONS),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let settings_el = self
+                    .ui
+                    .render_settings_tab(TAB_NOTIFICATIONS, &view, &sink)
+                    .expect("notifications settings tab renders when active");
+                let tab_badge = self
+                    .ui
+                    .render_tab_badge(&tabs[1], &view)
+                    .expect("silence alert tab badge renders");
+                let status_segs = self
+                    .ui
+                    .render_status_segments(StatusAlign::Right, &view, &sink);
+                assert_eq!(status_segs.len(), 1, "active watch status segment renders");
+
+                let pane_ctx = PaneOverlayContext {
+                    pane_id: self.pane_active,
+                    session_id: self.session_active,
+                    target: &target,
+                    pane_bounds: Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(self.vp_w), px(self.vp_h)),
+                    ),
+                    cursor_rect: Bounds::new(
+                        gpui_kit::point(px(0.0), px(0.0)),
+                        size(px(8.0), px(16.0)),
+                    ),
+                    cell_width: 8.0,
+                    line_height: 16.0,
+                    padding: 8.0,
+                    scroll_offset_y: 0.0,
+                    display_offset: 0,
+                    history_size: 0,
+                    rows: 30,
+                    abs_top_line: 0,
+                    scroll_pos_lines: 0.0,
+                    scrollbar_inset_px: 0.0,
+                    visible_blocks: &[],
+                    is_focused: true,
+                    is_file_drag_over: false,
+                    active_env_style: None,
+                };
+                let toasts = self.ui.render_pane_overlay(&pane_ctx, &view, &sink);
+                assert_eq!(toasts.len(), 1, "in-app alert toast renders");
+
+                let cb = Rc::clone(&self.captured_bounds);
+                div()
+                    .relative()
+                    .w(px(self.vp_w))
+                    .h(px(self.vp_h))
+                    .text_size(px(16.0 * self.ui_scale))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(tab_badge)
+                            .children(status_segs),
+                    )
+                    .child(div().w_full().overflow_hidden().child(settings_el))
+                    .children(toasts)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| *cb.borrow_mut() = Some(bounds),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            }
+        }
+
+        global_i18n().register_bundles(
+            &PluginId::from(pawsh_plugin_notifications::PLUGIN_ID),
+            pawsh_plugin_notifications::i18n::BUNDLES,
+        );
+
+        let make_hc = |id: &str,
+                       name: &str,
+                       is_light: bool,
+                       bg: u32,
+                       surface: u32,
+                       elevated: u32,
+                       text: u32,
+                       text_muted: u32,
+                       accent: u32,
+                       border: u32|
+         -> Arc<ResolvedTheme> {
+            let mut p = if is_light {
+                ThemePalette::core_high_contrast_light()
+            } else {
+                ThemePalette::core_high_contrast_dark()
+            };
+            p.id = id.to_string();
+            p.name = name.to_string();
+            p.is_light = is_light;
+            p.high_contrast = true;
+            p.colors = ThemeColors {
+                bg: RgbColor::from_u32(bg),
+                surface: RgbColor::from_u32(surface),
+                elevated: RgbColor::from_u32(elevated),
+                border: RgbColor::from_u32(border),
+                text: RgbColor::from_u32(text),
+                text_muted: RgbColor::from_u32(text_muted),
+                accent: RgbColor::from_u32(accent),
+                term_bg: RgbColor::from_u32(bg),
+                term_fg: RgbColor::from_u32(text),
+                ..p.colors
+            };
+            Arc::new(ResolvedTheme::resolve(&p, &SurfaceStyle::core_opaque()))
+        };
+
+        let themes: Vec<(&str, Arc<ResolvedTheme>)> = vec![
+            ("dark-acrylic", make_dark_acrylic_theme()),
+            ("light-opaque", make_light_opaque_theme()),
+            (
+                "pawsh-hc-dark",
+                make_hc(
+                    "pawsh-hc-dark",
+                    "High Contrast Dark",
+                    false,
+                    0x000000,
+                    0x0A0A0A,
+                    0x161616,
+                    0xFFFFFF,
+                    0xD8E2F0,
+                    0x5CE1FF,
+                    0xA3BDD9,
+                ),
+            ),
+            (
+                "pawsh-hc-light",
+                make_hc(
+                    "pawsh-hc-light",
+                    "High Contrast Light",
+                    true,
+                    0xFFFFFF,
+                    0xF4F5F7,
+                    0xE5E7EB,
+                    0x000000,
+                    0x24292F,
+                    0x0044CC,
+                    0x1F2328,
+                ),
+            ),
+            (
+                "pawsh-hc-amber",
+                make_hc(
+                    "pawsh-hc-amber",
+                    "High Contrast Amber",
+                    false,
+                    0x000000,
+                    0x0C0A04,
+                    0x1A1508,
+                    0xFFF5CC,
+                    0xE6CE8A,
+                    0xFFD43B,
+                    0xE5B842,
+                ),
+            ),
+            (
+                "pawsh-hc-desert",
+                make_hc(
+                    "pawsh-hc-desert",
+                    "High Contrast Desert",
+                    true,
+                    0xFFFDF5,
+                    0xF4EFE2,
+                    0xE8E0CC,
+                    0x14100A,
+                    0x33291E,
+                    0x00428A,
+                    0x3D3224,
+                ),
+            ),
+        ];
+
+        let channels = PushChannelKind::ALL;
+        for (idx, (theme_name, base_theme)) in themes.iter().enumerate() {
+            for ui_scale in [1.0_f32, 1.5_f32] {
+                for compact in [false, true] {
+                    let theme = Arc::new(
+                        (**base_theme)
+                            .clone()
+                            .with_ui_preferences(ui_scale, compact),
+                    );
+                    for locale in [Locale::En, Locale::ZhCn] {
+                        let vault = NotificationsCredentialVault::in_memory();
+                        let (domain, mut ui) = create_plugin_pair_with_vault(vault);
+                        let mut host = PluginHost::new();
+                        let _ = host
+                            .register(Box::new(domain))
+                            .expect("register notifications");
+                        host.activate_configured(
+                            &pawsh_plugin_api::PluginsConfig::default(),
+                            &temp_config_dir("p54-notif"),
+                        );
+
+                        let tab_active = TabId::new();
+                        let tab_silent = TabId::new();
+                        let pane_active = PaneId::new();
+                        let session_active = SessionId::new();
+                        let session_silent = SessionId::new();
+                        let channel = channels[idx % channels.len()];
+                        let _ = ui.process_message(
+                            &NotificationsMessage::SelectPushChannel(channel),
+                            None,
+                        );
+                        {
+                            let mut st = ui.runtime().state.write();
+                            st.active = true;
+                            st.keychain_presence.ntfy_token = true;
+                            st.keychain_presence.slack_webhook_url = true;
+                            st.push_banner = Some(PushFeedbackBanner {
+                                is_error: idx % 2 == 1,
+                                message: "ntfy: test notification delivered (HTTP 200)".to_string(),
+                            });
+                            st.push_channel_status.insert(
+                                channel,
+                                ChannelDeliveryStatus {
+                                    is_error: false,
+                                    message: "HTTP 200".to_string(),
+                                },
+                            );
+                            st.record_session_binding(
+                                session_active,
+                                1,
+                                tab_active,
+                                pane_active,
+                                "build-shell",
+                            );
+                            st.record_session_binding(
+                                session_silent,
+                                1,
+                                tab_silent,
+                                PaneId::new(),
+                                "prod-worker",
+                            );
+                            let now = Instant::now();
+                            st.alerts.arm_silence(session_active, 30, now);
+                            st.alerts.arm_activity(session_active);
+                            st.alerts.arm_silence(session_silent, 30, now);
+                            if let Some(w) = st.alerts.silence_watches.get_mut(&session_silent) {
+                                w.fired_for_current_silence = true;
+                                w.alert_active = true;
+                            }
+                            let now_ms = pawsh_core::time::unix_epoch_ms();
+                            st.push_alert_toast(ActiveAlertToast {
+                                id: 0,
+                                title: "Silence Alert · prod-worker".to_string(),
+                                body: "No terminal output for 30s in prod-worker".to_string(),
+                                kind: AlertToastTone::Warning,
+                                tab_id: Some(tab_silent),
+                                pane_id: Some(pane_active),
+                                created_at_ms: now_ms,
+                                expires_at_ms: now_ms + 60_000,
+                            });
+                            st.record_history_item(HistoryRecordInput {
+                                tag: "pawsh.silence:1".to_string(),
+                                kind: NotificationHistoryKind::SilenceAlert { threshold_secs: 30 },
+                                title: "Silence Alert · prod-worker".to_string(),
+                                body: "No terminal output for 30s".to_string(),
+                                session_id: Some(session_silent),
+                                tab_id: Some(tab_silent),
+                                pane_id: Some(pane_active),
+                                session_label: "prod-worker".to_string(),
+                            });
+                        }
+
+                        let (vp_w, vp_h) = (960.0_f32, 760.0_f32);
+                        let captured_bounds = Rc::new(RefCell::new(None));
+                        let win = cx.open_window(size(px(vp_w), px(vp_h)), {
+                            let theme = Arc::clone(&theme);
+                            let cb = Rc::clone(&captured_bounds);
+                            move |_, _| NotificationsAuditHarness {
+                                ui,
+                                locale,
+                                theme,
+                                ui_scale,
+                                vp_w,
+                                vp_h,
+                                commands: CommandRegistry::new(),
+                                services: ServiceRegistry::new(),
+                                tab_active,
+                                tab_silent,
+                                pane_active,
+                                session_active,
+                                session_silent,
+                                captured_bounds: cb,
+                            }
+                        });
+                        cx.run_until_parked();
+                        cx.update_window(win.into(), |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                        })
+                        .expect("draw notifications 2.0 layout audit");
+
+                        let b = captured_bounds
+                            .borrow()
+                            .expect("notifications 2.0 surface should prepaint cleanly");
+                        let w = f32::from(b.size.width);
+                        let h = f32::from(b.size.height);
+                        assert!(
+                            w >= 320.0 && w <= vp_w + 1.0 && h >= 200.0 && h <= vp_h + 1.0,
+                            "[p5.4 notifications {channel:?} {theme_name} scale={ui_scale} compact={compact} {locale:?}] invalid bounds: {w:.1}x{h:.1}"
+                        );
+
+                        // Verify clean hot-disable hides ALL Notifications 2.0 UI immediately.
+                        let _ = win.update(cx, |harness, window, cx| {
+                            let _ = harness.ui.on_deactivate(window, cx);
+                            let i18n = make_i18n(locale);
+                            let motion = MotionPolicy::instant();
+                            let term_cfg = TerminalSettings::default();
+                            let sink = host_action_sink(|_, _, _| {});
+                            let view = WorkspaceRenderView {
+                                window_id: WindowId::new(),
+                                theme: &harness.theme,
+                                motion: &motion,
+                                i18n: &i18n,
+                                system_tone: ThemeTone::Dark,
+                                system_accent: None,
+                                terminal_settings: &term_cfg,
+                                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                                tabs: &[],
+                                active_tab: tab_active,
+                                active_pane: Some(pane_active),
+                                active_session: None,
+                                active_cursor: None,
+                                active_env_style: None,
+                                all_sessions: &[],
+                                zoomed_pane: None,
+                                font_zoom_percent: None,
+                                window_focused: true,
+                                viewport_size: size(px(vp_w), px(vp_h)),
+                                active_overlay: None,
+                                active_popover: None,
+                                settings_open: true,
+                                active_settings_tab: Some(TAB_NOTIFICATIONS),
+                                reduce_motion: false,
+                                commands: &harness.commands,
+                                quick_connect: &[],
+                                plugin_descriptors: &[],
+                                services: &harness.services,
+                            };
+                            assert!(
+                                harness
+                                    .ui
+                                    .render_settings_tab(TAB_NOTIFICATIONS, &view, &sink)
+                                    .is_none(),
+                                "settings tab must vanish on hot-disable"
+                            );
+                            let tab_summary = TabSummary {
+                                id: tab_silent,
+                                title: "prod-worker".to_string(),
+                                transport_id: "ssh".to_string(),
+                                icon_path: None,
+                                color_tag: None,
+                                connection_state: ConnectionState::Connected,
+                                pane_count: 1,
+                                is_active: false,
+                                focused_session_id: Some(session_silent),
+                                has_custom_title: false,
+                                is_plugin_view: false,
+                                running_command: None,
+                            };
+                            assert!(
+                                harness.ui.render_tab_badge(&tab_summary, &view).is_none(),
+                                "tab badge must vanish on hot-disable"
+                            );
+                            assert_eq!(
+                                harness
+                                    .ui
+                                    .render_status_segments(StatusAlign::Right, &view, &sink)
+                                    .len(),
+                                0,
+                                "status segment must vanish on hot-disable"
+                            );
+                        });
+                    }
+                }
+            }
+        }
+    }
 }

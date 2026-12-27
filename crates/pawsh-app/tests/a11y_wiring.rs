@@ -2113,4 +2113,116 @@ mod tests {
             }
         }
     }
+
+    #[cfg(feature = "plugin-notifications")]
+    #[test]
+    fn a11y_wiring_supports_notifications_2_silence_activity_and_remote_push_bilingual_labels() {
+        use pawsh_plugin_notifications::i18n::{NotificationsCmdKey, NotificationsKey};
+
+        let reg = I18nRegistry::with_core_bundles(Locale::En);
+        reg.register_bundles(
+            &PluginId::new(pawsh_plugin_notifications::PLUGIN_ID),
+            pawsh_plugin_notifications::i18n::BUNDLES,
+        );
+
+        // English Command Palette & Settings labels
+        assert_eq!(
+            reg.msg(NotificationsCmdKey::ToggleSilenceTitle),
+            "Toggle Silence Alert for Current Tab"
+        );
+        assert_eq!(
+            reg.msg(NotificationsCmdKey::ToggleActivityTitle),
+            "Toggle Activity Alert for Current Tab"
+        );
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsSectionAlerts),
+            "SILENCE & ACTIVITY ALERTS"
+        );
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsSectionPush),
+            "REMOTE PUSH CHANNELS"
+        );
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsPushSecurityBadge),
+            "OS Keychain Only · P1.5 Redacted"
+        );
+        assert_eq!(reg.msg(NotificationsKey::SettingsPushChannelNtfy), "ntfy");
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsPushChannelWebhook),
+            "Webhook"
+        );
+        assert_eq!(reg.msg(NotificationsKey::SettingsPushChannelSlack), "Slack");
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsPushChannelTelegram),
+            "Telegram"
+        );
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsPushSendTest),
+            "Send Test Notification"
+        );
+
+        // Simplified Chinese labels
+        reg.set_locale(Locale::ZhCn);
+        assert_eq!(
+            reg.msg(NotificationsCmdKey::ToggleSilenceTitle),
+            "切换当前标签页的静默提醒"
+        );
+        assert_eq!(
+            reg.msg(NotificationsCmdKey::ToggleActivityTitle),
+            "切换当前标签页的后台活动提醒"
+        );
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsSectionAlerts),
+            "静默与后台活动提醒"
+        );
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsSectionPush),
+            "远程推送渠道"
+        );
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsPushSecurityBadge),
+            "仅存系统钥匙串 · P1.5 自动脱敏"
+        );
+        assert_eq!(
+            reg.msg(NotificationsKey::SettingsPushSendTest),
+            "发送测试推送"
+        );
+
+        // Verify Preferences modal focus-trap & restore with Notifications tab active in EN & ZH-CN.
+        for locale in [Locale::En, Locale::ZhCn] {
+            reg.set_locale(locale);
+            let probe = Arc::new(TestA11yBridge::new());
+            let mut ctrl = A11yController::with_bridge(
+                "Pawsh",
+                locale,
+                Box::new(SharedTestBridge(Arc::clone(&probe))),
+            );
+            let pane_id = PaneId::new();
+            let term_node_id = pane_a11y_node_id(pane_id);
+            sync_root_focus_scope(&mut ctrl, Some(pane_id), Some("local — zsh"), locale);
+
+            assert_eq!(
+                push_settings_modal_scope(&mut ctrl, locale),
+                Some(A11Y_NODE_SETTINGS_NAV)
+            );
+            assert!(ctrl.focus_manager().is_trapped());
+            assert_eq!(
+                ctrl.handle_focus_key(FocusKeyEvent::Tab { shift: false }),
+                FocusMoveOutcome::Moved(A11Y_NODE_SETTINGS_CONTENT)
+            );
+            ctrl.tree()
+                .validate()
+                .expect("A11yTree valid with Notifications 2.0 Preferences open");
+            assert_eq!(
+                pop_modal_scope_with_nodes(
+                    &mut ctrl,
+                    FOCUS_SCOPE_SETTINGS,
+                    A11Y_NODE_SETTINGS_DIALOG,
+                ),
+                Some(term_node_id)
+            );
+            assert!(!ctrl.focus_manager().is_trapped());
+            assert_eq!(ctrl.tree().focus(), Some(term_node_id));
+        }
+    }
 }

@@ -6901,13 +6901,22 @@ name = "pawsh-plugin-notifications"
 version = "1.11.0"
 dependencies = [
  "gpui-kit",
+ "jiff 1.1.1",
  "parking_lot 0.13.0",
  "pawsh-core",
  "pawsh-plugin-api",
+ "pawsh-ssh",
  "pawsh-ui",
+ "reqwest 0.13.5",
+ "ring",
+ "rustls",
  "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

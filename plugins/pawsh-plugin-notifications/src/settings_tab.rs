@@ -1,13 +1,16 @@
-//! Preferences tab for `pawsh.notifications`: trigger rules, minimum duration selector,
-//! exit status filter, OSC 9/99/777 terminal protocol settings, content/BEL toggles,
-//! ignored commands input, in-app notification history list, OSC 133 link, and test button.
+//! Preferences tab for `pawsh.notifications`: command completion rules, silence & background
+//! activity alerts, keychain-backed remote push channels (`ntfy`, `Webhook`, `Slack`, `Telegram`),
+//! OSC 9/99/777 terminal protocol settings, content/BEL toggles, ignored commands input,
+//! in-app notification history list, OSC 133 link, and test button.
 
 use crate::PLUGIN_ID;
+use crate::alerts::{ACTIVITY_COOLDOWN_PRESETS_SECS, SILENCE_THRESHOLD_PRESETS_SECS};
 use crate::i18n::NotificationsKey;
+use crate::push_settings::{NotificationFormInputs, render_remote_push_section};
 use crate::state::{
-    DURATION_PRESETS_SECS, NotificationHistoryEntry, NotificationHistoryKind, NotificationsMessage,
-    NotificationsState, NotifyFocusScope, NotifyStatusFilter, OSC_COOLDOWN_PRESETS_MS,
-    urgency_from_index, urgency_index,
+    DURATION_PRESETS_SECS, NotificationHistoryEntry, NotificationHistoryKind,
+    NotificationInputField, NotificationsMessage, NotificationsState, NotifyFocusScope,
+    NotifyStatusFilter, OSC_COOLDOWN_PRESETS_MS, urgency_from_index, urgency_index,
 };
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -17,7 +20,7 @@ use pawsh_plugin_api::{NotificationUrgency, PluginActions, TerminalNotificationS
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, Elevation, EmptyState,
     SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
-    TextEditState, TextInput, ToggleRow, Tone, TooltipView,
+    TextInput, ToggleRow, Tone, TooltipView,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -63,7 +66,13 @@ fn render_history_row(
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
+    let m = view.density();
     let motion = view.effective_motion();
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
 
     let (source_label, source_tone, urgency_badge) = match &entry.kind {
         NotificationHistoryKind::CommandFinished { exit_code, .. } => {
@@ -108,6 +117,21 @@ fn render_history_row(
                 Some((view.msg(urg_key), urg_tone)),
             )
         }
+        NotificationHistoryKind::SilenceAlert { .. } => (
+            view.msg(NotificationsKey::SettingsHistorySourceSilence),
+            Tone::Warning,
+            None,
+        ),
+        NotificationHistoryKind::ActivityAlert => (
+            view.msg(NotificationsKey::SettingsHistorySourceActivity),
+            Tone::Accent,
+            None,
+        ),
+        NotificationHistoryKind::TriggerMatch => (
+            view.msg(NotificationsKey::SettingsHistorySourceTrigger),
+            Tone::Accent,
+            None,
+        ),
         NotificationHistoryKind::Test => (
             view.msg(NotificationsKey::SettingsHistorySourceTest),
             Tone::Neutral,
@@ -157,19 +181,19 @@ fn render_history_row(
     let mut row = div()
         .id(("notif-history-row", entry.seq))
         .w_full()
-        .px(ui_rem(8.0))
-        .py(ui_rem(6.0))
+        .px(ui_rem(m.list_row_px.min(8.0)))
+        .py(ui_rem(m.list_row_py.min(6.0)))
         .rounded(ui_rem(ct.radius_sm))
         .flex()
         .flex_col()
-        .gap(ui_rem(2.0))
+        .gap(ui_rem(m.list_row_text_gap))
         .child(top_row)
         .child(
             div()
                 .w_full()
                 .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.0))
-                .text_color(ct.text_muted)
+                .text_color(muted_color)
                 .whitespace_nowrap()
                 .truncate()
                 .child(entry.body.clone()),
@@ -197,15 +221,212 @@ fn render_history_row(
     row.into_any_element()
 }
 
-/// Renders the `Notifications` Preferences tab.
-pub fn render_settings_tab(
+fn render_alerts_section(
     state: &NotificationsState,
-    ignored_edit: &TextEditState,
-    ignored_focused: bool,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
+    let m = view.density();
+    let motion = view.effective_motion();
+    let alerts_cfg = &state.config.alerts;
+
+    let watched_count = state.alerts.watched_session_count();
+    let mut header = SectionHeader::new(view.msg(NotificationsKey::SettingsSectionAlerts), ct)
+        .icon(IconName::Activity);
+    if watched_count > 0 {
+        header = header.trailing_element(
+            Badge::new(
+                view.fmt(NotificationsKey::settings_alerts_active_count(
+                    watched_count,
+                )),
+                ct,
+            )
+            .tone(Tone::Accent)
+            .size(ControlSize::Xs),
+        );
+    }
+
+    let active_sil_idx = SILENCE_THRESHOLD_PRESETS_SECS
+        .iter()
+        .position(|&s| s == alerts_cfg.silence_threshold_secs)
+        .unwrap_or_else(|| {
+            SILENCE_THRESHOLD_PRESETS_SECS
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, s)| s.abs_diff(alerts_cfg.silence_threshold_secs))
+                .map_or(1, |(i, _)| i)
+        });
+    let sil_items: Vec<_> = SILENCE_THRESHOLD_PRESETS_SECS
+        .iter()
+        .map(|&secs| SegmentedItem::new(format_duration_preset_label(secs)))
+        .collect();
+    let sil_sink = Rc::clone(sink);
+    let silence_control =
+        SegmentedControl::new("notif-silence-threshold-seg", sil_items, active_sil_idx, ct)
+            .size(ControlSize::Sm)
+            .pill_style(SegmentedPillStyle::Elevated)
+            .motion(motion)
+            .on_change(move |idx, window, cx| {
+                if let Some(&secs) = SILENCE_THRESHOLD_PRESETS_SECS.get(idx) {
+                    sil_sink(
+                        ACTIONS.message(NotificationsMessage::SetSilenceThresholdSecs(secs)),
+                        window,
+                        cx,
+                    );
+                }
+            });
+
+    let active_act_cd_idx = ACTIVITY_COOLDOWN_PRESETS_SECS
+        .iter()
+        .position(|&s| s == alerts_cfg.activity_cooldown_secs)
+        .unwrap_or_else(|| {
+            ACTIVITY_COOLDOWN_PRESETS_SECS
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, s)| s.abs_diff(alerts_cfg.activity_cooldown_secs))
+                .map_or(1, |(i, _)| i)
+        });
+    let act_cd_items: Vec<_> = ACTIVITY_COOLDOWN_PRESETS_SECS
+        .iter()
+        .map(|&secs| SegmentedItem::new(format_duration_preset_label(secs)))
+        .collect();
+    let act_cd_sink = Rc::clone(sink);
+    let act_cd_control = SegmentedControl::new(
+        "notif-activity-cooldown-seg",
+        act_cd_items,
+        active_act_cd_idx,
+        ct,
+    )
+    .size(ControlSize::Sm)
+    .pill_style(SegmentedPillStyle::Elevated)
+    .motion(motion)
+    .on_change(move |idx, window, cx| {
+        if let Some(&secs) = ACTIVITY_COOLDOWN_PRESETS_SECS.get(idx) {
+            act_cd_sink(
+                ACTIONS.message(NotificationsMessage::SetActivityCooldownSecs(secs)),
+                window,
+                cx,
+            );
+        }
+    });
+
+    let has_active_session = view.active_session.is_some() || state.active_session.is_some();
+    let silence_toggle_msg = view.active_session.map_or(
+        NotificationsMessage::ToggleCurrentTabSilenceWatch,
+        |active| NotificationsMessage::ToggleSessionSilenceWatch(active.id),
+    );
+    let activity_toggle_msg = view.active_session.map_or(
+        NotificationsMessage::ToggleCurrentTabActivityWatch,
+        |active| NotificationsMessage::ToggleSessionActivityWatch(active.id),
+    );
+    let quick_actions = div()
+        .w_full()
+        .px(ui_rem(m.row_pad_x))
+        .py(ui_rem(m.row_pad_y))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(m.input_gap))
+        .child(
+            Button::new(
+                "notif-toggle-current-silence",
+                view.msg(NotificationsKey::SettingsAlertsToggleCurrentSilence),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .icon(IconName::Pause)
+            .disabled(!has_active_session)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, silence_toggle_msg)),
+        )
+        .child(
+            Button::new(
+                "notif-toggle-current-activity",
+                view.msg(NotificationsKey::SettingsAlertsToggleCurrentActivity),
+                ct,
+            )
+            .variant(ButtonVariant::Secondary)
+            .size(ControlSize::Xs)
+            .icon(IconName::Activity)
+            .disabled(!has_active_session)
+            .motion(motion)
+            .on_click(dispatch_msg(sink, activity_toggle_msg)),
+        );
+
+    let group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            SettingRow::new(
+                "notif-silence-threshold-row",
+                view.msg(NotificationsKey::SettingsSilenceThresholdTitle),
+                ct,
+            )
+            .subtitle(view.msg(NotificationsKey::SettingsSilenceThresholdSubtitle))
+            .stacked(true)
+            .control(silence_control)
+            .motion(motion),
+        )
+        .child(
+            ToggleRow::new(
+                "notif-activity-global",
+                view.msg(NotificationsKey::SettingsActivityGlobalTitle),
+                alerts_cfg.activity_watch_all_tabs,
+                ct,
+            )
+            .subtitle(view.msg(NotificationsKey::SettingsActivityGlobalSubtitle))
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                NotificationsMessage::SetActivityWatchAllTabs(!alerts_cfg.activity_watch_all_tabs),
+            )),
+        )
+        .child(
+            SettingRow::new(
+                "notif-activity-cooldown-row",
+                view.msg(NotificationsKey::SettingsActivityCooldownTitle),
+                ct,
+            )
+            .stacked(true)
+            .control(act_cd_control)
+            .motion(motion),
+        )
+        .child(
+            ToggleRow::new(
+                "notif-alerts-in-app-toast",
+                view.msg(NotificationsKey::SettingsInAppToastTitle),
+                alerts_cfg.show_in_app_toast,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                NotificationsMessage::SetShowInAppToast(!alerts_cfg.show_in_app_toast),
+            )),
+        )
+        .child(quick_actions);
+
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(m.form_field_gap.max(8.0)))
+        .child(header)
+        .child(group)
+        .into_any_element()
+}
+
+/// Renders the `Notifications` Preferences tab.
+pub fn render_settings_tab(
+    state: &NotificationsState,
+    inputs: &NotificationFormInputs,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let ct = &view.theme.components;
+    let m = view.density();
     let motion = view.effective_motion();
     let cfg = &state.config;
     let child_disabled = !cfg.enabled;
@@ -413,27 +634,36 @@ pub fn render_settings_tab(
         );
 
     // 5. Ignored commands CSV text input
+    let ignored_focused = inputs.focused == Some(NotificationInputField::IgnoredCommands);
     let sel_sink = Rc::clone(sink);
-    let ignored_input = TextInput::from_state("notif-ignored-commands-input", ignored_edit, ct)
-        .placeholder(view.msg(NotificationsKey::SettingsIgnoredPlaceholder))
-        .focused(ignored_focused && !child_disabled)
-        .disabled(child_disabled)
-        .monospace(true)
-        .size(ControlSize::Sm)
-        .clear_icon(IconName::Close)
-        .motion(motion)
-        .on_focus(dispatch_msg(
-            sink,
-            NotificationsMessage::FocusIgnoredInput(true),
-        ))
-        .on_clear(dispatch_msg(sink, NotificationsMessage::ClearIgnoredInput))
-        .on_selection_change(move |anchor, cursor, window, cx| {
-            sel_sink(
-                ACTIONS.message(NotificationsMessage::SetIgnoredSelection { anchor, cursor }),
-                window,
-                cx,
-            );
-        });
+    let ignored_input =
+        TextInput::from_state("notif-ignored-commands-input", &inputs.ignored_commands, ct)
+            .placeholder(view.msg(NotificationsKey::SettingsIgnoredPlaceholder))
+            .focused(ignored_focused && !child_disabled)
+            .disabled(child_disabled)
+            .monospace(true)
+            .size(ControlSize::Sm)
+            .clear_icon(IconName::Close)
+            .motion(motion)
+            .on_focus(dispatch_msg(
+                sink,
+                NotificationsMessage::FocusField(Some(NotificationInputField::IgnoredCommands)),
+            ))
+            .on_clear(dispatch_msg(
+                sink,
+                NotificationsMessage::ClearField(NotificationInputField::IgnoredCommands),
+            ))
+            .on_selection_change(move |anchor, cursor, window, cx| {
+                sel_sink(
+                    ACTIONS.message(NotificationsMessage::SetFieldSelection {
+                        field: NotificationInputField::IgnoredCommands,
+                        anchor,
+                        cursor,
+                    }),
+                    window,
+                    cx,
+                );
+            });
 
     let trigger_card = SettingsGroup::new(ct)
         .motion(motion)
@@ -549,7 +779,7 @@ pub fn render_settings_tab(
 
     let history_card = if state.history.is_empty() {
         Card::new(ct)
-            .padding(6.0)
+            .padding(m.card_pad.min(8.0))
             .elevation(Elevation::Flat)
             .motion(motion)
             .child(
@@ -566,7 +796,7 @@ pub fn render_settings_tab(
             list = list.child(render_history_row(entry, view, sink));
         }
         Card::new(ct)
-            .padding(6.0)
+            .padding(m.card_pad.min(8.0))
             .elevation(Elevation::Flat)
             .motion(motion)
             .child(list)
@@ -578,7 +808,7 @@ pub fn render_settings_tab(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(ui_rem(8.0))
+        .gap(ui_rem(m.input_gap.max(8.0)))
         .child(
             Button::new(
                 "notif-send-test",
@@ -609,9 +839,10 @@ pub fn render_settings_tab(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(10.0))
+        .gap(ui_rem(m.form_field_gap.max(8.0)))
         .child(general_header)
         .child(
             SettingsGroup::new(ct).motion(motion).child(
@@ -634,6 +865,11 @@ pub fn render_settings_tab(
                 .icon(IconName::Sliders),
         )
         .child(trigger_card)
+        .child(Divider::horizontal(ct))
+        .child(render_alerts_section(state, view, sink))
+        .child(Divider::horizontal(ct))
+        .child(render_remote_push_section(state, inputs, view, sink))
+        .child(Divider::horizontal(ct))
         .child(
             SectionHeader::new(view.msg(NotificationsKey::SettingsSectionOsc), ct)
                 .icon(IconName::Zap),

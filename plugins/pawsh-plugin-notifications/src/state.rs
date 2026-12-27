@@ -1,7 +1,14 @@
 //! Configuration, trigger evaluation, OSC 9/99/777 rate-limiting & history tracking,
+//! silence/activity alert state integration, remote push config/feedback state,
 //! formatting helpers, and runtime state for `pawsh.notifications`.
 
+use crate::alerts::{
+    ActiveAlertToast, AlertTracker, AlertsConfig, MAX_ACTIVITY_COOLDOWN_SECS,
+    MAX_SILENCE_THRESHOLD_SECS, MIN_ACTIVITY_COOLDOWN_SECS, MIN_SILENCE_THRESHOLD_SECS,
+};
+use crate::credentials::{PushCredentialPresence, PushSecretSlot};
 use crate::i18n::NotificationsKey;
+use crate::push::{NtfyPriority, PushChannelKind, RemotePushConfig};
 use pawsh_core::{PaneId, SessionId, TabId, global_i18n};
 use pawsh_plugin_api::{
     NotificationUrgency, TerminalNotificationPayload, TerminalNotificationSource,
@@ -186,6 +193,9 @@ impl NotifyStatusFilter {
 }
 
 /// Persisted configuration stored under `[plugins.settings."pawsh.notifications"]`.
+///
+/// SECURITY: Contains ZERO remote push secrets. All ntfy/webhook/Slack/Telegram secrets
+/// live strictly in the OS keychain via [`crate::credentials::NotificationsCredentialVault`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotificationsConfig {
@@ -217,6 +227,12 @@ pub struct NotificationsConfig {
     /// Per-session cooldown in milliseconds between consecutive OSC desktop notifications.
     #[serde(default = "default_osc_cooldown_ms")]
     pub osc_cooldown_ms: u64,
+    /// Silence & background activity alert configuration.
+    #[serde(default)]
+    pub alerts: AlertsConfig,
+    /// Non-secret remote push channel routing & endpoint configuration.
+    #[serde(default)]
+    pub push: RemotePushConfig,
 }
 
 impl Default for NotificationsConfig {
@@ -234,6 +250,8 @@ impl Default for NotificationsConfig {
             min_osc_urgency: default_min_osc_urgency(),
             critical_always_notify: true,
             osc_cooldown_ms: default_osc_cooldown_ms(),
+            alerts: AlertsConfig::default(),
+            push: RemotePushConfig::default(),
         }
     }
 }
@@ -244,12 +262,14 @@ impl NotificationsConfig {
             .and_then(|v| v.clone().try_into::<Self>().ok())
             .unwrap_or_default();
         cfg.osc_cooldown_ms = cfg.osc_cooldown_ms.min(MAX_OSC_COOLDOWN_MS);
+        cfg.alerts = cfg.alerts.clamped();
         cfg
     }
 
     pub fn to_toml(&self) -> toml::Value {
         let mut copy = self.clone();
         copy.osc_cooldown_ms = copy.osc_cooldown_ms.min(MAX_OSC_COOLDOWN_MS);
+        copy.alerts = copy.alerts.clamped();
         toml::Value::try_from(&copy).unwrap_or_else(|_| toml::Value::Table(toml::map::Map::new()))
     }
 }
@@ -304,7 +324,25 @@ pub enum NotificationHistoryKind {
         urgency: NotificationUrgency,
         protocol_id: Option<String>,
     },
+    SilenceAlert {
+        threshold_secs: u32,
+    },
+    ActivityAlert,
+    TriggerMatch,
     Test,
+}
+
+/// Input parameters for recording a history item in [`NotificationsState::record_history`].
+#[derive(Clone, Debug)]
+pub struct HistoryRecordInput {
+    pub tag: String,
+    pub kind: NotificationHistoryKind,
+    pub title: String,
+    pub body: String,
+    pub session_id: Option<SessionId>,
+    pub tab_id: Option<TabId>,
+    pub pane_id: Option<PaneId>,
+    pub session_label: String,
 }
 
 /// Entry persisted in memory for the in-app notification history list in Settings.
@@ -322,7 +360,7 @@ pub struct NotificationHistoryEntry {
     pub timestamp_secs: u64,
 }
 
-/// Cached session -> window/tab/pane binding used for BEL/OSC notifications and auto-dismissal.
+/// Cached session -> window/tab/pane binding used for BEL/OSC/alert notifications and auto-dismissal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionBinding {
     pub window_id: u64,
@@ -340,6 +378,62 @@ pub struct ActiveNotificationEntry {
     pub pane_id: Option<PaneId>,
 }
 
+/// Identifies a text or secret input field inside Preferences → Notifications.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NotificationInputField {
+    IgnoredCommands,
+    NtfyServerUrl,
+    NtfyTopic,
+    NtfyTags,
+    NtfyToken,
+    WebhookUrl,
+    WebhookAuthHeader,
+    WebhookAuthToken,
+    SlackWebhookUrl,
+    TelegramChatId,
+    TelegramBotToken,
+}
+
+impl NotificationInputField {
+    /// Returns the OS keychain slot if this input field edits a secret credential.
+    #[inline]
+    pub const fn secret_slot(self) -> Option<PushSecretSlot> {
+        match self {
+            Self::NtfyToken => Some(PushSecretSlot::NtfyToken),
+            Self::WebhookAuthToken => Some(PushSecretSlot::WebhookAuthToken),
+            Self::SlackWebhookUrl => Some(PushSecretSlot::SlackWebhookUrl),
+            Self::TelegramBotToken => Some(PushSecretSlot::TelegramBotToken),
+            _ => None,
+        }
+    }
+}
+
+/// Status banner shown inside Preferences → Notifications for remote push tests and keychain ops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushFeedbackBanner {
+    pub is_error: bool,
+    pub message: String,
+}
+
+/// Per-channel test delivery outcome badge displayed next to each channel's test button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelDeliveryStatus {
+    pub is_error: bool,
+    pub message: String,
+}
+
+/// Payload dispatched when an output trigger match routes into `pawsh.notifications`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TriggerMatchDispatch {
+    pub session_id: SessionId,
+    pub tab_id: Option<TabId>,
+    pub pane_id: Option<PaneId>,
+    pub title: String,
+    pub body: String,
+    pub session_label: String,
+    pub urgency: NotificationUrgency,
+}
+
 /// Plugin-private UI messages routed through [`pawsh_plugin_api::HostAction::PluginMessage`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationsMessage {
@@ -354,23 +448,64 @@ pub enum NotificationsMessage {
     SetMinOscUrgency(NotificationUrgency),
     SetCriticalAlwaysNotify(bool),
     SetOscCooldownMs(u64),
-    ClearHistory,
-    FocusHistoryTarget {
-        tab_id: TabId,
-        pane_id: PaneId,
+    // --- Silence & Activity Alerts ---
+    SetSilenceThresholdSecs(u32),
+    SetActivityWatchAllTabs(bool),
+    SetActivityCooldownSecs(u32),
+    SetShowInAppToast(bool),
+    ToggleCurrentTabSilenceWatch,
+    ToggleCurrentTabActivityWatch,
+    ToggleSessionSilenceWatch(SessionId),
+    ToggleSessionActivityWatch(SessionId),
+    DismissAlertToast(u64),
+    // --- Trigger Match Routing ---
+    DispatchTriggerMatch(TriggerMatchDispatch),
+    // --- Remote Push Routing & Channels ---
+    SetPushOnCommandFinished(bool),
+    SetPushOnTriggerMatch(bool),
+    SetPushOnSilenceAlert(bool),
+    SetPushOnActivityAlert(bool),
+    SelectPushChannel(PushChannelKind),
+    SetPushChannelEnabled {
+        channel: PushChannelKind,
+        enabled: bool,
     },
+    SetNtfyPriority(NtfyPriority),
+    SetWebhookUseBearer(bool),
+    SaveChannelSecret(PushSecretSlot),
+    ClearChannelSecret(PushSecretSlot),
+    ToggleSecretReveal(PushSecretSlot),
+    SendChannelTest(PushChannelKind),
+    DismissPushBanner,
+    // --- Form Inputs ---
+    FocusField(Option<NotificationInputField>),
+    SetFieldSelection {
+        field: NotificationInputField,
+        anchor: Option<usize>,
+        cursor: usize,
+    },
+    ClearField(NotificationInputField),
+    // --- Backwards-compatible Ignored Input Messages ---
     FocusIgnoredInput(bool),
     SetIgnoredSelection {
         anchor: Option<usize>,
         cursor: usize,
     },
     ClearIgnoredInput,
+    // --- History & Actions ---
+    ClearHistory,
+    FocusHistoryTarget {
+        tab_id: TabId,
+        pane_id: PaneId,
+    },
     SendTestNotification,
     OpenCommandBlocksSettings,
+    OpenSettingsTab,
     ResetDefaults,
 }
 
-/// Shared synchronized state between `NotificationsPlugin` and `NotificationsUiPlugin`.
+/// Shared synchronized state between `NotificationsPlugin`, `NotificationsUiPlugin`,
+/// `NotificationsOutputObserver`, and async background workers.
 #[derive(Clone, Debug, Default)]
 pub struct NotificationsState {
     pub active: bool,
@@ -385,8 +520,17 @@ pub struct NotificationsState {
     pub next_seq: u64,
     pub active_tab: Option<TabId>,
     pub active_pane: Option<PaneId>,
+    pub active_session: Option<SessionId>,
     pub total_sent: u64,
     pub test_sent_feedback: bool,
+    // --- Notifications 2.0: Silence/Activity Alerts & Remote Push ---
+    pub alerts: AlertTracker,
+    pub active_toasts: Vec<ActiveAlertToast>,
+    pub selected_push_channel: PushChannelKind,
+    pub keychain_presence: PushCredentialPresence,
+    pub push_testing: HashMap<PushChannelKind, bool>,
+    pub push_channel_status: HashMap<PushChannelKind, ChannelDeliveryStatus>,
+    pub push_banner: Option<PushFeedbackBanner>,
 }
 
 impl NotificationsState {
@@ -394,6 +538,8 @@ impl NotificationsState {
         self.config = NotificationsConfig::from_toml(raw_config);
         self.active = true;
         self.test_sent_feedback = false;
+        self.push_banner = None;
+        self.push_testing.clear();
     }
 
     pub fn deactivate(&mut self) -> Vec<String> {
@@ -406,7 +552,13 @@ impl NotificationsState {
         self.history.clear();
         self.active_tab = None;
         self.active_pane = None;
+        self.active_session = None;
         self.test_sent_feedback = false;
+        self.alerts.clear_all();
+        self.active_toasts.clear();
+        self.push_testing.clear();
+        self.push_channel_status.clear();
+        self.push_banner = None;
         self.active_notifications.drain(..).map(|e| e.tag).collect()
     }
 
@@ -440,8 +592,15 @@ impl NotificationsState {
                 window_id,
                 tab_id,
                 pane_id,
-                title: resolved_title,
+                title: resolved_title.clone(),
             },
+        );
+        self.alerts.update_session_meta(
+            session_id,
+            Some(window_id),
+            Some(tab_id),
+            Some(pane_id),
+            Some(&resolved_title),
         );
     }
 
@@ -453,6 +612,8 @@ impl NotificationsState {
         if let Some(binding) = self.sessions.get_mut(&session_id) {
             binding.title = title.to_string();
         }
+        self.alerts
+            .update_session_meta(session_id, None, None, None, Some(title));
     }
 
     pub fn track_sent_notification(
@@ -487,53 +648,92 @@ impl NotificationsState {
     }
 
     /// Prepends a delivered notification into the bounded in-app history list (newest first).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "history recording takes notification metadata alongside optional session, tab, and pane identifiers"
-    )]
-    pub fn record_history(
-        &mut self,
-        tag: String,
-        kind: NotificationHistoryKind,
-        title: String,
-        body: String,
-        session_id: Option<SessionId>,
-        tab_id: Option<TabId>,
-        pane_id: Option<PaneId>,
-        session_label: String,
-    ) {
+    pub fn record_history_item(&mut self, input: HistoryRecordInput) {
         let seq = self.allocate_seq();
         let timestamp_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        // Replace existing history item with the same protocol ID tag if Kitty OSC 99 updates it.
         if matches!(
-            kind,
+            input.kind,
             NotificationHistoryKind::TerminalOsc {
                 protocol_id: Some(_),
                 ..
             }
         ) {
-            self.history.retain(|e| e.tag != tag);
+            self.history.retain(|e| e.tag != input.tag);
         }
         self.history.insert(
             0,
             NotificationHistoryEntry {
                 seq,
-                tag,
-                kind,
-                title,
-                body,
-                session_id,
-                tab_id,
-                pane_id,
-                session_label,
+                tag: input.tag,
+                kind: input.kind,
+                title: input.title,
+                body: input.body,
+                session_id: input.session_id,
+                tab_id: input.tab_id,
+                pane_id: input.pane_id,
+                session_label: input.session_label,
                 timestamp_secs,
             },
         );
         if self.history.len() > MAX_HISTORY_ENTRIES {
             self.history.truncate(MAX_HISTORY_ENTRIES);
         }
+    }
+
+    /// Pushes a transient in-app alert toast (keeping at most 3 newest toasts).
+    pub fn push_alert_toast(&mut self, mut toast: ActiveAlertToast) {
+        toast.id = self.allocate_seq();
+        self.active_toasts.push(toast);
+        if self.active_toasts.len() > 3 {
+            let excess = self.active_toasts.len() - 3;
+            self.active_toasts.drain(..excess);
+        }
+    }
+
+    /// Dismisses a transient in-app toast by ID.
+    pub fn dismiss_toast(&mut self, id: u64) -> bool {
+        let before = self.active_toasts.len();
+        self.active_toasts.retain(|t| t.id != id);
+        self.active_toasts.len() != before
+    }
+
+    /// Returns the newest non-expired toast for rendering, or `None`.
+    pub fn latest_live_toast(&self, now_ms: u64) -> Option<&ActiveAlertToast> {
+        self.active_toasts
+            .iter()
+            .rev()
+            .find(|t| t.expires_at_ms > now_ms)
+    }
+
+    /// Removes all expired toasts (`expires_at_ms <= now_ms`), returning `true` if any were pruned.
+    pub fn prune_expired_toasts(&mut self, now_ms: u64) -> bool {
+        let before = self.active_toasts.len();
+        self.active_toasts.retain(|t| t.expires_at_ms > now_ms);
+        self.active_toasts.len() != before
+    }
+
+    /// Returns the duration until the next live toast expires, or `None` when no live toast exists
+    /// (allowing `ui_wakeup_task` to remain 100% parked with zero idle wakeups).
+    pub fn next_toast_expiry_delay(&self, now_ms: u64) -> Option<Duration> {
+        self.active_toasts
+            .iter()
+            .filter(|t| t.expires_at_ms > now_ms)
+            .map(|t| t.expires_at_ms.saturating_sub(now_ms))
+            .min()
+            .map(|ms| Duration::from_millis(ms.max(1)))
+    }
+
+    /// Resolves a known [`SessionId`] mapped to `tab_id` from session bindings or alert metadata.
+    pub fn session_for_tab(&self, tab_id: TabId) -> Option<SessionId> {
+        if let Some((&sid, _)) = self.sessions.iter().find(|(_, b)| b.tab_id == tab_id) {
+            return Some(sid);
+        }
+        self.alerts
+            .session_meta
+            .iter()
+            .find_map(|(&sid, meta)| (meta.tab_id == Some(tab_id)).then_some(sid))
     }
 
     pub fn clear_history(&mut self) {
@@ -543,6 +743,9 @@ impl NotificationsState {
     /// Removes and returns all tracked notification tags associated with `tab_id`.
     pub fn take_tags_for_tab(&mut self, tab_id: TabId) -> Vec<String> {
         self.active_tab = Some(tab_id);
+        self.active_session = self.session_for_tab(tab_id);
+        let _ = self.alerts.on_tab_focused(tab_id);
+        self.active_toasts.retain(|t| t.tab_id != Some(tab_id));
         let mut removed = Vec::new();
         self.active_notifications.retain(|entry| {
             if entry.tab_id == Some(tab_id) {
@@ -558,6 +761,10 @@ impl NotificationsState {
     /// Removes and returns all tracked notification tags associated with `pane_id`.
     pub fn take_tags_for_pane(&mut self, pane_id: PaneId) -> Vec<String> {
         self.active_pane = Some(pane_id);
+        let _ = self.alerts.on_pane_focused(pane_id);
+        if let Some((&sid, _)) = self.sessions.iter().find(|(_, b)| b.pane_id == pane_id) {
+            self.active_session = Some(sid);
+        }
         let mut removed = Vec::new();
         self.active_notifications.retain(|entry| {
             if entry.pane_id == Some(pane_id) {
@@ -577,6 +784,10 @@ impl NotificationsState {
         self.last_bell_by_session.remove(&session_id);
         self.last_osc_by_session.remove(&session_id);
         self.osc_minute_window.remove(&session_id);
+        if self.active_session == Some(session_id) {
+            self.active_session = None;
+        }
+        let _ = self.alerts.forget_session(session_id);
         let mut removed = Vec::new();
         self.active_notifications.retain(|entry| {
             if entry.session_id == session_id {
@@ -601,10 +812,6 @@ impl NotificationsState {
     }
 
     /// Enforces per-session cooldown and 60-second burst cap for OSC 9 / 99 / 777 alerts.
-    ///
-    /// - `Low` and `Normal` urgency alerts obey `config.osc_cooldown_ms`.
-    /// - `Critical` urgency alerts bypass long cooldowns down to [`CRITICAL_OSC_COOLDOWN_FLOOR_MS`]
-    ///   (or `0ms` if `config.osc_cooldown_ms == 0`) while still respecting [`MAX_OSC_PER_MINUTE`].
     pub fn check_and_record_osc_rate_limit(
         &mut self,
         session_id: SessionId,
@@ -639,6 +846,19 @@ impl NotificationsState {
         self.last_osc_by_session.insert(session_id, now);
         true
     }
+
+    /// Clamps and applies a silence threshold update.
+    pub fn set_silence_threshold_secs(&mut self, secs: u32) {
+        let clamped = secs.clamp(MIN_SILENCE_THRESHOLD_SECS, MAX_SILENCE_THRESHOLD_SECS);
+        self.config.alerts.silence_threshold_secs = clamped;
+        self.alerts.update_silence_thresholds(clamped);
+    }
+
+    /// Clamps and applies an activity cooldown update.
+    pub fn set_activity_cooldown_secs(&mut self, secs: u32) {
+        self.config.alerts.activity_cooldown_secs =
+            secs.clamp(MIN_ACTIVITY_COOLDOWN_SECS, MAX_ACTIVITY_COOLDOWN_SECS);
+    }
 }
 
 /// Builds the canonical notification tag parsed by `pawsh-app/src/main.rs` on click.
@@ -667,9 +887,6 @@ pub fn bell_notification_tag(window_id: u64, tab_id: TabId, pane_id: PaneId) -> 
 }
 
 /// Builds a stable notification tag for OSC 9 / 99 / 777 alerts.
-///
-/// Always begins with `pawsh.` so clicking activates Pawsh, and incorporates Kitty `OSC 99`
-/// `i=` protocol identifiers when present so updated notifications replace in-place.
 pub fn terminal_notification_tag(
     source: TerminalNotificationSource,
     session_id: SessionId,
@@ -723,9 +940,6 @@ pub fn normalize_program_name(raw: &str) -> String {
 }
 
 /// Extracts the normalized primary command token from a shell command line.
-///
-/// Skips leading environment variable assignments (`FOO=1`) and common thin wrappers
-/// (`sudo`, `env`, `command`, `time`, `nohup`, `exec`) to identify the actual program.
 pub fn extract_command_program(command: &str) -> Option<String> {
     const WRAPPERS: &[&str] = &["sudo", "env", "command", "time", "nohup", "exec"];
 
@@ -735,7 +949,6 @@ pub fn extract_command_program(command: &str) -> Option<String> {
         if cleaned.is_empty() {
             continue;
         }
-        // Skip leading `VAR=value` shell env assignments.
         if let Some(eq_idx) = cleaned.find('=')
             && eq_idx > 0
             && cleaned[..eq_idx]
@@ -749,7 +962,6 @@ pub fn extract_command_program(command: &str) -> Option<String> {
             continue;
         }
         if WRAPPERS.contains(&prog.as_str()) {
-            // Skip flags belonging to wrapper (e.g. `sudo -E -u root nvim`, `env -u FOO vim`).
             while let Some(&next) = tokens.peek() {
                 if next == "--" {
                     let _ = tokens.next();
