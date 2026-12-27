@@ -8,6 +8,12 @@
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-27
+
+### 亮点
+
+全面升级第二阶段终端体验：新增 **OSC 133 提示符导航**、快捷选中/复制/受守卫保护的重运行命令操作与滚动条/缩略图状态刻度；推出面向 zsh、bash、fish、pwsh 与 nushell 的**零配置文件修改自动 Shell 集成**及按主机开启的 SSH 远程引导；支持**按本地配置与 SSH 主机独立外观覆盖**（内置实时迷你终端预览卡）与环境隔离自动主题着色；发布基于纯 Rust `redb` 的 **Pawsh 内置命令历史**、Fish 风格行内幽灵文本、双语 **Ctrl+R** 模糊搜索面板及可选加密云端历史同步；并补齐软换行跨行搜索、可选钥匙串加密滚动历史恢复、内置 `pawsh` terminfo 与可配置 `TERM`、SGR-Pixel 1016 像素鼠标、分屏窗格旋转、WCAG 最低对比度、Unicode 15.1 东亚模糊宽度、实验性双向文本重排以及模块化 Kitty 图形协议增强（`t=f`/`t=t`/`t=s`、`U=1` 占位符与基础动画）。
+
 ### 新增
 
 - **软换行跨行搜索、内置 `pawsh` terminfo 与可配置 `TERM`、SGR-Pixel 鼠标（1016）及窗格旋转（`pawsh-core`、`pawsh-config`、`pawsh-term`、`pawsh-ssh`、`pawsh-app`、`pawsh.split_panes`、`pawsh.search`、`pawsh.minimap`、`pawsh.ssh`）**：搜索现可跨连续软换行逻辑行匹配并在终端画布与缩略图中精确高亮多行范围；内置 `pawsh` terminfo 定义与纯 Rust 编译安装器（自动前置 `TERMINFO_DIRS`），并在本地 PTY 与 SSH（含单主机 `term` 覆盖）中支持可配置 `terminal.term`；新增 DECSET 1016 SGR-Pixel 像素级鼠标模式，以及顺时针/逆时针旋转分屏窗格命令与无冲突快捷键。

@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-27
+
+### Highlights
+
+Transforms the day-to-day terminal experience across Phase 2: adds **OSC 133 prompt navigation**, last-command/output actions, env-isolation-guarded command rerun, and scrollbar/minimap prompt ticks; introduces **automatic zero-rc-edit shell integration** for zsh, bash, fish, pwsh, and nushell plus opt-in SSH remote bootstrap; brings **per-profile and per-host appearance overrides** with embedded real-time previews and Environment Isolation auto-theming; launches a pure-Rust **`redb` command history store** with fish-style inline ghost text, a bilingual **Ctrl+R** fuzzy search overlay, and opt-in encrypted Cloud Sync history; and polishes terminal emulation with soft-wrapped search, optional keychain-encrypted scrollback persistence, embedded `pawsh` terminfo + configurable `TERM`, SGR-Pixel mouse (1016), split pane rotation, WCAG minimum contrast, Unicode 15.1 ambiguous width, opt-in experimental Bidi, and modular Kitty graphics (`t=f`/`t=t`/`t=s`, `U=1` placeholders, animations).
+
 ### Added
 
 - **Soft-Wrapped Search, Embedded `pawsh` Terminfo & Configurable `TERM`, SGR-Pixel Mouse (1016) & Pane Rotation (`pawsh-core`, `pawsh-config`, `pawsh-term`, `pawsh-ssh`, `pawsh-app`, `pawsh.split_panes`, `pawsh.search`, `pawsh.minimap`, `pawsh.ssh`)**: Joined consecutive soft-wrapped rows during terminal search with accurate multi-row highlight spans across `TerminalCanvas` and the minimap; bundled an embedded `pawsh` terminfo definition and pure-Rust extended ncurses compiler/installer (`TERMINFO_DIRS`) alongside configurable `terminal.term` for both local PTY and SSH (plus per-host SSH `term` override); added DECSET 1016 SGR-Pixel mouse reporting; and added clockwise/counter-clockwise split pane rotation commands with conflict-free shortcuts.

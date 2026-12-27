@@ -22,7 +22,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 
 ---
 
-## Phase 2 — Terminal Experience (target `v1.9.0`)
+## Phase 2 — Terminal Experience (`v1.9.0` — complete, 5/5)
 
 | Task ID | Title | Status | Commit Hash | Notes |
 | :--- | :--- | :--- | :--- | :--- |
@@ -30,7 +30,7 @@ This document tracks implementation status across all 6 roadmap phases from **v1
 | P2.2 | Automatic shell-integration injection | `done` | `385a99e` | Zero-rc-edit embedded zsh/bash/fish/pwsh/nushell integration (`auto`/`manual`/`off`), atomic legacy rc-patch cleanup UI+command, opt-in SSH remote `InjectMemory`/`InstallRemote` bootstrap (`p2-shell-integ`) |
 | P2.3 | Per-profile and per-host appearance | `done` | `d068e95` | Shared Layer-0 `AppearanceOverrides`, live-preview Local/SSH editors, per-pane theme/font/cursor/opacity/wallpaper inheritance, env-isolation auto-theme & subtle tint (`p2-profile-look`) |
 | P2.4 | Pawsh-owned command history, ghost text, and Ctrl+R | `done` | `136ce64` | Pure-Rust `redb` history store + background importers + P1.5 redaction, fish-style ghost text, bilingual Ctrl+R overlay (filters + env-isolation guard), IntelliSense sharing, opt-in encrypted Cloud Sync `history` scope (`p2-history`) |
-| P2.5 | Search and terminal-emulation polish | `done` | *(recorded next)* | Soft-wrapped search, opt-in encrypted scrollback persistence, embedded `pawsh` terminfo + `TERM`, word separators + Unicode 15.1 ambiguous width, DECSET 1016 SGR-Pixel mouse, split pane rotate, WCAG minimum contrast, modular Kitty graphics (`t=f`/`t=t`/`t=s`, `U=1`, animation), opt-in `experimental_bidi` + Bidi/RTL research (`p2-term-polish`) |
+| P2.5 | Search and terminal-emulation polish | `done` | `65e6c7f` | Soft-wrapped search, opt-in encrypted scrollback persistence, embedded `pawsh` terminfo + `TERM`, word separators + Unicode 15.1 ambiguous width, DECSET 1016 SGR-Pixel mouse, split pane rotate, WCAG minimum contrast, modular Kitty graphics (`t=f`/`t=t`/`t=s`, `U=1`, animation), opt-in `experimental_bidi` + Bidi/RTL research (`p2-term-polish`) |
 
 > **P2.5 Bidi/RTL Research Findings:**
 > - **Implemented today (opt-in `terminal.experimental_bidi = false`):** Pure-Rust per-row UAX #9 visual reordering (`unicode-bidi`, `crates/pawsh-term/src/bidi.rs`) at row-prep time with zero-alloc O(N) fast path on LTR/ASCII rows, box-drawing (`U+2500..=U+257F`) visual segment barriers (protecting `tmux`/`htop`/`btop` borders), and atomic wide-char + spacer pairs.
