@@ -909,7 +909,33 @@ mod tests {
     use std::pin::Pin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
+    use std::time::Duration;
     use tokio::sync::Notify;
+
+    /// Waits for `predicate` to yield `Some`, waking immediately on `shared.ui_notify()`
+    /// (with a short fallback poll interval for non-revision signals) up to `timeout`.
+    async fn wait_for_shared<T>(
+        shared: &TunnelsSharedState,
+        timeout: Duration,
+        mut predicate: impl FnMut() -> Option<T>,
+    ) -> Option<T> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let notify = shared.ui_notify();
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(value) = predicate() {
+                return Some(value);
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let remaining = (deadline - now).min(Duration::from_millis(10));
+            let _ = tokio::time::timeout(remaining, notified).await;
+        }
+    }
 
     struct StubCloser {
         alive: AtomicBool,
@@ -1053,15 +1079,14 @@ mod tests {
             let expected_local_port = 46000 + u16::try_from(idx).unwrap_or(0);
             let _ = ui.apply_message(TunnelsUiMsg::QuickLaunchTemplate(kind));
 
-            // Wait briefly for the spawned quick-launch task to finish.
-            let mut copied = None;
-            for _ in 0..40 {
-                if let Some(ep) = shared.take_pending_clipboard() {
-                    copied = Some(ep);
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            // Wait for the spawned quick-launch task to publish the clipboard endpoint.
+            // Because `launch_quick_template_async` commits active tunnel state, aggregate stats,
+            // and the confirmation toast BEFORE `pending_clipboard`, all three must already be
+            // visible immediately once `take_pending_clipboard()` returns `Some`.
+            let copied = wait_for_shared(&shared, Duration::from_secs(5), || {
+                shared.take_pending_clipboard()
+            })
+            .await;
             let expected_endpoint = format!("127.0.0.1:{expected_local_port}");
             assert_eq!(copied.as_deref(), Some(expected_endpoint.as_str()));
 
@@ -1072,6 +1097,7 @@ mod tests {
                 Some(expected_endpoint.as_str())
             );
             assert!(toast.message.contains(&expected_endpoint));
+            assert_eq!(shared.aggregate_stats().active_count, idx + 1);
         }
 
         // Verify all 4 DB ports were requested and active.
@@ -1321,20 +1347,19 @@ mod tests {
         let snaps = shared.quick_tunnels_snapshot();
         assert_eq!(snaps.len(), 1);
         assert!(snaps[0].starting);
+        let rev_before_stop = shared.ui_revision();
         assert!(shared.stop_quick_tunnel(&snaps[0].id));
 
-        for _ in 0..40 {
-            if provider.cancelled_count.load(Ordering::Acquire) == 1 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_eq!(
-            provider.cancelled_count.load(Ordering::Acquire),
-            1,
-            "stopping while starting must notify provider's cancel token"
+        let cancelled = wait_for_shared(&shared, Duration::from_secs(5), || {
+            (provider.cancelled_count.load(Ordering::Acquire) == 1
+                && shared.ui_revision() >= rev_before_stop + 2)
+                .then_some(())
+        })
+        .await;
+        assert!(
+            cancelled.is_some(),
+            "stopping while starting must notify provider's cancel token and finish cleanly"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(
             shared.quick_toast().is_none(),
             "user-cancelled quick tunnel must not write a stale error toast"
@@ -1353,8 +1378,16 @@ mod tests {
         provider.started.notified().await;
 
         shared.stop_all_and_shutdown();
+        let rev_before_release = shared.ui_revision();
         provider.release_gate.notify_one();
-        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        let finished = wait_for_shared(&shared, Duration::from_secs(5), || {
+            (shared.ui_revision() > rev_before_release).then_some(())
+        })
+        .await;
+        assert!(
+            finished.is_some(),
+            "post-shutdown dial task must finish cleanly"
+        );
         assert!(
             shared.quick_toast().is_none(),
             "deactivated plugin must never emit a post-shutdown error toast"
@@ -1364,7 +1397,7 @@ mod tests {
         // and all 6 `SshJumpTunnelError` variants render proper Chinese copy under `Locale::ZhCn`.
         let err_provider = Arc::new(BlockingStubProvider::new(
             BlockingDialBehavior::FailAfterRelease(SshJumpTunnelError::TimedOut(
-                std::time::Duration::from_secs(15),
+                Duration::from_secs(15),
             )),
         ));
         let services2 = ServiceRegistry::new();
@@ -1385,17 +1418,11 @@ mod tests {
         err_provider.started.notified().await;
         err_provider.release_gate.notify_one();
 
-        let mut toast = None;
-        for _ in 0..40 {
-            if let Some(t) = shared2.quick_toast() {
-                toast = Some(t);
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        let toast = toast.expect("active failure must emit error toast");
+        let toast = wait_for_shared(&shared2, Duration::from_secs(5), || shared2.quick_toast())
+            .await
+            .expect("active failure must emit error toast");
         assert!(toast.is_error);
-        let expected_err = SshJumpTunnelError::TimedOut(std::time::Duration::from_secs(15));
+        let expected_err = SshJumpTunnelError::TimedOut(Duration::from_secs(15));
         assert_eq!(
             toast.message,
             localize_jump_tunnel_error(&expected_err, pawsh_core::current_locale())
@@ -1413,7 +1440,7 @@ mod tests {
                 "隧道目标无效",
             ),
             (
-                SshJumpTunnelError::TimedOut(std::time::Duration::from_secs(15)),
+                SshJumpTunnelError::TimedOut(Duration::from_secs(15)),
                 "超时（15 秒）",
             ),
             (SshJumpTunnelError::Cancelled, "已取消建立 SSH 隧道"),
@@ -1432,5 +1459,63 @@ mod tests {
             );
             assert_ne!(en, zh);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn quick_launch_publishes_toast_and_stats_before_clipboard() {
+        let provider = Arc::new(StubJumpProvider::new(47000));
+        let services = ServiceRegistry::new();
+        let svc: Arc<dyn SshJumpTunnelProvider> =
+            Arc::clone(&provider) as Arc<dyn SshJumpTunnelProvider>;
+        services.register(PluginId::from("pawsh.ssh"), Arc::new(svc));
+
+        let shared = Arc::new(TunnelsSharedState::new());
+        shared.set_runtime_handle(tokio::runtime::Handle::current());
+        shared.sync_services(&services);
+
+        for iter in 0..16u16 {
+            let kind = QuickPortTemplateKind::DB_TEMPLATES[usize::from(iter) % 4];
+            let expected_endpoint = format!("127.0.0.1:{}", 47000 + iter);
+            shared.set_quick_toast(None);
+            shared.launch_quick_template_async(
+                kind,
+                Some("db-bastion"),
+                kind.default_remote_host(),
+                kind.default_remote_port(),
+            );
+
+            // Spin-poll `take_pending_clipboard()` aggressively on the test thread so any
+            // reordering where `pending_clipboard` becomes visible before `quick_toast` or
+            // `aggregate_stats` is caught deterministically.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            let copied = loop {
+                if let Some(ep) = shared.take_pending_clipboard() {
+                    break ep;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for quick-launch clipboard endpoint on iteration {iter}"
+                );
+                tokio::task::yield_now().await;
+            };
+            assert_eq!(copied, expected_endpoint);
+
+            let toast = shared
+                .quick_toast()
+                .expect("confirmation toast must be committed before pending_clipboard");
+            assert!(!toast.is_error);
+            assert_eq!(
+                toast.copy_endpoint.as_deref(),
+                Some(expected_endpoint.as_str())
+            );
+            assert_eq!(
+                shared.aggregate_stats().active_count,
+                usize::from(iter) + 1,
+                "aggregate active_count must be committed before pending_clipboard"
+            );
+        }
+
+        shared.stop_all_quick_tunnels();
+        assert_eq!(shared.aggregate_stats().active_count, 0);
     }
 }

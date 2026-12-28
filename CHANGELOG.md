@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **SSH Tunnels Quick-Launch Publish Ordering & Async Race Hardening (`pawsh.ssh_tunnels`)**: Committed quick-tunnel aggregate stats and confirmation toast state before publishing `pending_clipboard` and notifying `ui_notify` (with a post-shutdown epoch guard), eliminating a multi-thread observation race where clipboard/UI observers could see a newly bound endpoint before its toast or active count was visible; added safe background shutdown when `TunnelsSharedState`'s fallback Tokio runtime drops inside an async context; and replaced fixed short polling loops in quick-template async tests with `ui_notify`-driven deterministic waits and a publish-order regression test.
+
 ## [2.0.1] - 2026-12-28
 
 ### Highlights

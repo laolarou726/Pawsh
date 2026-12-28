@@ -627,6 +627,21 @@ impl Default for TunnelsSharedState {
     }
 }
 
+impl Drop for TunnelsSharedState {
+    fn drop(&mut self) {
+        if let Some(rt) = self.fallback_runtime.get_mut().take() {
+            // If the last `Arc<TunnelsSharedState>` is released by a task running on the
+            // fallback Tokio runtime itself, blocking `Runtime::drop` panics; shut down
+            // in the background instead.
+            if tokio::runtime::Handle::try_current().is_ok() {
+                rt.shutdown_background();
+            } else {
+                drop(rt);
+            }
+        }
+    }
+}
+
 impl TunnelsSharedState {
     pub fn new() -> Self {
         Self::with_dependencies(
@@ -910,7 +925,7 @@ impl TunnelsSharedState {
             cancel: Arc::clone(&cancel),
             handle: None,
         });
-        self.sample_with_conflict_probe(false);
+        self.sample_with_conflict_probe_inner(false, false);
         self.bump_revision();
 
         let shared = Arc::clone(self);
@@ -941,18 +956,28 @@ impl TunnelsSharedState {
                             installed = true;
                         }
                     }
+                    // Commit aggregate stats and confirmation toast BEFORE publishing
+                    // `pending_clipboard` and bumping `ui_revision`, so any observer that
+                    // consumes the clipboard endpoint or wakes on `ui_notify` always sees
+                    // consistent active tunnel counts, toast state, and clipboard payload.
+                    shared.sample_with_conflict_probe_inner(false, false);
                     if installed {
-                        *shared.pending_clipboard.lock() = Some(endpoint.clone());
                         let loc = pawsh_core::current_locale();
                         let tpl_name = kind.key().resolve(loc);
-                        shared.set_quick_toast(Some(QuickTunnelToast {
+                        let toast = QuickTunnelToast {
                             title: SshTunnelsKey::quick_toast_ready_title(tpl_name)
                                 .format_static(loc),
                             message: SshTunnelsKey::quick_toast_ready_body(&endpoint, &host_label)
                                 .format_static(loc),
-                            copy_endpoint: Some(endpoint),
+                            copy_endpoint: Some(endpoint.clone()),
                             is_error: false,
-                        }));
+                        };
+                        if shared.quick_epoch.load(Ordering::Acquire) == launch_epoch
+                            && (!was_running || shared.is_running())
+                        {
+                            *shared.quick_toast.write() = Some(toast);
+                            *shared.pending_clipboard.lock() = Some(endpoint);
+                        }
                     }
                 }
                 Err(err) => {
@@ -962,19 +987,23 @@ impl TunnelsSharedState {
                         guard.retain(|e| e.id != entry_id);
                         guard.len() < before
                     };
-                    if was_present && still_active && !matches!(err, SshJumpTunnelError::Cancelled)
+                    shared.sample_with_conflict_probe_inner(false, false);
+                    if was_present
+                        && still_active
+                        && !matches!(err, SshJumpTunnelError::Cancelled)
+                        && shared.quick_epoch.load(Ordering::Acquire) == launch_epoch
+                        && (!was_running || shared.is_running())
                     {
                         let loc = pawsh_core::current_locale();
-                        shared.set_quick_toast(Some(QuickTunnelToast {
+                        *shared.quick_toast.write() = Some(QuickTunnelToast {
                             title: SshTunnelsKey::QuickToastErrorTitle.resolve(loc).to_string(),
                             message: localize_jump_tunnel_error(&err, loc),
                             copy_endpoint: None,
                             is_error: true,
-                        }));
+                        });
                     }
                 }
             }
-            shared.sample_with_conflict_probe(false);
             shared.bump_revision();
         });
     }
@@ -990,7 +1019,7 @@ impl TunnelsSharedState {
         };
         if let Some(entry) = removed {
             drop(entry);
-            self.sample_with_conflict_probe(false);
+            self.sample_with_conflict_probe_inner(false, false);
             self.bump_revision();
             true
         } else {
@@ -1002,7 +1031,7 @@ impl TunnelsSharedState {
     pub fn stop_all_quick_tunnels(&self) {
         let drained: Vec<QuickTunnelEntry> = self.quick_tunnels.write().drain(..).collect();
         drop(drained);
-        self.sample_with_conflict_probe(false);
+        self.sample_with_conflict_probe_inner(false, false);
         self.bump_revision();
     }
 
@@ -1281,6 +1310,14 @@ impl TunnelsSharedState {
     /// Snapshots traffic counters & rates from [`TunnelManager`], probing stopped local ports only
     /// when `allow_stopped_conflict_probe` AND `cfg.proactive_conflict_probe` are both true.
     pub fn sample_with_conflict_probe(&self, allow_stopped_conflict_probe: bool) {
+        self.sample_with_conflict_probe_inner(allow_stopped_conflict_probe, true);
+    }
+
+    fn sample_with_conflict_probe_inner(
+        &self,
+        allow_stopped_conflict_probe: bool,
+        notify_on_change: bool,
+    ) {
         let cfg = self.config.read().clone();
         let bindings = self.bindings.read().clone();
         let pending = self.pending_ops.read().clone();
@@ -1381,7 +1418,7 @@ impl TunnelsSharedState {
 
         *self.traffic.write() = next_traffic;
         *self.aggregate.write() = agg;
-        if changed {
+        if notify_on_change && changed {
             self.bump_revision();
         }
     }
