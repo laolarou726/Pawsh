@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-28
+
+### Highlights
+
+A focused UI polish release for Pawsh 2.0: replaces capsule-style SSH latency badges with clean colored monospace readouts across tabs, status bar, and sidebar; eliminates `BoxShadow` focus-ring color bleed and visual button inflation across `pawsh-components` (fixing the oversized solid-blue Cancel button in confirmation modals); standardizes button sizes, modal footer button heights, Cancel variants, and titlebar icon dimensions across Core and built-in plugins; and removes redundant count badges from collapsible Preferences navigation group titles.
+
+### Changed
+
+- **Clean Colored Text SSH Latency Readout (`pawsh.ssh`)**: Replaced the bordered capsule/pill and dot layout for SSH RTT latency badges in the tab bar, status bar, and SSH sidebar with plain semantic-colored monospace text (`< 80 ms` green, `80–200 ms` amber, `> 200 ms` red), keeping status-bar tooltips and subtle hover feedback for click-to-probe.
+- **Cleaner Preferences Sidebar Group Headers (`pawsh-app`)**: Removed static item count pill badges from collapsible Preferences navigation group titles while keeping collapse/expand controls, search-match badges, and footer counts intact.
+- **Uniform Button Sizing & Titlebar Icons (`pawsh-app`, `pawsh-components`, `pawsh.ssh`, `pawsh.ssh_tunnels`, `pawsh.sftp`, `pawsh.mosh`, `pawsh.snippets`, `pawsh.runbooks`, `pawsh.containers`, `pawsh.shortcuts_hud`, `pawsh.env_isolation`)**: Standardized modal dialog footer buttons to `ControlSize::Sm` across Core Profile Editor, SSH, Snippets, and Runbooks modals; replaced hardcoded `.box_size(...)` overrides with density-aware `ControlSize` sizing on sibling `IconButton`s in toolbars, sidebars, cards, banners, toasts, keybindings, and search headers; updated `Ghost` Cancel buttons in Paste Guard and Launch Config modals to `ButtonVariant::Secondary` with `8px` spacing; and unified core titlebar icon buttons to `ICON_TOOLBAR` (`16px`).
+
+### Fixed
+
+- **Focus-Ring Color Bleed & Button Size Inflation (`pawsh-components`, `pawsh-ui`)**: Replaced `BoxShadow`-based focus rings—which painted a solid accent fill behind transparent (`Ghost`) and translucent controls and inflated visual bounds—with border-only concentric outline and inset focus ring overlays (`focus_ring_overlay_with_gap`, `focus_ring_inset_overlay`) across `Button`, `IconButton`, `Chip`, `ToggleRow`, `Slider`, `SegmentedControl`, `SegmentedOption`, `TabPill`, `NavRailItem`, `ListRow`, `TextInput`, and `Modal`, and disabled duplicate `gpui-kit` inner button focus rings.
+
 ## [2.0.1] - 2026-12-28
 
 ### Highlights

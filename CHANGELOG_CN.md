@@ -8,6 +8,22 @@
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-28
+
+### 亮点
+
+面向 Pawsh 2.0 的界面视觉打磨补丁版本：将标签页、状态栏与 SSH 侧边栏中的胶囊式延迟徽章改为简洁的纯彩色等宽文字显示；彻底修复 `pawsh-components` 中 `BoxShadow` 焦点环穿透透明/半透明控件并放大按钮尺寸的问题（解决粘贴确认等弹窗中取消按钮呈蓝色大块且文字发灰的异常）；全面统一核心界面与内置插件中的按钮尺寸、弹窗底部按钮规格、取消按钮样式及标题栏图标大小；并移除偏好设置左侧可折叠分组标题上的无用计数徽章。
+
+### 变更
+
+- **简洁纯彩色文字 SSH 延迟显示（`pawsh.ssh`）**：移除标签页、状态栏与 SSH 侧边栏中延迟徽章的胶囊底色、边框与圆点，改为仅展示带语义色彩的等宽文字（`< 80 ms` 绿色、`80–200 ms` 琥珀色、`> 200 ms` 红色），保留状态栏悬停统计提示与点击立即测速交互。
+- **精简偏好设置导航分组标题（`pawsh-app`）**：移除偏好设置左侧可折叠分组标题右侧的静态数量胶囊徽章，保留折叠切换、搜索命中计数与底部固定徽章。
+- **全界面按钮尺寸与标题栏图标统一（`pawsh-app`、`pawsh-components`、`pawsh.ssh`、`pawsh.ssh_tunnels`、`pawsh.sftp`、`pawsh.mosh`、`pawsh.snippets`、`pawsh.runbooks`、`pawsh.containers`、`pawsh.shortcuts_hud`、`pawsh.env_isolation`）**：将核心配置文件编辑器及 SSH、命令片段、操作手册弹窗底部按钮统一为 `ControlSize::Sm`；将工具栏、侧边栏、卡片、横幅、轻提示、快捷键与搜索栏中与文字按钮并排的硬编码 `.box_size(...)` 图标按钮统一为响应密度的 `ControlSize`；将多行粘贴确认与启动配置弹窗的取消按钮由 `Ghost` 调整为 `ButtonVariant::Secondary` 并统一 `8px` 间距；统一核心标题栏图标按钮为 `ICON_TOOLBAR`（`16px`）。
+
+### 修复
+
+- **焦点环底色穿透与按钮视觉放大修复（`pawsh-components`、`pawsh-ui`）**：将原先使用 `BoxShadow` 绘制焦点环（会穿透透明 `Ghost` 与半透明控件内部并向外膨胀）的逻辑全面替换为纯描边同心外框/内嵌焦点环叠层（`focus_ring_overlay_with_gap`、`focus_ring_inset_overlay`），覆盖 `Button`、`IconButton`、`Chip`、`ToggleRow`、`Slider`、`SegmentedControl`、`SegmentedOption`、`TabPill`、`NavRailItem`、`ListRow`、`TextInput` 与 `Modal`，并关闭 `gpui-kit` 内部按钮的重复焦点环。
+
 ## [2.0.1] - 2026-12-28
 
 ### 亮点
