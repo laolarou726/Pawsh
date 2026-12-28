@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Cross-platform OS taskbar/dock right-click quick-launch history plugin (Windows Jump List, macOS Dock Menu, Linux Desktop Actions) for Pawsh"
 
 [dependencies]

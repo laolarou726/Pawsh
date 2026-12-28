@@ -22,11 +22,18 @@ pub use migrate::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os = "windows"))]
     use crate::pty::LocalPtyTransport;
+    #[cfg(not(target_os = "windows"))]
     use pawsh_core::{LocalShellConfig, SessionId, SessionTransport, TerminalSize};
+    #[cfg(not(target_os = "windows"))]
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    #[cfg(not(target_os = "windows"))]
+    use std::path::Path;
+    use std::path::PathBuf;
+    #[cfg(not(target_os = "windows"))]
+    use std::time::Duration;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn make_temp_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -507,10 +514,26 @@ mod tests {
             .expect("PTY start should succeed");
 
         let mut collected = Vec::new();
+        let mut cpr_scan_offset = 0usize;
         let wait_until = |buf: &[u8], needle: &str| String::from_utf8_lossy(buf).contains(needle);
 
+        // PowerShell (PSReadLine) emits `CSI 6 n` (DSR cursor position query) before drawing its
+        // prompt and blocks waiting for the terminal emulator's `CSI row ; col R` reply.
+        let reply_cpr_if_queried = |buf: &[u8], scan_from: &mut usize| -> usize {
+            let mut count = 0usize;
+            while let Some(rel) = buf[*scan_from..].windows(4).position(|w| w == b"\x1b[6n") {
+                count += 1;
+                *scan_from += rel + 4;
+            }
+            // Keep up to 3 trailing bytes in case `\x1b[6n` spans two read chunks.
+            if buf.len() > *scan_from + 3 {
+                *scan_from = buf.len() - 3;
+            }
+            count
+        };
+
         // Wait for initial prompt OSC 133;A and 133;B.
-        let init_deadline = tokio::time::sleep(Duration::from_secs(8));
+        let init_deadline = tokio::time::sleep(Duration::from_secs(15));
         tokio::pin!(init_deadline);
         loop {
             if wait_until(&collected, "\x1b]133;A\x07") && wait_until(&collected, "\x1b]133;B\x07")
@@ -527,6 +550,9 @@ mod tests {
                 chunk = streams.output_rx.recv() => {
                     if let Some(bytes) = chunk {
                         collected.extend_from_slice(&bytes);
+                        for _ in 0..reply_cpr_if_queried(&collected, &mut cpr_scan_offset) {
+                            let _ = transport.write(b"\x1b[1;1R").await;
+                        }
                     } else {
                         break;
                     }
@@ -534,20 +560,33 @@ mod tests {
             }
         }
 
-        // Send commands one by one with a brief drain between them so prompts settle cleanly.
+        // Send commands one by one, waiting for the next prompt (`OSC 133;B`) so fast shells don't
+        // stall needlessly and slower shells (e.g. `pwsh` on x86_64 CI) settle cleanly before exit.
         for cmd in commands {
+            let prev_prompts = String::from_utf8_lossy(&collected)
+                .matches("\x1b]133;B\x07")
+                .count();
             transport
-                .write(format!("{cmd}\n").as_bytes())
+                .write(format!("{cmd}\r").as_bytes())
                 .await
                 .expect("PTY write should succeed");
-            let step_deadline = tokio::time::sleep(Duration::from_millis(350));
+            let step_deadline = tokio::time::sleep(Duration::from_secs(2));
             tokio::pin!(step_deadline);
             loop {
+                let cur_prompts = String::from_utf8_lossy(&collected)
+                    .matches("\x1b]133;B\x07")
+                    .count();
+                if cur_prompts > prev_prompts {
+                    break;
+                }
                 tokio::select! {
                     () = &mut step_deadline => break,
                     chunk = streams.output_rx.recv() => {
                         if let Some(bytes) = chunk {
                             collected.extend_from_slice(&bytes);
+                            for _ in 0..reply_cpr_if_queried(&collected, &mut cpr_scan_offset) {
+                                let _ = transport.write(b"\x1b[1;1R").await;
+                            }
                         } else {
                             break;
                         }
@@ -557,7 +596,7 @@ mod tests {
         }
 
         // Exit shell cleanly and drain remaining bytes.
-        let _ = transport.write(b"exit\n").await;
+        let _ = transport.write(b"exit\r").await;
         let exit_deadline = tokio::time::sleep(Duration::from_secs(6));
         tokio::pin!(exit_deadline);
         loop {
@@ -566,6 +605,9 @@ mod tests {
                 chunk = streams.output_rx.recv() => {
                     if let Some(bytes) = chunk {
                         collected.extend_from_slice(&bytes);
+                        for _ in 0..reply_cpr_if_queried(&collected, &mut cpr_scan_offset) {
+                            let _ = transport.write(b"\x1b[1;1R").await;
+                        }
                     } else {
                         break;
                     }

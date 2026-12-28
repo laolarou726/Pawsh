@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Toggleable smooth GPU-frame-paced animations, low-end PC performance presets, and Motion Preferences tab plugin for Pawsh"
 
 [dependencies]

@@ -803,8 +803,8 @@ fn apply_linux_tarball(
 mod tests {
     use super::*;
     use crate::updater::health::{
-        RollbackReason, StartupHealthOutcome, evaluate_startup_health, has_pending_update_sentinel,
-        load_rollback_notice,
+        RollbackNotice, RollbackReason, StartupHealthOutcome, evaluate_startup_health,
+        has_pending_update_sentinel, load_rollback_notice,
     };
     use flate2::Compression;
     use flate2::write::GzEncoder;
@@ -957,7 +957,7 @@ mod tests {
         assert!(matches!(
             rolled,
             StartupHealthOutcome::RolledBack {
-                notice: crate::updater::health::RollbackNotice {
+                notice: RollbackNotice {
                     reason: RollbackReason::StartupCrash,
                     ..
                 },

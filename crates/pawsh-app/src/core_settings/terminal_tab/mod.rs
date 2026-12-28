@@ -149,7 +149,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
             ui, terminal, i18n, theme, motion,
         ));
 
-    let mut root = div()
+    let root = div()
         .w_full()
         .flex()
         .flex_col()
@@ -200,12 +200,10 @@ pub(crate) fn render_terminal_tab_with_highlight(
         ));
 
     #[cfg(target_os = "macos")]
-    {
-        root = root.child(wrap(
-            "keyboard",
-            render_keyboard_section(terminal, i18n, theme, motion, on_action),
-        ));
-    }
+    let root = root.child(wrap(
+        "keyboard",
+        render_keyboard_section(terminal, i18n, theme, motion, on_action),
+    ));
 
     root.child(wrap(
         "clipboard",

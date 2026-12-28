@@ -1269,6 +1269,15 @@ mod tests {
             ui.active_context.cwd = Some(plain_dir.to_string_lossy().into_owned());
         }
         let _ = ui_plugin.process_message(AiMessage::OpenDrawer(AiOverlayMode::Chat));
+        // Wait for OpenDrawer's initial async git-status probe on `plain_dir` to settle and drain
+        // its pending UI notification so it cannot race into step 1's `domain.on_host_event` call.
+        for _ in 0..80 {
+            if !matches!(coord.ui.read().git_status, GitStatusState::Loading { .. }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let _ = coord.drain_pending_actions();
 
         // 1. CwdChanged for an inactive session must NOT overwrite active_context.cwd.
         let other_actions = domain.on_host_event(&HostEvent::CwdChanged {

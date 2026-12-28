@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Standalone reusable GPUI 0.3 UI component library with motion-policy-aware spring/eased control animations, decoupled theme tokens, and zero application coupling"
 
 [dependencies]

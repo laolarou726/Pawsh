@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Toggleable Docker, Podman, and Kubernetes container discovery, interactive exec, and log streaming transport plugin for Pawsh"
 
 [dependencies]

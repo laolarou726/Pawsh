@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Zero-UI, zero-SSH shared domain types, compact damage-tracked terminal snapshot model, palette/surface primitives, layout tree, and bounded async session transport traits for Pawsh"
 
 [dependencies]

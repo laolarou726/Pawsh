@@ -57,6 +57,7 @@ version = "2.0.0"
 edition = "2024"
 license = "MIT"
 authors = ["Pawsh Contributors"]
+publish = false
 
 [workspace.dependencies]
 # Core & Foundation workspace crates (Layers 0-2)

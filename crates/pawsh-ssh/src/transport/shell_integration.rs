@@ -1013,7 +1013,11 @@ mod tests {
                     if libc::setsid() < 0 {
                         return Err(std::io::Error::last_os_error());
                     }
-                    let _ = libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY.into(), 0);
+                    #[cfg(target_os = "macos")]
+                    let tiocsctty: libc::c_ulong = libc::TIOCSCTTY.into();
+                    #[cfg(not(target_os = "macos"))]
+                    let tiocsctty = libc::TIOCSCTTY;
+                    let _ = libc::ioctl(libc::STDIN_FILENO, tiocsctty, 0);
                     Ok(())
                 });
             }

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Zero-knowledge encrypted settings cloud sync plugin (GitHub Gist, WebDAV, S3-compatible, Sync Folder) for Pawsh"
 
 [dependencies]

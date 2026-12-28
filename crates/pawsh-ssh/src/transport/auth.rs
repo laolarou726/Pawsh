@@ -2131,6 +2131,7 @@ fn candidate_key_paths(profile: &SshProfile) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::types::AddKeysToAgent;
 
     #[test]

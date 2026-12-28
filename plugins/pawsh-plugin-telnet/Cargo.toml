@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Pure-Rust RFC 854 Telnet (IAC/NAWS/TTYPE/SGA/ECHO/BINARY) and Raw TCP transport plugin with Hex debugging for Pawsh"
 
 [dependencies]

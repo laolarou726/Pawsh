@@ -183,14 +183,18 @@ pub enum GssapiAuthError {
 /// RFC 2744 §3.9.1: upper 16 bits hold calling error (bits 24..31) and routine error (bits 16..23).
 /// Non-zero upper bits indicate a fatal error; lower 16 bits hold supplementary info flags
 /// (including `GSS_S_CONTINUE_NEEDED = 0x0001`).
+#[cfg(any(unix, test))]
 const RFC2744_GSS_ERROR_MASK: u32 = 0xFFFF_0000;
+#[cfg(any(unix, test))]
 const RFC2744_GSS_S_CONTINUE_NEEDED: u32 = 0x0000_0001;
 
+#[cfg(any(unix, test))]
 #[inline]
 const fn gss_major_is_error(major: u32) -> bool {
     (major & RFC2744_GSS_ERROR_MASK) != 0
 }
 
+#[cfg(any(unix, test))]
 #[inline]
 const fn gss_major_continue_needed(major: u32) -> bool {
     (major & RFC2744_GSS_S_CONTINUE_NEEDED) != 0
@@ -333,16 +337,35 @@ mod unix_gssapi {
     const GSS_C_GSS_CODE: c_int = 1;
     const GSS_C_MECH_CODE: c_int = 2;
 
-    #[repr(C)]
-    struct GssOidDesc {
-        length: u32,
-        elements: *mut c_void,
+    // Apple's `GSS.framework/Headers/gssapi.h` wraps `gss_OID_desc` and `gss_buffer_desc` in
+    // `#pragma pack(push, 2)` on x86/x86_64 macOS for historical MIT Kerberos compatibility:
+    // `#if defined(__APPLE__) && (defined(__ppc__) || defined(__ppc64__) || defined(__i386__) || defined(__x86_64__))`.
+    // Without `packed(2)` on macOS x86_64, `GssOidDesc::elements` sits at offset 8 instead of 4,
+    // causing `gss_import_name` / `gss_init_sec_context` to dereference padding bytes (SIGSEGV).
+    #[cfg_attr(
+        all(target_os = "macos", any(target_arch = "x86_64", target_arch = "x86")),
+        repr(C, packed(2))
+    )]
+    #[cfg_attr(
+        not(all(target_os = "macos", any(target_arch = "x86_64", target_arch = "x86"))),
+        repr(C)
+    )]
+    pub(super) struct GssOidDesc {
+        pub(super) length: u32,
+        pub(super) elements: *mut c_void,
     }
 
-    #[repr(C)]
-    struct GssBufferDesc {
-        length: usize,
-        value: *mut c_void,
+    #[cfg_attr(
+        all(target_os = "macos", any(target_arch = "x86_64", target_arch = "x86")),
+        repr(C, packed(2))
+    )]
+    #[cfg_attr(
+        not(all(target_os = "macos", any(target_arch = "x86_64", target_arch = "x86"))),
+        repr(C)
+    )]
+    pub(super) struct GssBufferDesc {
+        pub(super) length: usize,
+        pub(super) value: *mut c_void,
     }
 
     type GssNameT = *mut c_void;
@@ -813,10 +836,10 @@ mod windows_sspi {
     #[repr(C)]
     #[derive(Default)]
     struct SecPkgContextSizes {
-        cb_max_token: u32,
-        cb_max_signature: u32,
-        cb_block_size: u32,
-        cb_security_trailer: u32,
+        max_token: u32,
+        max_signature: u32,
+        block_size: u32,
+        security_trailer: u32,
     }
 
     type FnAcquireCredentialsHandleW = unsafe extern "system" fn(
@@ -1104,7 +1127,7 @@ mod windows_sspi {
                     (&raw mut sizes).cast(),
                 )
             };
-            if q_status != SEC_E_OK || sizes.cb_max_signature == 0 {
+            if q_status != SEC_E_OK || sizes.max_signature == 0 {
                 return Err(TransportError::AuthFailed(format!(
                     "Windows SSPI QueryContextAttributesW(SIZES) failed (0x{:08x})",
                     q_status.cast_unsigned()
@@ -1112,7 +1135,7 @@ mod windows_sspi {
             }
 
             let mut msg_copy = data.to_vec();
-            let mut sig_buf = vec![0u8; sizes.cb_max_signature as usize];
+            let mut sig_buf = vec![0u8; sizes.max_signature as usize];
             let mut buffers = [
                 SecBuffer {
                     cb_buffer: u32::try_from(msg_copy.len()).unwrap_or(u32::MAX),
@@ -1120,7 +1143,7 @@ mod windows_sspi {
                     pv_buffer: msg_copy.as_mut_ptr().cast(),
                 },
                 SecBuffer {
-                    cb_buffer: sizes.cb_max_signature,
+                    cb_buffer: sizes.max_signature,
                     buffer_type: SECBUFFER_TOKEN,
                     pv_buffer: sig_buf.as_mut_ptr().cast(),
                 },
@@ -1261,6 +1284,34 @@ mod tests {
             auth.last_server_error()
                 .is_some_and(|e| e.contains("No credentials cache found"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_gss_oid_desc_matches_platform_c_abi_packing() {
+        use unix_gssapi::{GssBufferDesc, GssOidDesc};
+
+        let oid_size = size_of::<GssOidDesc>();
+        let elem_offset = std::mem::offset_of!(GssOidDesc, elements);
+        let buf_size = size_of::<GssBufferDesc>();
+        assert!(oid_size > 0 && elem_offset > 0 && buf_size > 0);
+
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        {
+            // Apple GSS.framework `#pragma pack(push, 2)` on x86_64: u32 (4) + ptr (8) = 12.
+            assert_eq!(oid_size, 12);
+            assert_eq!(elem_offset, 4);
+            assert_eq!(buf_size, 16);
+        }
+        #[cfg(all(
+            not(all(target_os = "macos", target_arch = "x86_64")),
+            target_pointer_width = "64"
+        ))]
+        {
+            assert_eq!(oid_size, 16);
+            assert_eq!(elem_offset, 8);
+            assert_eq!(buf_size, 16);
+        }
     }
 
     #[test]

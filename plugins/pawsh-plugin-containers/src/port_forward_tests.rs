@@ -429,6 +429,7 @@ async fn startup_readiness_timeout_kills_hanging_child_and_transitions_to_failed
             Duration::from_millis(200),
         )
         .expect("spawn hanging child");
+    #[cfg(unix)]
     let pid = mgr.child_pid(entry.id);
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -471,6 +472,7 @@ async fn stop_all_terminates_and_reaps_children_without_leaving_zombies() {
         display_command: "cmd sleep".to_string(),
     };
 
+    #[cfg(unix)]
     let mut pids = Vec::new();
     for idx in 0..3 {
         let entry = mgr
@@ -488,9 +490,12 @@ async fn stop_all_terminates_and_reaps_children_without_leaving_zombies() {
                 &on_change,
             )
             .expect("spawn child");
+        #[cfg(unix)]
         if let Some(pid) = mgr.child_pid(entry.id) {
             pids.push(pid);
         }
+        #[cfg(not(unix))]
+        let _ = entry;
     }
     assert_eq!(mgr.active_count(), 3);
     assert_eq!(mgr.stop_all(), 3);

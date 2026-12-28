@@ -872,7 +872,7 @@ mod platform_keychain {
 
     fn run_async<F, T>(fut: F) -> Result<T, ScrollbackPersistenceError>
     where
-        F: std::future::Future<Output = Result<T, ScrollbackPersistenceError>> + Send + 'static,
+        F: Future<Output = Result<T, ScrollbackPersistenceError>> + Send + 'static,
         T: Send + 'static,
     {
         let rt = tokio::runtime::Builder::new_current_thread()

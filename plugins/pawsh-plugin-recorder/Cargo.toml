@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Session logging, secret redaction, one-click transcript export, and asciinema v2 (.cast) recording & replay viewer plugin for Pawsh"
 
 [dependencies]

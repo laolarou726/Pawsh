@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Universal zero-UI plugin API, capability model, command/transport registries, lock-free hook mask, and fault-isolated PluginHost for Pawsh"
 
 [dependencies]

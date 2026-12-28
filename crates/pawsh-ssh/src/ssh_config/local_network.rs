@@ -244,8 +244,9 @@ fn enumerate_windows_interface_ips() -> Vec<IpAddr> {
                             // SAFETY: `sa` points to a valid Windows `SOCKADDR`.
                             let family = unsafe { (*sa).sa_family };
                             if family == AF_INET {
-                                // SAFETY: `sa_family == AF_INET` guarantees `SOCKADDR_IN`.
-                                let sin = unsafe { &*sa.cast::<SOCKADDR_IN>() };
+                                // SAFETY: `sa_family == AF_INET` guarantees `SOCKADDR_IN`;
+                                // `read_unaligned` avoids assuming stricter alignment than `SOCKADDR`.
+                                let sin = unsafe { sa.cast::<SOCKADDR_IN>().read_unaligned() };
                                 // SAFETY: `GetAdaptersAddresses` initialized `sin_addr` as an IPv4 address;
                                 // reading the plain `u32` union field `S_addr` has no invalid bit patterns.
                                 let bytes = unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes();
@@ -254,8 +255,9 @@ fn enumerate_windows_interface_ips() -> Vec<IpAddr> {
                                     ips.push(ip);
                                 }
                             } else if family == AF_INET6 {
-                                // SAFETY: `sa_family == AF_INET6` guarantees `SOCKADDR_IN6`.
-                                let sin6 = unsafe { &*sa.cast::<SOCKADDR_IN6>() };
+                                // SAFETY: `sa_family == AF_INET6` guarantees `SOCKADDR_IN6`;
+                                // `read_unaligned` avoids assuming stricter alignment than `SOCKADDR`.
+                                let sin6 = unsafe { sa.cast::<SOCKADDR_IN6>().read_unaligned() };
                                 // SAFETY: `GetAdaptersAddresses` initialized `sin6_addr` as an IPv6 address;
                                 // reading the plain `[u8; 16]` union field `Byte` has no invalid bit patterns.
                                 let bytes = unsafe { sin6.sin6_addr.u.Byte };

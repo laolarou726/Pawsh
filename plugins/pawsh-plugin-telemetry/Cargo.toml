@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "System info telemetry bar plugin (CPU, memory, network rx/tx, CPU model) for local and SSH sessions in Pawsh"
 
 [dependencies]

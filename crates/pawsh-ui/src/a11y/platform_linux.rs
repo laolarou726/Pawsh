@@ -375,7 +375,7 @@ impl LinuxA11yBridge {
             .name("pawsh-atspi-dbus".to_string())
             .spawn(move || {
                 run_emitter_loop(
-                    rx,
+                    &rx,
                     &worker_active,
                     &worker_shutdown,
                     &worker_state,
@@ -471,14 +471,15 @@ impl Drop for LinuxA11yBridge {
         // Drop the sender BEFORE joining the worker so `rx.recv()` wakes immediately with
         // `Err(RecvError)` even when the bounded channel was completely full (zero deadlock).
         let _ = self.tx.lock().take();
-        if let Some(handle) = self.worker.lock().take() {
+        let worker = self.worker.lock().take();
+        if let Some(handle) = worker {
             let _ = handle.join();
         }
     }
 }
 
 fn run_emitter_loop(
-    rx: mpsc::Receiver<EmitterCommand>,
+    rx: &mpsc::Receiver<EmitterCommand>,
     active: &AtomicBool,
     shutdown: &AtomicBool,
     state: &Mutex<LinuxBridgeState>,
@@ -506,7 +507,7 @@ fn run_emitter_loop(
         return;
     }
     let conn: Option<PureRustDbusConn> = endpoint.as_ref().and_then(PureRustDbusConn::connect);
-    run_emitter_commands(&rx, endpoint, conn, active, shutdown, state, emitted_frames);
+    run_emitter_commands(rx, endpoint, conn, active, shutdown, state, emitted_frames);
 }
 
 fn run_emitter_commands(
@@ -796,7 +797,7 @@ mod tests {
     fn linux_bridge_removal_emits_actual_parent_object_path() {
         let (bridge, _rx) = make_active_test_bridge_without_worker();
 
-        let tree_a = A11yTree::new("Pawsh");
+        let tree_a = A11yTree::new(A11yNode::new(A11yNodeId::ROOT, A11yRole::Window, "Pawsh"));
         let mut tree_b = tree_a.clone();
         tree_b
             .upsert_node(

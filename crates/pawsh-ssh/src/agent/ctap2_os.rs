@@ -89,7 +89,7 @@ pub fn get_assertion_native_blocking(
     hooks: &Ctap2Hooks,
 ) -> Result<HardwareAssertion, Ctap2Error> {
     #[cfg(target_os = "linux")]
-    let devices = linux_hidraw::enumerate_fido_devices()?;
+    let devices = linux_hidraw::enumerate_fido_devices();
 
     #[cfg(target_os = "macos")]
     let devices = macos_iokit::enumerate_fido_devices()?;
@@ -134,10 +134,10 @@ mod linux_hidraw {
         file: File,
     }
 
-    pub(super) fn enumerate_fido_devices() -> Result<Vec<LinuxHidrawDevice>, Ctap2Error> {
+    pub(super) fn enumerate_fido_devices() -> Vec<LinuxHidrawDevice> {
         let mut out = Vec::new();
         let Ok(entries) = std::fs::read_dir("/sys/class/hidraw") else {
-            return Ok(out);
+            return out;
         };
         let mut names: Vec<String> = entries
             .filter_map(Result::ok)
@@ -174,7 +174,7 @@ mod linux_hidraw {
                 file,
             });
         }
-        Ok(out)
+        out
     }
 
     impl CtapHidTransport for LinuxHidrawDevice {

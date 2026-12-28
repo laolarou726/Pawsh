@@ -396,11 +396,14 @@ pub(crate) fn current_local_hostname() -> Option<String> {
 
 /// Locates the `xauth` executable asynchronously, including standard macOS XQuartz paths.
 async fn resolve_xauth_program_async() -> PathBuf {
-    #[cfg(unix)]
-    {
-        if let Some(path_var) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let candidate = dir.join("xauth");
+    if let Some(path_var) = std::env::var_os("PATH") {
+        #[cfg(windows)]
+        let candidates = ["xauth.exe", "xauth"];
+        #[cfg(not(windows))]
+        let candidates = ["xauth"];
+        for dir in std::env::split_paths(&path_var) {
+            for bin in candidates {
+                let candidate = dir.join(bin);
                 if tokio::fs::metadata(&candidate)
                     .await
                     .is_ok_and(|m| m.is_file())
@@ -409,6 +412,9 @@ async fn resolve_xauth_program_async() -> PathBuf {
                 }
             }
         }
+    }
+    #[cfg(unix)]
+    {
         for fallback in [
             "/opt/X11/bin/xauth",
             "/usr/X11R6/bin/xauth",
@@ -449,7 +455,10 @@ impl TempXauthDir {
                 let _ = write!(suffix, "{byte:02x}");
             }
             let dir = base.join(format!("pawsh-xauth-{pid}-{suffix}"));
+            #[cfg(unix)]
             let mut builder = std::fs::DirBuilder::new();
+            #[cfg(not(unix))]
+            let builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt as _;

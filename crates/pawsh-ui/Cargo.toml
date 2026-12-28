@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Shared GPUI 0.3 theme runtime with 256-color LUT, embedded SVG icon assets, native window chrome helpers, reusable widgets, and UI plugin extension registry for Pawsh"
 
 [dependencies]
