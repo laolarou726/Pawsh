@@ -1929,9 +1929,15 @@ mod tests {
 
         // Trigger async lock_vault and await completion notification.
         ui.process_message(CloudSyncMessage::LockVault);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while coordinator.inner.read().is_busy() || coordinator.inner.read().is_unlocked() {
-                coordinator.result_notify.notified().await;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let notified = coordinator.result_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !coordinator.inner.read().is_busy() && !coordinator.inner.read().is_unlocked() {
+                    break;
+                }
+                notified.await;
             }
         })
         .await
@@ -1949,9 +1955,15 @@ mod tests {
             .passphrase
             .set_text("async-vault-pass-99");
         ui.process_message(CloudSyncMessage::UnlockVault);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while coordinator.inner.read().is_busy() || !coordinator.inner.read().is_unlocked() {
-                coordinator.result_notify.notified().await;
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let notified = coordinator.result_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !coordinator.inner.read().is_busy() && coordinator.inner.read().is_unlocked() {
+                    break;
+                }
+                notified.await;
             }
         })
         .await
