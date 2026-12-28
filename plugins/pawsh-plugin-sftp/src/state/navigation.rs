@@ -1,6 +1,7 @@
 //! Local & remote directory navigation, bound/standalone SFTP connections, and remote mutations.
 
 use super::SftpSharedState;
+use super::types::SftpActiveInput;
 use super::types::SftpConnectionState;
 use super::types::SftpInstanceKey;
 use super::types::SftpSessionPane;
@@ -14,6 +15,11 @@ use super::watchers::resolve_remote_cwd_path;
 use super::watchers::spawn_bound_sync_watcher;
 use super::watchers::spawn_epoch_reopen_watcher;
 use crate::i18n::SftpKey;
+use crate::local_fs::LocalParentTarget;
+use crate::local_fs::drives_to_local_entries;
+use crate::local_fs::enumerate_windows_drives;
+use crate::local_fs::normalize_local_path_buf;
+use crate::local_fs::resolve_local_parent;
 use crate::transfer_ops::format_sftp_error;
 use crate::transfer_ops::read_local_dir_async;
 use crate::transfers::format_permissions_octal;
@@ -34,47 +40,117 @@ impl SftpSharedState {
     // -----------------------------------------------------------------------
 
     pub fn navigate_local(self: &Arc<Self>, key: SftpInstanceKey, path: PathBuf) {
-        {
+        let normalized = normalize_local_path_buf(path);
+        let clear_focus = {
             let mut guard = self.instances.write();
             let cfg = self.config.read().clone();
             let pane = guard
                 .entry(key)
                 .or_insert_with(|| SftpSessionPane::new(key, &cfg));
-            pane.snap.local_dir = path;
+            pane.snap.local_dir = normalized;
+            pane.snap.local_showing_drives = false;
             pane.snap.selected_local = None;
             pane.snap.local_error = None;
+            if matches!(pane.snap.active_input, SftpActiveInput::LocalPath) {
+                pane.snap.active_input = SftpActiveInput::None;
+                pane.snap.input_edit.clear();
+                pane.snap.input_buffer.clear();
+                true
+            } else {
+                false
+            }
+        };
+        if clear_focus && *self.focused_instance.read() == Some(key) {
+            *self.focused_instance.write() = None;
+            self.has_focused_input.store(false, Ordering::Release);
         }
         self.spawn_refresh_local(key);
     }
 
-    /// Asynchronously reads the local directory on Tokio (never blocks GPUI UI thread).
-    pub fn spawn_refresh_local(self: &Arc<Self>, key: SftpInstanceKey) {
-        let dir = {
+    /// Switches the local pane to the virtual Windows Drives ("This PC") root view listing all
+    /// available logical drives (`C:\`, `D:\`, `E:\`, ...).
+    pub fn navigate_local_drives(self: &Arc<Self>, key: SftpInstanceKey) {
+        let clear_focus = {
             let mut guard = self.instances.write();
             let cfg = self.config.read().clone();
             let pane = guard
                 .entry(key)
                 .or_insert_with(|| SftpSessionPane::new(key, &cfg));
+            pane.snap.local_showing_drives = true;
+            pane.snap.selected_local = None;
+            pane.snap.local_error = None;
+            if matches!(pane.snap.active_input, SftpActiveInput::LocalPath) {
+                pane.snap.active_input = SftpActiveInput::None;
+                pane.snap.input_edit.clear();
+                pane.snap.input_buffer.clear();
+                true
+            } else {
+                false
+            }
+        };
+        if clear_focus && *self.focused_instance.read() == Some(key) {
+            *self.focused_instance.write() = None;
+            self.has_focused_input.store(false, Ordering::Release);
+        }
+        self.spawn_refresh_local(key);
+    }
+
+    /// Steps one level up in the local file browser, climbing above a Windows drive or UNC share
+    /// root into the virtual Drives list so users can switch disks effortlessly.
+    pub fn navigate_local_up(self: &Arc<Self>, key: SftpInstanceKey) {
+        let snap = self.ensure_instance(key);
+        match resolve_local_parent(&snap.local_dir, snap.local_showing_drives) {
+            LocalParentTarget::Directory(parent) => self.navigate_local(key, parent),
+            LocalParentTarget::DrivesRoot => self.navigate_local_drives(key),
+            LocalParentTarget::None => {}
+        }
+    }
+
+    /// Asynchronously reads the local directory (or Windows logical drives list) on Tokio
+    /// without ever blocking the GPUI UI thread.
+    pub fn spawn_refresh_local(self: &Arc<Self>, key: SftpInstanceKey) {
+        let (dir, showing_drives, expected_local_nav_seq) = {
+            let mut guard = self.instances.write();
+            let cfg = self.config.read().clone();
+            let pane = guard
+                .entry(key)
+                .or_insert_with(|| SftpSessionPane::new(key, &cfg));
+            pane.local_nav_seq = pane.local_nav_seq.wrapping_add(1);
             pane.snap.local_loading = true;
             pane.snap.local_error = None;
-            pane.snap.local_dir.clone()
+            (
+                pane.snap.local_dir.clone(),
+                pane.snap.local_showing_drives,
+                pane.local_nav_seq,
+            )
         };
         self.bump_revision();
 
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let result = read_local_dir_async(&dir).await;
+            let drives = tokio::task::spawn_blocking(enumerate_windows_drives)
+                .await
+                .unwrap_or_default();
+            let result = if showing_drives {
+                Ok(drives_to_local_entries(&drives))
+            } else {
+                read_local_dir_async(&dir).await
+            };
             let mut guard = shared.instances.write();
             if let Some(pane) = guard.get_mut(&key)
-                && pane.snap.local_dir == dir
+                && pane.local_nav_seq == expected_local_nav_seq
+                && pane.snap.local_showing_drives == showing_drives
+                && (showing_drives || pane.snap.local_dir == dir)
             {
                 pane.snap.local_loading = false;
+                pane.snap.local_drives = drives;
                 match result {
                     Ok(entries) => {
                         pane.snap.local_entries = entries;
                         pane.snap.local_error = None;
                     }
                     Err(err) => {
+                        pane.snap.local_entries.clear();
                         pane.snap.local_error = Some(err.to_string());
                     }
                 }

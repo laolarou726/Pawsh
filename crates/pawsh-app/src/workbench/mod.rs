@@ -842,8 +842,8 @@ impl PawshWorkbench {
 
     /// Lightweight input-path variant of [`Self::with_render_view`] that skips allocating
     /// `plugin_descriptors`, `active_env_style`, and (whenever no overlay/popover/settings modal
-    /// is open) `tabs`, `all_sessions`, and `active_settings_tab`, while borrowing cached
-    /// `i18n` and `active_session` summaries with zero per-keystroke clones.
+    /// or plugin workspace tab is open) `tabs`, `all_sessions`, and `active_settings_tab`, while
+    /// borrowing cached `i18n` and `active_session` summaries with zero per-keystroke clones.
     pub fn with_input_view<R>(
         &mut self,
         include_cursor: bool,
@@ -860,7 +860,11 @@ impl PawshWorkbench {
         self.ensure_active_session_cached();
         let fast_terminal_path = !self.state.settings_open
             && self.state.active_overlay.is_none()
-            && self.state.active_popover.is_none();
+            && self.state.active_popover.is_none()
+            && !self
+                .state
+                .active_tab_ref()
+                .is_some_and(WorkspaceTab::is_plugin_view);
         if !fast_terminal_path {
             self.ensure_workspace_summaries_cached();
         }

@@ -8,7 +8,6 @@ use super::types::SftpConfig;
 use super::types::SftpInstanceKey;
 use super::types::SftpSessionPane;
 use super::types::SortColumn;
-use super::watchers::expand_local_tilde;
 use super::watchers::resolve_remote_cwd_path;
 use crate::bookmarks::add_or_update_bookmark;
 use crate::bookmarks::default_label_for_path;
@@ -17,6 +16,8 @@ use crate::bookmarks::remove_bookmark;
 use crate::bookmarks::rename_bookmark;
 use crate::conflict::next_conflict_policy;
 use crate::i18n::SftpKey;
+use crate::local_fs::normalize_local_path;
+use crate::local_fs::normalize_local_path_buf;
 use crate::transfers::normalize_remote_path;
 use crate::transfers::parse_octal_mode;
 use crate::transfers::remote_parent_path;
@@ -165,7 +166,7 @@ impl SftpSharedState {
     /// Commits the focused inline input. Returns `Some(updated_config)` if plugin config changed
     /// and should be persisted via `HostAction::SavePluginConfig`.
     pub fn submit_input(self: &Arc<Self>, key: SftpInstanceKey) -> Option<SftpConfig> {
-        let (mode, text, remote_dir) = {
+        let (mode, text, remote_dir, local_base_dir) = {
             let mut guard = self.instances.write();
             let pane = guard.get_mut(&key)?;
             let mode = std::mem::take(&mut pane.snap.active_input);
@@ -175,7 +176,8 @@ impl SftpSharedState {
             if matches!(mode, SftpActiveInput::QuickConnect) {
                 pane.snap.quick_connect_draft.clone_from(&text);
             }
-            (mode, text, pane.snap.remote_dir.clone())
+            let local_base = (!pane.snap.local_showing_drives).then(|| pane.snap.local_dir.clone());
+            (mode, text, pane.snap.remote_dir.clone(), local_base)
         };
         if *self.focused_instance.read() == Some(key) {
             *self.focused_instance.write() = None;
@@ -198,9 +200,12 @@ impl SftpSharedState {
                 }
             }
             SftpActiveInput::LocalPath => {
-                if !trimmed.is_empty() {
-                    let expanded = expand_local_tilde(trimmed);
-                    self.navigate_local(key, expanded);
+                if trimmed == ".." {
+                    self.navigate_local_up(key);
+                } else if let Some(resolved) =
+                    normalize_local_path(trimmed, local_base_dir.as_deref())
+                {
+                    self.navigate_local(key, resolved);
                 }
             }
             SftpActiveInput::RemotePath => {
@@ -238,8 +243,7 @@ impl SftpSharedState {
                 }
             }
             SftpActiveInput::UploadLocalPath => {
-                if !trimmed.is_empty() {
-                    let path = expand_local_tilde(trimmed);
+                if let Some(path) = normalize_local_path(trimmed, local_base_dir.as_deref()) {
                     self.spawn_upload(key, path);
                 }
             }
@@ -278,8 +282,7 @@ impl SftpSharedState {
                 }
             }
             SftpActiveInput::StageLocalFolder { entry } => {
-                if !trimmed.is_empty() {
-                    let target_dir = expand_local_tilde(trimmed);
+                if let Some(target_dir) = normalize_local_path(trimmed, local_base_dir.as_deref()) {
                     self.spawn_download_to_dir(key, entry, target_dir);
                 }
             }
@@ -593,15 +596,18 @@ impl SftpSharedState {
         entries: Vec<SftpDirEntry>,
         target_dir: &Path,
     ) {
+        let normalized_dir = normalize_local_path_buf(target_dir.to_path_buf());
         if let Some(pane) = self.instances.write().get_mut(&source_key) {
             pane.snap.drag_out.active_drag = None;
-            pane.snap.drag_out.last_staged_dir = Some(target_dir.to_path_buf());
+            if !normalized_dir.as_os_str().is_empty() {
+                pane.snap.drag_out.last_staged_dir = Some(normalized_dir.clone());
+            }
         }
-        if entries.is_empty() {
+        if entries.is_empty() || normalized_dir.as_os_str().is_empty() {
             self.bump_revision();
             return;
         }
-        let dir_label = target_dir.display().to_string();
+        let dir_label = normalized_dir.display().to_string();
         if entries.len() == 1 {
             let name = entries[0].name.clone();
             self.set_banner(
@@ -612,7 +618,7 @@ impl SftpSharedState {
             );
         }
         for entry in entries {
-            self.spawn_download_to_dir(source_key, entry, target_dir.to_path_buf());
+            self.spawn_download_to_dir(source_key, entry, normalized_dir.clone());
         }
     }
 }

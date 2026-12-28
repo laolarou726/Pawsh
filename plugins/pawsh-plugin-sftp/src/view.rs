@@ -9,6 +9,7 @@ use crate::conflict::{ConflictPromptSnapshot, conflict_policy_key};
 use crate::history::{TransferHistoryEntry, render_transfer_history_list};
 use crate::i18n::SftpKey;
 use crate::icons::{icon_for_local_entry, icon_for_remote_entry};
+use crate::local_fs::{can_navigate_local_up, drive_chip_label, path_matches_drive};
 use crate::modals::{
     RemoteDragPreviewView, render_active_edits_strip, render_bookmarks_bar, render_conflict_modal,
     render_drawer_drag_drop_zone, render_preview_modal, render_remote_search_panel,
@@ -645,6 +646,7 @@ pub(crate) fn render_workspace_view_cached(
 
     // Dual-pane split area (Local Files | Remote SFTP) — local pane accepts drag-out downloads!
     let local_drop_dir = snap.local_dir.clone();
+    let accept_pane_drop = !snap.local_showing_drives;
     let drop_tint = theme.accent_subtle_bg;
     let accent = theme.accent;
     let sink_local_drop = Rc::clone(sink);
@@ -658,11 +660,14 @@ pub(crate) fn render_workspace_view_cached(
         .overflow_hidden()
         .border_r_1()
         .border_color(theme.divider_hairline)
-        .can_drop(|value, _, _| value.is::<RemoteDragPayload>())
+        .can_drop(move |value, _, _| accept_pane_drop && value.is::<RemoteDragPayload>())
         .drag_over::<RemoteDragPayload>(move |style, _, _, _| {
             style.bg(drop_tint).border_1().border_color(accent)
         })
         .on_drop::<RemoteDragPayload>(move |payload, window, cx| {
+            if !accept_pane_drop {
+                return;
+            }
             sink_local_drop(
                 ACTIONS.message(SftpUiMsg::DropRemoteToLocalDir {
                     source_key: payload.source_key,
@@ -674,6 +679,7 @@ pub(crate) fn render_workspace_view_cached(
             );
         })
         .child(render_local_nav_bar(snap, view, sink))
+        .children(render_local_drives_bar(snap, view, sink))
         .child(render_local_file_list(cached, view, sink));
 
     let mut right_pane = div()
@@ -1159,8 +1165,8 @@ fn render_dual_pane_toolbar(
         .flex_wrap()
         .gap(px(5.0));
 
-    let can_upload = connected && has_local_sel;
-    let can_download = connected && selected_remote.is_some();
+    let can_upload = connected && has_local_sel && !snap.local_showing_drives;
+    let can_download = connected && selected_remote.is_some() && !snap.local_showing_drives;
     left = left
         .child(
             Button::new(
@@ -1222,7 +1228,7 @@ fn render_dual_pane_toolbar(
             .variant(ButtonVariant::Secondary)
             .size(ControlSize::Xs)
             .icon(IconName::FolderSync)
-            .disabled(!connected)
+            .disabled(!connected || snap.local_showing_drives)
             .motion(motion)
             .on_click(dispatch(sink, SftpUiMsg::OpenFolderCompare(key))),
         )
@@ -1792,16 +1798,23 @@ fn render_local_nav_bar(
     let motion = view.effective_motion();
     let key = snap.key;
     let slug = key.id_slug();
-    let dir_str = snap.local_dir.display().to_string();
-    let dir_tip = dir_str.clone();
+    let (dir_label, initial_path) = if snap.local_showing_drives {
+        (view.msg(SftpKey::LocalDrivesRoot), String::new())
+    } else {
+        let dir_str = snap.local_dir.display().to_string();
+        (SharedString::from(dir_str.clone()), dir_str)
+    };
+    let dir_tip = dir_label.clone();
     let hover_bg = theme.control_hover_bg;
     let active_bg = theme.control_active_bg;
+    let can_up = can_navigate_local_up(&snap.local_dir, snap.local_showing_drives);
+    let show_drives_btn = !snap.local_drives.is_empty() || snap.local_showing_drives;
     let on_path_click = dispatch(
         sink,
         SftpUiMsg::FocusInput {
             key,
             input: SftpActiveInput::LocalPath,
-            initial: dir_str.clone(),
+            initial: initial_path,
         },
     );
 
@@ -1864,13 +1877,7 @@ fn render_local_nav_bar(
                                 .active(move |s| s.bg(active_bg))
                                 .tooltip(TooltipView::for_text(dir_tip, &comp_copy, motion))
                                 .on_click(move |_, window, cx| on_path_click(window, cx))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(SharedString::from(dir_str)),
-                                )
+                                .child(div().flex_1().min_w_0().truncate().child(dir_label))
                         }
                     },
                 )),
@@ -1885,11 +1892,20 @@ fn render_local_nav_bar(
                     IconButton::new(format!("sftp-{slug}-local-up"), IconName::ArrowUp, ct)
                         .box_size(22.0)
                         .icon_size(ICON_SM)
-                        .disabled(snap.local_dir.parent().is_none())
+                        .disabled(!can_up)
                         .tooltip(view.msg(SftpKey::ActionUp))
                         .motion(motion)
                         .on_click(dispatch(sink, SftpUiMsg::LocalUp(key))),
                 )
+                .children(show_drives_btn.then(|| {
+                    IconButton::new(format!("sftp-{slug}-local-drives"), IconName::Monitor, ct)
+                        .box_size(22.0)
+                        .icon_size(ICON_SM)
+                        .active(snap.local_showing_drives)
+                        .tooltip(view.msg(SftpKey::TooltipLocalDrives))
+                        .motion(motion)
+                        .on_click(dispatch(sink, SftpUiMsg::LocalDrivesRoot(key)))
+                }))
                 .child(
                     IconButton::new(format!("sftp-{slug}-local-home"), IconName::Home, ct)
                         .box_size(22.0)
@@ -1912,6 +1928,78 @@ fn render_local_nav_bar(
                 ),
         )
         .into_any_element()
+}
+
+/// Renders the clickable Windows logical drive switcher strip (`C:`, `D:`, `E:`, ...) directly
+/// below the local path bar when logical drives are present (hidden on Unix/macOS).
+fn render_local_drives_bar(
+    snap: &SftpInstanceSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    if snap.local_drives.is_empty() {
+        return None;
+    }
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let key = snap.key;
+    let slug = key.id_slug();
+
+    let mut chips = div()
+        .id(SharedString::from(format!("sftp-{slug}-drives-scroll")))
+        .flex_1()
+        .min_w_0()
+        .overflow_x_scroll()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .smooth_scroll();
+
+    for (idx, drive) in snap.local_drives.iter().enumerate() {
+        let label = drive_chip_label(drive);
+        let drive_display = drive.display().to_string();
+        let is_active = !snap.local_showing_drives && path_matches_drive(&snap.local_dir, drive);
+        chips = chips.child(
+            Chip::new(format!("sftp-{slug}-drive-{idx}"), label, ct)
+                .size(ControlSize::Xs)
+                .active(is_active)
+                .tooltip(view.fmt(SftpKey::tooltip_switch_drive(&drive_display)))
+                .motion(motion)
+                .on_click(dispatch(
+                    sink,
+                    SftpUiMsg::NavigateLocal {
+                        key,
+                        path: drive.clone(),
+                    },
+                )),
+        );
+    }
+
+    Some(
+        div()
+            .w_full()
+            .flex_shrink_0()
+            .px(px(10.0))
+            .py(px(4.0))
+            .bg(theme.control_bg)
+            .border_b_1()
+            .border_color(theme.divider_hairline)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(ui_rem(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .whitespace_nowrap()
+                    .child(view.msg(SftpKey::LocalDrivesTitle)),
+            )
+            .child(chips)
+            .into_any_element(),
+    )
 }
 
 fn render_remote_nav_bar(
@@ -2225,11 +2313,15 @@ fn render_local_file_list(
             .child(empty_notice(err.clone(), Some(IconName::AlertCircle), view))
             .into_any_element()
     } else if cached.visible_local.is_empty() {
-        let msg = view.msg(if snap.local_entries.is_empty() {
-            SftpKey::EmptyDir
+        let (msg, empty_icon) = if snap.local_entries.is_empty() {
+            if snap.local_showing_drives {
+                (view.msg(SftpKey::EmptyNoDrives), IconName::Monitor)
+            } else {
+                (view.msg(SftpKey::EmptyDir), IconName::Folder)
+            }
         } else {
-            SftpKey::EmptyNoMatches
-        });
+            (view.msg(SftpKey::EmptyNoMatches), IconName::Folder)
+        };
         div()
             .id(SharedString::from(format!("sftp-{slug}-local-scroll")))
             .flex_1()
@@ -2237,7 +2329,7 @@ fn render_local_file_list(
             .w_full()
             .px(px(3.0))
             .py(px(2.0))
-            .child(empty_notice(msg, Some(IconName::Folder), view))
+            .child(empty_notice(msg, Some(empty_icon), view))
             .into_any_element()
     } else {
         let snap_arc = Arc::clone(&cached.snap);
@@ -2245,7 +2337,11 @@ fn render_local_file_list(
         let row_count = vis_arc.len();
         let theme_arc = Arc::clone(view.theme);
         let motion = view.effective_motion();
-        let open_tip = view.msg(SftpKey::TooltipOpenFolder);
+        let open_tip = view.msg(if snap.local_showing_drives {
+            SftpKey::TooltipOpenDrive
+        } else {
+            SftpKey::TooltipOpenFolder
+        });
         let upload_tip = view.msg(SftpKey::TooltipUpload);
         let sink_rc = Rc::clone(sink);
 
@@ -2314,7 +2410,7 @@ fn render_local_row(
     let is_dir = entry.is_dir;
     let on_click = dispatch(
         sink,
-        if is_dir && selected {
+        if snap.local_showing_drives || (is_dir && selected) {
             SftpUiMsg::NavigateLocal {
                 key,
                 path: path_for_click,
@@ -2397,6 +2493,11 @@ fn render_local_row(
     }
     trailing = trailing.child(action_el);
 
+    let row_icon = if snap.local_showing_drives {
+        IconName::Monitor
+    } else {
+        icon_for_local_entry(entry.is_dir, &entry.name)
+    };
     let row_el = ListRow::new(
         ElementId::NamedInteger(
             SharedString::from(format!("sftp-{}-lrow", key.id_slug())),
@@ -2405,7 +2506,7 @@ fn render_local_row(
         entry.name.clone(),
         &theme.components,
     )
-    .icon(icon_for_local_entry(entry.is_dir, &entry.name))
+    .icon(row_icon)
     .selected(selected)
     .compact(true)
     .trailing(trailing)

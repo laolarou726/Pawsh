@@ -193,12 +193,14 @@ impl SftpConfig {
     /// Computes the initial local path without performing blocking filesystem metadata syscalls
     /// on the GPUI UI thread (path validity is checked asynchronously by `read_local_dir_async`).
     pub fn initial_local_dir(&self) -> PathBuf {
-        self.default_local_dir
+        let raw = self
+            .default_local_dir
             .clone()
             .filter(|p| !p.as_os_str().is_empty())
             .or_else(dirs::home_dir)
             .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."))
+            .unwrap_or_else(|| PathBuf::from("."));
+        crate::local_fs::normalize_local_path_buf(raw)
     }
 }
 
@@ -399,6 +401,8 @@ pub struct SftpInstanceSnapshot {
     pub conflict_policy: TransferConflictPolicy,
     pub external_editor: Option<String>,
     pub local_dir: PathBuf,
+    pub local_showing_drives: bool,
+    pub local_drives: Vec<PathBuf>,
     pub local_entries: Vec<LocalEntry>,
     pub local_loading: bool,
     pub local_error: Option<String>,
@@ -600,6 +604,7 @@ pub(crate) struct SftpSessionPane {
     pub(super) exec_cwd_reset: Arc<AtomicU64>,
     pub(super) connect_seq: u64,
     pub(super) nav_seq: u64,
+    pub(super) local_nav_seq: u64,
     pub(super) search_cancel: Option<TransferCancelToken>,
     pub(crate) compare_cancel: Option<TransferCancelToken>,
     pub(super) remote_edits: Vec<ActiveRemoteEditRuntime>,
@@ -623,6 +628,8 @@ impl SftpSessionPane {
                 conflict_policy: cfg.conflict_policy,
                 external_editor: cfg.external_editor.clone(),
                 local_dir: cfg.initial_local_dir(),
+                local_showing_drives: false,
+                local_drives: Vec::new(),
                 local_entries: Vec::new(),
                 local_loading: false,
                 local_error: None,
@@ -659,6 +666,7 @@ impl SftpSessionPane {
             exec_cwd_reset: Arc::new(AtomicU64::new(0)),
             connect_seq: 0,
             nav_seq: 0,
+            local_nav_seq: 0,
             search_cancel: None,
             compare_cancel: None,
             remote_edits: Vec::new(),
@@ -801,6 +809,7 @@ pub enum SftpUiMsg {
         path: PathBuf,
     },
     LocalUp(SftpInstanceKey),
+    LocalDrivesRoot(SftpInstanceKey),
     LocalHome(SftpInstanceKey),
     SelectLocal {
         key: SftpInstanceKey,

@@ -895,21 +895,34 @@ impl SftpSharedState {
     }
 
     pub fn open_folder_compare(self: &Arc<Self>, key: SftpInstanceKey) {
-        {
+        let blocked_by_drives = {
             let mut guard = self.instances.write();
             let cfg = self.config.read().clone();
             let pane = guard
                 .entry(key)
                 .or_insert_with(|| SftpSessionPane::new(key, &cfg));
-            pane.snap.compare = Some(FolderCompareModalState::new(
-                pane.snap.local_dir.clone(),
-                pane.snap.remote_dir.clone(),
-                pane.snap.show_hidden,
-            ));
-            Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
-        }
+            if pane.snap.local_showing_drives {
+                pane.snap.status_banner = Some((
+                    true,
+                    pawsh_core::global_i18n()
+                        .msg(SftpKey::ErrorSelectLocalFolder)
+                        .into_owned(),
+                ));
+                true
+            } else {
+                pane.snap.compare = Some(FolderCompareModalState::new(
+                    pane.snap.local_dir.clone(),
+                    pane.snap.remote_dir.clone(),
+                    pane.snap.show_hidden,
+                ));
+                Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+                false
+            }
+        };
         self.bump_revision();
-        spawn_folder_compare(self, key);
+        if !blocked_by_drives {
+            spawn_folder_compare(self, key);
+        }
     }
 
     pub fn close_folder_compare(&self, key: SftpInstanceKey) {

@@ -9,6 +9,7 @@
 use crate::conflict::ConflictResolution;
 use crate::history::{NewTransferHistoryRecord, TransferHistoryStatus};
 use crate::i18n::SftpKey;
+use crate::local_fs::normalize_local_path_buf;
 use crate::state::{LocalEntry, SftpInstanceKey, SftpSharedState};
 use crate::transfers::{
     DEFAULT_MAX_AUTO_RESUME_RETRIES, TransferDirection, TransferId, system_time_to_unix_secs,
@@ -80,7 +81,10 @@ pub(crate) async fn read_local_dir_async(dir: &Path) -> std::io::Result<Vec<Loca
         let name = de.file_name().to_string_lossy().into_owned();
         let path = de.path();
         let meta = tokio::fs::metadata(&path).await.ok();
-        let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        let is_dir = match meta.as_ref() {
+            Some(m) => m.is_dir(),
+            None => de.file_type().await.is_ok_and(|ft| ft.is_dir()),
+        };
         let size = meta
             .as_ref()
             .map_or(0, |m| if is_dir { 0 } else { m.len() });
@@ -757,6 +761,7 @@ impl SftpSharedState {
     /// Uploads a local file or directory recursively into the instance's active remote directory
     /// using bounded parallel scheduling, automatic partial-offset resume, and conflict evaluation.
     pub fn spawn_upload(self: &Arc<Self>, key: SftpInstanceKey, local_path: PathBuf) {
+        let local_path = normalize_local_path_buf(local_path);
         let (remote_dir, cached_hint) = {
             let guard = self.instances.read();
             let Some(pane) = guard.get(&key) else {
@@ -921,13 +926,23 @@ impl SftpSharedState {
 
     /// Downloads a remote file or directory recursively into the instance's active local directory.
     pub fn spawn_download(self: &Arc<Self>, key: SftpInstanceKey, entry: SftpDirEntry) {
-        let local_dir = {
+        let (local_dir, showing_drives) = {
             let guard = self.instances.read();
             let Some(pane) = guard.get(&key) else {
                 return;
             };
-            pane.snap.local_dir.clone()
+            (pane.snap.local_dir.clone(), pane.snap.local_showing_drives)
         };
+        if showing_drives {
+            self.set_banner(
+                key,
+                true,
+                pawsh_core::global_i18n()
+                    .msg(SftpKey::ErrorSelectLocalFolder)
+                    .into_owned(),
+            );
+            return;
+        }
         self.spawn_download_to_dir(key, entry, local_dir);
     }
 
@@ -939,6 +954,7 @@ impl SftpSharedState {
         entry: SftpDirEntry,
         target_dir: PathBuf,
     ) {
+        let target_dir = normalize_local_path_buf(target_dir);
         if let Err(err) = validate_sftp_entry_name(&entry.name) {
             self.set_banner(key, true, format_sftp_error(&err));
             return;

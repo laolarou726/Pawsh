@@ -18,7 +18,6 @@ use pawsh_ssh::SftpDirEntry;
 use pawsh_ssh::SftpError;
 use pawsh_ssh::TransferCancelToken;
 use pawsh_ssh::join_remote_path;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -561,19 +560,4 @@ pub(super) fn spawn_bound_sync_watcher(args: BoundSyncWatcherArgs) -> JoinHandle
             let _ = shared.sync_remote_dir_once(key).await;
         }
     })
-}
-
-pub(super) fn expand_local_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed == "~" {
-        return dirs::home_dir().unwrap_or_else(|| PathBuf::from("~"));
-    }
-    if let Some(rest) = trimmed
-        .strip_prefix("~/")
-        .or_else(|| trimmed.strip_prefix("~\\"))
-        && let Some(home) = dirs::home_dir()
-    {
-        return home.join(rest);
-    }
-    PathBuf::from(trimmed)
 }

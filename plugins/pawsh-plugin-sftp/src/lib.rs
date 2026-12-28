@@ -15,6 +15,7 @@ pub mod conflict;
 pub mod history;
 pub mod i18n;
 pub mod icons;
+pub mod local_fs;
 pub mod modals;
 pub mod preview;
 pub mod settings_tab;
@@ -41,6 +42,12 @@ pub use i18n::{
 pub use icons::{
     FileIconCategory, classify_file_icon, icon_for_local_entry, icon_for_path,
     icon_for_remote_entry,
+};
+pub use local_fs::{
+    LocalParentTarget, can_navigate_local_up, drive_chip_label, drives_to_local_entries,
+    enumerate_windows_drives, is_windows_drive_root_str, normalize_local_path,
+    normalize_local_path_buf, normalize_local_path_input, path_matches_drive, resolve_local_parent,
+    resolve_local_parent_for_platform, windows_drive_letter_str, windows_drives_from_bitmask,
 };
 pub use pawsh_ssh::{
     ArchiveFormat, CompareEntry, CompareMethod, CompareStatus, FolderCompareOptions,
@@ -451,10 +458,11 @@ impl SftpUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             SftpUiMsg::LocalUp(key) => {
-                let snap = self.shared.ensure_instance(key);
-                if let Some(parent) = snap.local_dir.parent() {
-                    self.shared.navigate_local(key, parent.to_path_buf());
-                }
+                self.shared.navigate_local_up(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::LocalDrivesRoot(key) => {
+                self.shared.navigate_local_drives(key);
                 vec![HostAction::NotifyPluginUi]
             }
             SftpUiMsg::LocalHome(key) => {
@@ -1142,10 +1150,14 @@ impl SftpUiPlugin {
     }
 }
 
-fn is_sftp_tab_active(view: &WorkspaceRenderView<'_>) -> bool {
-    view.tabs
-        .iter()
-        .any(|tab| tab.is_active && tab.transport_id == PLUGIN_ID)
+fn is_sftp_tab_active(view: &WorkspaceRenderView<'_>, expected_session: SessionId) -> bool {
+    view.tabs.iter().any(|tab| {
+        tab.is_active
+            && tab.transport_id == PLUGIN_ID
+            && tab
+                .focused_session_id
+                .is_none_or(|sid| sid == expected_session)
+    })
 }
 
 impl SftpUiPlugin {
@@ -1158,7 +1170,7 @@ impl SftpUiPlugin {
         };
         match key {
             SftpInstanceKey::BoundDrawer => self.shared.is_drawer_open(),
-            SftpInstanceKey::BoundTab(_) => is_sftp_tab_active(view),
+            SftpInstanceKey::BoundTab(sid) => is_sftp_tab_active(view, sid),
             SftpInstanceKey::Standalone => true,
         }
     }
@@ -1178,8 +1190,8 @@ impl SftpUiPlugin {
                 }
                 true
             }
-            SftpInstanceKey::BoundTab(_) => {
-                if !is_sftp_tab_active(view) {
+            SftpInstanceKey::BoundTab(sid) => {
+                if !is_sftp_tab_active(view, sid) {
                     self.shared.cancel_input(key);
                     return false;
                 }
@@ -3843,5 +3855,260 @@ mod tests {
                 .iter()
                 .all(|&idx| snap.remote_entries[idx].name.starts_with("file-0099"))
         );
+    }
+
+    #[tokio::test]
+    async fn local_drive_path_submission_up_navigation_and_drives_root_guards() {
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::Standalone;
+
+        // Switching to the virtual Drives root populates drives asynchronously on Windows
+        // and blocks unsafe downloads / folder compares until a real drive/folder is chosen.
+        let _ = ui.process_message(SftpUiMsg::LocalDrivesRoot(key));
+        let snap_drives = shared.ensure_instance(key);
+        assert!(snap_drives.local_showing_drives);
+        assert!(!can_navigate_local_up(
+            &snap_drives.local_dir,
+            snap_drives.local_showing_drives
+        ));
+
+        #[cfg(windows)]
+        {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            while tokio::time::Instant::now() < deadline {
+                let s = shared.ensure_instance(key);
+                if !s.local_loading && !s.local_drives.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            let loaded = shared.ensure_instance(key);
+            assert_ne!(loaded.local_drives, Vec::<PathBuf>::new());
+            assert_eq!(loaded.local_entries.len(), loaded.local_drives.len());
+            assert!(loaded.local_entries.iter().all(|e| e.is_dir));
+        }
+
+        // Download and Folder Compare are cleanly guarded while viewing the virtual Drives root.
+        let sample_remote = SftpDirEntry {
+            name: "app.log".to_string(),
+            path: "/var/log/app.log".to_string(),
+            longname: String::new(),
+            metadata: SftpMetadata {
+                kind: SftpFileKind::File,
+                size: 64,
+                permissions: 0o644,
+                uid: None,
+                gid: None,
+                mtime: None,
+                atime: None,
+            },
+        };
+        shared.spawn_download(key, sample_remote);
+        assert!(shared.transfers.snapshot().is_empty());
+        let dl_banner = shared
+            .ensure_instance(key)
+            .status_banner
+            .expect("download at DrivesRoot must show localized guidance banner");
+        assert!(dl_banner.0);
+
+        shared.open_folder_compare(key);
+        assert!(shared.ensure_instance(key).compare.is_none());
+
+        // Submitting non-C: drive paths via LocalPath input normalizes cleanly and exits DrivesRoot.
+        #[cfg(windows)]
+        {
+            for (typed, expected) in [
+                ("D:", r"D:\"),
+                ("d:\\", r"D:\"),
+                ("d:\\projects", r"D:\projects"),
+                ("E:/data/logs/", r"E:\data\logs"),
+                (r#""F:\My Files""#, r"F:\My Files"),
+            ] {
+                let _ = ui.process_message(SftpUiMsg::FocusInput {
+                    key,
+                    input: SftpActiveInput::LocalPath,
+                    initial: String::new(),
+                });
+                shared.edit_focused_input(InputEditOp::Insert(typed.to_string()));
+                let _ = ui.process_message(SftpUiMsg::SubmitInput(key));
+                let s = shared.ensure_instance(key);
+                assert!(!s.local_showing_drives, "path {typed} must exit DrivesRoot");
+                assert_eq!(s.local_dir, PathBuf::from(expected), "input: {typed}");
+            }
+
+            // Stepping Up from `D:\projects` -> `D:\` -> virtual DrivesRoot -> stays at DrivesRoot.
+            shared.navigate_local(key, PathBuf::from(r"D:\projects"));
+            assert_eq!(
+                shared.ensure_instance(key).local_dir,
+                PathBuf::from(r"D:\projects")
+            );
+            assert!(!shared.ensure_instance(key).local_showing_drives);
+
+            let _ = ui.process_message(SftpUiMsg::LocalUp(key));
+            assert_eq!(shared.ensure_instance(key).local_dir, PathBuf::from(r"D:\"));
+            assert!(!shared.ensure_instance(key).local_showing_drives);
+            assert!(can_navigate_local_up(&PathBuf::from(r"D:\"), false));
+
+            let _ = ui.process_message(SftpUiMsg::LocalUp(key));
+            assert!(shared.ensure_instance(key).local_showing_drives);
+
+            // Typing `..` in LocalPath from a drive root also steps up into DrivesRoot.
+            shared.navigate_local(key, PathBuf::from(r"E:\"));
+            let _ = ui.process_message(SftpUiMsg::FocusInput {
+                key,
+                input: SftpActiveInput::LocalPath,
+                initial: String::new(),
+            });
+            shared.edit_focused_input(InputEditOp::Insert("..".to_string()));
+            let _ = ui.process_message(SftpUiMsg::SubmitInput(key));
+            assert!(shared.ensure_instance(key).local_showing_drives);
+
+            // Clicking a drive chip while LocalPath input is open closes the input and switches drive.
+            let _ = ui.process_message(SftpUiMsg::FocusInput {
+                key,
+                input: SftpActiveInput::LocalPath,
+                initial: r"C:\Users\orangel".to_string(),
+            });
+            assert!(shared.has_focused_input());
+            let _ = ui.process_message(SftpUiMsg::NavigateLocal {
+                key,
+                path: PathBuf::from("d:"),
+            });
+            let after_chip = shared.ensure_instance(key);
+            assert!(!shared.has_focused_input());
+            assert_eq!(after_chip.active_input, SftpActiveInput::None);
+            assert_eq!(after_chip.local_dir, PathBuf::from(r"D:\"));
+            assert!(!after_chip.local_showing_drives);
+        }
+
+        shared.deactivate();
+    }
+
+    #[test]
+    fn bound_tab_wants_input_matches_active_sftp_tab_and_session() {
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let sid_a = SessionId::new();
+        let sid_b = SessionId::new();
+        let key_a = SftpInstanceKey::BoundTab(sid_a);
+
+        shared.focus_input(
+            key_a,
+            &SftpActiveInput::LocalPath,
+            r"C:\Users\orangel".to_string(),
+        );
+
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_locale(Locale::En).snapshot();
+        let terminal_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let motion = MotionPolicy::instant();
+
+        let empty_tabs: Vec<pawsh_ui::TabSummary> = Vec::new();
+        let other_sftp_tab = vec![pawsh_ui::TabSummary {
+            id: pawsh_core::TabId::new(),
+            title: "SFTP · other".to_string(),
+            transport_id: PLUGIN_ID.to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: Some(sid_b),
+            has_custom_title: false,
+            is_plugin_view: true,
+            running_command: None,
+        }];
+        let matching_sftp_tab = vec![pawsh_ui::TabSummary {
+            id: pawsh_core::TabId::new(),
+            title: "SFTP · prod".to_string(),
+            transport_id: PLUGIN_ID.to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: Some(sid_a),
+            has_custom_title: false,
+            is_plugin_view: true,
+            running_command: None,
+        }];
+
+        let make_view = |tabs| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs,
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        // Empty tabs (e.g. terminal fast-path) -> BoundTab must not hijack input.
+        assert!(!ui.wants_input(&make_view(&empty_tabs)));
+
+        // Active SFTP tab bound to a different session -> does not match `key_a`.
+        assert!(!ui.wants_input(&make_view(&other_sftp_tab)));
+
+        // Active SFTP tab bound to `sid_a` -> wants_input is true and text input edits the path!
+        let mut ui_mut = ui;
+        let matching_view = make_view(&matching_sftp_tab);
+        assert!(ui_mut.wants_input(&matching_view));
+        assert!(
+            ui_mut
+                .handle_text_input(r"\projects", &matching_view)
+                .is_some()
+        );
+        assert_eq!(
+            shared.ensure_instance(key_a).input_buffer,
+            r"C:\Users\orangel\projects"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sftp_config_initial_local_dir_normalizes_bare_windows_drive() {
+        let cfg = SftpConfig {
+            default_local_dir: Some(PathBuf::from("d:")),
+            ..SftpConfig::default()
+        };
+        assert_eq!(cfg.initial_local_dir(), PathBuf::from(r"D:\"));
+
+        let cfg2 = SftpConfig {
+            default_local_dir: Some(PathBuf::from("e:/workspace/")),
+            ..SftpConfig::default()
+        };
+        assert_eq!(cfg2.initial_local_dir(), PathBuf::from(r"E:\workspace"));
     }
 }

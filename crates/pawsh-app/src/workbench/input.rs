@@ -3848,4 +3848,132 @@ mod tests {
             })
             .unwrap();
     }
+
+    #[cfg(feature = "plugin-sftp")]
+    #[gpui_kit::test]
+    fn bound_sftp_tab_local_path_input_accepts_typing_backspace_and_enter_for_other_drives(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        use pawsh_core::PluginId;
+        use pawsh_plugin_api::HostAction;
+        use pawsh_plugin_sftp::{
+            PLUGIN_ID, SftpActiveInput, SftpInstanceKey, SftpPlugin, SftpSharedState, SftpUiMsg,
+            SftpUiPlugin, VIEW_ID_SFTP,
+        };
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        let shared = Arc::new(SftpSharedState::new());
+        let shared_for_win = Arc::clone(&shared);
+        let bound_sid = SessionId::new();
+
+        let window = cx.open_window(size(px(1100.0), px(720.0)), move |window, cx| {
+            let (mut wb, ..) = PawshWorkbench::new_split_for_test(window, cx);
+            wb.layout.focus_handle.focus(window, cx);
+            let domain = SftpPlugin::with_shared(Arc::clone(&shared_for_win));
+            let ui = SftpUiPlugin::with_shared(Arc::clone(&shared_for_win));
+            wb.services
+                .plugin_host
+                .register(Box::new(domain))
+                .expect("register sftp");
+            wb.services.ui_extensions.register(Box::new(ui));
+            wb
+        });
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let key = SftpInstanceKey::BoundTab(bound_sid);
+
+        // Enable pawsh.sftp, open a bound SFTP workspace tab, and focus the LocalPath bar.
+        window
+            .update(cx, |wb, window, cx| {
+                wb.dispatch_host_action(
+                    HostAction::SetPluginEnabled {
+                        plugin_id: PluginId::from(PLUGIN_ID),
+                        enabled: true,
+                    },
+                    window,
+                    cx,
+                );
+                wb.open_plugin_tab(
+                    PluginId::from(PLUGIN_ID),
+                    VIEW_ID_SFTP.to_string(),
+                    "SFTP · prod".to_string(),
+                    None,
+                    Some(bound_sid),
+                    window,
+                    cx,
+                );
+                wb.dispatch_host_action(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        SftpUiMsg::FocusInput {
+                            key,
+                            input: SftpActiveInput::LocalPath,
+                            initial: r"C:\Users\orangel".to_string(),
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+
+                // `with_input_view` MUST expose active plugin tab summaries so BoundTab wants input.
+                let tabs_present = wb.with_input_view(false, window, cx, |_, view, _, _| {
+                    view.tabs
+                        .iter()
+                        .any(|t| t.is_active && t.transport_id == PLUGIN_ID)
+                });
+                assert!(
+                    tabs_present,
+                    "with_input_view must populate view.tabs when a plugin workspace tab is active"
+                );
+            })
+            .unwrap();
+
+        // Backspace, Ctrl+U clear, IME/text typing, and Enter MUST all route into the BoundTab input.
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("backspace").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        assert_eq!(shared.ensure_instance(key).input_buffer, r"C:\Users\orange");
+
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("ctrl-u").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        assert_eq!(shared.ensure_instance(key).input_buffer, "");
+
+        let target_input = if cfg!(windows) { "d:/projects" } else { "/tmp" };
+        let expected_dir = if cfg!(windows) {
+            PathBuf::from(r"D:\projects")
+        } else {
+            PathBuf::from("/tmp")
+        };
+
+        window
+            .update(cx, |wb, window, cx| {
+                wb.replace_text_in_range(None, target_input, window, cx);
+            })
+            .unwrap();
+        assert_eq!(shared.ensure_instance(key).input_buffer, target_input);
+
+        assert!(
+            cx.update_window(window.into(), |_, window, cx| {
+                window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx)
+            })
+            .unwrap()
+        );
+        let snap = shared.ensure_instance(key);
+        assert_eq!(snap.active_input, SftpActiveInput::None);
+        assert_eq!(snap.local_dir, expected_dir);
+        assert!(!snap.local_showing_drives);
+
+        shared.deactivate();
+    }
 }

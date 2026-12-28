@@ -199,6 +199,7 @@ impl PawshWorkbench {
         self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
         self.state.plugins_ui.clear_input_focus();
+        self.layout.focus_handle.focus(window, cx);
         self.sync_all_pane_focus_and_visibility(cx);
 
         let mut follow = VecDeque::new();
