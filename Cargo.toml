@@ -124,7 +124,7 @@ unicode-bidi = "0.3.18"
 unicode-width = "0.2.3"
 
 # Pure-Rust / ring-backed cross-platform async SSH (no OpenSSL / libssh2 / CMake dependency)
-russh = { version = "0.66.2", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
     "ring",
     "flate2",
     "cipher-aes-cbc",
