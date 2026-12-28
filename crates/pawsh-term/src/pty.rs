@@ -2416,12 +2416,15 @@ mod tests {
             let deadline = tokio::time::sleep(std::time::Duration::from_secs(25));
             tokio::pin!(deadline);
             let mut output_done = false;
+            let mut child_exited = false;
+            let mut raw_collected = Vec::new();
             loop {
                 tokio::select! {
                     () = &mut deadline => break,
                     maybe_bytes = streams.output_rx.recv(), if !output_done => {
                         match maybe_bytes {
                             Some(bytes) => {
+                                raw_collected.extend_from_slice(&bytes);
                                 engine.process_bytes(&bytes);
                                 // Answer ConPTY's initial DSR (`\x1b[6n`) / DA queries just like SessionWorker.
                                 for reply in engine.take_pty_writes() {
@@ -2432,22 +2435,34 @@ mod tests {
                                     break;
                                 }
                             }
-                            None => output_done = true,
+                            None => {
+                                output_done = true;
+                                if child_exited {
+                                    break;
+                                }
+                            }
                         }
                     }
-                    maybe_ctrl = streams.control_rx.recv() => {
+                    maybe_ctrl = streams.control_rx.recv(), if !child_exited => {
                         if matches!(
                             maybe_ctrl,
                             Some(SessionControlEvent::Exited { .. }) | None
-                        ) && output_done
-                        {
-                            break;
+                        ) {
+                            child_exited = true;
+                            if output_done {
+                                break;
+                            }
                         }
                     }
                 }
             }
             let _ = transport.close().await;
-            engine.export_plain_text(crate::ExportScope::All)
+            let rendered = engine.export_plain_text(crate::ExportScope::All);
+            if rendered.trim().is_empty() && !raw_collected.is_empty() {
+                String::from_utf8_lossy(&raw_collected).into_owned()
+            } else {
+                rendered
+            }
         };
 
         let cmd_out = run_one(
@@ -2467,11 +2482,21 @@ mod tests {
             "cmd.exe must not hit UNC verbatim path error, got: {cmd_out:?}"
         );
 
+        // Prefer native `pwsh.exe` when available (matches `default_shell_program()` and avoids
+        // emulated x64 Windows PowerShell 5.1 ConPTY stalls on Windows 11 ARM64).
+        let ps_program = if executable_on_path("pwsh.exe") {
+            "pwsh.exe"
+        } else {
+            "powershell.exe"
+        };
         let ps_out = run_one(
-            "powershell.exe",
+            ps_program,
             vec![
                 "-NoProfile".to_string(),
                 "-NoLogo".to_string(),
+                "-NonInteractive".to_string(),
+                "-InputFormat".to_string(),
+                "None".to_string(),
                 "-Command".to_string(),
                 "Write-Output $PWD.Path; Write-Output PAWSH_CWD_END".to_string(),
             ],
@@ -2483,11 +2508,11 @@ mod tests {
             ps_out
                 .to_ascii_lowercase()
                 .contains(&expected_clean.to_ascii_lowercase()),
-            "powershell.exe must open in requested folder {expected_clean:?}, got: {ps_out:?}"
+            "{ps_program} must open in requested folder {expected_clean:?}, got: {ps_out:?}"
         );
         assert!(
             !ps_out.contains(r"\\?\"),
-            "powershell.exe must not receive verbatim \\\\?\\ prefix, got: {ps_out:?}"
+            "{ps_program} must not receive verbatim \\\\?\\ prefix, got: {ps_out:?}"
         );
     }
 

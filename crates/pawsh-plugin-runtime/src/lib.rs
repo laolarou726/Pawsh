@@ -415,7 +415,7 @@ capabilities = [
 allowed_domains = ["api.github.com"]
 allowed_paths = ["{}"]
 "#,
-                data_dir.display()
+                data_dir.to_string_lossy().replace('\\', "\\\\")
             ),
         )
         .unwrap();
