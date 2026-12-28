@@ -160,6 +160,8 @@ core-cursor-blink_rate_section = Blink Rate
 
 # Terminal behavior toggles
 core-toggle-bold_as_bright = Bold as Bright
+core-toggle-show_line_timestamps = Show Output Timestamps
+core-toggle-show_line_timestamps_desc = Display [HH:MM:SS] on the left of each output line for local and remote sessions (auto-hidden in full-screen TUI apps)
 core-toggle-copy_on_select = Copy on Select
 core-toggle-smart_ctrl_c = Smart Ctrl+C
 core-toggle-smart_ctrl_c_desc = Copy when selected, otherwise send SIGINT

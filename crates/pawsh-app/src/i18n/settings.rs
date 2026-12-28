@@ -160,6 +160,8 @@ pawsh_core::define_catalog! {
 
         // Terminal behavior toggles
         ToggleBoldAsBright => "toggle.bold_as_bright",
+        ToggleShowLineTimestamps => "toggle.show_line_timestamps",
+        ToggleShowLineTimestampsDesc => "toggle.show_line_timestamps_desc",
         ToggleCopyOnSelect => "toggle.copy_on_select",
         ToggleSmartCtrlC => "toggle.smart_ctrl_c",
         ToggleSmartCtrlCDesc => "toggle.smart_ctrl_c_desc",

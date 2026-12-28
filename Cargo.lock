@@ -6576,6 +6576,7 @@ dependencies = [
  "gpui-kit",
  "hex",
  "image",
+ "jiff 1.1.1",
  "libc",
  "lru",
  "objc2-core-foundation",

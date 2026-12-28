@@ -46,6 +46,11 @@ fn visible_blocks_fingerprint_tracks_scroll_collapse_and_empty_transitions() {
     clipped.clipped_top = true;
     assert_ne!(visible_blocks_fingerprint(&[clipped]), fp_a);
 
+    // Changing started_at_unix_ms changes fingerprint so block timestamp updates sync immediately.
+    let mut shifted_ts = sample_span(1, 0, 4, false);
+    shifted_ts.started_at_unix_ms = 1_700_000_005_000;
+    assert_ne!(visible_blocks_fingerprint(&[shifted_ts]), fp_a);
+
     // Scrolling shifts rows -> fingerprint changes!
     let scrolled = vec![sample_span(1, 1, 5, false)];
     let fp_scrolled = visible_blocks_fingerprint(&scrolled);
@@ -2337,6 +2342,281 @@ fn resize_syncs_command_block_overlays_and_font_dirty_uses_fresh_metrics(
                 new_lh > old_lh + 4.0,
                 "expected current_metrics() to return zoomed line_height immediately (old={old_lh}, new={new_lh})"
             );
+        })
+        .unwrap();
+
+    worker.close();
+    drop(rt);
+}
+
+#[gpui_kit::test]
+fn timestamp_gutter_updates_cursor_rect_hit_testing_and_suppresses_in_alt_screen(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::size;
+    use parking_lot::Mutex;
+    use pawsh_core::{
+        LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TransportError,
+        TransportStreams,
+    };
+    use pawsh_term::{SessionWorkerHandle, WorkerConfig};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::AtomicU64;
+    use tokio::sync::{Notify, mpsc};
+
+    struct RemoteSimTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+    }
+
+    impl SessionTransport for RemoteSimTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+        fn start<'life0, 'async_trait>(
+            &'life0 mut self,
+            _initial_size: TerminalSize,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            let out_rx = self.out_rx.lock().take();
+            let ctrl_rx = self.ctrl_rx.lock().take();
+            Box::pin(async move {
+                Ok(TransportStreams {
+                    output_rx: out_rx.ok_or(TransportError::Closed)?,
+                    control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                })
+            })
+        }
+        fn write<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _data: &'life1 [u8],
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn resize<'life0, 'async_trait>(
+            &'life0 self,
+            _size: TerminalSize,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn close<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let sid = SessionId::new();
+    let pid = PaneId::new();
+    let (out_tx, out_rx) = mpsc::channel(16);
+    let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+    let transport = Box::new(RemoteSimTransport {
+        session_id: sid,
+        target: SessionTarget::local(&LocalShellConfig::default()),
+        out_rx: Mutex::new(Some(out_rx)),
+        ctrl_rx: Mutex::new(Some(ctrl_rx)),
+    });
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let dirty_notify = Arc::new(Notify::new());
+    let dn_clone = Arc::clone(&dirty_notify);
+    let worker = SessionWorkerHandle::spawn(
+        rt.handle(),
+        sid,
+        transport,
+        WorkerConfig {
+            initial_size: TerminalSize::new(60, 10),
+            max_coalesce_us: 0,
+            ..WorkerConfig::default()
+        },
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(move || dn_clone.notify_one()),
+        event_tx,
+    );
+    worker.set_visible(true);
+
+    rt.block_on(async {
+        let _ = out_tx
+            .send(bytes::Bytes::from_static(b"hello world\r\nsecond line"))
+            .await;
+        for _ in 0..50 {
+            if worker.latest_snapshot().rows[0].timestamp_unix_ms > 0
+                && worker.latest_snapshot().rows[1].timestamp_unix_ms > 0
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+    let theme = Arc::new(ResolvedTheme::core_default());
+    let worker_for_pane = worker.clone();
+    let notify_for_pane = Arc::clone(&dirty_notify);
+    // Use `is_local = false` (remote SSH pane) to verify remote session path directly too!
+    let pane_window = cx.open_window(size(px(800.0), px(400.0)), move |_win, cx| {
+        let mut pane = TerminalPaneView::new(
+            pid,
+            sid,
+            TerminalSize::new(60, 10),
+            Arc::clone(&theme),
+            TerminalSettings::default(),
+            true,
+            MotionPolicy::instant(),
+            true,
+            false,
+            sink,
+            None,
+            cx,
+        );
+        pane.bind_worker(worker_for_pane, notify_for_pane, cx);
+        pane
+    });
+    cx.run_until_parked();
+
+    let mut primary_row0_ts = 0u64;
+    pane_window
+        .update(cx, |pane, win, cx| {
+            let _ = pane.ensure_font_bundle(win);
+            pane.bounds_cell.set(Bounds::new(
+                point(px(20.0), px(30.0)),
+                size(px(760.0), px(340.0)),
+            ));
+            pane.snapshot = worker.latest_snapshot();
+            primary_row0_ts = pane.snapshot.rows[0].timestamp_unix_ms;
+            assert!(
+                primary_row0_ts > 0,
+                "remote session worker must stamp primary output rows"
+            );
+
+            // 1. Disabled by default: zero left inset, gutter inactive.
+            assert!(pane.timestamp_gutter_layout().is_none());
+            assert_eq!(pane.content_left_inset_px(), 0.0);
+            assert!(!pane.is_in_left_gutter_zone(point(px(35.0), px(45.0))));
+            let cursor_x_off = f32::from(pane.cursor_rect().origin.x);
+
+            // 2. Enable show_line_timestamps live -> layout active, cursor_rect & hit-testing shift cleanly.
+            let mut next = pane.terminal_settings.clone();
+            next.show_line_timestamps = true;
+            pane.update_appearance(
+                Arc::clone(&pane.theme),
+                pane.motion,
+                next,
+                pane.bold_as_bright,
+                cx,
+            );
+            let layout = pane
+                .timestamp_gutter_layout()
+                .expect("gutter layout active on primary screen");
+            assert!(layout.content_left_inset > 50.0);
+            let cursor_x_on = f32::from(pane.cursor_rect().origin.x);
+            assert!(
+                ((cursor_x_on - cursor_x_off) - layout.content_left_inset).abs() < 1e-3,
+                "cursor_rect must shift right by exact content_left_inset"
+            );
+
+            let metrics = pane.current_metrics();
+            let padding = pane.theme.surface_style.terminal_padding;
+            let origin_x = 20.0;
+            let origin_y = 30.0;
+            // Point inside gutter reports left-gutter zone = true.
+            assert!(pane.is_in_left_gutter_zone(point(
+                px(origin_x + layout.text_x + 4.0),
+                px(origin_y + padding + 4.0)
+            )));
+            // Point at column 5 center reports left-gutter zone = false and maps to exact (5, 0).
+            let col5_x = origin_x + layout.grid_start_x + 5.5 * metrics.cell_width;
+            let row0_y = origin_y + padding + 0.5 * metrics.line_height;
+            assert!(!pane.is_in_left_gutter_zone(point(px(col5_x), px(row0_y))));
+            assert_eq!(
+                pane.local_cell_for_window_pos(point(px(col5_x), px(row0_y))),
+                (5, 0)
+            );
+            let (px_x, _px_y) = pane.local_pixel_for_window_pos(point(px(col5_x), px(row0_y)));
+            let expected_px_x = (5.5 * metrics.cell_width).round();
+            assert!(
+                (f32::from(px_x) - expected_px_x).abs() <= 1.0,
+                "SGR-Pixel X must stay grid-relative (got {px_x}, expected ~{expected_px_x})"
+            );
+        })
+        .unwrap();
+
+    // 3. Enter ALT_SCREEN (vim/htop/less) -> gutter automatically suppresses & row timestamps read 0.
+    rt.block_on(async {
+        let _ = out_tx
+            .send(bytes::Bytes::from_static(b"\x1b[?1049hVIM"))
+            .await;
+        for _ in 0..50 {
+            if worker
+                .latest_snapshot()
+                .mode
+                .contains(TerminalModeFlags::ALT_SCREEN)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    pane_window
+        .update(cx, |pane, _win, _cx| {
+            pane.snapshot = worker.latest_snapshot();
+            assert!(pane.snapshot.mode.contains(TerminalModeFlags::ALT_SCREEN));
+            assert!(pane.timestamp_gutter_layout().is_none());
+            assert_eq!(pane.content_left_inset_px(), 0.0);
+            assert!(pane.snapshot.rows.iter().all(|r| r.timestamp_unix_ms == 0));
+        })
+        .unwrap();
+
+    // 4. Exit ALT_SCREEN -> gutter re-activates and primary timestamps remain intact.
+    rt.block_on(async {
+        let _ = out_tx.send(bytes::Bytes::from_static(b"\x1b[?1049l")).await;
+        for _ in 0..50 {
+            if !worker
+                .latest_snapshot()
+                .mode
+                .contains(TerminalModeFlags::ALT_SCREEN)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    pane_window
+        .update(cx, |pane, _win, _cx| {
+            pane.snapshot = worker.latest_snapshot();
+            assert!(pane.timestamp_gutter_layout().is_some());
+            assert_eq!(pane.snapshot.rows[0].timestamp_unix_ms, primary_row0_ts);
         })
         .unwrap();
 

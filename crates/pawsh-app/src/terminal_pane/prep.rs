@@ -2224,6 +2224,7 @@ mod tests {
             extras: None,
             last_visible_col: last_vis,
             row_flags: flags,
+            timestamp_unix_ms: 0,
         })
     }
 

@@ -505,6 +505,7 @@ mod full_plugin_suite {
             extras: None,
             last_visible_col: last_vis,
             row_flags: RowFlags::ASCII_ONLY,
+            timestamp_unix_ms: 0,
         })
     }
 

@@ -1234,6 +1234,7 @@ mod tests {
             },
             last_visible_col: last_vis,
             row_flags,
+            timestamp_unix_ms: 0,
         })
     }
 

@@ -1398,6 +1398,7 @@ mod tests {
             extras: None,
             row_flags: RowFlags::HAS_EXPLICIT_BG,
             last_visible_col: Some(1),
+            timestamp_unix_ms: 0,
         };
         rasterize_terminal_row(
             &mut rgb,
@@ -1458,6 +1459,7 @@ mod tests {
             extras: None,
             row_flags: RowFlags::empty(),
             last_visible_col: Some(19),
+            timestamp_unix_ms: 0,
         };
 
         // Rasterize the identical row at two different fractional Y origins and verify total green
@@ -1514,6 +1516,7 @@ mod tests {
             extras: None,
             row_flags: RowFlags::empty(),
             last_visible_col: Some(7),
+            timestamp_unix_ms: 0,
         };
 
         let centroid_y = |scroll_offset_y: f32| -> f32 {

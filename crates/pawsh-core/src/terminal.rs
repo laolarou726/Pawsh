@@ -329,6 +329,12 @@ pub struct TerminalRow {
     pub last_visible_col: Option<u16>,
     /// Precomputed fast-path flags eliminating redundant canvas pre-scans.
     pub row_flags: RowFlags,
+    /// Unix epoch timestamp in milliseconds recorded when output was written to this line
+    /// (`0` when untouched/blank or inside the alternate screen buffer).
+    ///
+    /// Deliberately excluded from [`Self::content_hash`] so timestamp updates never invalidate
+    /// downstream Tier-1/Tier-2 text shaping LRU caches.
+    pub timestamp_unix_ms: u64,
 }
 
 impl TerminalRow {
@@ -341,6 +347,7 @@ impl TerminalRow {
             extras: None,
             last_visible_col: None,
             row_flags: RowFlags::ASCII_ONLY,
+            timestamp_unix_ms: 0,
         }
     }
 
@@ -1620,6 +1627,7 @@ mod tests {
             ),
             last_visible_col: Some(5),
             row_flags: RowFlags::ASCII_ONLY | RowFlags::HAS_HYPERLINKS,
+            timestamp_unix_ms: 0,
         };
 
         assert_eq!(row.hyperlink_at(0), None);

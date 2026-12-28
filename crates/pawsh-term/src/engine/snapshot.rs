@@ -53,6 +53,15 @@ impl ProjectedRowSource {
 }
 
 impl TerminalEngine {
+    #[inline]
+    fn row_timestamp_for_line(&self, line: Line, in_alt_screen: bool) -> u64 {
+        if in_alt_screen {
+            0
+        } else {
+            self.line_timestamps.get(self.abs_tracker.line_to_abs(line))
+        }
+    }
+
     /// Synchronizes only damaged viewport rows from `alacritty_terminal::Term::damage()`
     /// and returns an immutable, row-shared `Arc<TerminalSnapshot>`.
     ///
@@ -177,7 +186,12 @@ impl TerminalEngine {
                 self.cached_rows.rotate_right(shift);
                 for (row_idx, slot) in self.cached_rows.iter_mut().enumerate().take(shift) {
                     let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
-                    *slot = build_terminal_row(&grid[line], cols, row_gen);
+                    let ts = if in_alt_screen {
+                        0
+                    } else {
+                        self.line_timestamps.get(self.abs_tracker.line_to_abs(line))
+                    };
+                    *slot = build_terminal_row(&grid[line], cols, row_gen, ts);
                 }
             } else {
                 // Scrolled DOWN toward live bottom: existing rows shift upward by `shift`,
@@ -191,7 +205,12 @@ impl TerminalEngine {
                     .skip(rows - shift)
                 {
                     let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
-                    *slot = build_terminal_row(&grid[line], cols, row_gen);
+                    let ts = if in_alt_screen {
+                        0
+                    } else {
+                        self.line_timestamps.get(self.abs_tracker.line_to_abs(line))
+                    };
+                    *slot = build_terminal_row(&grid[line], cols, row_gen, ts);
                 }
             }
             // All viewport row indices shifted; downstream canvas matches retained rows via `content_hash` LRU.
@@ -208,7 +227,8 @@ impl TerminalEngine {
                 .skip(rebuild_from)
             {
                 let line = Line(super::usize_to_i32_sat(row_idx));
-                *slot = build_terminal_row(&grid[line], cols, row_gen);
+                let ts = self.line_timestamps.get(self.abs_tracker.line_to_abs(line));
+                *slot = build_terminal_row(&grid[line], cols, row_gen, ts);
             }
             // All viewport row indices shifted up by `shift`; downstream canvas hits retained rows via `content_hash` LRU.
             damaged_rows_hint = u64::MAX;
@@ -256,8 +276,13 @@ impl TerminalEngine {
                 self.cached_rows.reserve(rows);
                 for row_idx in 0..rows {
                     let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
+                    let ts = if in_alt_screen {
+                        0
+                    } else {
+                        self.line_timestamps.get(self.abs_tracker.line_to_abs(line))
+                    };
                     self.cached_rows
-                        .push(build_terminal_row(&grid[line], cols, row_gen));
+                        .push(build_terminal_row(&grid[line], cols, row_gen, ts));
                 }
                 damaged_rows_hint = u64::MAX;
                 Arc::from(self.cached_rows.as_slice())
@@ -270,8 +295,13 @@ impl TerminalEngine {
                         let row_idx = (word_idx << 6) + bit;
                         if row_idx < rows {
                             let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
+                            let ts = if in_alt_screen {
+                                0
+                            } else {
+                                self.line_timestamps.get(self.abs_tracker.line_to_abs(line))
+                            };
                             self.cached_rows[row_idx] =
-                                build_terminal_row(&grid[line], cols, row_gen);
+                                build_terminal_row(&grid[line], cols, row_gen, ts);
                         }
                         w &= w - 1;
                     }
@@ -279,7 +309,26 @@ impl TerminalEngine {
                 for &row_idx in &overflow_damaged {
                     if row_idx < rows {
                         let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
-                        self.cached_rows[row_idx] = build_terminal_row(&grid[line], cols, row_gen);
+                        let ts = if in_alt_screen {
+                            0
+                        } else {
+                            self.line_timestamps.get(self.abs_tracker.line_to_abs(line))
+                        };
+                        self.cached_rows[row_idx] =
+                            build_terminal_row(&grid[line], cols, row_gen, ts);
+                    }
+                }
+                if !in_alt_screen {
+                    for (row_idx, slot) in self.cached_rows.iter_mut().enumerate().take(rows) {
+                        let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
+                        let expected_ts =
+                            self.line_timestamps.get(self.abs_tracker.line_to_abs(line));
+                        if slot.timestamp_unix_ms != expected_ts {
+                            let mut updated = (**slot).clone();
+                            updated.generation = row_gen;
+                            updated.timestamp_unix_ms = expected_ts;
+                            *slot = Arc::new(updated);
+                        }
                     }
                 }
                 let has_high_rows =
@@ -291,8 +340,24 @@ impl TerminalEngine {
                 };
                 Arc::from(self.cached_rows.as_slice())
             } else {
+                let mut ts_patched = false;
+                if !in_alt_screen {
+                    for (row_idx, slot) in self.cached_rows.iter_mut().enumerate().take(rows) {
+                        let line = Line(super::usize_to_i32_sat(row_idx) - display_offset_i32);
+                        let expected_ts =
+                            self.line_timestamps.get(self.abs_tracker.line_to_abs(line));
+                        if slot.timestamp_unix_ms != expected_ts {
+                            let mut updated = (**slot).clone();
+                            updated.generation = row_gen;
+                            updated.timestamp_unix_ms = expected_ts;
+                            *slot = Arc::new(updated);
+                            ts_patched = true;
+                        }
+                    }
+                }
                 damaged_rows_hint = 0;
-                if let Some(prev) = &self.last_snapshot
+                if !ts_patched
+                    && let Some(prev) = &self.last_snapshot
                     && prev.rows.len() == rows
                 {
                     Arc::clone(&prev.rows)
@@ -534,7 +599,8 @@ impl TerminalEngine {
                     } else {
                         let row_arc = match self.abs_tracker.abs_to_line(phys) {
                             Some(line) if line.0 >= min_grid_line && line.0 <= max_grid_line => {
-                                build_terminal_row(&grid[line], cols, row_gen)
+                                let ts = self.line_timestamps.get(phys);
+                                build_terminal_row(&grid[line], cols, row_gen, ts)
                             }
                             _ => Arc::new(TerminalRow::blank(cols, row_gen)),
                         };
@@ -705,10 +771,12 @@ impl TerminalEngine {
             return None;
         }
         let line = Line(-super::usize_to_i32_sat(display_offset) - 1);
+        let ts = self.row_timestamp_for_line(line, false);
         Some(build_terminal_row(
             &grid[line],
             grid.columns(),
             self.generation,
+            ts,
         ))
     }
 }

@@ -186,6 +186,9 @@ end"
     }
     $global:__pawshCmdExecuted = $false
     $global:__pawshPromptReady = $true
+    if (-not $global:__pawshHasReadLineHook) {
+      __pawshInstallReadLineHook
+    }
     $loc = $executionContext.SessionState.Path.CurrentLocation
     if ($loc.Provider.Name -eq "FileSystem") {
       $osc += "$e]7;file:///$($loc.ProviderPath -replace '\\','/')$bel"
@@ -197,18 +200,22 @@ end"
     $global:LASTEXITCODE = $lastCode
     "$inner$e]133;B$bel"
   }
-  if (Test-Path Function:\PSConsoleHostReadLine) {
-    $global:__pawshHasReadLineHook = $true
-    $global:__pawshOriginalReadLine = $function:PSConsoleHostReadLine
-    function global:PSConsoleHostReadLine {
-      $line = & $global:__pawshOriginalReadLine
-      if (-not [string]::IsNullOrWhiteSpace($line)) {
-        $global:__pawshCmdExecuted = $true
-        [Console]::Write("$([char]27)]133;C$([char]7)")
+  function global:__pawshInstallReadLineHook {
+    if ($global:__pawshHasReadLineHook) { return }
+    if (Test-Path Function:\PSConsoleHostReadLine) {
+      $global:__pawshHasReadLineHook = $true
+      $global:__pawshOriginalReadLine = $function:PSConsoleHostReadLine
+      function global:PSConsoleHostReadLine {
+        $line = & $global:__pawshOriginalReadLine
+        if (-not [string]::IsNullOrWhiteSpace($line)) {
+          $global:__pawshCmdExecuted = $true
+          [Console]::Write("$([char]27)]133;C$([char]7)")
+        }
+        return $line
       }
-      return $line
     }
   }
+  __pawshInstallReadLineHook
 }"#
             }
         }

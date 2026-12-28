@@ -53,6 +53,7 @@ pub fn visible_blocks_fingerprint(blocks: &[CommandBlockVisualSpan]) -> u64 {
         b.end_row.hash(&mut hasher);
         b.state.hash(&mut hasher);
         b.duration_ms.hash(&mut hasher);
+        b.started_at_unix_ms.hash(&mut hasher);
         b.collapsed.hash(&mut hasher);
         b.hidden_lines.hash(&mut hasher);
         b.clipped_top.hash(&mut hasher);

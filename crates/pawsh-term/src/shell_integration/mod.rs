@@ -75,6 +75,14 @@ mod tests {
                 "{name} missing pawsh_set_user_var helper"
             );
         }
+        assert!(
+            PWSH_INIT_SCRIPT.contains("function global:__pawshInstallReadLineHook"),
+            "pwsh_init.ps1 must define lazy __pawshInstallReadLineHook for PSReadLine"
+        );
+        assert!(
+            PWSH_INIT_SCRIPT.contains("if (-not $global:__pawshHasReadLineHook)"),
+            "pwsh_init.ps1 prompt must lazily install PSConsoleHostReadLine hook"
+        );
     }
 
     #[test]

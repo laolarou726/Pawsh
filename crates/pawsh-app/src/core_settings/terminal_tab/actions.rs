@@ -139,6 +139,7 @@ pub enum TerminalAdvancedAction {
     SetAmbiguousWidth(AmbiguousWidth),
     SetMinimumContrastTenths(u16),
     SetExperimentalBidi(bool),
+    SetShowLineTimestamps(bool),
 }
 
 /// Optional GPUI [`Global`] handler registered by the workbench to handle
@@ -296,6 +297,13 @@ pub fn apply_terminal_advanced_action(
                 return false;
             }
             settings.experimental_bidi = *enabled;
+            true
+        }
+        TerminalAdvancedAction::SetShowLineTimestamps(enabled) => {
+            if settings.show_line_timestamps == *enabled {
+                return false;
+            }
+            settings.show_line_timestamps = *enabled;
             true
         }
     }

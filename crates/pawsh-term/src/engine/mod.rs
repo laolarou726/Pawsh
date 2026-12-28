@@ -17,6 +17,7 @@ pub mod graphics;
 pub mod hints;
 pub mod hyperlinks;
 mod input;
+pub(crate) mod line_timestamps;
 mod minimap;
 mod osc133;
 mod search;
@@ -392,11 +393,12 @@ pub struct TerminalEngine {
     /// plus layout/column invariants for incremental bucket reuse — `None` unless queried.
     pub(crate) cached_minimap: Option<minimap::CachedMinimap>,
 
-    // OSC 133 semantic command block + OSC 7 CWD tracking
+    // OSC 133 semantic command block + OSC 7 CWD + per-line output timestamp tracking
     osc_scanner: osc133::OscScanner,
     pub(crate) abs_tracker: osc133::AbsLineTracker,
     pub(crate) blocks: osc133::CommandBlockTracker,
     prompt_capture: osc133::PromptCommandCaptureState,
+    pub(crate) line_timestamps: line_timestamps::LineTimestampStore,
     pre_alt_primary: Option<osc133::PreAltPrimaryState>,
     pub(crate) graphics: InlineGraphicsStore,
 
@@ -470,6 +472,7 @@ impl TerminalEngine {
             abs_tracker: osc133::AbsLineTracker::new(dims.rows),
             blocks: osc133::CommandBlockTracker::new(),
             prompt_capture: osc133::PromptCommandCaptureState::default(),
+            line_timestamps: line_timestamps::LineTimestampStore::new(),
             pre_alt_primary: None,
             graphics: InlineGraphicsStore::default(),
             cached_rows: Vec::with_capacity(dims.rows),
@@ -517,8 +520,18 @@ impl TerminalEngine {
         self.observers.unsubscribe_raw_output(id)
     }
 
-    /// Feeds raw VT/ANSI output bytes from a PTY or SSH stream into the terminal parser.
+    /// Feeds raw VT/ANSI output bytes from a PTY or SSH stream into the terminal parser,
+    /// recording per-line wall-clock Unix millisecond timestamps for primary-screen output.
     pub fn process_bytes(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.process_bytes_with_timestamp(bytes, pawsh_core::time::unix_epoch_ms());
+    }
+
+    /// Feeds raw VT/ANSI output bytes using an explicit Unix millisecond timestamp `now_ms`
+    /// (computed once per chunk by [`Self::process_bytes`] or supplied deterministically by tests).
+    pub fn process_bytes_with_timestamp(&mut self, bytes: &[u8], now_ms: u64) {
         if bytes.is_empty() {
             return;
         }
@@ -542,6 +555,7 @@ impl TerminalEngine {
             let abs_tracker = &mut self.abs_tracker;
             let blocks = &mut self.blocks;
             let prompt_capture = &mut self.prompt_capture;
+            let line_timestamps = &mut self.line_timestamps;
             let pre_alt_primary = &mut self.pre_alt_primary;
             let graphics = &mut self.graphics;
             let kbd = &mut self.keyboard_protocol;
@@ -601,6 +615,7 @@ impl TerminalEngine {
                  abs_tracker: &mut osc133::AbsLineTracker,
                  blocks: &mut osc133::CommandBlockTracker,
                  prompt_capture: &mut osc133::PromptCommandCaptureState,
+                 line_timestamps: &mut line_timestamps::LineTimestampStore,
                  pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  graphics: &mut InlineGraphicsStore,
                  kbd: &mut osc133::KeyboardProtocolState,
@@ -621,12 +636,14 @@ impl TerminalEngine {
                             abs_tracker,
                             blocks,
                             prompt_capture,
+                            line_timestamps,
                             pre_alt_primary,
                             kbd,
                             event_proxy,
                             true,
                             sgr_pixel_mouse,
                             ambiguous_width,
+                            now_ms,
                         );
                         parser.stop_sync(&mut proxy);
                     }
@@ -650,6 +667,7 @@ impl TerminalEngine {
                  abs_tracker: &mut osc133::AbsLineTracker,
                  blocks: &mut osc133::CommandBlockTracker,
                  prompt_capture: &mut osc133::PromptCommandCaptureState,
+                 line_timestamps: &mut line_timestamps::LineTimestampStore,
                  pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  kbd: &mut osc133::KeyboardProtocolState,
                  sgr_pixel_mouse: &mut bool| {
@@ -666,12 +684,14 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
                         false,
                         sgr_pixel_mouse,
                         ambiguous_width,
+                        now_ms,
                     );
                     parser.advance(&mut proxy, b"\x1b[?2026h");
                     parser.sync_timeout().set_cap(orig_cap);
@@ -683,6 +703,7 @@ impl TerminalEngine {
                  abs_tracker: &mut osc133::AbsLineTracker,
                  blocks: &mut osc133::CommandBlockTracker,
                  prompt_capture: &mut osc133::PromptCommandCaptureState,
+                 line_timestamps: &mut line_timestamps::LineTimestampStore,
                  pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  kbd: &mut osc133::KeyboardProtocolState,
                  event_proxy: &EngineEventProxy,
@@ -698,12 +719,14 @@ impl TerminalEngine {
                             abs_tracker,
                             blocks,
                             prompt_capture,
+                            line_timestamps,
                             pre_alt_primary,
                             kbd,
                             event_proxy,
                             sync_active,
                             sgr_pixel_mouse,
                             ambiguous_width,
+                            now_ms,
                         );
                         for _ in 0..adv.linefeeds {
                             proxy.linefeed();
@@ -723,12 +746,14 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
                         sync_active,
                         sgr_pixel_mouse,
                         ambiguous_width,
+                        now_ms,
                     );
                     parser.advance(&mut proxy, passthrough);
                     drain_proxy_side_effects(
@@ -755,6 +780,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         graphics,
                         kbd,
@@ -772,6 +798,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
@@ -786,6 +813,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         kbd,
                         sgr_pixel_mouse,
@@ -798,6 +826,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         graphics,
                         kbd,
@@ -815,6 +844,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
@@ -829,6 +859,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         kbd,
                         sgr_pixel_mouse,
@@ -841,6 +872,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         graphics,
                         kbd,
@@ -858,6 +890,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
@@ -872,6 +905,7 @@ impl TerminalEngine {
                         abs_tracker,
                         blocks,
                         prompt_capture,
+                        line_timestamps,
                         pre_alt_primary,
                         kbd,
                         sgr_pixel_mouse,
@@ -907,6 +941,7 @@ impl TerminalEngine {
                                 abs_tracker,
                                 blocks,
                                 prompt_capture,
+                                line_timestamps,
                                 pre_alt_primary,
                                 graphics,
                                 kbd,
@@ -947,41 +982,29 @@ impl TerminalEngine {
                                     cmdline_hint,
                                     cursor_abs_line,
                                     cursor_col,
+                                    now_ms,
                                     |s_line, s_col, e_line, e_col| {
-                                        let text = extract_grid_range_text(
+                                        extract_command_range_with_heuristic(
                                             term,
                                             abs_tracker,
+                                            active_has_b,
                                             s_line,
                                             s_col,
                                             e_line,
                                             e_col,
-                                            true,
-                                        );
-                                        if !active_has_b && s_col == 0 && !text.is_empty() {
-                                            let first_end = text.find('\n').unwrap_or(text.len());
-                                            if let Some((_, input_start)) =
-                                                osc133::find_heuristic_prompt_split(
-                                                    &text[..first_end],
-                                                )
-                                            {
-                                                let after_prompt = &text[input_start..];
-                                                let leading_space = after_prompt.starts_with(' ');
-                                                return (
-                                                    after_prompt.trim().to_string(),
-                                                    leading_space,
-                                                );
-                                            }
-                                        }
-                                        let leading_space = !text.is_empty()
-                                            && grid_range_starts_with_space(
-                                                term,
-                                                abs_tracker,
-                                                s_line,
-                                                s_col,
-                                                e_line,
-                                                e_col,
-                                            );
-                                        (text, leading_space)
+                                        )
+                                    },
+                                    |s_line, s_col, e_line, e_col| {
+                                        extract_logical_command_without_c(
+                                            term,
+                                            abs_tracker,
+                                            line_timestamps,
+                                            active_has_b,
+                                            s_line,
+                                            s_col,
+                                            e_line,
+                                            e_col,
+                                        )
                                     },
                                 );
                             }
@@ -992,6 +1015,7 @@ impl TerminalEngine {
                                 abs_tracker,
                                 blocks,
                                 prompt_capture,
+                                line_timestamps,
                                 pre_alt_primary,
                                 kbd,
                                 sgr_pixel_mouse,
@@ -1006,11 +1030,17 @@ impl TerminalEngine {
             self.layout_epoch = self.layout_epoch.saturating_add(1);
         }
 
-        if !self.blocks.blocks().is_empty() || self.graphics.has_active_placements() {
+        if !self.blocks.blocks().is_empty()
+            || !self.line_timestamps.is_empty()
+            || self.graphics.has_active_placements()
+        {
             let history_size = self.term.grid().history_size();
             let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
             if !self.blocks.blocks().is_empty() {
                 self.blocks.prune_evicted(oldest);
+            }
+            if !self.line_timestamps.is_empty() {
+                self.line_timestamps.prune_before(oldest);
             }
             if history_size >= self.scrollback_lines && self.graphics.has_active_placements() {
                 self.graphics.prune_scrollback(oldest);
@@ -1063,15 +1093,18 @@ impl TerminalEngine {
                 }
 
                 // Phase 2: Horizontal resize with exact logical-line reflow remapping for all
-                // retained OSC 133 command blocks.
+                // retained OSC 133 command blocks and per-line output timestamps.
                 if dims.cols != old_cols {
                     let grew_columns = dims.cols > old_cols;
                     let old_hist = self.term.grid().history_size();
-                    let anchors = (!self.blocks.blocks().is_empty()).then(|| {
+                    let anchors = (!self.blocks.blocks().is_empty()
+                        || !self.line_timestamps.is_empty())
+                    .then(|| {
                         osc133::ReflowAnchorSet::capture(
                             self.term.grid(),
                             self.abs_tracker.abs_line_zero,
                             self.blocks.blocks(),
+                            &self.line_timestamps,
                         )
                     });
                     self.term.resize(dims);
@@ -1081,6 +1114,7 @@ impl TerminalEngine {
                             &mut self.abs_tracker.abs_line_zero,
                             grew_columns,
                             &mut self.blocks,
+                            &mut self.line_timestamps,
                         );
                     } else {
                         let new_hist = self.term.grid().history_size();
@@ -1095,11 +1129,12 @@ impl TerminalEngine {
                     self.abs_tracker.on_resize_viewport_only(dims.rows);
                 }
 
-                if !self.blocks.blocks().is_empty() {
+                if !self.blocks.blocks().is_empty() || !self.line_timestamps.is_empty() {
                     let oldest = self
                         .abs_tracker
                         .oldest_retained_abs_line(self.term.grid().history_size());
                     self.blocks.prune_evicted(oldest);
+                    self.line_timestamps.prune_before(oldest);
                 }
             }
 
@@ -1133,6 +1168,7 @@ impl TerminalEngine {
         let history_size = self.term.grid().history_size();
         let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
         self.blocks.prune_evicted(oldest);
+        self.line_timestamps.prune_before(oldest);
         self.graphics.prune_scrollback(oldest);
         self.flush_events();
         self.layout_epoch = self.layout_epoch.saturating_add(1);
@@ -1189,6 +1225,7 @@ impl TerminalEngine {
         self.abs_tracker.on_reset(self.term.screen_lines());
         self.blocks.clear();
         self.prompt_capture.clear_all();
+        self.line_timestamps.clear();
         self.pre_alt_primary = None;
         self.graphics.clear_all();
         self.keyboard_protocol.reset();
@@ -1297,17 +1334,20 @@ impl TerminalEngine {
         }
         {
             let before_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+            let now_ms = pawsh_core::time::unix_epoch_ms();
             let mut proxy = osc133::TermProxy::new(
                 &mut self.term,
                 &mut self.abs_tracker,
                 &mut self.blocks,
                 &mut self.prompt_capture,
+                &mut self.line_timestamps,
                 &mut self.pre_alt_primary,
                 &mut self.keyboard_protocol,
                 &self.event_proxy,
                 true,
                 &mut self.sgr_pixel_mouse,
                 self.ambiguous_width,
+                now_ms,
             );
             self.parser.stop_sync(&mut proxy);
             let after_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
@@ -1496,6 +1536,8 @@ impl TerminalEngine {
         let had_history = self.history_len() > 0 || self.display_offset() > 0;
         self.term.clear_screen(ClearMode::Saved);
         self.blocks.prune_before(self.abs_tracker.abs_line_zero);
+        self.line_timestamps
+            .prune_before(self.abs_tracker.abs_line_zero);
         self.graphics.prune_before(self.abs_tracker.abs_line_zero);
         self.flush_events();
         if had_history {
@@ -2469,6 +2511,91 @@ fn grid_range_starts_with_space(
         return false;
     }
     grid[grid_line][Column(usize::from(start_col))].c == ' '
+}
+
+fn extract_command_range_with_heuristic(
+    term: &Term<EngineEventProxy>,
+    abs_tracker: &osc133::AbsLineTracker,
+    active_has_b: bool,
+    s_line: u64,
+    s_col: u16,
+    e_line: u64,
+    e_col: u16,
+) -> (String, bool) {
+    let text = extract_grid_range_text(term, abs_tracker, s_line, s_col, e_line, e_col, true);
+    if !active_has_b && s_col == 0 && !text.is_empty() {
+        let first_end = text.find('\n').unwrap_or(text.len());
+        if let Some((_, input_start)) = osc133::find_heuristic_prompt_split(&text[..first_end]) {
+            let after_prompt = &text[input_start..];
+            let leading_space = after_prompt.starts_with(' ');
+            return (after_prompt.trim().to_string(), leading_space);
+        }
+    }
+    let leading_space = !text.is_empty()
+        && grid_range_starts_with_space(term, abs_tracker, s_line, s_col, e_line, e_col);
+    (text, leading_space)
+}
+
+/// Extracts only the logical command line (walking soft-wrapped `WRAPLINE` rows without absorbing
+/// subsequent command output) when a shell emits `OSC 133;D` without an intervening `OSC 133;C`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "helper takes term, tracker, timestamp store, B-marker flag, and command/cursor coordinates"
+)]
+fn extract_logical_command_without_c(
+    term: &Term<EngineEventProxy>,
+    abs_tracker: &osc133::AbsLineTracker,
+    line_timestamps: &line_timestamps::LineTimestampStore,
+    active_has_b: bool,
+    s_line: u64,
+    s_col: u16,
+    cursor_abs_line: u64,
+    cursor_col: u16,
+) -> (String, bool, u64, u64) {
+    let grid = term.grid();
+    let cols = grid.columns();
+    if cols == 0 {
+        return (String::new(), false, s_line, line_timestamps.get(s_line));
+    }
+    let min_line = -usize_to_i32_sat(grid.history_size());
+    let max_line = usize_to_i32_sat(grid.screen_lines()) - 1;
+    let max_walk = s_line.saturating_add(16).min(cursor_abs_line);
+    let mut cmd_end_line = s_line;
+    while cmd_end_line < max_walk {
+        let Some(grid_line) = abs_tracker.abs_to_line(cmd_end_line) else {
+            break;
+        };
+        if grid_line.0 < min_line || grid_line.0 > max_line {
+            break;
+        }
+        if !grid[grid_line][Column(cols - 1)]
+            .flags
+            .contains(AlacFlags::WRAPLINE)
+        {
+            break;
+        }
+        cmd_end_line = cmd_end_line.saturating_add(1);
+    }
+
+    let (e_line, e_col) = if cmd_end_line < cursor_abs_line {
+        (cmd_end_line, usize_to_u16_sat(cols))
+    } else {
+        (cursor_abs_line, cursor_col)
+    };
+    let (cmd_text, leading_space) = extract_command_range_with_heuristic(
+        term,
+        abs_tracker,
+        active_has_b,
+        s_line,
+        s_col,
+        e_line,
+        e_col,
+    );
+    let mut cmd_ts = line_timestamps.get(s_line);
+    for abs in s_line..=cmd_end_line {
+        cmd_ts = cmd_ts.max(line_timestamps.get(abs));
+    }
+    (cmd_text, leading_space, cmd_end_line, cmd_ts)
 }
 
 /// Extracts text from `(start_abs_line, start_col)` up to `(end_abs_line, end_col)` exclusive,

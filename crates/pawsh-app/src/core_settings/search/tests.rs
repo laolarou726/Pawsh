@@ -234,6 +234,26 @@ fn search_covers_core_tabs_bilingual_fuzzy_external_fallback_and_cache() {
         "expected Chinese query '连字' to hit typography in EN locale"
     );
 
+    // Per-line output timestamps setting is indexed in both EN and zh-CN under cursor/display.
+    search_ui.search_input.set_text("output timestamps");
+    let r_ts_en = search_ui.evaluate(&ctx);
+    assert!(
+        r_ts_en
+            .displayed
+            .iter()
+            .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("cursor")),
+        "expected 'output timestamps' to match terminal cursor/display anchor"
+    );
+    search_ui.search_input.set_text("输出行时间戳");
+    let r_ts_zh = search_ui.evaluate(&ctx);
+    assert!(
+        r_ts_zh
+            .displayed
+            .iter()
+            .any(|m| m.tab_id == TAB_TERMINAL && m.anchor_id.as_deref() == Some("cursor")),
+        "expected Chinese '输出行时间戳' to match terminal cursor/display anchor"
+    );
+
     #[cfg(target_os = "macos")]
     {
         search_ui.search_input.set_text("option as alt");

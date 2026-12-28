@@ -151,6 +151,8 @@ core-cursor-blink_rate_section = 闪烁频率
 
 # Terminal behavior toggles
 core-toggle-bold_as_bright = 粗体高亮
+core-toggle-show_line_timestamps = 显示输出行时间戳
+core-toggle-show_line_timestamps_desc = 在本地与远程会话的每行输出左侧显示 [HH:MM:SS] 时间戳（全屏 TUI 应用中自动隐藏）
 core-toggle-copy_on_select = 选中即复制
 core-toggle-smart_ctrl_c = 智能 Ctrl+C
 core-toggle-smart_ctrl_c_desc = 有选区时复制，否则发送 SIGINT

@@ -522,6 +522,11 @@ pub struct TerminalSettings {
     /// Opt-in experimental per-row Unicode Bidi (UAX #9) visual reordering for RTL scripts (default `false`).
     #[serde(default)]
     pub experimental_bidi: bool,
+    /// Show per-line local output timestamps (`[HH:MM:SS]`) in a left gutter beside primary-screen
+    /// terminal output for both local and remote sessions (automatically hidden in alternate-screen TUIs;
+    /// default `false`).
+    #[serde(default)]
+    pub show_line_timestamps: bool,
     /// Audible bell mode (`off`, `system`, or `{ custom = "<path>" }`).
     ///
     /// Placed after scalar fields so TOML table serialization stays valid when `Custom` is set.
@@ -570,6 +575,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
             ambiguous_width: AmbiguousWidth,
             minimum_contrast: f32,
             experimental_bidi: bool,
+            show_line_timestamps: bool,
             audio_bell: AudioBellMode,
             paste_safety: PasteSafetySettings,
         }
@@ -612,6 +618,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                     ambiguous_width: d.ambiguous_width,
                     minimum_contrast: d.minimum_contrast,
                     experimental_bidi: d.experimental_bidi,
+                    show_line_timestamps: d.show_line_timestamps,
                     audio_bell: d.audio_bell,
                     paste_safety: d.paste_safety,
                 }
@@ -677,6 +684,7 @@ impl<'de> Deserialize<'de> for TerminalSettings {
                 TerminalSettings::MAX_CONTRAST,
             ),
             experimental_bidi: raw.experimental_bidi,
+            show_line_timestamps: raw.show_line_timestamps,
             audio_bell: raw.audio_bell.sanitized(),
             paste_safety: raw.paste_safety.clamped(),
         })
@@ -720,6 +728,7 @@ impl Default for TerminalSettings {
             ambiguous_width: AmbiguousWidth::default(),
             minimum_contrast: Self::DEFAULT_MINIMUM_CONTRAST,
             experimental_bidi: false,
+            show_line_timestamps: false,
             audio_bell: AudioBellMode::Off,
             paste_safety: PasteSafetySettings::default(),
         }
@@ -1056,6 +1065,7 @@ impl TerminalSettings {
             ambiguous_width: self.ambiguous_width,
             minimum_contrast: self.effective_minimum_contrast(),
             experimental_bidi: self.experimental_bidi,
+            show_line_timestamps: self.show_line_timestamps,
             audio_bell: self.audio_bell.sanitized(),
             paste_safety: self.paste_safety.clamped(),
         }
@@ -1672,5 +1682,27 @@ obsolete_terminal_flag = true
         assert_eq!(decoded.terminal.ambiguous_width, AmbiguousWidth::Wide);
         assert!((decoded.terminal.minimum_contrast - 4.5).abs() < 1e-5);
         assert!(decoded.terminal.experimental_bidi);
+    }
+
+    #[test]
+    fn show_line_timestamps_defaults_false_and_roundtrips_toml() {
+        let legacy: TerminalSettings = toml::from_str("font_size = 14.0\n").unwrap();
+        assert!(!legacy.show_line_timestamps);
+        assert!(!TerminalSettings::default().show_line_timestamps);
+
+        let enabled: TerminalSettings = toml::from_str("show_line_timestamps = true\n").unwrap();
+        assert!(enabled.show_line_timestamps);
+        assert!(enabled.clamped().show_line_timestamps);
+
+        let full_cfg = crate::AppConfig {
+            terminal: TerminalSettings {
+                show_line_timestamps: true,
+                ..TerminalSettings::default()
+            },
+            ..crate::AppConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&full_cfg).unwrap();
+        let decoded: crate::AppConfig = toml::from_str(&encoded).unwrap();
+        assert!(decoded.terminal.show_line_timestamps);
     }
 }

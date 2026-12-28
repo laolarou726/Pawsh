@@ -29,6 +29,10 @@ use crate::terminal_pane::prep::{
     TerminalCanvasCache,
 };
 use crate::terminal_pane::prompt_ticks::{paint_scrollbar_prompt_ticks, prompt_tick_dimensions};
+use crate::terminal_pane::timestamp_gutter::{
+    TimestampGutterLayout, compute_timestamp_gutter_layout, is_timestamp_gutter_active,
+    paint_timestamp_gutter_divider, paint_timestamp_gutter_rows,
+};
 use crate::terminal_pane::vector_glyphs::{VectorPrimitive, paint_vector_glyph_row};
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, FontId,
@@ -461,6 +465,7 @@ pub struct TerminalCanvas {
     bold_as_bright: bool,
     minimum_contrast: f32,
     experimental_bidi: bool,
+    show_line_timestamps: bool,
     focused: bool,
     cursor_opacity: f32,
     cache: Rc<RefCell<TerminalCanvasCache<GridShapedSegment>>>,
@@ -517,6 +522,7 @@ impl TerminalCanvas {
             bold_as_bright,
             minimum_contrast: pawsh_core::MINIMUM_CONTRAST_DISABLED,
             experimental_bidi: false,
+            show_line_timestamps: false,
             focused: true,
             cursor_opacity: 1.0,
             cache,
@@ -560,6 +566,11 @@ impl TerminalCanvas {
 
     pub fn experimental_bidi(mut self, enabled: bool) -> Self {
         self.experimental_bidi = enabled;
+        self
+    }
+
+    pub const fn show_line_timestamps(mut self, enabled: bool) -> Self {
+        self.show_line_timestamps = enabled;
         self
     }
 
@@ -714,6 +725,7 @@ pub struct TerminalCanvasPrepaint {
     grid_left: f32,
     grid_top: f32,
     effective_grid_top: f32,
+    timestamp_gutter: Option<TimestampGutterLayout>,
     overscan_top_visual: Option<Arc<CachedRowVisual<GridShapedSegment>>>,
     inline_images: Vec<PreparedInlineImage>,
     watermark: Option<WatermarkPaint>,
@@ -775,8 +787,13 @@ impl Element for TerminalCanvas {
         let bounds_w: f32 = bounds.size.width.into();
         let bounds_h: f32 = bounds.size.height.into();
 
+        let timestamp_gutter =
+            is_timestamp_gutter_active(self.show_line_timestamps, self.snapshot.mode)
+                .then(|| compute_timestamp_gutter_layout(metrics.cell_width, padding));
+        let left_inset = timestamp_gutter.map_or(0.0, |g| g.content_left_inset);
+
         // Notify owning pane if viewport bounds imply a different terminal grid size.
-        let effective_w = (bounds_w - self.content_right_inset).max(0.0);
+        let effective_w = (bounds_w - left_inset - self.content_right_inset).max(0.0);
         let measured_size = metrics.grid_size_for_bounds(effective_w, bounds_h, padding);
         if let Some(on_resize) = &self.on_resize
             && (measured_size.cols != self.snapshot.size.cols
@@ -789,7 +806,7 @@ impl Element for TerminalCanvas {
 
         let origin_x: f32 = bounds.origin.x.into();
         let origin_y: f32 = bounds.origin.y.into();
-        let grid_left = origin_x + padding;
+        let grid_left = origin_x + padding + left_inset;
         let grid_top = origin_y + padding;
         let effective_grid_top = grid_top + self.scroll_offset_y;
 
@@ -941,7 +958,8 @@ impl Element for TerminalCanvas {
         let inline_images = if !self.visible_images.is_empty()
             && let Some(gcache) = &self.graphics_cache
         {
-            let grid_w = (bounds_w - padding * 2.0 - self.content_right_inset).max(0.0);
+            let grid_w =
+                (bounds_w - padding * 2.0 - left_inset - self.content_right_inset).max(0.0);
             let grid_h = (bounds_h - padding * 2.0).max(0.0);
             let viewport_clip = ImageRectF32::new(grid_left, grid_top, grid_w, grid_h);
             let mut cache_guard = gcache.borrow_mut();
@@ -1130,6 +1148,7 @@ impl Element for TerminalCanvas {
             grid_left,
             grid_top,
             effective_grid_top,
+            timestamp_gutter,
             overscan_top_visual,
             inline_images,
             watermark,
@@ -1207,8 +1226,29 @@ impl Element for TerminalCanvas {
             if let Some(wm) = prepaint.watermark.take() {
                 wm.line.paint(wm.origin, wm.line_height, window, cx);
             }
+            if let Some(gutter) = prepaint.timestamp_gutter {
+                paint_timestamp_gutter_divider(gutter, bounds, padding, &self.theme, window);
+            }
 
             window.with_content_mask(scroll_mask, |window| {
+                // 0.5) Optional per-line `[HH:MM:SS]` left output timestamp gutter (auto-hidden in ALT_SCREEN)
+                if let Some(gutter) = prepaint.timestamp_gutter {
+                    paint_timestamp_gutter_rows(
+                        gutter,
+                        bounds,
+                        effective_grid_top,
+                        rows.len(),
+                        &self.snapshot,
+                        self.overscan_top_row.as_deref(),
+                        self.vi_cursor,
+                        self.scroll_offset_y,
+                        &self.theme,
+                        &self.font_bundle,
+                        window,
+                        cx,
+                    );
+                }
+
                 // 1) Batched background quads across overscan + visible rows first
                 if let Some(over) = overscan_visual {
                     paint_row_bg(

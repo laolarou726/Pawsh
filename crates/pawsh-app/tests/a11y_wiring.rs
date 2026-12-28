@@ -149,6 +149,7 @@ fn make_snapshot_with_lines(lines: &[&str], generation: u64) -> TerminalSnapshot
             extras: None,
             last_visible_col: last_vis,
             row_flags: RowFlags::ASCII_ONLY,
+            timestamp_unix_ms: 0,
         }));
     }
     snap.rows = built_rows.into();

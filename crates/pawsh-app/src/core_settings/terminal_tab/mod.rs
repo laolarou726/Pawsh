@@ -300,6 +300,7 @@ pub(crate) fn render_terminal_tab_with_highlight(
     if show("cursor") {
         let cb_bright = on_action.clone();
         let next_bright = !ui.bold_as_bright;
+        let next_line_timestamps = !terminal.show_line_timestamps;
         let cursor_group = SettingsGroup::new(comp)
             .motion(*motion)
             .child(render_cursor_style_section(
@@ -318,6 +319,23 @@ pub(crate) fn render_terminal_tab_with_highlight(
                 .motion(*motion)
                 .on_toggle(move |window, cx| {
                     cb_bright(CoreTerminalAction::SetBoldAsBright(next_bright), window, cx);
+                }),
+            )
+            .child(
+                ToggleRow::new(
+                    "toggle-show-line-timestamps",
+                    i18n.msg_shared(AppSettingsKey::ToggleShowLineTimestamps),
+                    terminal.show_line_timestamps,
+                    comp,
+                )
+                .subtitle(i18n.msg_shared(AppSettingsKey::ToggleShowLineTimestampsDesc))
+                .motion(*motion)
+                .on_toggle(move |window, cx| {
+                    dispatch_advanced_action(
+                        TerminalAdvancedAction::SetShowLineTimestamps(next_line_timestamps),
+                        window,
+                        cx,
+                    );
                 }),
             );
         root = root.child(wrap(

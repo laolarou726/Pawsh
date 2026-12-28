@@ -989,6 +989,7 @@ mod tests {
                 extras: None,
                 last_visible_col: last_vis,
                 row_flags: RowFlags::empty(),
+                timestamp_unix_ms: 0,
             }));
         }
         snap.rows = Arc::from(built);

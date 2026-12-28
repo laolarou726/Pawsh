@@ -251,6 +251,7 @@ pub(crate) fn build_terminal_row(
     grid_row: &Row<Cell>,
     cols: usize,
     generation: u64,
+    timestamp_unix_ms: u64,
 ) -> Arc<TerminalRow> {
     let mut cells = Vec::with_capacity(cols);
     let mut extras: Option<Vec<CellExtra>> = None;
@@ -404,6 +405,7 @@ pub(crate) fn build_terminal_row(
         extras: extras.map(Vec::into_boxed_slice),
         last_visible_col,
         row_flags,
+        timestamp_unix_ms,
     })
 }
 
@@ -490,5 +492,6 @@ pub(crate) fn build_collapsed_summary_row(
         extras: None,
         last_visible_col,
         row_flags,
+        timestamp_unix_ms: 0,
     })
 }

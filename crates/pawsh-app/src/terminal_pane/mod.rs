@@ -13,6 +13,7 @@ pub mod modes;
 pub mod paste_guard;
 pub mod prep;
 pub mod prompt_ticks;
+pub mod timestamp_gutter;
 pub mod vector_glyphs;
 pub mod visual_bell;
 
@@ -462,14 +463,46 @@ impl TerminalPaneView {
     }
 
     #[inline]
+    pub fn timestamp_gutter_layout(&self) -> Option<timestamp_gutter::TimestampGutterLayout> {
+        timestamp_gutter::is_timestamp_gutter_active(
+            self.terminal_settings.show_line_timestamps,
+            self.snapshot.mode,
+        )
+        .then(|| {
+            let metrics = self.current_metrics();
+            let padding = self.theme.surface_style.terminal_padding;
+            timestamp_gutter::compute_timestamp_gutter_layout(metrics.cell_width, padding)
+        })
+    }
+
+    #[inline]
+    pub(super) fn content_left_inset_px(&self) -> f32 {
+        self.timestamp_gutter_layout()
+            .map_or(0.0, |g| g.content_left_inset)
+    }
+
+    #[inline]
+    pub(super) fn is_in_left_gutter_zone(&self, window_pos: Point<Pixels>) -> bool {
+        let Some(layout) = self.timestamp_gutter_layout() else {
+            return false;
+        };
+        let bounds = self.bounds_cell.get();
+        let local_x = f32::from(window_pos.x - bounds.origin.x);
+        local_x >= 0.0 && local_x < layout.grid_start_x
+    }
+
+    #[inline]
     pub fn cursor_rect(&self) -> Bounds<Pixels> {
         let bounds = self.bounds_cell.get();
         if bounds.size.width > px(0.0) && bounds.size.height > px(0.0) {
             let metrics = self.current_metrics();
             let padding = self.theme.surface_style.terminal_padding;
+            let left_inset = self.content_left_inset_px();
             let cursor = self.snapshot.cursor;
-            let cx_px =
-                f32::from(bounds.origin.x) + padding + cursor.col as f32 * metrics.cell_width;
+            let cx_px = f32::from(bounds.origin.x)
+                + padding
+                + left_inset
+                + cursor.col as f32 * metrics.cell_width;
             let cy_px = f32::from(bounds.origin.y)
                 + padding
                 + self.scroll_offset_y()
@@ -1033,6 +1066,8 @@ impl TerminalPaneView {
             || self.terminal_settings.font_ligatures != terminal_settings.font_ligatures
             || self.terminal_settings.font_features != terminal_settings.font_features;
         let terminal_theme_changed = self.theme.terminal_theme_gen != theme.terminal_theme_gen;
+        let line_timestamps_changed =
+            self.terminal_settings.show_line_timestamps != terminal_settings.show_line_timestamps;
 
         self.theme = theme;
         self.motion = motion;
@@ -1041,6 +1076,10 @@ impl TerminalPaneView {
         self.reduce_motion = next_reduce_motion;
         if font_changed {
             self.font_dirty = true;
+        }
+        if line_timestamps_changed {
+            self.hovered_link = None;
+            self.last_hover_cell = None;
         }
         if terminal_theme_changed {
             self.recompute_watermark();
@@ -1790,8 +1829,9 @@ impl TerminalPaneView {
 
     fn local_cell_for_window_pos(&self, window_pos: Point<Pixels>) -> (u16, u16) {
         let bounds = self.bounds_cell.get();
+        let left_inset = self.content_left_inset_px();
         let local = point(
-            window_pos.x - bounds.origin.x,
+            window_pos.x - bounds.origin.x - px(left_inset),
             window_pos.y - bounds.origin.y - px(self.scroll_offset_y()),
         );
         let metrics = self.current_metrics();
@@ -1810,7 +1850,8 @@ impl TerminalPaneView {
     pub(super) fn local_pixel_for_window_pos(&self, window_pos: Point<Pixels>) -> (u16, u16) {
         let bounds = self.bounds_cell.get();
         let padding = self.theme.surface_style.terminal_padding;
-        let gx = f32::from(window_pos.x - bounds.origin.x) - padding;
+        let left_inset = self.content_left_inset_px();
+        let gx = f32::from(window_pos.x - bounds.origin.x) - padding - left_inset;
         let gy = f32::from(window_pos.y - bounds.origin.y) - padding - self.scroll_offset_y();
         let clamped_x = if gx.is_finite() {
             gx.round().clamp(0.0, f32::from(u16::MAX))
@@ -2207,6 +2248,7 @@ impl Render for TerminalPaneView {
         .focused(self.is_focused)
         .minimum_contrast(self.terminal_settings.effective_minimum_contrast())
         .experimental_bidi(self.terminal_settings.experimental_bidi)
+        .show_line_timestamps(self.terminal_settings.show_line_timestamps)
         .cursor_opacity(cursor_alpha)
         .cursor_rect_cell(Rc::clone(&self.cursor_rect_cell))
         .highlighter(self.highlighter.clone())

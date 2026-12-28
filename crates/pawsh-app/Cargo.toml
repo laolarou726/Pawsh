@@ -102,6 +102,7 @@ flate2.workspace = true
 gpui-kit.workspace = true
 hex.workspace = true
 image.workspace = true
+jiff.workspace = true
 lru.workspace = true
 parking_lot.workspace = true
 pawsh-components.workspace = true

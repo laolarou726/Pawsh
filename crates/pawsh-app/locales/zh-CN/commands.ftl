@@ -127,6 +127,8 @@ cmd-core-save_launch_config-title = 将当前布局保存为启动配置…
 cmd-core-save_launch_config-desc = 将当前打开的标签页、分屏布局、工作目录与 SSH 目标保存为可复用的命名启动配置
 cmd-core-manage_launch_configs-title = 管理启动配置与项目工作区…
 cmd-core-manage_launch_configs-desc = 打开、删除已保存的启动配置，或管理 `.pawsh/workspace.toml` 项目工作区的信任状态
+cmd-core-toggle_line_timestamps-title = 切换输出行时间戳
+cmd-core-toggle_line_timestamps-desc = 在本地与远程会话的左侧边栏显示或隐藏每行 [HH:MM:SS] 时间戳
 
 # Canonical Command Palette categories (queried as `cmd.category.<lower>` by palette search)
 cmd-category-terminal = 终端

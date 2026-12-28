@@ -148,6 +148,7 @@ impl TerminalPaneView {
         // Cmd+Click (macOS) / Ctrl+Click (Windows/Linux) opens OSC 8 links, bare URLs, or file paths.
         if is_link_activation_modifier(event.modifiers)
             && !self.is_in_scrollbar_zone(event.position)
+            && !self.is_in_left_gutter_zone(event.position)
             && let Some(link) = link_at_cell(&self.snapshot, col as usize, row as usize)
         {
             let cwd = self.active_cwd();
@@ -228,6 +229,7 @@ impl TerminalPaneView {
         if !self.is_vi_mode()
             && self.hint_session.is_none()
             && self.pending_paste.is_none()
+            && !self.is_in_left_gutter_zone(event.position)
             && click_to_move_cursor_eligible(
                 self.terminal_settings.click_to_move_cursor,
                 event.click_count,
@@ -254,7 +256,9 @@ impl TerminalPaneView {
     ) {
         let bounds = self.bounds_cell.get();
         let local = point(position.x - bounds.origin.x, position.y - bounds.origin.y);
-        let link = link_at_cell(&self.snapshot, col as usize, row as usize);
+        let link = (!self.is_in_left_gutter_zone(position))
+            .then(|| link_at_cell(&self.snapshot, col as usize, row as usize))
+            .flatten();
         self.open_context_menu(local, link, cx);
     }
 
@@ -477,7 +481,7 @@ impl TerminalPaneView {
 
             // Track hovered clickable hyperlink cell span (cached per cell + modifier to stay O(0) on intra-cell moves).
             let mod_active = is_link_activation_modifier(event.modifiers);
-            if hovered {
+            if hovered || self.is_in_left_gutter_zone(event.position) {
                 if self.hovered_link.take().is_some() {
                     self.last_hover_cell = None;
                     self.emit_a11y_snapshot_if_active(cx);

@@ -789,6 +789,12 @@ mod tests {
             Some(HostAction::WriteClipboard(s)) if s.contains("133;C")
         ));
 
+        // PowerShell snippet attaches PSConsoleHostReadLine lazily inside prompt so OSC 133;C fires
+        // even when PSReadLine loads after initial `-Command` startup.
+        let pwsh_snippet = ShellKind::PowerShell.integration_snippet();
+        assert!(pwsh_snippet.contains("__pawshInstallReadLineHook"));
+        assert!(pwsh_snippet.contains("if (-not $global:__pawshHasReadLineHook)"));
+
         // Deactivate purges commands, hooks, and translations
         host.deactivate_plugin(&id).unwrap();
         assert!(host.hook_mask().is_empty());

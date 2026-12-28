@@ -2901,3 +2901,201 @@ fn remote_prompt_capture_defers_to_osc133_but_captures_nested_interactive_subshe
     trans.process_bytes(b"\x1b]133;C\x07\r\n\x1b]133;D;0\x07");
     assert_eq!(trans.take_captured_prompt_commands(), Vec::new());
 }
+
+#[test]
+fn line_timestamps_record_scrollback_blank_linefeed_and_preserve_content_hash() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, 4), 20);
+    let t0 = 1_700_000_000_000u64;
+
+    // 1. Fresh terminal has zero timestamps on every row.
+    let s0 = engine.snapshot();
+    assert!(s0.rows.iter().all(|r| r.timestamp_unix_ms == 0));
+
+    // 2. Write two lines at distinct timestamps + an intentional blank output linefeed.
+    engine.process_bytes_with_timestamp(b"line-0\r\n", t0 + 1_000);
+    engine.process_bytes_with_timestamp(b"\r\n", t0 + 2_000);
+    engine.process_bytes_with_timestamp(b"line-2", t0 + 3_000);
+    let s1 = engine.snapshot();
+    assert_eq!(s1.rows[0].timestamp_unix_ms, t0 + 1_000);
+    assert_eq!(s1.rows[1].timestamp_unix_ms, t0 + 2_000);
+    assert_eq!(s1.rows[2].timestamp_unix_ms, t0 + 3_000);
+    // Untouched row below cursor stays 0.
+    assert_eq!(s1.rows[3].timestamp_unix_ms, 0);
+
+    // 3. Updating timestamp on an existing line keeps content_hash identical when cells match.
+    let hash_before = s1.rows[2].content_hash;
+    engine.process_bytes_with_timestamp(b"\rline-2", t0 + 9_000);
+    let s2 = engine.snapshot();
+    assert_eq!(s2.rows[2].timestamp_unix_ms, t0 + 9_000);
+    assert_eq!(s2.rows[2].content_hash, hash_before);
+
+    // 4. Scroll off into history and verify scrollback + overscan_top_row retain exact timestamps.
+    engine.process_bytes_with_timestamp(b"\r\nline-3\r\n", t0 + 4_000);
+    engine.process_bytes_with_timestamp(b"line-4\r\n", t0 + 5_000);
+    engine.process_bytes_with_timestamp(b"line-5", t0 + 6_000);
+    let live = engine.snapshot();
+    assert_eq!(live.history_size, 2);
+    assert_eq!(live.rows[0].timestamp_unix_ms, t0 + 9_000);
+    assert_eq!(live.rows[1].timestamp_unix_ms, t0 + 4_000);
+    assert_eq!(live.rows[2].timestamp_unix_ms, t0 + 5_000);
+    assert_eq!(live.rows[3].timestamp_unix_ms, t0 + 6_000);
+    assert_eq!(
+        engine.overscan_top_row().map(|r| r.timestamp_unix_ms),
+        Some(t0 + 2_000)
+    );
+}
+
+#[test]
+fn line_timestamps_scrollback_clear_alt_screen_and_reflow_semantics() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(20, 4), 20);
+    let t0 = 1_700_000_100_000u64;
+
+    // Fill 6 lines -> 2 lines scroll into history.
+    for i in 0..6u64 {
+        let ts = t0 + (i + 1) * 1_000;
+        let line = if i < 5 {
+            format!("row-{i}\r\n")
+        } else {
+            format!("row-{i}")
+        };
+        engine.process_bytes_with_timestamp(line.as_bytes(), ts);
+    }
+    let live = engine.snapshot();
+    assert_eq!(live.history_size, 2);
+    assert_eq!(live.rows[0].timestamp_unix_ms, t0 + 3_000);
+    assert_eq!(live.rows[1].timestamp_unix_ms, t0 + 4_000);
+    assert_eq!(live.rows[2].timestamp_unix_ms, t0 + 5_000);
+    assert_eq!(live.rows[3].timestamp_unix_ms, t0 + 6_000);
+    // Overscan row directly above live row 0 is history row-1 (t0 + 2_000).
+    assert_eq!(
+        engine.overscan_top_row().map(|r| r.timestamp_unix_ms),
+        Some(t0 + 2_000)
+    );
+
+    // Scroll up into history via pure scroll-shift fast path.
+    engine.scroll_lines(2);
+    let scrolled = engine.snapshot();
+    assert_eq!(scrolled.rows[0].timestamp_unix_ms, t0 + 1_000);
+    assert_eq!(scrolled.rows[1].timestamp_unix_ms, t0 + 2_000);
+    assert_eq!(scrolled.rows[2].timestamp_unix_ms, t0 + 3_000);
+    assert_eq!(scrolled.rows[3].timestamp_unix_ms, t0 + 4_000);
+    assert_eq!(engine.overscan_top_row(), None);
+    engine.scroll_to_bottom();
+
+    // Alt-screen suppresses timestamps completely while preserving primary timestamps (even across resize).
+    engine.process_bytes_with_timestamp(b"\x1b[?1049hVIM LINE 1\r\nVIM LINE 2", t0 + 50_000);
+    let alt = engine.snapshot();
+    assert!(alt.mode.contains(TerminalModeFlags::ALT_SCREEN));
+    assert!(alt.rows.iter().all(|r| r.timestamp_unix_ms == 0));
+    assert_eq!(engine.overscan_top_row(), None);
+
+    // Resize while in alt screen, then exit alt screen -> primary timestamps remain intact!
+    engine.resize(TerminalSize::new(24, 4));
+    engine.process_bytes_with_timestamp(b"\x1b[?1049l", t0 + 60_000);
+    let restored = engine.snapshot();
+    assert!(!restored.mode.contains(TerminalModeFlags::ALT_SCREEN));
+    assert_eq!(restored.rows[0].timestamp_unix_ms, t0 + 3_000);
+    assert_eq!(restored.rows[1].timestamp_unix_ms, t0 + 4_000);
+    assert_eq!(restored.rows[2].timestamp_unix_ms, t0 + 5_000);
+    assert_eq!(restored.rows[3].timestamp_unix_ms, t0 + 6_000);
+
+    // Horizontal shrink reflow WITHOUT OSC 133 blocks preserves per-line timestamps across wrapped rows.
+    let mut reflow_eng = TerminalEngine::new(TerminalSize::new(20, 6), 50);
+    reflow_eng.process_bytes_with_timestamp(b"0123456789abcdef\r\n", t0 + 10_000);
+    reflow_eng.process_bytes_with_timestamp(b"short", t0 + 20_000);
+    reflow_eng.resize(TerminalSize::new(10, 6));
+    let shrunk = reflow_eng.snapshot();
+    // 16-char first line wraps into `Line(-1)` ("0123456789", in history) and `Line(0)` ("abcdef");
+    // both wrapped physical rows preserve t0 + 10_000, while "short" stays at `Line(1)` with t0 + 20_000.
+    assert_eq!(shrunk.history_size, 1);
+    assert_eq!(
+        reflow_eng.overscan_top_row().map(|r| r.timestamp_unix_ms),
+        Some(t0 + 10_000)
+    );
+    assert_eq!(shrunk.rows[0].timestamp_unix_ms, t0 + 10_000);
+    assert_eq!(shrunk.rows[1].timestamp_unix_ms, t0 + 20_000);
+    assert_eq!(shrunk.rows[2].timestamp_unix_ms, 0);
+
+    // Grow back to 20 columns -> unwraps back to rows 0 and 1 with exact timestamps.
+    reflow_eng.resize(TerminalSize::new(20, 6));
+    let grown = reflow_eng.snapshot();
+    assert_eq!(grown.rows[0].timestamp_unix_ms, t0 + 10_000);
+    assert_eq!(grown.rows[1].timestamp_unix_ms, t0 + 20_000);
+    assert_eq!(grown.rows[2].timestamp_unix_ms, 0);
+
+    // Clear line (CSI 2 K), clear below (CSI 0 J), clear all (CSI 2 J), and reset.
+    reflow_eng.process_bytes_with_timestamp(b"\x1b[2K", t0 + 25_000);
+    let cleared_line = reflow_eng.snapshot();
+    assert_eq!(cleared_line.rows[0].timestamp_unix_ms, t0 + 10_000);
+    assert_eq!(cleared_line.rows[1].timestamp_unix_ms, 0);
+
+    reflow_eng.process_bytes_with_timestamp(b"\x1b[2J\x1b[H", t0 + 30_000);
+    let cleared_all = reflow_eng.snapshot();
+    assert!(cleared_all.rows.iter().all(|r| r.timestamp_unix_ms == 0));
+    // Scrollback still retained row 0's timestamp before CSI 3 J!
+    reflow_eng.scroll_lines(1);
+    let hist_snap = reflow_eng.snapshot();
+    assert_eq!(hist_snap.rows[0].timestamp_unix_ms, t0 + 10_000);
+
+    reflow_eng.reset();
+    let after_reset = reflow_eng.snapshot();
+    assert!(after_reset.rows.iter().all(|r| r.timestamp_unix_ms == 0));
+}
+
+#[test]
+fn osc133_without_c_marker_finalizes_finished_block_with_start_timestamp_and_ignores_blank_enter() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 10), 100);
+    let t0 = 1_700_001_000_000u64;
+
+    // Simulate Windows PowerShell / remote shell emitting A -> B -> <cmd+output> -> D without C.
+    engine.process_bytes_with_timestamp(b"\x1b]133;A\x07PS C:\\> \x1b]133;B\x07", t0 + 1_000);
+    engine.process_bytes_with_timestamp(b"echo hello\r\n", t0 + 5_000);
+    engine.process_bytes_with_timestamp(b"hello\r\n", t0 + 6_000);
+    engine.process_bytes_with_timestamp(b"\x1b]133;D;0\x07", t0 + 7_000);
+
+    let blocks = engine.command_blocks();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(
+        blocks[0].state,
+        CommandBlockState::Finished { exit_code: Some(0) }
+    );
+    assert_eq!(blocks[0].command_text, "echo hello");
+    assert_eq!(blocks[0].started_at_unix_ms, t0 + 5_000);
+    assert_eq!(blocks[0].finished_at_unix_ms, Some(t0 + 7_000));
+    assert_eq!(blocks[0].duration_ms, None);
+    assert_eq!(
+        engine.extract_block_output(blocks[0].id).as_deref(),
+        Some("hello")
+    );
+
+    // Blank Enter without C (A -> B -> \r\n -> D;0) must NOT create a bogus finished block.
+    engine.process_bytes_with_timestamp(
+        b"\x1b]133;A\x07PS C:\\> \x1b]133;B\x07\r\n\x1b]133;D;0\x07",
+        t0 + 10_000,
+    );
+    assert_eq!(engine.command_blocks().len(), 2);
+    assert_eq!(
+        engine.command_blocks()[1].state,
+        CommandBlockState::Prompting
+    );
+
+    // Subsequent prompt A reuses the unexecuted Prompting slot cleanly.
+    engine.process_bytes_with_timestamp(
+        b"\x1b]133;A\x07PS C:\\> \x1b]133;B\x07false\r\n\x1b]133;D;1\x07",
+        t0 + 12_000,
+    );
+    let blocks_after = engine.command_blocks();
+    assert_eq!(blocks_after.len(), 2);
+    assert_eq!(
+        blocks_after[1].state,
+        CommandBlockState::Finished { exit_code: Some(1) }
+    );
+    assert_eq!(blocks_after[1].command_text, "false");
+    assert_eq!(blocks_after[1].started_at_unix_ms, t0 + 12_000);
+
+    // Snapshot visible_blocks carries the exact started_at_unix_ms for pill timestamp rendering.
+    let snap = engine.snapshot();
+    assert_eq!(snap.visible_blocks.len(), 2);
+    assert_eq!(snap.visible_blocks[0].started_at_unix_ms, t0 + 5_000);
+    assert_eq!(snap.visible_blocks[1].started_at_unix_ms, t0 + 12_000);
+}

@@ -22,6 +22,7 @@ use pawsh_core::{CommandBlock, CommandBlockState};
 
 use super::term_proxy::AbsLineTracker;
 use super::tracker::CommandBlockTracker;
+use crate::engine::line_timestamps::LineTimestampStore;
 use crate::engine::{usize_to_i32_sat, usize_to_u16_sat};
 
 /// A maximal contiguous run of physical grid rows linked by `Flags::WRAPLINE`.
@@ -290,21 +291,36 @@ struct BlockAnchorSnapshot {
     output_immediately_follows_cmd: bool,
 }
 
-/// Captured pre-reflow logical anchors for all blocks in [`CommandBlockTracker`].
+/// Captured pre-reflow logical anchors for all blocks in [`CommandBlockTracker`] and per-logical-line
+/// timestamps in [`LineTimestampStore`].
 pub(crate) struct ReflowAnchorSet {
-    old_logical_count: usize,
+    old_cursor_logical_idx: usize,
     old_abs_line_zero: u64,
     old_hist: usize,
     anchors: Vec<BlockAnchorSnapshot>,
+    logical_timestamps: Vec<u64>,
 }
 
 impl ReflowAnchorSet {
-    pub(crate) fn capture(grid: &Grid<Cell>, abs_line_zero: u64, blocks: &[CommandBlock]) -> Self {
+    pub(crate) fn capture(
+        grid: &Grid<Cell>,
+        abs_line_zero: u64,
+        blocks: &[CommandBlock],
+        line_timestamps: &LineTimestampStore,
+    ) -> Self {
         let layout = LogicalGridLayout::scan(grid, abs_line_zero);
-        Self::capture_from_layout(&layout, blocks)
+        let old_cursor_logical_idx = layout
+            .logical_index_for_line(grid.cursor.point.line.0)
+            .unwrap_or_else(|| layout.lines.len().saturating_sub(1));
+        Self::capture_from_layout(&layout, old_cursor_logical_idx, blocks, line_timestamps)
     }
 
-    fn capture_from_layout(layout: &LogicalGridLayout, blocks: &[CommandBlock]) -> Self {
+    fn capture_from_layout(
+        layout: &LogicalGridLayout,
+        old_cursor_logical_idx: usize,
+        blocks: &[CommandBlock],
+        line_timestamps: &LineTimestampStore,
+    ) -> Self {
         let mut anchors = Vec::with_capacity(blocks.len());
         for block in blocks {
             let prompt = layout.anchor_for_point(block.prompt_start_abs_line, 0);
@@ -334,37 +350,56 @@ impl ReflowAnchorSet {
             });
         }
 
+        let logical_timestamps = if line_timestamps.is_empty() {
+            Vec::new()
+        } else {
+            let mut out = Vec::with_capacity(layout.lines.len());
+            for span in &layout.lines {
+                let mut ts = 0u64;
+                for raw_line in span.start_line..=span.end_line {
+                    ts = ts.max(line_timestamps.get(layout.line_to_abs(raw_line)));
+                }
+                out.push(ts);
+            }
+            out
+        };
+
         Self {
-            old_logical_count: layout.lines.len(),
+            old_cursor_logical_idx,
             old_abs_line_zero: layout.abs_line_zero,
             old_hist: layout.history_size,
             anchors,
+            logical_timestamps,
         }
     }
 
-    /// Remaps all captured block anchors after a horizontal primary-screen resize
-    /// (`grow_columns` or `shrink_columns`) and updates `abs_line_zero`.
+    /// Remaps all captured block anchors and line timestamps after a horizontal primary-screen
+    /// resize (`grow_columns` or `shrink_columns`) and updates `abs_line_zero`.
     pub(crate) fn apply_horizontal_reflow(
         self,
         new_grid: &Grid<Cell>,
         abs_line_zero: &mut u64,
         grew_columns: bool,
         tracker: &mut CommandBlockTracker,
+        line_timestamps: &mut LineTimestampStore,
     ) {
         let mut new_layout = LogicalGridLayout::scan(new_grid, 0);
-        let new_logical_count = new_layout.lines.len();
+        let new_cursor_logical_idx = new_layout
+            .logical_index_for_line(new_grid.cursor.point.line.0)
+            .unwrap_or_else(|| new_layout.lines.len().saturating_sub(1));
 
         let (shift, evicted_logical_count) = if grew_columns {
             // `grow_columns` is top-anchored: surviving logical lines keep index `old_idx`.
             (0isize, 0usize)
         } else {
-            // `shrink_columns` is bottom-anchored: only oldest lines may truncate off the top.
-            let new_i = isize::try_from(new_logical_count).unwrap_or(isize::MAX);
-            let old_i = isize::try_from(self.old_logical_count).unwrap_or(isize::MAX);
-            (
-                new_i - old_i,
-                self.old_logical_count.saturating_sub(new_logical_count),
-            )
+            // `shrink_columns` drops blank rows below the cursor first (keeping `new_idx == old_idx`)
+            // and only evicts oldest logical lines off the top when scrollback overflows; anchoring
+            // on the cursor's logical line index recovers the exact top eviction count in both cases.
+            let evicted = self
+                .old_cursor_logical_idx
+                .saturating_sub(new_cursor_logical_idx);
+            let shift = -isize::try_from(evicted).unwrap_or(isize::MAX);
+            (shift, evicted)
         };
 
         let new_hist = new_grid.history_size();
@@ -379,7 +414,7 @@ impl ReflowAnchorSet {
         *abs_line_zero = next_abs_zero;
         new_layout.abs_line_zero = next_abs_zero;
 
-        self.apply_with_shift(&new_layout, new_grid, shift, tracker);
+        self.apply_with_shift(&new_layout, new_grid, shift, tracker, line_timestamps);
     }
 
     fn apply_with_shift(
@@ -388,7 +423,26 @@ impl ReflowAnchorSet {
         new_grid: &Grid<Cell>,
         shift: isize,
         tracker: &mut CommandBlockTracker,
+        line_timestamps: &mut LineTimestampStore,
     ) {
+        if !self.logical_timestamps.is_empty() {
+            line_timestamps.clear();
+            let old_len_i = isize::try_from(self.logical_timestamps.len()).unwrap_or(isize::MAX);
+            for (new_idx, span) in new_layout.lines.iter().enumerate() {
+                let old_i = isize::try_from(new_idx)
+                    .unwrap_or(isize::MAX)
+                    .saturating_sub(shift);
+                if old_i < 0 || old_i >= old_len_i {
+                    continue;
+                }
+                let ts = self.logical_timestamps[usize::try_from(old_i).unwrap_or(0)];
+                if ts != 0 {
+                    for raw_line in span.start_line..=span.end_line {
+                        line_timestamps.stamp(new_layout.line_to_abs(raw_line), ts);
+                    }
+                }
+            }
+        }
         let new_oldest = new_layout.oldest_abs();
         let new_bottom = new_layout.bottom_abs();
         let new_len_i = isize::try_from(new_layout.lines.len()).unwrap_or(isize::MAX);
@@ -518,12 +572,22 @@ pub(crate) struct PreAltPrimaryState {
 }
 
 impl PreAltPrimaryState {
-    pub(crate) fn capture(grid: &Grid<Cell>, abs_line_zero: u64, blocks: &[CommandBlock]) -> Self {
+    pub(crate) fn capture(
+        grid: &Grid<Cell>,
+        abs_line_zero: u64,
+        blocks: &[CommandBlock],
+        line_timestamps: &LineTimestampStore,
+    ) -> Self {
         let layout = LogicalGridLayout::scan(grid, abs_line_zero);
-        let anchors = ReflowAnchorSet::capture_from_layout(&layout, blocks);
         let old_cursor_logical_idx = layout
             .logical_index_for_line(grid.cursor.point.line.0)
             .unwrap_or_else(|| layout.lines.len().saturating_sub(1));
+        let anchors = ReflowAnchorSet::capture_from_layout(
+            &layout,
+            old_cursor_logical_idx,
+            blocks,
+            line_timestamps,
+        );
         let old_fingerprints = layout.content_fingerprints(grid);
 
         Self {
@@ -539,6 +603,7 @@ impl PreAltPrimaryState {
         new_grid: &Grid<Cell>,
         abs_tracker: &mut AbsLineTracker,
         tracker: &mut CommandBlockTracker,
+        line_timestamps: &mut LineTimestampStore,
     ) {
         if !self.resized {
             return;
@@ -574,7 +639,7 @@ impl PreAltPrimaryState {
 
         new_layout.abs_line_zero = next_abs_zero;
         self.anchors
-            .apply_with_shift(&new_layout, new_grid, shift, tracker);
+            .apply_with_shift(&new_layout, new_grid, shift, tracker, line_timestamps);
     }
 }
 

@@ -133,21 +133,32 @@ impl CommandBlockTracker {
 
     /// Handles an OSC 133 A/B/C/D marker at `(cursor_abs_line, cursor_col)`.
     ///
-    /// `extract_cmd` is invoked lazily ONLY on `CommandExecuted` (`C`) to read the entered
-    /// command line from the terminal grid between `(cmd_start_line, cmd_start_col)` and
-    /// `(cursor_abs_line, cursor_col)`.
-    pub(crate) fn handle_marker<F>(
+    /// - `extract_cmd` is invoked lazily ONLY on `CommandExecuted` (`C`) to read the entered
+    ///   command line from the terminal grid between `(cmd_start_line, cmd_start_col)` and
+    ///   `(cursor_abs_line, cursor_col)`.
+    /// - `extract_cmd_without_c` is invoked lazily ONLY on `CommandFinished` (`D`) when no
+    ///   preceding `C` marker arrived (e.g. Windows PowerShell without a PSReadLine hook or
+    ///   remote shells emitting `A -> B -> D` without `C`), returning
+    ///   `(command_text, leading_space, cmd_end_abs_line, cmd_line_timestamp_ms)`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "handle_marker takes marker metadata, cursor coordinates, chunk timestamp, and two lazy grid extractors"
+    )]
+    pub(crate) fn handle_marker<F, G>(
         &mut self,
         marker: Osc133Marker,
         cmdline_hint: Option<String>,
         cursor_abs_line: u64,
         cursor_col: u16,
+        now_ms: u64,
         extract_cmd: F,
+        extract_cmd_without_c: G,
     ) -> Option<CommandBlockId>
     where
         F: FnOnce(u64, u16, u64, u16) -> (String, bool),
+        G: FnOnce(u64, u16, u64, u16) -> (String, bool, u64, u64),
     {
-        let now = now_unix_ms();
+        let now = if now_ms != 0 { now_ms } else { now_unix_ms() };
 
         match marker {
             Osc133Marker::PromptStart => {
@@ -322,35 +333,121 @@ impl CommandBlockTracker {
                     return Some(erased_id);
                 }
 
-                // Find the active Running block (ignore stray startup `D` when no command ran).
-                let mut running = self
+                // Find the active Running block first (normal `A -> B -> C -> D` flow).
+                if let Some(mut running) = self
                     .blocks
-                    .pop_if(|b| b.state == CommandBlockState::Running)?;
+                    .pop_if(|b| b.state == CommandBlockState::Running)
+                {
+                    let prompt_start = running.prompt_start_abs_line;
+                    let output_start = running.output_start_abs_line;
 
-                let prompt_start = running.prompt_start_abs_line;
-                let output_start = running.output_start_abs_line;
+                    // If the cursor jumped back to or above the command's prompt row without
+                    // scrolling (e.g. in-place screen clear/overwrite without CSI 0 J), drop the
+                    // erased block instead of pinning a phantom Finished bar below the cursor.
+                    let overwritten_in_place = cursor_abs_line < prompt_start
+                        || (cursor_abs_line == prompt_start
+                            && cursor_col == 0
+                            && output_start.is_some_and(|o| o > prompt_start));
+                    if overwritten_in_place {
+                        if running.collapsed {
+                            self.collapsed_count = self.collapsed_count.saturating_sub(1);
+                        }
+                        self.active_prompt_has_b = false;
+                        self.mark_prompt_marks_dirty();
+                        self.prune_leading_space_markers();
+                        self.pending_events.push((running.id, marker));
+                        return Some(running.id);
+                    }
 
-                // If the cursor jumped back to or above the command's prompt row without
-                // scrolling (e.g. in-place screen clear/overwrite without CSI 0 J), drop the
-                // erased block instead of pinning a phantom Finished bar below the cursor.
+                    finalize_running_block(
+                        &mut running,
+                        cursor_abs_line,
+                        cursor_col,
+                        exit_code,
+                        now,
+                    );
+                    let id = running.id;
+                    self.blocks.push(running);
+                    self.active_prompt_has_b = false;
+                    self.mark_prompt_marks_dirty();
+                    self.pending_events.push((id, marker));
+                    return Some(id);
+                }
+
+                // Fallback for shells that omit `OSC 133;C` (`A -> B -> <cmd+output> -> D`, e.g.
+                // PowerShell without PSReadLine hook or remote shells whose preexec hook did not
+                // fire): finalize the active Prompting block if a command or output occurred.
+                let mut prompting = self
+                    .blocks
+                    .pop_if(|b| b.state == CommandBlockState::Prompting)?;
+
+                let prompt_start = prompting.prompt_start_abs_line;
                 let overwritten_in_place = cursor_abs_line < prompt_start
-                    || (cursor_abs_line == prompt_start
-                        && cursor_col == 0
-                        && output_start.is_some_and(|o| o > prompt_start));
+                    || (cursor_abs_line == prompt_start && cursor_col == 0);
                 if overwritten_in_place {
-                    if running.collapsed {
+                    if prompting.collapsed {
                         self.collapsed_count = self.collapsed_count.saturating_sub(1);
                     }
                     self.active_prompt_has_b = false;
                     self.mark_prompt_marks_dirty();
                     self.prune_leading_space_markers();
-                    self.pending_events.push((running.id, marker));
-                    return Some(running.id);
+                    self.pending_events.push((prompting.id, marker));
+                    return Some(prompting.id);
                 }
 
-                finalize_running_block(&mut running, cursor_abs_line, cursor_col, exit_code, now);
-                let id = running.id;
-                self.blocks.push(running);
+                let (extracted, grid_leading_space, cmd_end_line, cmd_line_ts) =
+                    extract_cmd_without_c(
+                        prompting.command_start_abs_line,
+                        prompting.command_start_col,
+                        cursor_abs_line,
+                        cursor_col,
+                    );
+                let leading_space = if extracted.is_empty() {
+                    let space = cmdline_hint.as_deref().is_some_and(|s| s.starts_with(' '));
+                    prompting.command_text = cmdline_hint.map_or_default(|s| s.trim().to_string());
+                    space
+                } else {
+                    prompting.command_text = extracted;
+                    grid_leading_space
+                };
+
+                let candidate_out_start = cmd_end_line.saturating_add(1);
+                let has_output = cursor_abs_line > candidate_out_start
+                    || (cursor_abs_line == candidate_out_start && cursor_col > 0);
+
+                // Ignore stray `D` right after `A`/`B` or blank Enter with neither command nor output.
+                if prompting.command_text.is_empty() && !has_output {
+                    self.blocks.push(prompting);
+                    return None;
+                }
+
+                if has_output {
+                    prompting.output_start_abs_line = Some(candidate_out_start);
+                    let end = finish_end_line(
+                        Some(candidate_out_start),
+                        prompting.command_start_abs_line,
+                        cursor_abs_line,
+                        cursor_col,
+                    );
+                    prompting.end_abs_line = Some(end.max(cmd_end_line));
+                } else {
+                    prompting.output_start_abs_line = None;
+                    prompting.end_abs_line =
+                        Some(cmd_end_line.max(prompting.command_start_abs_line));
+                }
+
+                if cmd_line_ts > 0 {
+                    prompting.started_at_unix_ms = cmd_line_ts.min(now);
+                }
+                prompting.state = CommandBlockState::Finished { exit_code };
+                prompting.finished_at_unix_ms = Some(now);
+                prompting.duration_ms = None;
+
+                let id = prompting.id;
+                self.blocks.push(prompting);
+                if leading_space {
+                    self.leading_space_blocks.push(id);
+                }
                 self.active_prompt_has_b = false;
                 self.mark_prompt_marks_dirty();
                 self.pending_events.push((id, marker));

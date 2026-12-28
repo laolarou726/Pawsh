@@ -323,6 +323,16 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_category("Terminal")
             .with_icon(IconName::Trash.asset_path())
             .with_shortcut_hints("⌘⇧L", "Ctrl+Shift+L"),
+        CommandSpec::new(
+            "core.toggle_line_timestamps",
+            owner.clone(),
+            "Toggle Line Output Timestamps",
+        )
+        .with_description(
+            "Show or hide per-line [HH:MM:SS] timestamps in the left gutter for local and remote sessions",
+        )
+        .with_category("Terminal")
+        .with_icon(IconName::Clock.asset_path()),
         CommandSpec::new("core.history_search", owner.clone(), "Search Command History")
             .with_description(
                 "Fuzzy-search Pawsh command history with directory, host, failed, and date filters",

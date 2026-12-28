@@ -1170,6 +1170,7 @@ impl TerminalPaneView {
         let help = i18n.msg_shared(WorkbenchKey::PaneHintsHelp);
         let metrics = self.current_metrics();
         let padding = theme.surface_style.terminal_padding;
+        let left_inset = self.content_left_inset_px();
         let typed = session.typed();
         let matching = session.matching_hints();
         let match_count = matching.len();
@@ -1182,7 +1183,7 @@ impl TerminalPaneView {
         let mut layer = div().absolute().inset_0();
 
         for (idx, hint) in matching.into_iter().enumerate() {
-            let hx = padding + hint.start_col as f32 * metrics.cell_width;
+            let hx = padding + left_inset + hint.start_col as f32 * metrics.cell_width;
             let hy = padding + scroll_offset_y + hint.row as f32 * metrics.line_height;
             let span_w = ((hint.end_col.saturating_sub(hint.start_col)).max(1) as f32
                 * metrics.cell_width)

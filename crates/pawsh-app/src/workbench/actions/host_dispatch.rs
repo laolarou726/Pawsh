@@ -1362,6 +1362,14 @@ impl PawshWorkbench {
                 self.clear_active_scrollback(cx);
                 return;
             }
+            "core.toggle_line_timestamps" => {
+                let next = !self.state.config.terminal.show_line_timestamps;
+                self.state.config.terminal.show_line_timestamps = next;
+                self.push_appearance_to_all_panes(cx);
+                self.schedule_debounced_save(cx);
+                cx.notify();
+                return;
+            }
             "core.history_search" => {
                 self.open_history_search_overlay(window, cx);
                 return;

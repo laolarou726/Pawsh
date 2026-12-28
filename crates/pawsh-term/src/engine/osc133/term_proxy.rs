@@ -24,6 +24,7 @@ use super::parser::{
 };
 use super::reflow::PreAltPrimaryState;
 use super::tracker::CommandBlockTracker;
+use crate::engine::line_timestamps::LineTimestampStore;
 
 /// Maximum time an armed non-OSC-133 prompt submission waits for its remote/local PTY echo
 /// linefeed before expiring cleanly without capturing anything.
@@ -622,12 +623,16 @@ pub(crate) struct TermProxy<'a, T: EventListener> {
     pub(crate) tracker: &'a mut AbsLineTracker,
     pub(crate) blocks: &'a mut CommandBlockTracker,
     pub(crate) prompt_capture: &'a mut PromptCommandCaptureState,
+    pub(crate) line_timestamps: &'a mut LineTimestampStore,
     pub(crate) pre_alt_primary: &'a mut Option<PreAltPrimaryState>,
     pub(crate) kbd: &'a mut KeyboardProtocolState,
     pub(crate) event_proxy: &'a super::super::EngineEventProxy,
     pub(crate) sync_update_active: bool,
     pub(crate) sgr_pixel_mouse: &'a mut bool,
     pub(crate) ambiguous_width: pawsh_core::AmbiguousWidth,
+    chunk_now_ms: u64,
+    in_alt_screen: bool,
+    last_stamped_abs: u64,
     cols: usize,
 }
 
@@ -642,27 +647,55 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
         tracker: &'a mut AbsLineTracker,
         blocks: &'a mut CommandBlockTracker,
         prompt_capture: &'a mut PromptCommandCaptureState,
+        line_timestamps: &'a mut LineTimestampStore,
         pre_alt_primary: &'a mut Option<PreAltPrimaryState>,
         kbd: &'a mut KeyboardProtocolState,
         event_proxy: &'a super::super::EngineEventProxy,
         sync_update_active: bool,
         sgr_pixel_mouse: &'a mut bool,
         ambiguous_width: pawsh_core::AmbiguousWidth,
+        chunk_now_ms: u64,
     ) -> Self {
         let cols = term.columns();
+        let in_alt_screen = term.mode().contains(TermMode::ALT_SCREEN);
         Self {
             term,
             tracker,
             blocks,
             prompt_capture,
+            line_timestamps,
             pre_alt_primary,
             kbd,
             event_proxy,
             sync_update_active,
             sgr_pixel_mouse,
             ambiguous_width,
+            chunk_now_ms,
+            in_alt_screen,
+            last_stamped_abs: u64::MAX,
             cols,
         }
+    }
+
+    #[inline(always)]
+    fn stamp_cursor_line(&mut self) {
+        if self.in_alt_screen || self.chunk_now_ms == 0 {
+            return;
+        }
+        let abs = self.tracker.line_to_abs(self.term.grid().cursor.point.line);
+        if abs != self.last_stamped_abs {
+            self.last_stamped_abs = abs;
+            self.line_timestamps.stamp(abs, self.chunk_now_ms);
+        }
+    }
+
+    #[inline]
+    fn stamp_line_if_unset(&mut self, abs_line: u64) {
+        if self.in_alt_screen || self.chunk_now_ms == 0 {
+            return;
+        }
+        self.line_timestamps
+            .stamp_if_unset(abs_line, self.chunk_now_ms);
     }
 
     #[inline(never)]
@@ -713,6 +746,7 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
 
         if !at_scroll_bottom {
             self.term.input(c);
+            self.stamp_cursor_line();
             return;
         }
 
@@ -737,6 +771,7 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
             // Scrollback ring is at capacity (or max_scroll_limit == 0): advance directly on wrap.
             self.tracker.abs_line_zero = self.tracker.abs_line_zero.saturating_add(1);
         }
+        self.stamp_cursor_line();
     }
 
     #[inline]
@@ -773,6 +808,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 return;
             }
             self.term.input(c);
+            self.stamp_cursor_line();
             return;
         }
         if self.ambiguous_width.is_wide() && is_ambiguous_wide_char(c) {
@@ -785,6 +821,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             return;
         }
         self.term.input(c);
+        self.stamp_cursor_line();
     }
 
     #[inline(always)]
@@ -876,8 +913,11 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             self.prompt_capture
                 .commit_on_linefeed(self.term, self.tracker);
         }
+        let cursor_line = self.term.grid().cursor.point.line;
+        let prev_abs = self.tracker.line_to_abs(cursor_line);
+        self.stamp_line_if_unset(prev_abs);
         let will_scroll = self.tracker.scroll_region_top == 0
-            && self.term.grid().cursor.point.line.0 + 1 == self.tracker.scroll_region_bottom;
+            && cursor_line.0 + 1 == self.tracker.scroll_region_bottom;
         self.term.linefeed();
         if will_scroll {
             self.record_primary_scroll_up(1);
@@ -900,8 +940,11 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             self.prompt_capture
                 .commit_on_linefeed(self.term, self.tracker);
         }
+        let cursor_line = self.term.grid().cursor.point.line;
+        let prev_abs = self.tracker.line_to_abs(cursor_line);
+        self.stamp_line_if_unset(prev_abs);
         let will_scroll = self.tracker.scroll_region_top == 0
-            && self.term.grid().cursor.point.line.0 + 1 == self.tracker.scroll_region_bottom;
+            && cursor_line.0 + 1 == self.tracker.scroll_region_bottom;
         self.term.newline();
         if will_scroll {
             self.record_primary_scroll_up(1);
@@ -924,19 +967,53 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             0
         };
         self.term.scroll_up(lines);
-        self.record_primary_scroll_up(positions);
+        if positions > 0 {
+            self.record_primary_scroll_up(positions);
+        } else if !self.in_alt_screen && lines > 0 && self.tracker.scroll_region_top > 0 {
+            let top = self
+                .tracker
+                .line_to_abs(Line(self.tracker.scroll_region_top));
+            let bottom = self
+                .tracker
+                .line_to_abs(Line(self.tracker.scroll_region_bottom));
+            self.line_timestamps.shift_region_up(top, bottom, lines);
+            self.last_stamped_abs = u64::MAX;
+        }
     }
 
     #[inline(always)]
     fn scroll_down(&mut self, lines: usize) {
         self.tracker.live_scroll_invalidated = true;
         self.term.scroll_down(lines);
+        if !self.in_alt_screen && lines > 0 {
+            let top = self
+                .tracker
+                .line_to_abs(Line(self.tracker.scroll_region_top));
+            let bottom = self
+                .tracker
+                .line_to_abs(Line(self.tracker.scroll_region_bottom));
+            self.line_timestamps.shift_region_down(top, bottom, lines);
+            self.last_stamped_abs = u64::MAX;
+        }
     }
 
     #[inline(always)]
     fn insert_blank_lines(&mut self, lines: usize) {
         self.tracker.live_scroll_invalidated = true;
+        let origin = self.term.grid().cursor.point.line.0;
         self.term.insert_blank_lines(lines);
+        if !self.in_alt_screen
+            && lines > 0
+            && origin >= self.tracker.scroll_region_top
+            && origin < self.tracker.scroll_region_bottom
+        {
+            let top = self.tracker.line_to_abs(Line(origin));
+            let bottom = self
+                .tracker
+                .line_to_abs(Line(self.tracker.scroll_region_bottom));
+            self.line_timestamps.shift_region_down(top, bottom, lines);
+            self.last_stamped_abs = u64::MAX;
+        }
     }
 
     #[inline(always)]
@@ -956,7 +1033,20 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             0
         };
         self.term.delete_lines(lines);
-        self.record_primary_scroll_up(positions);
+        if positions > 0 {
+            self.record_primary_scroll_up(positions);
+        } else if !self.in_alt_screen
+            && lines > 0
+            && origin >= self.tracker.scroll_region_top
+            && origin < self.tracker.scroll_region_bottom
+        {
+            let top = self.tracker.line_to_abs(Line(origin));
+            let bottom = self
+                .tracker
+                .line_to_abs(Line(self.tracker.scroll_region_bottom));
+            self.line_timestamps.shift_region_up(top, bottom, lines);
+            self.last_stamped_abs = u64::MAX;
+        }
     }
 
     #[inline(always)]
@@ -993,7 +1083,20 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn clear_line(&mut self, mode: LineClearMode) {
+        let cursor = self.term.grid().cursor.point;
+        let full_row_cleared = !self.in_alt_screen
+            && (matches!(mode, LineClearMode::All)
+                || (matches!(mode, LineClearMode::Right) && cursor.column.0 == 0)
+                || (matches!(mode, LineClearMode::Left)
+                    && cursor.column.0.saturating_add(1) >= self.cols));
         self.term.clear_line(mode);
+        if full_row_cleared {
+            let abs = self.tracker.line_to_abs(cursor.line);
+            self.line_timestamps.clear_line(abs);
+            if self.last_stamped_abs == abs {
+                self.last_stamped_abs = u64::MAX;
+            }
+        }
     }
 
     #[inline(always)]
@@ -1023,6 +1126,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 self.term.clear_screen(mode);
                 self.record_primary_scroll_up(positions);
                 self.blocks.on_clear_all(self.tracker.abs_line_zero);
+                self.line_timestamps.clear_from(self.tracker.abs_line_zero);
+                self.last_stamped_abs = u64::MAX;
                 self.tracker.saw_clear_all = true;
             }
             ClearMode::All => {
@@ -1035,6 +1140,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                     .tracker
                     .oldest_retained_abs_line(self.term.grid().history_size());
                 self.blocks.prune_before(oldest);
+                self.line_timestamps.prune_before(oldest);
                 self.tracker.saw_clear_saved = true;
             }
             ClearMode::Below if in_primary => {
@@ -1054,18 +1160,23 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 }
                 self.term.clear_screen(mode);
                 self.blocks.on_clear_below(erased_from);
+                self.line_timestamps.clear_from(erased_from);
+                self.last_stamped_abs = u64::MAX;
             }
             ClearMode::Above if in_primary => {
                 let cursor = self.term.grid().cursor.point;
                 let cursor_abs = self.tracker.line_to_abs(cursor.line);
                 let line_fully_erased = cursor.column.0.saturating_add(1) >= self.cols;
                 self.term.clear_screen(mode);
+                let end_excl = if line_fully_erased {
+                    cursor_abs.saturating_add(1)
+                } else {
+                    cursor_abs
+                };
+                self.line_timestamps
+                    .clear_range(self.tracker.abs_line_zero, end_excl);
+                self.last_stamped_abs = u64::MAX;
                 if cursor.line.0 > 1 {
-                    let end_excl = if line_fully_erased {
-                        cursor_abs.saturating_add(1)
-                    } else {
-                        cursor_abs
-                    };
                     self.blocks
                         .on_clear_above(self.tracker.abs_line_zero, end_excl);
                 } else if line_fully_erased {
@@ -1097,6 +1208,9 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         self.tracker.saw_reset = true;
         self.blocks.clear();
         self.prompt_capture.cancel();
+        self.line_timestamps.clear();
+        self.last_stamped_abs = u64::MAX;
+        self.in_alt_screen = false;
         *self.pre_alt_primary = None;
         self.kbd.reset();
         *self.sgr_pixel_mouse = false;
@@ -1105,7 +1219,18 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn reverse_index(&mut self) {
         self.tracker.live_scroll_invalidated = true;
+        let at_region_top = self.term.grid().cursor.point.line.0 == self.tracker.scroll_region_top;
         self.term.reverse_index();
+        if !self.in_alt_screen && at_region_top {
+            let top = self
+                .tracker
+                .line_to_abs(Line(self.tracker.scroll_region_top));
+            let bottom = self
+                .tracker
+                .line_to_abs(Line(self.tracker.scroll_region_bottom));
+            self.line_timestamps.shift_region_down(top, bottom, 1);
+            self.last_stamped_abs = u64::MAX;
+        }
     }
 
     #[inline(always)]
@@ -1140,6 +1265,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 self.term.set_private_mode(mode);
                 if in_primary {
                     self.blocks.on_clear_below(self.tracker.abs_line_zero);
+                    self.line_timestamps.clear_from(self.tracker.abs_line_zero);
+                    self.last_stamped_abs = u64::MAX;
                 }
                 return;
             }
@@ -1149,11 +1276,12 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                         self.prompt_capture
                             .commit_before_erase(self.term, self.tracker);
                     }
-                    if !self.blocks.blocks().is_empty() {
+                    if !self.blocks.blocks().is_empty() || !self.line_timestamps.is_empty() {
                         *self.pre_alt_primary = Some(PreAltPrimaryState::capture(
                             self.term.grid(),
                             self.tracker.abs_line_zero,
                             self.blocks.blocks(),
+                            self.line_timestamps,
                         ));
                     }
                 }
@@ -1181,6 +1309,11 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             _ => {}
         }
         self.term.set_private_mode(mode);
+        let now_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        if now_alt != self.in_alt_screen {
+            self.in_alt_screen = now_alt;
+            self.last_stamped_abs = u64::MAX;
+        }
     }
 
     #[inline(always)]
@@ -1195,6 +1328,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 self.term.unset_private_mode(mode);
                 if in_primary {
                     self.blocks.on_clear_below(self.tracker.abs_line_zero);
+                    self.line_timestamps.clear_from(self.tracker.abs_line_zero);
+                    self.last_stamped_abs = u64::MAX;
                 }
                 return;
             }
@@ -1203,8 +1338,15 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 self.kbd.set_alt_screen(false);
                 self.tracker.live_scroll_invalidated = true;
                 self.term.unset_private_mode(mode);
+                self.in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
+                self.last_stamped_abs = u64::MAX;
                 if leaving_alt && let Some(pre_alt) = self.pre_alt_primary.take() {
-                    pre_alt.restore_after_alt_exit(self.term.grid(), self.tracker, self.blocks);
+                    pre_alt.restore_after_alt_exit(
+                        self.term.grid(),
+                        self.tracker,
+                        self.blocks,
+                        self.line_timestamps,
+                    );
                 }
                 return;
             }
@@ -1221,6 +1363,11 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             _ => {}
         }
         self.term.unset_private_mode(mode);
+        let now_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        if now_alt != self.in_alt_screen {
+            self.in_alt_screen = now_alt;
+            self.last_stamped_abs = u64::MAX;
+        }
     }
 
     #[inline(always)]

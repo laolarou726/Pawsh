@@ -4292,4 +4292,90 @@ mod tests {
         assert!(!cmd.started_with_space);
         worker.close();
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_records_line_timestamps_and_suppresses_in_alt_screen() {
+        let sid = SessionId::new();
+        let (out_tx, out_rx) = mpsc::channel(DEFAULT_OUTPUT_CHANNEL_CAPACITY);
+        let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+        let transport = Box::new(SlowWriteTransport {
+            session_id: sid,
+            target: SessionTarget::local(&LocalShellConfig::default()),
+            out_rx: Mutex::new(Some(out_rx)),
+            ctrl_rx: Mutex::new(Some(ctrl_rx)),
+            received: Arc::new(Mutex::new(Vec::new())),
+            resizes: Arc::new(Mutex::new(Vec::new())),
+            write_delay: Duration::ZERO,
+        });
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(60, 6),
+                max_coalesce_us: 0,
+                ..WorkerConfig::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            event_tx,
+        );
+        worker.set_visible(true);
+
+        out_tx
+            .send(Bytes::from_static(b"local-or-remote line 0\r\nline 1"))
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            let snap = worker.latest_snapshot();
+            if snap.rows[0].timestamp_unix_ms > 0 && snap.rows[1].timestamp_unix_ms > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let primary = worker.latest_snapshot();
+        assert!(primary.rows[0].timestamp_unix_ms > 0);
+        assert!(primary.rows[1].timestamp_unix_ms > 0);
+        assert_eq!(primary.rows[2].timestamp_unix_ms, 0);
+        let saved_ts0 = primary.rows[0].timestamp_unix_ms;
+
+        // Alt screen suppresses all row timestamps.
+        out_tx
+            .send(Bytes::from_static(b"\x1b[?1049hTUI SCREEN"))
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            if worker
+                .latest_snapshot()
+                .mode
+                .contains(TerminalModeFlags::ALT_SCREEN)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let alt = worker.latest_snapshot();
+        assert!(alt.mode.contains(TerminalModeFlags::ALT_SCREEN));
+        assert!(alt.rows.iter().all(|r| r.timestamp_unix_ms == 0));
+
+        // Exiting alt screen restores primary row timestamps intact.
+        out_tx
+            .send(Bytes::from_static(b"\x1b[?1049l"))
+            .await
+            .unwrap();
+        for _ in 0..50 {
+            if !worker
+                .latest_snapshot()
+                .mode
+                .contains(TerminalModeFlags::ALT_SCREEN)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let restored = worker.latest_snapshot();
+        assert_eq!(restored.rows[0].timestamp_unix_ms, saved_ts0);
+        worker.close();
+    }
 }

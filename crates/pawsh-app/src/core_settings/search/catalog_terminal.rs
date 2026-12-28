@@ -306,6 +306,29 @@ pub(super) fn append_terminal_records(
         None,
         &["ansi", "bold", "bright", "粗体", "高亮"],
     );
+    push_term(
+        out,
+        "cursor",
+        AppSettingsKey::CursorSection,
+        AppSettingsKey::ToggleShowLineTimestamps,
+        Some(AppSettingsKey::ToggleShowLineTimestampsDesc),
+        &[
+            "timestamp",
+            "timestamps",
+            "line timestamps",
+            "output timestamps",
+            "gutter",
+            "time",
+            "clock",
+            "local",
+            "remote",
+            "ssh",
+            "时间戳",
+            "行时间戳",
+            "输出时间戳",
+            "左侧时间戳",
+        ],
+    );
 
     #[cfg(target_os = "macos")]
     push_term(

@@ -127,6 +127,8 @@ cmd-core-save_launch_config-title = Save Current Layout as Launch Config…
 cmd-core-save_launch_config-desc = Snapshot open tabs, split panes, working directories, and SSH targets as a reusable named launch config
 cmd-core-manage_launch_configs-title = Manage Launch Configs & Workspaces…
 cmd-core-manage_launch_configs-desc = Launch, delete, or revoke trust for saved launch configurations and `.pawsh/workspace.toml` project workspaces
+cmd-core-toggle_line_timestamps-title = Toggle Line Output Timestamps
+cmd-core-toggle_line_timestamps-desc = Show or hide per-line [HH:MM:SS] timestamps in the left gutter for local and remote sessions
 
 # Canonical Command Palette categories (queried as `cmd.category.<lower>` by palette search)
 cmd-category-terminal = Terminal

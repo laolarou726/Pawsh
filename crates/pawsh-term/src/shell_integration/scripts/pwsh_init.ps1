@@ -40,6 +40,24 @@ $global:__pawshHasReadLineHook = $false
 $global:__pawshCmdExecuted = $false
 $global:__pawshLastError = if ($global:Error.Count -gt 0) { $global:Error[0] } else { $null }
 
+function global:__pawshInstallReadLineHook {
+    if ($global:__pawshHasReadLineHook) {
+        return
+    }
+    if (Test-Path Function:\PSConsoleHostReadLine) {
+        $global:__pawshHasReadLineHook = $true
+        $global:__pawshOriginalReadLine = $function:PSConsoleHostReadLine
+        function global:PSConsoleHostReadLine {
+            $line = & $global:__pawshOriginalReadLine
+            if (-not [string]::IsNullOrWhiteSpace($line)) {
+                $global:__pawshCmdExecuted = $true
+                [Console]::Write("$([char]27)]133;C$([char]7)")
+            }
+            return $line
+        }
+    }
+}
+
 function global:prompt {
     $ok = $?
     $lastCode = $global:LASTEXITCODE
@@ -64,6 +82,11 @@ function global:prompt {
     }
     $global:__pawshCmdExecuted = $false
     $global:__pawshPromptReady = $true
+    # PowerShell loads PSReadLine when entering the interactive REPL after `-Command` finishes;
+    # lazily attach the PSConsoleHostReadLine hook on the first prompt so OSC 133;C fires reliably.
+    if (-not $global:__pawshHasReadLineHook) {
+        __pawshInstallReadLineHook
+    }
 
     $loc = $executionContext.SessionState.Path.CurrentLocation
     if ($loc.Provider.Name -eq "FileSystem") {
@@ -89,15 +112,4 @@ function global:prompt {
     "$inner$e]133;B$bel"
 }
 
-if (Test-Path Function:\PSConsoleHostReadLine) {
-    $global:__pawshHasReadLineHook = $true
-    $global:__pawshOriginalReadLine = $function:PSConsoleHostReadLine
-    function global:PSConsoleHostReadLine {
-        $line = & $global:__pawshOriginalReadLine
-        if (-not [string]::IsNullOrWhiteSpace($line)) {
-            $global:__pawshCmdExecuted = $true
-            [Console]::Write("$([char]27)]133;C$([char]7)")
-        }
-        return $line
-    }
-}
+__pawshInstallReadLineHook

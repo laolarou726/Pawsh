@@ -1108,6 +1108,11 @@
           "default": "auto",
           "description": "Automatic shell-integration injection mode (`auto`, `manual`, or `off`; default `auto`)."
         },
+        "show_line_timestamps": {
+          "default": false,
+          "description": "Show per-line local output timestamps (`[HH:MM:SS]`) in a left gutter beside primary-screen\nterminal output for both local and remote sessions (automatically hidden in alternate-screen TUIs;\ndefault `false`).",
+          "type": "boolean"
+        },
         "show_running_command_in_title": {
           "default": true,
           "description": "Show the currently executing foreground command in tab, pane, and window titles.",
@@ -1513,6 +1518,7 @@
         "right_click_action": "context_menu",
         "scrollback_lines": 10000,
         "shell_integration": "auto",
+        "show_line_timestamps": false,
         "show_running_command_in_title": true,
         "smart_ctrl_c": true,
         "term": "xterm-256color",

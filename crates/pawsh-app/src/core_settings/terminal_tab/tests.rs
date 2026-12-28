@@ -146,3 +146,49 @@ fn terminal_tab_i18n_keys_cover_en_and_zh_cn_cleanly() {
     assert_ne!(AppSettingsKey::VisualBellSubtitle.resolve(Locale::En), "");
     assert_ne!(AppSettingsKey::VisualBellSubtitle.resolve(Locale::ZhCn), "");
 }
+
+#[test]
+fn show_line_timestamps_action_and_en_zh_i18n_parity() {
+    use crate::i18n::AppCmdKey;
+    use pawsh_core::Locale;
+
+    let mut cfg = TerminalSettings::default();
+    assert!(!cfg.show_line_timestamps);
+    assert!(apply_terminal_advanced_action(
+        &mut cfg,
+        &TerminalAdvancedAction::SetShowLineTimestamps(true),
+    ));
+    assert!(cfg.show_line_timestamps);
+    assert!(!apply_terminal_advanced_action(
+        &mut cfg,
+        &TerminalAdvancedAction::SetShowLineTimestamps(true),
+    ));
+    assert!(apply_terminal_advanced_action(
+        &mut cfg,
+        &TerminalAdvancedAction::SetShowLineTimestamps(false),
+    ));
+    assert!(!cfg.show_line_timestamps);
+
+    for (en, zh) in [
+        (
+            AppSettingsKey::ToggleShowLineTimestamps.resolve(Locale::En),
+            AppSettingsKey::ToggleShowLineTimestamps.resolve(Locale::ZhCn),
+        ),
+        (
+            AppSettingsKey::ToggleShowLineTimestampsDesc.resolve(Locale::En),
+            AppSettingsKey::ToggleShowLineTimestampsDesc.resolve(Locale::ZhCn),
+        ),
+        (
+            AppCmdKey::CoreToggleLineTimestampsTitle.resolve(Locale::En),
+            AppCmdKey::CoreToggleLineTimestampsTitle.resolve(Locale::ZhCn),
+        ),
+        (
+            AppCmdKey::CoreToggleLineTimestampsDesc.resolve(Locale::En),
+            AppCmdKey::CoreToggleLineTimestampsDesc.resolve(Locale::ZhCn),
+        ),
+    ] {
+        assert_ne!(en.trim(), "");
+        assert_ne!(zh.trim(), "");
+        assert_ne!(en, zh);
+    }
+}
