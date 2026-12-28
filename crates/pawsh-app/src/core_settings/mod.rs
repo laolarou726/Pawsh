@@ -727,7 +727,6 @@ pub fn render_core_settings_modal(
         } else {
             IconName::ChevronDown
         };
-        let count_label = SharedString::from(visible_items.len().to_string());
         let group_label = i18n.msg_shared(group.i18n_key());
         let toggle_a11y = SharedString::from(format!(
             "{}: {}",
@@ -740,7 +739,6 @@ pub fn render_core_settings_modal(
         ));
         let hover_bg = theme.control_hover_bg;
         let muted = theme.text_muted;
-        let pill_bg = theme.pill_bg;
         let radius_sm = comp.radius_sm;
         let group_header = with_hover_motion(
             ElementId::from(("settings-nav-group-hover", u64::from(group_id))),
@@ -803,17 +801,6 @@ pub fn render_core_settings_modal(
                                 .truncate()
                                 .child(group_label),
                         ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .px(ui_rem(5.0))
-                        .py(ui_rem(0.5))
-                        .rounded_full()
-                        .bg(pill_bg)
-                        .text_size(ui_rem(9.5))
-                        .text_color(muted.alpha(0.85))
-                        .child(count_label),
                 )
             },
         );

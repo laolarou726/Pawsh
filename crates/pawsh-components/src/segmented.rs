@@ -7,7 +7,8 @@
 
 use crate::a11y::{
     A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingKeyHandler,
-    RovingOrientation, apply_focus_ring, is_activation_key, roving_direction_for_key,
+    RovingOrientation, apply_inset_focus_ring, apply_outline_focus_ring, is_activation_key,
+    roving_direction_for_key,
     step_roving_index,
 };
 use crate::icon::{IconSource, render_svg_icon};
@@ -815,6 +816,7 @@ impl RenderOnce for SegmentedControl {
                 };
 
                 track_root
+                    .relative()
                     .h(ui_rem(outer_h))
                     .p(ui_rem(2.0))
                     .rounded(ui_rem(outer_radius))
@@ -823,7 +825,9 @@ impl RenderOnce for SegmentedControl {
                     .border_color(colors.track_border)
                     .when(full_width, |d| d.w_full().min_w(ui_rem(0.0)))
                     .when(!full_width, Styled::flex_shrink_0)
-                    .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                    .when(show_focus_ring, |d| {
+                        apply_outline_focus_ring(d, true, outer_radius, 1.0, &theme, theme.surface)
+                    })
                     .when_some(focus_handle, |d, fh| {
                         d.track_focus(&fh)
                             .on_key_down(move |ev: &KeyDownEvent, window, cx| {
@@ -1037,6 +1041,7 @@ impl RenderOnce for SegmentedOption {
                             .role(gpui_kit::Role::Tab)
                             .aria_label(label.clone())
                             .aria_selected(active)
+                            .relative()
                             .flex_1()
                             .min_w(ui_rem(0.0))
                             .h(ui_rem(height_px))
@@ -1055,7 +1060,9 @@ impl RenderOnce for SegmentedOption {
                                 FontWeight::MEDIUM
                             })
                             .text_color(fg)
-                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                            .when(show_focus_ring, |d| {
+                                apply_inset_focus_ring(d, true, radius_px, &theme, theme.surface)
+                            })
                             .when_some(icon, |d, ic| d.child(render_svg_icon(ic, icon_px, icon_fg)))
                             .child(
                                 div()

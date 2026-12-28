@@ -333,7 +333,7 @@ pub fn render_save_launch_config_modal(
                 i18n.msg_shared(WorkbenchKey::LaunchSaveCancel),
                 ct,
             )
-            .variant(ButtonVariant::Ghost)
+            .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
             .focus_ring(props.focused_a11y_node == Some(A11Y_NODE_SAVE_LAUNCH_CANCEL))
             .disabled(exiting)
@@ -697,14 +697,14 @@ pub fn render_workspace_trust_modal(
         .flex_wrap()
         .items_center()
         .justify_end()
-        .gap(ui_rem(6.0))
+        .gap(ui_rem(8.0))
         .child(
             Button::new(
                 "workspace-trust-cancel-btn",
                 i18n.msg_shared(WorkbenchKey::WorkspaceTrustCancelBtn),
                 ct,
             )
-            .variant(ButtonVariant::Ghost)
+            .variant(ButtonVariant::Secondary)
             .size(ControlSize::Sm)
             .focus_ring(props.focused_a11y_node == Some(A11Y_NODE_WORKSPACE_TRUST_CANCEL))
             .disabled(exiting)
@@ -885,8 +885,7 @@ pub fn render_manage_launch_configs_modal(
                         IconButton::new(("manage-lc-del", idx), IconName::Trash, ct)
                             .variant(ButtonVariant::Ghost)
                             .danger_hover(true)
-                            .box_size(22.0)
-                            .icon_size(12.0)
+                            .size(ControlSize::Xs)
                             .disabled(exiting)
                             .tooltip(i18n.msg_shared(WorkbenchKey::LaunchManageDeleteBtn))
                             .motion(motion)

@@ -819,7 +819,7 @@ impl TerminalPaneView {
             cancel_label.clone(),
             ct,
         )
-        .variant(ButtonVariant::Ghost)
+        .variant(ButtonVariant::Secondary)
         .size(ControlSize::Sm)
         .a11y_label(cancel_label)
         .focus_ring(
@@ -1007,7 +1007,7 @@ impl TerminalPaneView {
                     .flex_wrap()
                     .items_center()
                     .justify_end()
-                    .gap(ui_rem(6.0))
+                    .gap(ui_rem(8.0))
                     .child(cancel_btn)
                     .child(single_btn)
                     .child(paste_btn),

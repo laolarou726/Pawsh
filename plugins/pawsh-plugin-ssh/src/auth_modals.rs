@@ -168,7 +168,7 @@ pub fn render_host_key_modal(
     } else {
         ButtonVariant::Secondary
     })
-    .size(ControlSize::Md)
+    .size(ControlSize::Sm)
     .motion(motion)
     .on_click(move |window, cx| {
         reject_sink(
@@ -195,7 +195,7 @@ pub fn render_host_key_modal(
     } else {
         ButtonVariant::Secondary
     })
-    .size(ControlSize::Md)
+    .size(ControlSize::Sm)
     .motion(motion)
     .on_click(move |window, cx| {
         once_sink(
@@ -222,7 +222,7 @@ pub fn render_host_key_modal(
     } else {
         ButtonVariant::Primary
     })
-    .size(ControlSize::Md)
+    .size(ControlSize::Sm)
     .motion(motion)
     .on_click(move |window, cx| {
         save_sink(
@@ -690,7 +690,7 @@ pub fn render_auth_modal(
         .child(
             Button::new("ssh-auth-modal-cancel", view.msg(SshKey::EditorCancel), ct)
                 .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cancel_sink(
@@ -713,7 +713,7 @@ pub fn render_auth_modal(
                 ct,
             )
             .variant(ButtonVariant::Primary)
-            .size(ControlSize::Md)
+            .size(ControlSize::Sm)
             .motion(motion)
             .on_click(move |window, cx| {
                 submit_sink(
@@ -877,7 +877,7 @@ pub fn render_hardware_key_touch_modal(
         ct,
     )
     .variant(ButtonVariant::Secondary)
-    .size(ControlSize::Md)
+    .size(ControlSize::Sm)
     .motion(motion)
     .on_click(move |window, cx| {
         dismiss_sink(

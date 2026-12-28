@@ -582,8 +582,7 @@ pub fn render_search_context_banner(
                 .child(
                     IconButton::new("settings-search-banner-clear", IconName::Close, ct)
                         .variant(ButtonVariant::Ghost)
-                        .box_size(22.0)
-                        .icon_size(ICON_SM - 2.0)
+                        .size(ControlSize::Xs)
                         .tooltip(i18n.msg_shared(AppSettingsKey::SettingsSearchClear))
                         .motion(*motion)
                         .on_click(move |window, cx| {

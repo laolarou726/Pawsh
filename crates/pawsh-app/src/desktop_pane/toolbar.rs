@@ -245,7 +245,7 @@ pub fn render_desktop_toolbar(
         comp,
     )
     .variant(ButtonVariant::Ghost)
-    .box_size(btn_box)
+    .size(ControlSize::Xs)
     .icon_size(ICON_SM)
     .active(props.live.view_only)
     .tooltip(i18n.msg_shared(DesktopKey::ToolbarViewOnly))
@@ -264,7 +264,7 @@ pub fn render_desktop_toolbar(
     let cap_cb = Rc::clone(on_action);
     let cap_btn = IconButton::new(("desktop-tb-cap", sid_u64), IconName::Keyboard, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(btn_box)
+        .size(ControlSize::Xs)
         .icon_size(ICON_SM)
         .active(props.live.capture_all_keys)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarCaptureKeys))
@@ -297,7 +297,7 @@ pub fn render_desktop_toolbar(
     let clip_cb = Rc::clone(on_action);
     let clip_btn = IconButton::new(("desktop-tb-clip", sid_u64), IconName::ClipboardPaste, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(btn_box)
+        .size(ControlSize::Xs)
         .icon_size(ICON_SM)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarClipboardType))
         .motion(motion)
@@ -307,7 +307,7 @@ pub fn render_desktop_toolbar(
     let refresh_cb = Rc::clone(on_action);
     let refresh_btn = IconButton::new(("desktop-tb-refresh", sid_u64), IconName::RefreshCw, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(btn_box)
+        .size(ControlSize::Xs)
         .icon_size(ICON_SM)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarRefresh))
         .motion(motion)
@@ -317,7 +317,7 @@ pub fn render_desktop_toolbar(
     let reconnect_cb = Rc::clone(on_action);
     let reconnect_btn = IconButton::new(("desktop-tb-reconn", sid_u64), IconName::RotateCcw, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(btn_box)
+        .size(ControlSize::Xs)
         .icon_size(ICON_SM)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarReconnect))
         .motion(motion)
@@ -327,7 +327,7 @@ pub fn render_desktop_toolbar(
     let drawer_cb = Rc::clone(on_action);
     let drawer_btn = IconButton::new(("desktop-tb-drawer", sid_u64), IconName::Sliders, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(btn_box)
+        .size(ControlSize::Xs)
         .icon_size(ICON_SM)
         .active(props.settings_open)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarLiveSettings))
@@ -338,7 +338,7 @@ pub fn render_desktop_toolbar(
     let collapse_cb = Rc::clone(on_action);
     let collapse_btn = IconButton::new(("desktop-tb-hide", sid_u64), IconName::ChevronUp, comp)
         .variant(ButtonVariant::Ghost)
-        .box_size(btn_box)
+        .size(ControlSize::Xs)
         .icon_size(ICON_SM)
         .tooltip(i18n.msg_shared(DesktopKey::ToolbarCollapse))
         .motion(motion)

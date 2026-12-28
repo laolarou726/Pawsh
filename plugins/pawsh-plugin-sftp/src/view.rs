@@ -849,8 +849,7 @@ fn render_connection_strip(
             .flex_shrink_0()
             .child(
                 IconButton::new(format!("sftp-{slug}-conn-refresh"), IconName::RefreshCw, ct)
-                    .box_size(22.0)
-                    .icon_size(ICON_SM)
+                    .size(ControlSize::Xs)
                     .tooltip(view.msg(SftpKey::ActionRefresh))
                     .motion(motion)
                     .on_click(dispatch(sink, SftpUiMsg::RefreshRemote(key))),

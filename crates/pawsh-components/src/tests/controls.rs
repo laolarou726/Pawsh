@@ -2285,3 +2285,85 @@ fn list_row_trailing_buttons_stop_mouse_down_and_click_propagation(cx: &mut Test
     assert_eq!(btn_clicks.get(), 1);
     assert_eq!(row_clicks.get(), 1);
 }
+
+#[gpui_kit::test]
+fn focused_buttons_keep_identical_outer_height_across_variants_and_densities(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::canvas;
+    use std::cell::RefCell;
+
+    struct FocusParityView {
+        mode: DensityMode,
+        heights: Rc<RefCell<[f32; 8]>>,
+    }
+
+    impl Render for FocusParityView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let t = ComponentTheme::dark_default().with_density(self.mode);
+            let p = MotionPolicy::instant();
+            let probe = |idx: usize, el: gpui_kit::AnyElement| {
+                let h = Rc::clone(&self.heights);
+                div().relative().child(el).child(
+                    canvas(
+                        move |bounds, _, _| {
+                            h.borrow_mut()[idx] = f32::from(bounds.size.height);
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            };
+
+            let variants = [
+                ButtonVariant::Ghost,
+                ButtonVariant::Secondary,
+                ButtonVariant::Primary,
+                ButtonVariant::Danger,
+            ];
+            let mut row = div().w_full().flex().items_center().gap(px(8.0));
+            for (i, var) in variants.into_iter().enumerate() {
+                row = row
+                    .child(probe(
+                        i * 2,
+                        Button::new(("fp-unfocused", i), "Action", &t)
+                            .variant(var)
+                            .size(ControlSize::Sm)
+                            .motion(p)
+                            .into_any_element(),
+                    ))
+                    .child(probe(
+                        i * 2 + 1,
+                        Button::new(("fp-focused", i), "Action", &t)
+                            .variant(var)
+                            .size(ControlSize::Sm)
+                            .focus_ring(true)
+                            .motion(p)
+                            .into_any_element(),
+                    ));
+            }
+            div().size_full().p(px(16.0)).child(row)
+        }
+    }
+
+    for mode in [DensityMode::Comfortable, DensityMode::Compact] {
+        let heights = Rc::new(RefCell::new([0.0_f32; 8]));
+        let win = cx.open_window(size(px(900.0), px(180.0)), {
+            let h = Rc::clone(&heights);
+            move |_, _| FocusParityView { mode, heights: h }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let expected = mode.metrics().control(ControlSize::Sm).height;
+        let got = *heights.borrow();
+        for (idx, h) in got.into_iter().enumerate() {
+            assert!(
+                (h - expected).abs() < 0.5,
+                "DensityMode::{mode:?} button[{idx}] height {h} != expected {expected} (all={got:?})"
+            );
+        }
+    }
+}

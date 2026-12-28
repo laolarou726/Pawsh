@@ -938,8 +938,7 @@ fn render_tunnel_card(
         .child(toggle_btn)
         .child(
             IconButton::new(format!("ssh-tunnel-edit-{tid_hash}"), IconName::Edit, ct)
-                .box_size(26.0)
-                .icon_size(ICON_SM)
+                .size(ControlSize::Sm)
                 .tooltip(view.msg(SshTunnelsKey::ActionEdit))
                 .motion(motion)
                 .on_click(dispatch_msg(
@@ -949,8 +948,7 @@ fn render_tunnel_card(
         )
         .child(
             IconButton::new(format!("ssh-tunnel-del-{tid_hash}"), IconName::Trash, ct)
-                .box_size(26.0)
-                .icon_size(ICON_SM)
+                .size(ControlSize::Sm)
                 .danger_hover(true)
                 .tooltip(view.msg(SshTunnelsKey::ActionDelete))
                 .motion(motion)

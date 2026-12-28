@@ -868,8 +868,7 @@ fn render_rule_card(
                 ct,
             )
             .variant(ButtonVariant::DangerOutline)
-            .box_size(22.0)
-            .icon_size(ICON_SM - 1.0)
+            .size(ControlSize::Xs)
             .tooltip(view.msg(EnvIsolationKey::SettingsRuleDelete))
             .motion(motion)
             .on_click(dispatch_msg(

@@ -25,7 +25,7 @@ use pawsh_config::{KeybindingConflict, KeybindingOverride, KeybindingPlatform, K
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::MotionPolicy;
 use pawsh_plugin_api::{CommandRegistry, CommandSpec};
-use pawsh_ui::icons::{ICON_SM, IconName};
+use pawsh_ui::icons::IconName;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{I18nUiExt, LocalizedTextExt, ResolvedTheme};
 use rustc_hash::FxHasher;
@@ -876,8 +876,7 @@ fn render_keybinding_row(
             )
             .variant(ButtonVariant::Ghost)
             .danger_hover(true)
-            .box_size(22.0)
-            .icon_size(ICON_SM - 2.0)
+            .size(ControlSize::Xs)
             .tooltip(i18n.msg_shared(AppSettingsKey::KeybindingsUnbind))
             .motion(*motion)
             .on_click(move |window, cx| {
@@ -899,8 +898,7 @@ fn render_keybinding_row(
                 ct,
             )
             .variant(ButtonVariant::Ghost)
-            .box_size(22.0)
-            .icon_size(ICON_SM - 2.0)
+            .size(ControlSize::Xs)
             .tooltip(i18n.msg_shared(AppSettingsKey::KeybindingsReset))
             .motion(*motion)
             .on_click(move |window, cx| {

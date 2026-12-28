@@ -418,7 +418,7 @@ const fn platform_mono_font() -> &'static str {
     }
 }
 
-/// Renders a compact sidebar RTT latency badge using owned theme/i18n handles
+/// Renders a compact sidebar RTT latency indicator as plain colored monospace text
 /// (callable inside `'static` virtualized list closures).
 pub(crate) fn render_sidebar_latency_badge(
     id: impl Into<gpui_kit::ElementId>,
@@ -433,46 +433,24 @@ pub(crate) fn render_sidebar_latency_badge(
     } else {
         SharedString::from(sample.badge_text())
     };
-    let mut pill = div()
+    div()
         .id(id)
         .flex_shrink_0()
-        .px(ui_rem(4.5))
-        .py(ui_rem(1.0))
-        .rounded(ui_rem(ct.radius_sm))
-        .bg(colors.bg)
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(ui_rem(3.5))
-        .child(
-            div()
-                .w(ui_rem(4.5))
-                .h(ui_rem(4.5))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(colors.dot),
-        )
-        .child(
-            div()
-                .font_family(platform_mono_font())
-                .text_size(ui_rem(9.5))
-                .font_weight(if ct.high_contrast {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(colors.fg)
-                .whitespace_nowrap()
-                .child(label),
-        );
-    if colors.show_border {
-        pill = pill.border_1().border_color(colors.border);
-    }
-    pill.into_any_element()
+        .font_family(platform_mono_font())
+        .text_size(ui_rem(10.0))
+        .font_weight(if ct.high_contrast {
+            FontWeight::BOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(colors.fg)
+        .whitespace_nowrap()
+        .child(label)
+        .into_any_element()
 }
 
-/// Renders a live RTT latency badge (`24 ms`, `148 ms`, `420 ms`) respecting semantic thresholds
-/// and all 4 High-Contrast themes.
+/// Renders a live RTT latency readout (`24 ms`, `148 ms`, `420 ms`) as clean colored monospace
+/// text respecting semantic thresholds and all 4 High-Contrast themes.
 pub fn render_latency_badge(
     id: impl Into<gpui_kit::ElementId>,
     sample: &SessionLatencySample,
@@ -490,49 +468,27 @@ pub fn render_latency_badge(
         SharedString::from(sample.badge_text())
     };
 
-    let (px_pad, py_pad, font_px, dot_px, show_border) = match variant {
-        LatencyBadgeVariant::StatusBar => (6.0, 1.5, 10.5, 5.5, true),
-        LatencyBadgeVariant::Tab | LatencyBadgeVariant::Sidebar => {
-            (4.5, 1.0, 9.5, 4.5, colors.show_border)
-        }
+    let font_px = match variant {
+        LatencyBadgeVariant::StatusBar => 10.5,
+        LatencyBadgeVariant::Tab | LatencyBadgeVariant::Sidebar => 10.0,
     };
 
-    let mut pill = div()
+    let mut readout = div()
         .id(id)
         .flex_shrink_0()
-        .px(ui_rem(px_pad))
-        .py(ui_rem(py_pad))
-        .rounded(ui_rem(ct.radius_sm))
-        .bg(colors.bg)
         .flex()
         .flex_row()
         .items_center()
-        .gap(ui_rem(3.5))
-        .child(
-            div()
-                .w(ui_rem(dot_px))
-                .h(ui_rem(dot_px))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(colors.dot),
-        )
-        .child(
-            div()
-                .font_family(platform_mono_font())
-                .text_size(ui_rem(font_px))
-                .font_weight(if ct.high_contrast {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(colors.fg)
-                .whitespace_nowrap()
-                .child(label),
-        );
-
-    if show_border {
-        pill = pill.border_1().border_color(colors.border);
-    }
+        .font_family(platform_mono_font())
+        .text_size(ui_rem(font_px))
+        .font_weight(if ct.high_contrast {
+            FontWeight::BOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(colors.fg)
+        .whitespace_nowrap()
+        .child(label);
 
     if variant == LatencyBadgeVariant::StatusBar {
         let seg_h = view.chrome_metrics().status_segment_h;
@@ -546,12 +502,16 @@ pub fn render_latency_badge(
         } else {
             view.msg(SshKey::LatencyTooltipTimeout)
         };
-        pill = pill
+        readout = readout
             .h(ui_rem(seg_h))
             .tooltip(TooltipView::for_text(tip_text, ct, motion));
         if let Some(sink) = on_click_probe {
             let probe_sink = Rc::clone(&sink);
-            pill = pill
+            let hover_bg = ct.control_hover;
+            readout = readout
+                .px(ui_rem(3.0))
+                .rounded(ui_rem(ct.radius_xs))
+                .hover(move |s| s.bg(hover_bg))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, cx| {
@@ -561,7 +521,7 @@ pub fn render_latency_badge(
         }
     }
 
-    pill.into_any_element()
+    readout.into_any_element()
 }
 
 /// Starts or wakes the zero-idle-wakeup background Tokio SSH latency probe monitor.

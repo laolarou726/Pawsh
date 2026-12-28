@@ -265,7 +265,7 @@ pub fn render_local_profile_editor_modal(
         .child(
             Button::new("local-profile-editor-cancel", cancel_label.clone(), ct)
                 .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .a11y_label(cancel_label)
                 .focus_ring(editor.focused_a11y_node == Some(A11Y_NODE_PROFILE_EDITOR_CANCEL))
                 .motion(motion)
@@ -276,7 +276,7 @@ pub fn render_local_profile_editor_modal(
         .child(
             Button::new("local-profile-editor-save", save_label.clone(), ct)
                 .variant(ButtonVariant::Primary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .a11y_label(save_label)
                 .focus_ring(editor.focused_a11y_node == Some(A11Y_NODE_PROFILE_EDITOR_SAVE))
                 .motion(motion)

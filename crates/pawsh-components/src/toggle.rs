@@ -6,8 +6,8 @@
 //! and require zero parent animation fields.
 
 use crate::a11y::{
-    A11yProps, ComponentA11yRole, FocusableControl, apply_focus_ring, apply_outline_focus_ring,
-    is_activation_key, resolve_focus_ring_color,
+    A11yProps, ComponentA11yRole, FocusableControl, apply_inset_focus_ring,
+    apply_outline_focus_ring, is_activation_key, resolve_focus_ring_color,
 };
 use crate::icon::{Icon, IconSource};
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, WhenExt, resolve_motion, ui_rem};
@@ -553,7 +553,9 @@ impl RenderOnce for ToggleRow {
                 .justify_between()
                 .gap(ui_rem(m.row_gap_h))
                 .when(disabled, Styled::cursor_default)
-                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                .when(show_focus_ring, |d| {
+                    apply_inset_focus_ring(d, true, radius_sm, &theme, theme.surface)
+                })
                 .when(indent, |d| {
                     d.child(
                         div()

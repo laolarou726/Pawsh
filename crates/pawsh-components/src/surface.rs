@@ -1312,8 +1312,7 @@ impl RenderOnce for Banner {
         if let Some((close_icon, dismiss_cb)) = self.dismiss {
             let mut dismiss_btn = IconButton::new("banner-dismiss", close_icon, &self.theme)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .motion(policy)
                 .on_click(move |w, cx| dismiss_cb(w, cx));
             if let Some(tip) = self.dismiss_tooltip {

@@ -11,7 +11,7 @@
 //!   Shift+click extend, double-click word select, triple-click select-all, window-tracked
 //!   drag-select with horizontal auto-scroll, and selection highlight painting.
 
-use crate::a11y::{A11yProps, ComponentA11yRole, FocusableControl, focus_ring_style};
+use crate::a11y::{A11yProps, ComponentA11yRole, FocusableControl, apply_outline_focus_ring};
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{IconSource, render_svg_icon};
 use crate::tokens::{
@@ -1709,6 +1709,7 @@ impl RenderOnce for TextInput {
                         };
                         let mut field = root
                             .id("text-input-box")
+                            .relative()
                             .w_full()
                             .min_w(ui_rem(0.0))
                             .h(ui_rem(height))
@@ -1721,7 +1722,7 @@ impl RenderOnce for TextInput {
                             .items_center()
                             .gap(ui_rem(input_gap))
                             .when(show_high_contrast_ring, |d| {
-                                d.shadow(focus_ring_style(&theme, theme.surface).shadows)
+                                apply_outline_focus_ring(d, true, radius, 1.0, &theme, theme.surface)
                             })
                             .when(
                                 !show_high_contrast_ring

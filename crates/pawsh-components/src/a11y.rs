@@ -471,6 +471,41 @@ pub fn resolve_outline_focus_ring_color(theme: &ComponentTheme, surface_bg: Hsla
 }
 
 /// Builds a sleek, border-only concentric WCAG 2.1 SC 1.4.11 (`>= 3.0:1`, `>= 4.5:1` in HC)
+/// focus ring overlay for a `.relative()` control with `corner_radius_px`, `parent_border_px`,
+/// and an optional transparent outer `gap_px` separating the ring from the control edge.
+///
+/// Unlike `BoxShadow`-based focus rings, this overlay leaves the interior completely transparent
+/// so it never bleeds through translucent or acrylic control fills and never visually inflates
+/// the control's solid body.
+#[must_use]
+pub fn focus_ring_overlay_with_gap(
+    corner_radius_px: f32,
+    parent_border_px: f32,
+    gap_px: f32,
+    theme: &ComponentTheme,
+    surface_bg: Hsla,
+) -> Div {
+    let halo_color = resolve_outline_focus_ring_color(theme, surface_bg);
+    // Draw a tight 2px outer ring outside the parent's border edge (plus optional gap).
+    // Because GPUI positions `.absolute()` children relative to the padding box, include
+    // `parent_border_px` in the negative offset.
+    let ring_stroke = 2.0_f32;
+    let gap = gap_px.max(0.0);
+    let offset = -(parent_border_px + ring_stroke + gap);
+    let radius = (corner_radius_px + ring_stroke + gap).max(0.0);
+
+    div()
+        .absolute()
+        .top(ui_rem(offset))
+        .left(ui_rem(offset))
+        .right(ui_rem(offset))
+        .bottom(ui_rem(offset))
+        .rounded(ui_rem(radius))
+        .border_2()
+        .border_color(halo_color)
+}
+
+/// Builds a sleek, border-only concentric WCAG 2.1 SC 1.4.11 (`>= 3.0:1`, `>= 4.5:1` in HC)
 /// focus ring overlay for a `.relative()` control with `corner_radius_px` and `parent_border_px`.
 ///
 /// Unlike `BoxShadow`-based focus rings, this overlay leaves the interior completely transparent
@@ -482,23 +517,32 @@ pub fn focus_ring_overlay(
     theme: &ComponentTheme,
     surface_bg: Hsla,
 ) -> Div {
-    let halo_color = resolve_outline_focus_ring_color(theme, surface_bg);
-    // Draw a tight 2px outer ring flush outside the parent's border edge.
-    // Because GPUI positions `.absolute()` children relative to the padding box, include
-    // `parent_border_px` in the negative offset.
-    let ring_stroke = 2.0_f32;
-    let offset = -(parent_border_px + ring_stroke);
-    let radius = (corner_radius_px + ring_stroke).max(0.0);
+    focus_ring_overlay_with_gap(corner_radius_px, parent_border_px, 0.0, theme, surface_bg)
+}
 
-    div()
-        .absolute()
-        .top(ui_rem(offset))
-        .left(ui_rem(offset))
-        .right(ui_rem(offset))
-        .bottom(ui_rem(offset))
-        .rounded(ui_rem(radius))
-        .border_2()
-        .border_color(halo_color)
+/// Conditionally appends a border-only concentric WCAG 2.1 focus ring overlay with an outer
+/// `gap_px` onto a `.relative()` element, avoiding `BoxShadow` interior bleed on
+/// transparent/translucent controls.
+#[inline]
+pub fn apply_outline_focus_ring_with_gap<E: Styled + ParentElement>(
+    el: E,
+    focused: bool,
+    corner_radius_px: f32,
+    parent_border_px: f32,
+    gap_px: f32,
+    theme: &ComponentTheme,
+    surface_bg: Hsla,
+) -> E {
+    if !focused {
+        return el;
+    }
+    el.child(focus_ring_overlay_with_gap(
+        corner_radius_px,
+        parent_border_px,
+        gap_px,
+        theme,
+        surface_bg,
+    ))
 }
 
 /// Conditionally appends a border-only concentric WCAG 2.1 focus ring overlay onto a `.relative()`
@@ -512,12 +556,50 @@ pub fn apply_outline_focus_ring<E: Styled + ParentElement>(
     theme: &ComponentTheme,
     surface_bg: Hsla,
 ) -> E {
+    apply_outline_focus_ring_with_gap(
+        el,
+        focused,
+        corner_radius_px,
+        parent_border_px,
+        0.0,
+        theme,
+        surface_bg,
+    )
+}
+
+/// Builds a border-only flush inset WCAG 2.1 SC 1.4.11 (`>= 3.0:1`, `>= 4.5:1` in HC) focus ring
+/// overlay positioned inside a `.relative()` element so it is never clipped by `overflow_hidden()`
+/// ancestors and never bleeds into the element's interior fill.
+#[must_use]
+pub fn focus_ring_inset_overlay(
+    corner_radius_px: f32,
+    theme: &ComponentTheme,
+    surface_bg: Hsla,
+) -> Div {
+    let halo_color = resolve_outline_focus_ring_color(theme, surface_bg);
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(ui_rem(corner_radius_px.max(0.0)))
+        .border_2()
+        .border_color(halo_color)
+}
+
+/// Conditionally appends a border-only flush inset WCAG 2.1 focus ring overlay onto a
+/// `.relative()` element.
+#[inline]
+pub fn apply_inset_focus_ring<E: Styled + ParentElement>(
+    el: E,
+    focused: bool,
+    corner_radius_px: f32,
+    theme: &ComponentTheme,
+    surface_bg: Hsla,
+) -> E {
     if !focused {
         return el;
     }
-    el.child(focus_ring_overlay(
+    el.child(focus_ring_inset_overlay(
         corner_radius_px,
-        parent_border_px,
         theme,
         surface_bg,
     ))
@@ -618,6 +700,28 @@ mod tests {
                 "outline focus ring contrast {ratio:.2} < {min_expected} (hc={})",
                 theme.high_contrast
             );
+
+            let mut gap_overlay = focus_ring_overlay_with_gap(6.0, 0.0, 1.0, &theme, theme.surface);
+            assert!(gap_overlay.style().background.is_none());
+            assert!(gap_overlay.style().border_color.is_some());
+            assert!(matches!(
+                gap_overlay.style().inset.top,
+                Some(gpui_kit::Length::Definite(
+                    gpui_kit::DefiniteLength::Absolute(gpui_kit::AbsoluteLength::Rems(_))
+                ))
+            ));
+            assert!(matches!(
+                gap_overlay.style().corner_radii.top_left,
+                Some(gpui_kit::AbsoluteLength::Rems(_))
+            ));
+
+            let mut inset_overlay = focus_ring_inset_overlay(6.0, &theme, theme.surface);
+            assert!(inset_overlay.style().background.is_none());
+            assert!(inset_overlay.style().border_color.is_some());
+            assert!(matches!(
+                inset_overlay.style().corner_radii.top_left,
+                Some(gpui_kit::AbsoluteLength::Rems(_))
+            ));
         }
     }
 

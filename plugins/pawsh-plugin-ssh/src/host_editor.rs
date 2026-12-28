@@ -811,7 +811,7 @@ pub fn render_host_editor_modal(
         footer = footer.justify_between().child(
             Button::new("ssh-host-editor-delete", view.msg(SshKey::EditorDelete), ct)
                 .variant(ButtonVariant::DangerOutline)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .icon(IconName::Trash)
                 .motion(motion)
                 .on_click(move |window, cx| {
@@ -836,7 +836,7 @@ pub fn render_host_editor_modal(
             .child(
                 Button::new("ssh-host-editor-cancel", view.msg(SshKey::EditorCancel), ct)
                     .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Md)
+                    .size(ControlSize::Sm)
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cancel_sink(ACTIONS.message(SshUiMessage::CancelHostEditor), window, cx);
@@ -853,7 +853,7 @@ pub fn render_host_editor_modal(
                     ct,
                 )
                 .variant(ButtonVariant::Primary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(move |window, cx| {
                     save_sink(ACTIONS.message(SshUiMessage::SubmitHostEditor), window, cx);

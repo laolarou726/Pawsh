@@ -549,8 +549,7 @@ pub fn render_remote_search_panel(
         })
         .child(
             IconButton::new(format!("sftp-{slug}-rsearch-close"), IconName::Close, ct)
-                .box_size(20.0)
-                .icon_size(11.0)
+                .size(ControlSize::Xs)
                 .motion(motion)
                 .on_click(dispatch(sink, SftpUiMsg::ToggleRemoteSearch(key))),
         );

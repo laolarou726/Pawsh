@@ -1211,8 +1211,7 @@ fn render_container_row(
             primary_btns = primary_btns.child(
                 IconButton::new(("ctr-split", elem_id), IconName::SplitHorizontal, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(20.0)
-                    .icon_size(12.0)
+                    .size(ControlSize::Xs)
                     .tooltip(I18nUiExt::msg(i18n, ContainersKey::TooltipExecSplit))
                     .motion(motion)
                     .on_click(move |window, cx| {
@@ -1272,8 +1271,7 @@ fn render_container_row(
             .child(
                 IconButton::new(("ctr-stop", elem_id), IconName::Square, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(20.0)
-                    .icon_size(12.0)
+                    .size(ControlSize::Xs)
                     .disabled(is_busy)
                     .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStop))
                     .motion(motion)
@@ -1293,8 +1291,7 @@ fn render_container_row(
             .child(
                 IconButton::new(("ctr-restart", elem_id), IconName::RotateCcw, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(20.0)
-                    .icon_size(12.0)
+                    .size(ControlSize::Xs)
                     .disabled(is_busy)
                     .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionRestart))
                     .motion(motion)
@@ -1318,8 +1315,7 @@ fn render_container_row(
         mgmt_btns = mgmt_btns.child(
             IconButton::new(("ctr-start", elem_id), IconName::Play, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .disabled(is_busy)
                 .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStart))
                 .motion(motion)
@@ -1352,8 +1348,7 @@ fn render_container_row(
         .child(
             IconButton::new(("ctr-stats", elem_id), IconName::Activity, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStats))
                 .motion(motion)
                 .on_click(move |w, cx| {
@@ -1371,8 +1366,7 @@ fn render_container_row(
         .child(
             IconButton::new(("ctr-inspect", elem_id), IconName::Info, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionInspect))
                 .motion(motion)
                 .on_click(move |w, cx| {
@@ -1396,8 +1390,7 @@ fn render_container_row(
         mgmt_btns = mgmt_btns.child(
             IconButton::new(("ctr-ports", elem_id), IconName::Globe, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionPorts))
                 .motion(motion)
                 .on_click(move |w, cx| {
@@ -1418,8 +1411,7 @@ fn render_container_row(
     mgmt_btns = mgmt_btns.child(
         IconButton::new(("ctr-remove", elem_id), IconName::Trash, ct)
             .variant(ButtonVariant::Ghost)
-            .box_size(20.0)
-            .icon_size(12.0)
+            .size(ControlSize::Xs)
             .disabled(is_busy)
             .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionRemove))
             .motion(motion)
@@ -1645,8 +1637,7 @@ fn render_pod_card(pod: &KubePodInfo, pod_idx: usize, ctx: &ContainersSidebarCtx
         .child(
             IconButton::new(("pod-pf", pod_idx), IconName::Route, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .active(active_pf_count > 0)
                 .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionPortForward))
                 .motion(motion)
@@ -1666,8 +1657,7 @@ fn render_pod_card(pod: &KubePodInfo, pod_idx: usize, ctx: &ContainersSidebarCtx
         .child(
             IconButton::new(("pod-stats", pod_idx), IconName::Activity, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStats))
                 .motion(motion)
                 .on_click(move |w, cx| {
@@ -1685,8 +1675,7 @@ fn render_pod_card(pod: &KubePodInfo, pod_idx: usize, ctx: &ContainersSidebarCtx
         .child(
             IconButton::new(("pod-inspect", pod_idx), IconName::Info, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionInspect))
                 .motion(motion)
                 .on_click(move |w, cx| {
@@ -1704,8 +1693,7 @@ fn render_pod_card(pod: &KubePodInfo, pod_idx: usize, ctx: &ContainersSidebarCtx
         .child(
             IconButton::new(("pod-delete", pod_idx), IconName::Trash, ct)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .disabled(is_busy)
                 .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionDeletePod))
                 .motion(motion)

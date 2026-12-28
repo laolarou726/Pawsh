@@ -9,7 +9,7 @@
 
 use crate::a11y::{
     A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingKeyHandler,
-    RovingOrientation, apply_focus_ring, focus_ring_style, is_activation_key,
+    RovingOrientation, apply_inset_focus_ring, is_activation_key,
     roving_direction_for_key,
 };
 use crate::button::{ButtonVariant, IconButton};
@@ -486,17 +486,9 @@ impl RenderOnce for TabPill {
                             d.hover(move |s| s.bg(hover_bg_target).text_color(hover_fg_target))
                         })
                         .when(show_focus_ring, |d| {
-                            let mut shadows = if active {
-                                theme.control_shadow()
-                            } else {
-                                Vec::new()
-                            };
-                            shadows.extend(focus_ring_style(&theme, theme.surface).shadows);
-                            d.shadow(shadows)
+                            apply_inset_focus_ring(d, true, theme.radius_sm, &theme, theme.surface)
                         })
-                        .when(!show_focus_ring && active, |d| {
-                            d.shadow(theme.control_shadow())
-                        })
+                        .when(active, |d| d.shadow(theme.control_shadow()))
                         .when_some(focus_handle, |d, fh| {
                             let key_select = on_select.clone();
                             let key_roving = on_roving_key;
@@ -879,7 +871,15 @@ impl RenderOnce for NavRailItem {
                             .flex()
                             .items_center()
                             .gap(ui_rem(m.nav_item_gap))
-                            .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme));
+                            .when(show_focus_ring, |d| {
+                                apply_inset_focus_ring(
+                                    d,
+                                    true,
+                                    theme.radius_sm,
+                                    &theme,
+                                    theme.surface,
+                                )
+                            });
 
                         // Animated left active accent bar
                         if clamped > 0.02 {

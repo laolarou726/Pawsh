@@ -22,7 +22,7 @@ use pawsh_ui::components::{
 use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, WhenExt,
+    AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_TOOLBAR, IconName, WhenExt,
     WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
@@ -202,7 +202,7 @@ pub fn render_shortcuts_hud_overlay(
                     ct,
                 )
                 .variant(ButtonVariant::Subtle)
-                .size(ControlSize::Xs)
+                .size(ControlSize::Sm)
                 .icon(IconName::Edit)
                 .tooltip(view.msg(ShortcutsHudKey::HudEditKeybindingsTooltip))
                 .motion(motion)
@@ -211,9 +211,7 @@ pub fn render_shortcuts_hud_overlay(
             .child(
                 IconButton::new("shortcuts-hud-settings-btn", IconName::Sliders, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(26.0)
-                    .icon_size(ICON_SM)
-                    .radius(6.0)
+                    .size(ControlSize::Sm)
                     .tooltip(view.msg(ShortcutsHudKey::HudSettingsTooltip))
                     .motion(motion)
                     .on_click(dispatch_msg(sink, HudMessage::OpenSettings)),
@@ -226,7 +224,7 @@ pub fn render_shortcuts_hud_overlay(
                 ct,
             )
             .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Xs)
+            .size(ControlSize::Sm)
             .icon(IconName::Pin)
             .tooltip(view.msg(ShortcutsHudKey::HudPinTooltip))
             .motion(motion)
@@ -237,9 +235,7 @@ pub fn render_shortcuts_hud_overlay(
     header_right = header_right.child(
         IconButton::new("shortcuts-hud-close-btn", IconName::Close, ct)
             .variant(ButtonVariant::Ghost)
-            .box_size(26.0)
-            .icon_size(ICON_SM)
-            .radius(6.0)
+            .size(ControlSize::Sm)
             .tooltip(view.msg(ShortcutsHudKey::HudCloseTooltip))
             .motion(motion)
             .on_click(dispatch_msg(sink, HudMessage::CloseHud)),

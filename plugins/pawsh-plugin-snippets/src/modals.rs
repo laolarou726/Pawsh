@@ -545,12 +545,14 @@ pub fn render_param_prompt_modal(
         .child(
             Button::new("snippets-param-cancel", view.msg(CoreKey::CommonCancel), ct)
                 .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(dispatch(sink, SnippetsMessage::CancelParamPrompt)),
         )
         .child(
             Button::new("snippets-param-confirm", confirm_label, ct)
                 .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
                 .icon(IconName::Check)
                 .motion(motion)
                 .on_click(dispatch(sink, SnippetsMessage::ConfirmParamPrompt)),
@@ -798,12 +800,14 @@ pub fn render_editor_modal(
         .child(
             Button::new("snippets-ed-cancel", view.msg(CoreKey::CommonCancel), ct)
                 .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(dispatch(sink, SnippetsMessage::CancelEditor)),
         )
         .child(
             Button::new("snippets-ed-save", view.msg(CoreKey::CommonSave), ct)
                 .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
                 .icon(IconName::Check)
                 .motion(motion)
                 .on_click(dispatch(sink, SnippetsMessage::SaveEditor)),

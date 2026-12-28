@@ -236,8 +236,8 @@ pub(super) fn render_profile_row(
             action_pill = action_pill.child(
                 IconButton::new(("ssh-sav-pill-totp", key), IconName::ShieldCheck, ct)
                     .variant(ButtonVariant::Ghost)
-                    .box_size(20.0)
-                    .icon_size(12.0)
+                    .box_size(21.0)
+                    .icon_size(13.0)
                     .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipOpenTotp))
                     .motion(motion)
                     .on_click(move |window, cx| {

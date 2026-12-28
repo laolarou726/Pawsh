@@ -738,7 +738,7 @@ pub fn render_totp_code_modal(
         .child(
             Button::new("ssh-totp-modal-close", view.msg(SshKey::TooltipClose), ct)
                 .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(move |window, cx| {
                     close_sink(ACTIONS.message(SshUiMessage::CloseTotpViewer), window, cx);

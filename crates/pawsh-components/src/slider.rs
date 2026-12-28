@@ -7,7 +7,7 @@
 
 use crate::a11y::{
     A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingOrientation,
-    apply_focus_ring, roving_direction_for_key,
+    apply_inset_focus_ring, roving_direction_for_key,
 };
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::IconSource;
@@ -662,6 +662,7 @@ impl RenderOnce for Slider {
             .aria_max_numeric_value(1.0)
             .aria_numeric_value(f64::from(normalized))
             .aria_numeric_value_step(0.05)
+            .relative()
             .when_some(self.a11y.label, StatefulInteractiveElement::aria_label)
             .w_full()
             .flex_1()
@@ -673,7 +674,15 @@ impl RenderOnce for Slider {
             .rounded(ui_rem(self.theme.radius_sm))
             .flex()
             .items_center()
-            .when(show_focus_ring, |d| apply_focus_ring(d, true, &self.theme))
+            .when(show_focus_ring, |d| {
+                apply_inset_focus_ring(
+                    d,
+                    true,
+                    self.theme.radius_sm,
+                    &self.theme,
+                    self.theme.surface,
+                )
+            })
             .when_some(self.focus_handle, |d, fh| {
                 d.track_focus(&fh)
                     .on_key_down(move |ev: &KeyDownEvent, window, cx| {

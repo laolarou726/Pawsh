@@ -193,6 +193,7 @@ pub fn render_import_export_modal(
                 .child(
                     Button::new("snippets-io-cancel", view.msg(CoreKey::CommonClose), ct)
                         .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
                         .motion(motion)
                         .on_click(dispatch(sink, SnippetsMessage::CloseImportExport)),
                 )
@@ -203,6 +204,7 @@ pub fn render_import_export_modal(
                         ct,
                     )
                     .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
                     .icon(IconName::Download)
                     .disabled(export_count == 0)
                     .motion(motion)
@@ -369,6 +371,7 @@ pub fn render_import_export_modal(
                 .child(
                     Button::new("snippets-io-cancel", view.msg(CoreKey::CommonCancel), ct)
                         .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
                         .motion(motion)
                         .on_click(dispatch(sink, SnippetsMessage::CloseImportExport)),
                 )
@@ -379,6 +382,7 @@ pub fn render_import_export_modal(
                         ct,
                     )
                     .variant(ButtonVariant::Primary)
+                    .size(ControlSize::Sm)
                     .icon(IconName::Check)
                     .disabled(io_state.preview.is_none())
                     .motion(motion)
@@ -813,6 +817,7 @@ pub fn render_host_group_confirm_modal(
         .child(
             Button::new("snippets-grp-cancel", view.msg(CoreKey::CommonCancel), ct)
                 .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(dispatch(sink, SnippetsMessage::CancelHostGroupConfirm)),
         )
@@ -827,6 +832,7 @@ pub fn render_host_group_confirm_modal(
             } else {
                 ButtonVariant::Primary
             })
+            .size(ControlSize::Sm)
             .icon(IconName::Play)
             .disabled(!can_run)
             .motion(motion)

@@ -796,7 +796,7 @@ pub fn render_host_importer_modal(
         .child(
             Button::new("ssh-import-close", view.msg(SshKey::EditorCancel), ct)
                 .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(move |window, cx| {
                     close_sink(
@@ -809,7 +809,7 @@ pub fn render_host_importer_modal(
         .child(
             Button::new("ssh-import-commit", merge_label, ct)
                 .variant(ButtonVariant::Primary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .icon(IconName::FileInput)
                 .disabled(selected_count == 0)
                 .motion(motion)

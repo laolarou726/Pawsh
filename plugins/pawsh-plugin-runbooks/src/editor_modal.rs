@@ -350,12 +350,14 @@ pub fn render_editor_modal(
         .child(
             Button::new("runbooks-ed-cancel", view.msg(CoreKey::CommonCancel), ct)
                 .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(dispatch(sink, RunbooksMessage::CancelEditor)),
         )
         .child(
             Button::new("runbooks-ed-save", view.msg(CoreKey::CommonSave), ct)
                 .variant(ButtonVariant::Primary)
+                .size(ControlSize::Sm)
                 .icon(IconName::Check)
                 .motion(motion)
                 .on_click(dispatch(sink, RunbooksMessage::SaveEditor)),

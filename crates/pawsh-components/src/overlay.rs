@@ -12,7 +12,7 @@
 
 use crate::a11y::{
     A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingKeyHandler,
-    RovingOrientation, apply_focus_ring, focus_ring_style, is_activation_key, is_escape_key,
+    RovingOrientation, apply_inset_focus_ring, is_activation_key, is_escape_key,
     roving_direction_for_key,
 };
 use crate::acrylic::{AcrylicBackdrop, AcrylicSurfaceKind, BackdropQualityTier};
@@ -236,10 +236,7 @@ impl RenderOnce for Modal {
                 .focus_handle
                 .as_ref()
                 .is_some_and(|fh| fh.is_focused(window));
-        let mut card_shadows = self.theme.modal_shadow(&policy);
-        if show_focus_ring {
-            card_shadows.extend(focus_ring_style(&self.theme, self.theme.modal_bg).shadows);
-        }
+        let card_shadows = self.theme.modal_shadow(&policy);
 
         let metrics = ViewportScaleMetrics::from_window(window);
         let card_max_h = match self.max_height {
@@ -268,6 +265,15 @@ impl RenderOnce for Modal {
             .border_1()
             .border_color(self.theme.border_overlay)
             .shadow(card_shadows)
+            .when(show_focus_ring, |d| {
+                apply_inset_focus_ring(
+                    d,
+                    true,
+                    self.theme.radius_lg,
+                    &self.theme,
+                    self.theme.modal_bg,
+                )
+            })
             .flex()
             .flex_col()
             .when_some(self.focus_handle, |d, fh| {
@@ -987,8 +993,7 @@ impl RenderOnce for Toast {
             let dismiss_btn_id = element_group_name("toast-dismiss", &self.id);
             let mut dismiss_btn = IconButton::new(dismiss_btn_id, close_ic, &self.theme)
                 .variant(ButtonVariant::Ghost)
-                .box_size(20.0)
-                .icon_size(12.0)
+                .size(ControlSize::Xs)
                 .motion(policy)
                 .on_click(move |w, cx| cb(w, cx));
             if let Some(tip) = self.dismiss_tooltip {
@@ -1618,6 +1623,7 @@ impl RenderOnce for ListRow {
 
                     let mut row = root
                         .id("list-row-body")
+                        .relative()
                         .w_full()
                         .min_w(ui_rem(0.0))
                         .px(ui_rem(row_metrics.list_row_px))
@@ -1634,7 +1640,9 @@ impl RenderOnce for ListRow {
                         .flex()
                         .items_center()
                         .gap(ui_rem(8.0))
-                        .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
+                        .when(show_focus_ring, |d| {
+                            apply_inset_focus_ring(d, true, theme.radius_sm, &theme, theme.surface)
+                        })
                         .when_some(status_color, |d, color| {
                             d.child(
                                 div()

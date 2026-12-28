@@ -17,7 +17,7 @@ use pawsh_ui::components::{
     SectionHeader, SegmentedControl, SegmentedItem, TextInput, Tone, labeled_field, labeled_input,
 };
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, ICON_SM, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
@@ -464,8 +464,7 @@ fn render_saved_profile_row(
                 .child(
                     IconButton::new(("mosh-fav", idx), IconName::Star, ct)
                         .variant(ButtonVariant::Ghost)
-                        .box_size(24.0)
-                        .icon_size(ICON_SM)
+                        .size(ControlSize::Xs)
                         .active(profile.favorite)
                         .tooltip(view.msg(MoshKey::ModalTooltipFavorite))
                         .motion(motion)
@@ -480,8 +479,7 @@ fn render_saved_profile_row(
                 .child(
                     IconButton::new(("mosh-edit", idx), IconName::Edit, ct)
                         .variant(ButtonVariant::Ghost)
-                        .box_size(24.0)
-                        .icon_size(ICON_SM)
+                        .size(ControlSize::Xs)
                         .active(is_editing)
                         .tooltip(view.msg(MoshKey::ModalTooltipEdit))
                         .motion(motion)
@@ -497,8 +495,7 @@ fn render_saved_profile_row(
                     IconButton::new(("mosh-del", idx), IconName::Trash, ct)
                         .variant(ButtonVariant::Ghost)
                         .danger_hover(true)
-                        .box_size(24.0)
-                        .icon_size(ICON_SM)
+                        .size(ControlSize::Xs)
                         .tooltip(view.msg(MoshKey::ModalTooltipDelete))
                         .motion(motion)
                         .on_click(move |window, cx| {

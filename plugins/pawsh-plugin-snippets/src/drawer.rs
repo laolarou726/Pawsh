@@ -1491,9 +1491,7 @@ fn render_snippet_card_owned(
                 .child(
                     IconButton::new(("snip-group-run", idx), IconName::Server, ct)
                         .variant(ButtonVariant::Ghost)
-                        .box_size(24.0)
-                        .icon_size(12.5)
-                        .radius(5.0)
+                        .size(ControlSize::Sm)
                         .tooltip(labels.tooltip_host_group.clone())
                         .motion(motion)
                         .on_click(make_launch(ExecutionMode::HostGroup)),

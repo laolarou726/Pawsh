@@ -5,12 +5,14 @@
 //! optional GPUI tooltips, and smooth retargetable selection/rotation transitions.
 
 use crate::a11y::{
-    A11yProps, ComponentA11yRole, FocusableControl, apply_focus_ring, is_activation_key,
+    A11yProps, ComponentA11yRole, FocusableControl, apply_outline_focus_ring_with_gap,
+    focus_ring_overlay_with_gap, is_activation_key,
 };
 use crate::icon::{Icon, IconSource, render_svg_icon};
 use crate::overlay::TooltipView;
 use crate::scale::{UiScale, ui_rem};
 use crate::tokens::{ClickHandler, ComponentTheme, ControlSize, Tone, WhenExt, resolve_motion};
+use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::{
@@ -491,12 +493,12 @@ impl RenderOnce for Button {
                 .text_size(ui_rem(font_px))
                 .font_weight(font_weight)
                 .disabled(disabled)
+                .focus_ring(false)
                 .when(full_width, |b| {
                     b.w_full().min_w(ui_rem(0.0)).overflow_hidden()
                 })
                 .when(!full_width, Styled::flex_shrink_0)
                 .when(palette.has_border, |b| b.border_1().border_color(border))
-                .when(show_focus_ring, |b| apply_focus_ring(b, true, &theme))
                 .when(selected, |b| b.aria_selected(true))
                 .when(!disabled, Styled::cursor_pointer)
                 .child(content);
@@ -542,8 +544,20 @@ impl RenderOnce for Button {
             if let Some((tip_text, tip_shortcut)) = tooltip {
                 div()
                     .id("btn-tip-wrap")
+                    .relative()
                     .when(full_width, |d| d.w_full().min_w(ui_rem(0.0)))
                     .when(!full_width, Styled::flex_shrink_0)
+                    .when(show_focus_ring, |d| {
+                        apply_outline_focus_ring_with_gap(
+                            d,
+                            true,
+                            ctrl.radius,
+                            0.0,
+                            1.0,
+                            &theme,
+                            theme.surface,
+                        )
+                    })
                     .tooltip(move |_window, cx| {
                         let p = resolve_motion(motion_override, cx);
                         cx.new(|_| {
@@ -552,6 +566,20 @@ impl RenderOnce for Button {
                         .into()
                     })
                     .child(btn)
+                    .into_any_element()
+            } else if show_focus_ring {
+                div()
+                    .relative()
+                    .when(full_width, |d| d.w_full().min_w(ui_rem(0.0)))
+                    .when(!full_width, Styled::flex_shrink_0)
+                    .child(btn)
+                    .child(focus_ring_overlay_with_gap(
+                        ctrl.radius,
+                        0.0,
+                        1.0,
+                        &theme,
+                        theme.surface,
+                    ))
                     .into_any_element()
             } else {
                 btn.into_any_element()
@@ -827,8 +855,8 @@ impl RenderOnce for IconButton {
                 .bg(bg)
                 .text_color(cur_fg)
                 .disabled(disabled)
+                .focus_ring(false)
                 .when(palette.has_border, |d| d.border_1().border_color(border))
-                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                 .when(!disabled, Styled::cursor_pointer)
                 .when_some(
                     a11y_label,
@@ -895,7 +923,19 @@ impl RenderOnce for IconButton {
             if let Some((tip_text, tip_shortcut)) = tooltip {
                 div()
                     .id("ibtn-tip-wrap")
+                    .relative()
                     .flex_shrink_0()
+                    .when(show_focus_ring, |d| {
+                        apply_outline_focus_ring_with_gap(
+                            d,
+                            true,
+                            radius,
+                            0.0,
+                            1.0,
+                            &theme,
+                            theme.surface,
+                        )
+                    })
                     .tooltip(move |_window, cx| {
                         let p = resolve_motion(motion_override, cx);
                         cx.new(|_| {
@@ -904,6 +944,19 @@ impl RenderOnce for IconButton {
                         .into()
                     })
                     .child(btn)
+                    .into_any_element()
+            } else if show_focus_ring {
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .child(btn)
+                    .child(focus_ring_overlay_with_gap(
+                        radius,
+                        0.0,
+                        1.0,
+                        &theme,
+                        theme.surface,
+                    ))
                     .into_any_element()
             } else {
                 btn.into_any_element()
@@ -1077,6 +1130,7 @@ impl RenderOnce for SplitButton {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(fg)
                     .disabled(disabled)
+                    .focus_ring(false)
                     .when(!disabled, Styled::cursor_pointer)
                     .child(content);
                 if !disabled {
@@ -1124,6 +1178,7 @@ impl RenderOnce for SplitButton {
                 .bg(bg)
                 .text_color(fg)
                 .disabled(disabled)
+                .focus_ring(false)
                 .when(!disabled, Styled::cursor_pointer)
                 .child(
                     with_motion_value(
@@ -1489,7 +1544,6 @@ impl RenderOnce for Chip {
                                 .justify_center()
                                 .when_some(max_width, |d, w| d.max_w(ui_rem(w)).overflow_hidden())
                                 .when(bordered, |d| d.border_1().border_color(final_border))
-                                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                                 .child(content);
                             passive_el.into_any_element()
                         } else {
@@ -1507,9 +1561,9 @@ impl RenderOnce for Chip {
                                 .text_size(ui_rem(font_px))
                                 .font_weight(label_weight)
                                 .disabled(disabled)
+                                .focus_ring(false)
                                 .when_some(max_width, |d, w| d.max_w(ui_rem(w)).overflow_hidden())
                                 .when(bordered, |d| d.border_1().border_color(final_border))
-                                .when(show_focus_ring, |d| apply_focus_ring(d, true, &theme))
                                 .when(active, |d| d.aria_selected(true))
                                 .when(interactive, Styled::cursor_pointer)
                                 .child(content);
@@ -1558,7 +1612,19 @@ impl RenderOnce for Chip {
                             root.child(
                                 div()
                                     .id("chip-tip-wrap")
+                                    .relative()
                                     .flex_shrink_0()
+                                    .when(show_focus_ring, |d| {
+                                        apply_outline_focus_ring_with_gap(
+                                            d,
+                                            true,
+                                            radius_px,
+                                            0.0,
+                                            1.0,
+                                            &theme,
+                                            theme.surface,
+                                        )
+                                    })
                                     .tooltip(move |_window, cx| {
                                         let p = resolve_motion(motion_override, cx);
                                         cx.new(|_| {
@@ -1572,6 +1638,20 @@ impl RenderOnce for Chip {
                                         .into()
                                     })
                                     .child(el),
+                            )
+                        } else if show_focus_ring {
+                            root.child(
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .child(el)
+                                    .child(focus_ring_overlay_with_gap(
+                                        radius_px,
+                                        0.0,
+                                        1.0,
+                                        &theme,
+                                        theme.surface,
+                                    )),
                             )
                         } else {
                             root.child(el)

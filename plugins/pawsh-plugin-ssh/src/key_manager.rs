@@ -651,7 +651,7 @@ pub fn render_key_manager_modal(
         .child(
             Button::new("ssh-keymgr-close", view.msg(SshKey::TooltipClose), ct)
                 .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Md)
+                .size(ControlSize::Sm)
                 .motion(motion)
                 .on_click(move |window, cx| {
                     close_sink(
@@ -674,7 +674,7 @@ pub fn render_key_manager_modal(
             right_actions = right_actions.child(
                 Button::new("ssh-keymgr-gen-submit", label, ct)
                     .variant(ButtonVariant::Primary)
-                    .size(ControlSize::Md)
+                    .size(ControlSize::Sm)
                     .icon(IconName::Key)
                     .disabled(runtime.generating)
                     .motion(motion)
@@ -703,7 +703,7 @@ pub fn render_key_manager_modal(
             right_actions = right_actions.child(
                 Button::new("ssh-keymgr-copyid-submit", label, ct)
                     .variant(ButtonVariant::Primary)
-                    .size(ControlSize::Md)
+                    .size(ControlSize::Sm)
                     .icon(IconName::Send)
                     .disabled(!can_deploy)
                     .motion(motion)

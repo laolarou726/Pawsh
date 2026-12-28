@@ -21,7 +21,7 @@ use pawsh_plugin_api::{
     TitlebarButtonDescriptor, TitlebarSlot, WorkspaceHub,
 };
 use pawsh_term::LocalProfileKind;
-use pawsh_ui::icons::{ICON_SM, ICON_TOOLBAR, IconName, render_icon};
+use pawsh_ui::icons::{ICON_TOOLBAR, IconName, render_icon};
 use pawsh_ui::theme_runtime::{ResolvedTheme, resolve_color_tag, rgb_to_hsla, status_dot_color};
 use pawsh_ui::ui_rem;
 #[cfg(target_os = "macos")]
@@ -1238,7 +1238,7 @@ fn render_right_toolbar(
                     )
                     .variant(ButtonVariant::Ghost)
                     .box_size(btn_box)
-                    .icon_size(ICON_SM)
+                    .icon_size(ICON_TOOLBAR)
                     .active(pinned)
                     .tooltip(keep_open_tip)
                     .motion(*view.motion)
@@ -1270,7 +1270,7 @@ fn render_right_toolbar(
                     )
                     .variant(ButtonVariant::Ghost)
                     .box_size(btn_box)
-                    .icon_size(ICON_SM)
+                    .icon_size(ICON_TOOLBAR)
                     .active(true)
                     .tooltip(view.msg(WorkbenchKey::TooltipExitQuakeMode))
                     .motion(*view.motion)
@@ -1307,7 +1307,7 @@ fn render_right_toolbar(
                         )
                         .variant(ButtonVariant::Ghost)
                         .box_size(btn_box)
-                        .icon_size(ICON_SM)
+                        .icon_size(ICON_TOOLBAR)
                         .tooltip_with_shortcut(
                             view.msg(WorkbenchKey::TooltipNewWindow),
                             if cfg!(target_os = "macos") {
@@ -1340,7 +1340,7 @@ fn render_right_toolbar(
                         IconButton::new("titlebar-always-on-top", IconName::Pin, &settings_theme)
                             .variant(ButtonVariant::Ghost)
                             .box_size(btn_box)
-                            .icon_size(ICON_SM)
+                            .icon_size(ICON_TOOLBAR)
                             .active(always_on_top)
                             .tooltip_with_shortcut(
                                 pin_tip,
