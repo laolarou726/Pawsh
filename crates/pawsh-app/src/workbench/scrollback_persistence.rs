@@ -757,7 +757,7 @@ mod platform_keychain {
 mod platform_keychain {
     use super::{ScrollbackKeyStore, ScrollbackPersistenceError, SystemScrollbackKeyStore};
     use std::ptr;
-    use windows::Win32::Foundation::ERROR_NOT_FOUND;
+    use windows::Win32::Foundation::{ERROR_NOT_FOUND, FILETIME};
     use windows::Win32::Security::Credentials::{
         CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW,
         CredFree, CredReadW, CredWriteW,
@@ -824,7 +824,7 @@ mod platform_keychain {
                 Type: CRED_TYPE_GENERIC,
                 TargetName: PWSTR(target_w.as_mut_ptr()),
                 Comment: PWSTR::null(),
-                LastWritten: Default::default(),
+                LastWritten: FILETIME::default(),
                 CredentialBlobSize: 32,
                 CredentialBlob: blob.as_mut_ptr(),
                 Persist: CRED_PERSIST_LOCAL_MACHINE,

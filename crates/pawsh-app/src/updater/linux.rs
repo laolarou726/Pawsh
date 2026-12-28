@@ -538,7 +538,8 @@ fn set_executable_permissions(path: &Path) -> Result<(), UpdateError> {
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        std::fs::metadata(path)
+            .map_err(|err| UpdateError::Io(format!("staged executable missing: {err}")))?;
     }
     Ok(())
 }
