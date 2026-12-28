@@ -54,7 +54,16 @@ pub(super) fn append_core_and_plugin_records(
         AppSettingsKey::WorkspaceUiScaleTitle,
         Some(AppSettingsKey::WorkspaceUiScaleDesc),
         &[
-            "dpi", "scale", "zoom", "75%", "100%", "125%", "150%", "200%",
+            "dpi",
+            "scale",
+            "zoom",
+            "75%",
+            "100%",
+            "125%",
+            "150%",
+            "200%",
+            "界面缩放",
+            "缩放比例",
         ],
     );
     push_ws(
@@ -155,19 +164,56 @@ pub(super) fn append_core_and_plugin_records(
         AppSettingsKey::WorkspaceSectionSession,
         AppSettingsKey::WorkspaceRestoreTitle,
         None,
+        &["restore", "session", "恢复工作区", "会话恢复"],
+    );
+    push_ws(
+        out,
+        "workspace_restore",
+        AppSettingsKey::WorkspaceSectionSession,
+        AppSettingsKey::WorkspaceRestoreBoundsTitle,
+        None,
         &[
-            AppSettingsKey::WorkspaceRestoreBoundsTitle.key(),
-            AppSettingsKey::WorkspacePersistScrollbackTitle.key(),
+            "window bounds",
+            "window position",
+            "restore bounds",
+            "窗口位置",
+        ],
+    );
+    push_ws(
+        out,
+        "workspace_restore",
+        AppSettingsKey::WorkspaceSectionSession,
+        AppSettingsKey::WorkspacePersistScrollbackTitle,
+        Some(AppSettingsKey::WorkspacePersistScrollbackDesc),
+        &[
             AppSettingsKey::WorkspaceScrollbackMaxLinesTitle.key(),
-            AppSettingsKey::WorkspaceEncryptScrollbackTitle.key(),
-            AppSettingsKey::WorkspaceClosedHistoryTitle.key(),
-            "restore",
-            "reopen",
-            "closed tabs",
-            "session",
             "persist",
-            "encrypt",
-            "keychain",
+            "disk cache",
+            "reopen",
+            "持久化",
+            "重启保留",
+        ],
+    );
+    push_ws(
+        out,
+        "workspace_restore",
+        AppSettingsKey::WorkspaceSectionSession,
+        AppSettingsKey::WorkspaceEncryptScrollbackTitle,
+        Some(AppSettingsKey::WorkspaceEncryptScrollbackDesc),
+        &["encrypt", "keychain", "security", "加密", "钥匙串"],
+    );
+    push_ws(
+        out,
+        "workspace_restore",
+        AppSettingsKey::WorkspaceSectionSession,
+        AppSettingsKey::WorkspaceClosedHistoryTitle,
+        None,
+        &[
+            "closed tabs",
+            "reopen",
+            "ctrl+shift+t",
+            "已关闭标签",
+            "恢复标签",
         ],
     );
     push_ws(
@@ -185,6 +231,26 @@ pub(super) fn append_core_and_plugin_records(
             "height",
             "maximized",
             "window size",
+            "启动大小",
+            "窗口尺寸",
+            "最大化",
+        ],
+    );
+    push_ws(
+        out,
+        "window_modes",
+        AppSettingsKey::WorkspaceSectionWindow,
+        AppSettingsKey::WorkspaceActiveSessionsDisplayTitle,
+        None,
+        &[
+            AppSettingsKey::WorkspaceActiveSessionsTopTab.key(),
+            AppSettingsKey::WorkspaceActiveSessionsLeftList.key(),
+            AppSettingsKey::WorkspaceActiveSessionsBoth.key(),
+            "active sessions",
+            "tab bar",
+            "left list",
+            "标签栏",
+            "侧边会话列表",
         ],
     );
     push_ws(
@@ -193,18 +259,29 @@ pub(super) fn append_core_and_plugin_records(
         AppSettingsKey::WorkspaceSectionWindow,
         AppSettingsKey::WorkspaceAlwaysOnTopTitle,
         None,
+        &["pin window", "always on top", "置顶", "窗口置顶"],
+    );
+    push_ws(
+        out,
+        "window_modes",
+        AppSettingsKey::WorkspaceSectionWindow,
+        AppSettingsKey::WorkspaceMinimizeToTrayTitle,
+        None,
         &[
-            AppSettingsKey::WorkspaceActiveSessionsDisplayTitle.key(),
-            AppSettingsKey::WorkspaceActiveSessionsTopTab.key(),
-            AppSettingsKey::WorkspaceActiveSessionsLeftList.key(),
-            AppSettingsKey::WorkspaceActiveSessionsBoth.key(),
-            AppSettingsKey::WorkspaceMinimizeToTrayTitle.key(),
-            AppSettingsKey::WorkspaceAudioBellTitle.key(),
             "tray",
-            "pin window",
-            "always on top",
-            "bell",
+            "system tray",
+            "minimize to tray",
+            "托盘",
+            "最小化到托盘",
         ],
+    );
+    push_ws(
+        out,
+        "window_modes",
+        AppSettingsKey::WorkspaceSectionWindow,
+        AppSettingsKey::WorkspaceAudioBellTitle,
+        None,
+        &["bell", "audio bell", "beep", "系统响铃", "提示音"],
     );
     push_ws(
         out,
@@ -224,14 +301,23 @@ pub(super) fn append_core_and_plugin_records(
             AppSettingsKey::WorkspaceQuakeMonitorLabel.key(),
             AppSettingsKey::WorkspaceQuakeMonitorActive.key(),
             AppSettingsKey::WorkspaceQuakeMonitorPrimary.key(),
-            AppSettingsKey::WorkspaceQuakeHideOnBlurTitle.key(),
             "quake",
             "visor",
             "drop-down",
             "dropdown",
             "hotkey",
             "ctrl+`",
+            "下拉",
+            "下拉终端",
         ],
+    );
+    push_ws(
+        out,
+        "quake_visor",
+        AppSettingsKey::WorkspaceSectionQuake,
+        AppSettingsKey::WorkspaceQuakeHideOnBlurTitle,
+        None,
+        &["quake", "hide on blur", "auto hide", "失焦隐藏"],
     );
     push_ws(
         out,
@@ -254,6 +340,9 @@ pub(super) fn append_core_and_plugin_records(
             AppSettingsKey::WorkspaceQuakeHideAccessoryBarsTitle.key(),
             "zen",
             "compact",
+            "quake layout",
+            "下拉布局",
+            "禅模式",
         ],
     );
     push_ws(
@@ -268,6 +357,8 @@ pub(super) fn append_core_and_plugin_records(
             "pawsh mcp",
             "ipc",
             "agent",
+            "claude",
+            "cursor",
             "list_sessions",
             "read_scrollback",
             "send_text",
@@ -504,16 +595,29 @@ pub(super) fn append_core_and_plugin_records(
             Some(AppSettingsKey::UpdatesAutoCheck),
             AppSettingsKey::UpdatesAutoCheck,
             vec![
-                AppSettingsKey::UpdatesChannelSection.key().to_string(),
-                AppSettingsKey::UpdatesChannelStable.key().to_string(),
-                AppSettingsKey::UpdatesChannelPrerelease.key().to_string(),
                 AppSettingsKey::UpdatesIntervalSection.key().to_string(),
                 AppSettingsKey::UpdatesInterval6h.key().to_string(),
                 AppSettingsKey::UpdatesInterval24h.key().to_string(),
                 AppSettingsKey::UpdatesInterval168h.key().to_string(),
-                "beta".to_string(),
-                "stable".to_string(),
                 "auto update".to_string(),
+                "自动更新".to_string(),
+                "检查频率".to_string(),
+            ],
+        );
+        push_about(
+            out,
+            "update_prefs",
+            Some(AppSettingsKey::UpdatesChannelSection),
+            AppSettingsKey::UpdatesChannelSection,
+            vec![
+                AppSettingsKey::UpdatesChannelStable.key().to_string(),
+                AppSettingsKey::UpdatesChannelPrerelease.key().to_string(),
+                "beta".to_string(),
+                "prerelease".to_string(),
+                "stable".to_string(),
+                "更新通道".to_string(),
+                "测试版".to_string(),
+                "稳定版".to_string(),
             ],
         );
     }
@@ -531,6 +635,8 @@ pub(super) fn append_core_and_plugin_records(
             AppSettingsKey::AboutLicenseValue.key().to_string(),
             AppSettingsKey::AboutCopyInfo.key().to_string(),
             "mit".to_string(),
+            "版本信息".to_string(),
+            "诊断信息".to_string(),
             ctx.update_snapshot.platform.target.to_string(),
         ],
     );
@@ -548,12 +654,15 @@ pub(super) fn append_core_and_plugin_records(
             "import".to_string(),
             "backup".to_string(),
             "reset".to_string(),
+            "factory reset".to_string(),
+            "restore defaults".to_string(),
             "zip".to_string(),
             "schema".to_string(),
             "导出".to_string(),
             "导入".to_string(),
             "备份".to_string(),
             "重置".to_string(),
+            "恢复出厂".to_string(),
         ],
     );
     push_about(

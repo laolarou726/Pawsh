@@ -46,7 +46,17 @@ pub(super) fn append_terminal_records(
         AppSettingsKey::LanguageSection,
         None,
         &[
-            "english", "中文", "zh-cn", "locale", "language", "auto", "i18n",
+            "english",
+            "中文",
+            "简体中文",
+            "语言",
+            "界面语言",
+            "zh-cn",
+            "locale",
+            "language",
+            "auto",
+            "i18n",
+            "translation",
         ],
     );
 
@@ -58,12 +68,16 @@ pub(super) fn append_terminal_records(
         "pwsh".to_string(),
         "bash".to_string(),
         "zsh".to_string(),
+        "fish".to_string(),
         "cmd".to_string(),
         "wsl".to_string(),
         AppSettingsKey::ProfileAppearanceCustomize.key().to_string(),
         "profile appearance".to_string(),
         "per-profile".to_string(),
         "background image".to_string(),
+        "默认配置".to_string(),
+        "默认终端".to_string(),
+        "背景图".to_string(),
     ];
     for prof in &ctx.local_profiles.profiles {
         profile_kws.push(prof.name.clone());
@@ -95,6 +109,10 @@ pub(super) fn append_terminal_records(
         "cwd".to_string(),
         "directory".to_string(),
         "folder".to_string(),
+        "startup directory".to_string(),
+        "工作目录".to_string(),
+        "起始目录".to_string(),
+        "文件夹".to_string(),
     ];
     if let Some(ref wd) = ctx.view.terminal_settings.default_working_dir {
         wd_kws.push(wd.display().to_string());
@@ -138,6 +156,10 @@ pub(super) fn append_terminal_records(
             "fish",
             "pwsh",
             "nushell",
+            "shell 集成",
+            "自动集成",
+            "legacy cleanup",
+            "prompt marks",
         ],
     );
 
@@ -150,6 +172,10 @@ pub(super) fn append_terminal_records(
         "fallback".to_string(),
         "cjk".to_string(),
         "font family".to_string(),
+        "字体".to_string(),
+        "等宽字体".to_string(),
+        "中文字体".to_string(),
+        "回退字体".to_string(),
     ];
     for f in ctx.view.terminal_settings.font_chain() {
         font_kws.push(f);
@@ -180,18 +206,26 @@ pub(super) fn append_terminal_records(
     push_term(
         out,
         "typography",
-        AppSettingsKey::FontSection,
+        AppSettingsKey::FontTypographySection,
         AppSettingsKey::FontSizeSection,
         None,
-        &["font size", "zoom", "px", "typography"],
+        &[
+            "font size",
+            "zoom",
+            "px",
+            "pt",
+            "typography",
+            "字号",
+            "字体大小",
+        ],
     );
     push_term(
         out,
         "typography",
-        AppSettingsKey::FontSection,
+        AppSettingsKey::FontTypographySection,
         AppSettingsKey::FontLineHeightSection,
         None,
-        &["line spacing", "leading"],
+        &["line spacing", "leading", "line height", "行高", "行距"],
     );
     let mut lig_kws = vec![
         AppSettingsKey::FontOpenTypeFeatures.key().to_string(),
@@ -210,6 +244,8 @@ pub(super) fn append_terminal_records(
         "cv01".to_string(),
         "dlig".to_string(),
         "opentype".to_string(),
+        "ligature".to_string(),
+        "连字".to_string(),
     ];
     for feat in &ctx.view.terminal_settings.font_features {
         lig_kws.push(feat.clone());
@@ -220,7 +256,7 @@ pub(super) fn append_terminal_records(
         &term_tab_label,
         term_icon.clone(),
         Some("typography"),
-        Some(AppSettingsKey::FontSection.key()),
+        Some(AppSettingsKey::FontTypographySection.key()),
         AppSettingsKey::FontLigatures.key(),
         Some(AppSettingsKey::FontOpenTypeFeatures.key()),
         &lig_kws,
@@ -238,12 +274,28 @@ pub(super) fn append_terminal_records(
             AppSettingsKey::CursorShapeBlock.key(),
             AppSettingsKey::CursorShapeBeam.key(),
             AppSettingsKey::CursorShapeUnderline.key(),
-            AppSettingsKey::CursorBlinkSection.key(),
-            AppSettingsKey::CursorBlinkRateSection.key(),
-            "blink",
+            "cursor shape",
             "beam",
             "underline",
             "block",
+            "光标样式",
+            "光标形状",
+        ],
+    );
+    push_term(
+        out,
+        "cursor",
+        AppSettingsKey::CursorSection,
+        AppSettingsKey::CursorBlinkSection,
+        Some(AppSettingsKey::CursorBlinkRateSection),
+        &[
+            AppSettingsKey::CursorBlinkRateSection.key(),
+            "blink",
+            "blink rate",
+            "cursor blink",
+            "ms",
+            "光标闪烁",
+            "闪烁频率",
         ],
     );
     push_term(
@@ -252,7 +304,7 @@ pub(super) fn append_terminal_records(
         AppSettingsKey::CursorSection,
         AppSettingsKey::ToggleBoldAsBright,
         None,
-        &["ansi", "bold", "bright"],
+        &["ansi", "bold", "bright", "粗体", "高亮"],
     );
 
     #[cfg(target_os = "macos")]
@@ -294,12 +346,11 @@ pub(super) fn append_terminal_records(
             AppSettingsKey::ClipboardRightClickContextMenu.key(),
             AppSettingsKey::ClipboardRightClickQuickCopyPaste.key(),
             AppSettingsKey::ClipboardRightClickPaste.key(),
-            AppSettingsKey::ClipboardClickMoveCursorLabel.key(),
-            AppSettingsKey::ClipboardClickMoveCursorAlt.key(),
-            AppSettingsKey::ClipboardClickMoveCursorOption.key(),
-            AppSettingsKey::ClipboardClickMoveCursorClick.key(),
             "mouse",
             "right click",
+            "context menu",
+            "右键",
+            "右键粘贴",
         ],
     );
     push_term(
@@ -324,16 +375,42 @@ pub(super) fn append_terminal_records(
         out,
         "clipboard",
         AppSettingsKey::ClipboardSection,
-        AppSettingsKey::ToggleCopyOnSelect,
+        AppSettingsKey::ClipboardClickMoveCursorLabel,
         None,
         &[
-            AppSettingsKey::ToggleSmartCtrlC.key(),
-            AppSettingsKey::ToggleSmartCtrlCDesc.key(),
-            AppSettingsKey::ToggleCtrlVPaste.key(),
-            "sigint",
-            "ctrl+c",
-            "ctrl+v",
+            AppSettingsKey::ClipboardClickMoveCursorAlt.key(),
+            AppSettingsKey::ClipboardClickMoveCursorOption.key(),
+            AppSettingsKey::ClipboardClickMoveCursorClick.key(),
+            "click to move cursor",
+            "alt+click",
+            "option+click",
+            "mouse",
+            "点击移动光标",
         ],
+    );
+    push_term(
+        out,
+        "clipboard",
+        AppSettingsKey::ClipboardSection,
+        AppSettingsKey::ToggleCopyOnSelect,
+        None,
+        &["copy on select", "selection", "auto copy", "选中即复制"],
+    );
+    push_term(
+        out,
+        "clipboard",
+        AppSettingsKey::ClipboardSection,
+        AppSettingsKey::ToggleSmartCtrlC,
+        Some(AppSettingsKey::ToggleSmartCtrlCDesc),
+        &["sigint", "ctrl+c", "smart copy", "interrupt", "智能复制"],
+    );
+    push_term(
+        out,
+        "clipboard",
+        AppSettingsKey::ClipboardSection,
+        AppSettingsKey::ToggleCtrlVPaste,
+        None,
+        &["ctrl+v", "paste", "粘贴"],
     );
     push_term(
         out,
@@ -342,14 +419,29 @@ pub(super) fn append_terminal_records(
         AppSettingsKey::ToggleOsc52Clipboard,
         None,
         &[
-            AppSettingsKey::ClipboardReadPolicyLabel.key(),
+            "osc52",
+            "osc 52",
+            "clipboard write",
+            "tmux",
+            "vim",
+            "远程剪贴板",
+        ],
+    );
+    push_term(
+        out,
+        "clipboard",
+        AppSettingsKey::ClipboardSection,
+        AppSettingsKey::ClipboardReadPolicyLabel,
+        None,
+        &[
             AppSettingsKey::ClipboardReadPolicyDisabled.key(),
             AppSettingsKey::ClipboardReadPolicyPrompt.key(),
             AppSettingsKey::ClipboardReadPolicyAllow.key(),
             "osc52",
             "osc 52",
             "clipboard read",
-            "clipboard write",
+            "security",
+            "剪贴板读取",
         ],
     );
 
@@ -366,6 +458,8 @@ pub(super) fn append_terminal_records(
             "bracketed paste",
             "multiline",
             "paste safety",
+            "多行粘贴",
+            "粘贴保护",
         ],
     );
 
@@ -426,10 +520,19 @@ pub(super) fn append_terminal_records(
         &[
             AppSettingsKey::WindowCloseBehaviorConfirm.key(),
             AppSettingsKey::WindowCloseBehaviorExitNow.key(),
-            AppSettingsKey::ToggleShowRunningCommandInTitle.key(),
             "close confirmation",
-            "window title",
+            "exit",
+            "关闭确认",
+            "退出确认",
         ],
+    );
+    push_term(
+        out,
+        "window_title",
+        AppSettingsKey::WindowSection,
+        AppSettingsKey::ToggleShowRunningCommandInTitle,
+        None,
+        &["window title", "running command", "process", "窗口标题"],
     );
 
     push_term(
@@ -438,7 +541,7 @@ pub(super) fn append_terminal_records(
         AppSettingsKey::ScrollbackSection,
         AppSettingsKey::ScrollbackSection,
         None,
-        &["history", "buffer", "lines", "scrollback"],
+        &["history", "buffer", "lines", "scrollback", "回滚", "缓冲区"],
     );
 
     push_term(
@@ -447,48 +550,132 @@ pub(super) fn append_terminal_records(
         AppSettingsKey::HistorySection,
         AppSettingsKey::HistoryEnabledTitle,
         Some(AppSettingsKey::HistoryEnabledSubtitle),
+        &["command history", "命令历史", "历史记录"],
+    );
+    push_term(
+        out,
+        "history",
+        AppSettingsKey::HistorySection,
+        AppSettingsKey::HistoryGhostTextTitle,
+        Some(AppSettingsKey::HistoryGhostTextSubtitle),
         &[
-            AppSettingsKey::HistoryGhostTextTitle.key(),
-            AppSettingsKey::HistoryGhostTextSubtitle.key(),
-            AppSettingsKey::HistoryCtrlRModeTitle.key(),
+            "ghost text",
+            "autosuggestion",
+            "inline suggestion",
+            "autocomplete",
+            "幽灵文本",
+            "行内建议",
+        ],
+    );
+    push_term(
+        out,
+        "history",
+        AppSettingsKey::HistorySection,
+        AppSettingsKey::HistoryCtrlRModeTitle,
+        Some(AppSettingsKey::HistoryCtrlRModeSubtitle),
+        &[
             AppSettingsKey::HistoryCtrlRModeIntercept.key(),
             AppSettingsKey::HistoryCtrlRModeOff.key(),
-            AppSettingsKey::HistoryIgnoreSpaceTitle.key(),
-            AppSettingsKey::HistoryMaxEntriesTitle.key(),
-            AppSettingsKey::HistoryExcludeTitle.key(),
-            AppSettingsKey::HistoryClearTitle.key(),
-            "command history",
-            "ghost text",
             "ctrl+r",
-            "autosuggestion",
-            "exclude regex",
-            "clear history",
+            "reverse search",
+            "history search",
+            "反向搜索",
         ],
     );
     push_term(
         out,
-        "emulation",
-        AppSettingsKey::EmulationSection,
-        AppSettingsKey::TerminalTermTitle,
-        Some(AppSettingsKey::TerminalTermDesc),
+        "history",
+        AppSettingsKey::HistorySection,
+        AppSettingsKey::HistoryIgnoreSpaceTitle,
+        Some(AppSettingsKey::HistoryIgnoreSpaceSubtitle),
+        &["ignore space", "leading space", "private", "secret", "空格"],
+    );
+    push_term(
+        out,
+        "history",
+        AppSettingsKey::HistorySection,
+        AppSettingsKey::HistoryMaxEntriesTitle,
+        Some(AppSettingsKey::HistoryMaxEntriesSubtitle),
+        &["max entries", "retention", "limit", "历史上限"],
+    );
+    push_term(
+        out,
+        "history",
+        AppSettingsKey::HistorySection,
+        AppSettingsKey::HistoryExcludeTitle,
+        Some(AppSettingsKey::HistoryExcludeSubtitle),
         &[
-            "term",
-            "terminfo",
-            "pawsh",
-            "xterm-256color",
-            "xterm-direct",
-            "ssh",
-            "终端类型",
+            "exclude regex",
+            "filter",
+            "password",
+            "token",
+            "secret",
+            "排除正则",
         ],
     );
     push_term(
         out,
-        "emulation",
-        AppSettingsKey::EmulationSection,
-        AppSettingsKey::WordSeparatorsTitle,
-        Some(AppSettingsKey::WordSeparatorsDesc),
-        &["word", "separators", "double click", "selection", "分词符"],
+        "history",
+        AppSettingsKey::HistorySection,
+        AppSettingsKey::HistoryClearTitle,
+        None,
+        &[
+            AppSettingsKey::HistoryClearButton.key(),
+            "clear history",
+            "purge",
+            "清空历史",
+        ],
     );
+
+    let mut term_var_kws: Vec<String> = vec![
+        "term".to_string(),
+        "terminfo".to_string(),
+        "pawsh".to_string(),
+        "xterm-256color".to_string(),
+        "xterm-direct".to_string(),
+        "ssh".to_string(),
+        "终端类型".to_string(),
+    ];
+    if !ctx.view.terminal_settings.term.trim().is_empty() {
+        term_var_kws.push(ctx.view.terminal_settings.term.clone());
+    }
+    out.push(make_record(
+        SettingsSearchKind::Setting,
+        TAB_TERMINAL,
+        &term_tab_label,
+        term_icon.clone(),
+        Some("emulation"),
+        Some(AppSettingsKey::EmulationSection.key()),
+        AppSettingsKey::TerminalTermTitle.key(),
+        Some(AppSettingsKey::TerminalTermDesc.key()),
+        &term_var_kws,
+        &term_tab_bi,
+        i18n,
+    ));
+
+    let mut word_sep_kws: Vec<String> = vec![
+        "word".to_string(),
+        "separators".to_string(),
+        "double click".to_string(),
+        "selection".to_string(),
+        "分词符".to_string(),
+    ];
+    if !ctx.view.terminal_settings.word_separators.is_empty() {
+        word_sep_kws.push(ctx.view.terminal_settings.word_separators.clone());
+    }
+    out.push(make_record(
+        SettingsSearchKind::Setting,
+        TAB_TERMINAL,
+        &term_tab_label,
+        term_icon.clone(),
+        Some("emulation"),
+        Some(AppSettingsKey::EmulationSection.key()),
+        AppSettingsKey::WordSeparatorsTitle.key(),
+        Some(AppSettingsKey::WordSeparatorsDesc.key()),
+        &word_sep_kws,
+        &term_tab_bi,
+        i18n,
+    ));
     push_term(
         out,
         "emulation",
@@ -547,16 +734,27 @@ pub(super) fn append_terminal_records(
         AppSettingsKey::LoggingLevelInfo.key().to_string(),
         AppSettingsKey::LoggingLevelDebug.key().to_string(),
         AppSettingsKey::LoggingLevelTrace.key().to_string(),
-        AppSettingsKey::LoggingDirLabel.key().to_string(),
-        AppSettingsKey::LoggingDirBrowse.key().to_string(),
-        AppSettingsKey::LoggingDirReset.key().to_string(),
         "logs".to_string(),
+        "log level".to_string(),
         "tracing".to_string(),
         "debug".to_string(),
+        "日志".to_string(),
+        "日志级别".to_string(),
+        "诊断".to_string(),
+    ];
+    let mut log_dir_kws = vec![
+        AppSettingsKey::LoggingDirBrowse.key().to_string(),
+        AppSettingsKey::LoggingDirReset.key().to_string(),
+        "log directory".to_string(),
+        "log folder".to_string(),
+        "日志目录".to_string(),
+        "日志路径".to_string(),
         ctx.log_dir.display().to_string(),
     ];
     if let Some(ref custom_dir) = ctx.log_config.log_dir {
-        log_kws.push(custom_dir.display().to_string());
+        let p = custom_dir.display().to_string();
+        log_kws.push(p.clone());
+        log_dir_kws.push(p);
     }
     out.push(make_record(
         SettingsSearchKind::Setting,
@@ -571,13 +769,34 @@ pub(super) fn append_terminal_records(
         &term_tab_bi,
         i18n,
     ));
+    out.push(make_record(
+        SettingsSearchKind::Setting,
+        TAB_TERMINAL,
+        &term_tab_label,
+        term_icon.clone(),
+        Some("logging"),
+        Some(AppSettingsKey::LoggingSection.key()),
+        AppSettingsKey::LoggingDirLabel.key(),
+        None,
+        &log_dir_kws,
+        &term_tab_bi,
+        i18n,
+    ));
 
     push_term(
         out,
         "oobe",
         AppSettingsKey::OobeSection,
         AppSettingsKey::OobeRunBtn,
-        None,
-        &["oobe", "setup wizard", "onboarding", "first run"],
+        Some(AppSettingsKey::OobeDesc),
+        &[
+            "oobe",
+            "setup wizard",
+            "onboarding",
+            "first run",
+            "初始向导",
+            "引导",
+            "设置向导",
+        ],
     );
 }

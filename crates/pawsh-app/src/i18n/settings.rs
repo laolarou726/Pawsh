@@ -5,6 +5,11 @@
 //! (OpenType ligatures/features, OSC 52 clipboard read policy, multi-line paste safety,
 //! and audio bell settings).
 
+#![allow(
+    clippy::large_stack_arrays,
+    reason = "define_catalog! emits static key tables exceeding 16 KiB once settings keys exceed 512"
+)]
+
 pawsh_core::define_catalog! {
     /// Typed Core Preferences & Settings translation keys under namespace `"core"`.
     pub catalog AppSettingsKey (namespace = "core", catalog = "settings") {
@@ -18,11 +23,39 @@ pawsh_core::define_catalog! {
         PrefsGroupGeneral => "prefs.group.general",
         PrefsGroupAppearance => "prefs.group.appearance",
         PrefsGroupTools => "prefs.group.tools",
+        PrefsGroupWorkflow => "prefs.group.workflow",
+        PrefsGroupSshTransfers => "prefs.group.ssh_transfers",
+        PrefsGroupProtocols => "prefs.group.protocols",
         PrefsGroupRemote => "prefs.group.remote",
         PrefsGroupExtensions => "prefs.group.extensions",
+        PrefsNavExpandGroup => "prefs.nav.expand_group",
+        PrefsNavCollapseGroup => "prefs.nav.collapse_group",
         TabAbout => "tab.about",
         TabKeybindings => "tab.keybindings",
         TabWorkspace => "tab.workspace",
+        TabDescTerminal => "tab.desc.terminal",
+        TabDescKeybindings => "tab.desc.keybindings",
+        TabDescWorkspace => "tab.desc.workspace",
+        TabDescPlugins => "tab.desc.plugins",
+        TabDescAbout => "tab.desc.about",
+
+        // In-page sub-category filters for multi-section built-in tabs
+        TermCatAll => "term.cat.all",
+        TermCatGeneral => "term.cat.general",
+        TermCatDisplay => "term.cat.display",
+        TermCatInput => "term.cat.input",
+        TermCatHistory => "term.cat.history",
+        TermCatSystem => "term.cat.system",
+        WsCatAll => "ws.cat.all",
+        WsCatInterface => "ws.cat.interface",
+        WsCatWindow => "ws.cat.window",
+        WsCatQuake => "ws.cat.quake",
+        WsCatIntegrations => "ws.cat.integrations",
+        WsQuakeDisabledHint => "ws.quake.disabled_hint",
+        AboutCatAll => "about.cat.all",
+        AboutCatUpdates => "about.cat.updates",
+        AboutCatBackup => "about.cat.backup",
+        AboutCatInfo => "about.cat.info",
 
         // Generic settings action
         ActionApply => "action.apply",
@@ -105,6 +138,7 @@ pawsh_core::define_catalog! {
         FontRoleFallback => "font.role.fallback",
         FontSizeSection => "font.size_section",
         FontLineHeightSection => "font.line_height_section",
+        FontTypographySection => "font.typography_section",
         FontLigatures => "font.ligatures",
         FontOpenTypeFeatures => "font.opentype_features",
         FontFeatureCalt => "font.feature.calt",
@@ -212,9 +246,13 @@ pawsh_core::define_catalog! {
         LoggingDirInvalid => "logging.dir_invalid" (fn logging_dir_invalid(error)),
         LoggingDirFallbackWarning => "logging.dir_fallback_warning" (fn logging_dir_fallback_warning(path, error)),
 
-        // Setup wizard (OOBE launcher)
+        // Setup wizard (OOBE launcher) & quick links
         OobeSection => "oobe.section",
+        OobeDesc => "oobe.desc",
         OobeRunBtn => "oobe.run_btn",
+        QuickLinkBackupTitle => "quick_link.backup.title",
+        QuickLinkBackupDesc => "quick_link.backup.desc",
+        QuickLinkBackupBtn => "quick_link.backup.btn",
 
         // About & Updates tab and notifications
         AboutTagline => "about.tagline",
@@ -462,6 +500,9 @@ pawsh_core::define_catalog! {
         SettingsSearchPluginActive => "prefs.search.plugin_active",
         SettingsSearchPluginInactive => "prefs.search.plugin_inactive",
         SettingsSearchOpenHint => "prefs.search.open_hint",
+        SettingsSearchMatchedSection => "prefs.search.matched_section" (fn settings_search_matched_section(title)),
+        SettingsSearchDismissHighlight => "prefs.search.dismiss_highlight",
+        SettingsSearchKbdHint => "prefs.search.kbd_hint",
 
         // Core Terminal -> Command History & Ghost Text settings (P2.4)
         HistorySection => "history.section",

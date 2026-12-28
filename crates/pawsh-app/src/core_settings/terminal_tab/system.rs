@@ -56,9 +56,11 @@ pub(super) fn render_scrollback_section(
         .flex_col()
         .gap(ui_rem(6.0))
         .child(
-            SectionHeader::new(i18n.msg_shared(AppSettingsKey::ScrollbackSection), comp).trailing(
-                i18n.fmt_shared(AppSettingsKey::scrollback_lines(terminal.scrollback_lines)),
-            ),
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::ScrollbackSection), comp)
+                .icon(IconName::History)
+                .trailing(
+                    i18n.fmt_shared(AppSettingsKey::scrollback_lines(terminal.scrollback_lines)),
+                ),
         )
         .child(
             SettingsGroup::new(comp).motion(*motion).child(
@@ -363,6 +365,7 @@ pub(super) fn render_logging_section(
         .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::LoggingSection), comp)
+                .icon(IconName::FileText)
                 .trailing(i18n.msg_shared(active_level_key)),
         )
         .child(group)
@@ -374,9 +377,75 @@ pub(super) fn render_setup_wizard_section(
     theme: &ResolvedTheme,
     motion: &MotionPolicy,
     on_action: &CoreTerminalCallback,
+    on_search_action: Option<&crate::core_settings::CoreSettingsSearchCallback>,
 ) -> AnyElement {
     let comp = &theme.components;
     let cb_open = on_action.clone();
+    let mut group = SettingsGroup::new(comp).motion(*motion).child(
+        SettingRow::new(
+            "open-setup-wizard-row",
+            i18n.msg_shared(AppSettingsKey::OobeRunBtn),
+            comp,
+        )
+        .subtitle(i18n.msg_shared(AppSettingsKey::OobeDesc))
+        .control(
+            Button::new(
+                "open-setup-wizard-btn",
+                i18n.msg_shared(AppSettingsKey::OobeRunBtn),
+                comp,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Sm)
+            .icon(IconName::Wand2)
+            .motion(*motion)
+            .on_click(move |window, cx| {
+                cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
+            }),
+        )
+        .motion(*motion),
+    );
+
+    if let Some(search_cb) = on_search_action {
+        let cb_jump = std::rc::Rc::clone(search_cb);
+        let target_title = i18n
+            .msg(AppSettingsKey::AboutSettingsBundleTitle)
+            .into_owned();
+        group = group.child(
+            SettingRow::new(
+                "term-quick-link-backup-row",
+                i18n.msg_shared(AppSettingsKey::QuickLinkBackupTitle),
+                comp,
+            )
+            .subtitle(i18n.msg_shared(AppSettingsKey::QuickLinkBackupDesc))
+            .control(
+                Button::new(
+                    "term-quick-link-backup-btn",
+                    i18n.msg_shared(AppSettingsKey::QuickLinkBackupBtn),
+                    comp,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Sm)
+                .icon(IconName::Download)
+                .motion(*motion)
+                .on_click(move |window, cx| {
+                    cb_jump(
+                        crate::core_settings::CoreSettingsSearchAction::ActivateResult(
+                            crate::core_settings::SettingsSearchJumpTarget {
+                                tab_id: crate::core_settings::TAB_ABOUT.to_string(),
+                                anchor_id: Some("settings_management".to_string()),
+                                title: target_title.clone(),
+                                prefill_sub_query: None,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .motion(*motion),
+        );
+    }
+
     div()
         .w_full()
         .flex()
@@ -384,20 +453,8 @@ pub(super) fn render_setup_wizard_section(
         .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::OobeSection), comp)
-                .trailing_element(
-                    Button::new(
-                        "open-setup-wizard-btn",
-                        i18n.msg_shared(AppSettingsKey::OobeRunBtn),
-                        comp,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::Wand2)
-                    .motion(*motion)
-                    .on_click(move |window, cx| {
-                        cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
-                    }),
-                ),
+                .icon(IconName::Wand2),
         )
+        .child(group)
         .into_any_element()
 }

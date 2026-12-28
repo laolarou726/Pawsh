@@ -539,4 +539,108 @@ mod tests {
                 .is_some_and(|p| p.high_contrast)
         );
     }
+
+    #[gpui_kit::test]
+    fn appearance_editor_virtualized_theme_picker_renders_large_catalog(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            AppContext, Context, IntoElement, ParentElement, Render, Styled, div, px, size,
+        };
+        use pawsh_core::{RgbColor, SurfaceStyle};
+
+        struct MockManyThemes;
+        impl ThemeCatalogProvider for MockManyThemes {
+            fn list_themes(&self) -> Vec<ThemeCatalogEntry> {
+                (0usize..60)
+                    .map(|idx| ThemeCatalogEntry {
+                        id: format!("mock-theme-{idx}"),
+                        name: format!("Mock Theme {idx}"),
+                        is_light: idx.is_multiple_of(3),
+                        high_contrast: false,
+                        bg: RgbColor::new(20, 24, 32),
+                        fg: RgbColor::new(220, 224, 232),
+                        accent: RgbColor::new(96, 165, 250),
+                    })
+                    .collect()
+            }
+
+            fn resolve_theme(&self, _id_or_name: &str) -> Option<ThemePalette> {
+                Some(ThemePalette::core_default())
+            }
+        }
+
+        struct EditorHarness {
+            draft: AppearanceEditorDraft,
+            theme: ResolvedTheme,
+            terminal: TerminalSettings,
+            services: ServiceRegistry,
+            locale: Locale,
+        }
+
+        impl Render for EditorHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let props = AppearanceEditorProps {
+                    id_prefix: "test-appearance",
+                    draft: &self.draft,
+                    focused_field: None,
+                    global_theme: &self.theme,
+                    global_terminal: &self.terminal,
+                    services: &self.services,
+                    env_style: None,
+                    sample_title: "Local Shell",
+                    locale: self.locale,
+                    motion: MotionPolicy::instant(),
+                };
+                let cb: AppearanceEditorCallback = Rc::new(|_, _, _| {});
+                div()
+                    .w(px(560.0))
+                    .h(px(620.0))
+                    .p(px(12.0))
+                    .child(render_appearance_editor_section(&props, &cb))
+            }
+        }
+
+        let services = ServiceRegistry::new();
+        let provider: Arc<dyn ThemeCatalogProvider> = Arc::new(MockManyThemes);
+        services.register_core::<Arc<dyn ThemeCatalogProvider>>(Arc::new(provider));
+        assert_eq!(resolve_theme_catalog_entries(&services).len(), 60);
+
+        let draft = AppearanceEditorDraft::from_overrides(
+            Some(&AppearanceOverrides {
+                theme: Some("mock-theme-12".to_string()),
+                ..AppearanceOverrides::default()
+            }),
+            true,
+        );
+        let theme =
+            ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
+        let win = cx.open_window(size(px(600.0), px(640.0)), move |_, _| EditorHarness {
+            draft,
+            theme,
+            terminal: TerminalSettings::default(),
+            services,
+            locale: Locale::En,
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        win.update(cx, |h, _, cx| {
+            h.locale = Locale::ZhCn;
+            cx.notify();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
 }

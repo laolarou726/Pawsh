@@ -94,7 +94,16 @@ pub(crate) fn render_history_section(
     .a11y_label(placeholder)
     .focused(ui.history_exclude_focused)
     .monospace(true)
+    .clear_icon(IconName::Close)
+    .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
     .motion(*motion)
+    .on_focus(|window, cx| {
+        dispatch_advanced_action(
+            TerminalAdvancedAction::SetHistoryExcludeInputFocus(true),
+            window,
+            cx,
+        );
+    })
     .on_selection_change(|anchor, cursor, window, cx| {
         dispatch_advanced_action(
             TerminalAdvancedAction::SetHistoryExcludeInputSelection { anchor, cursor },
@@ -312,10 +321,10 @@ pub(crate) fn render_history_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::HistorySection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::HistorySection), comp)
+                .icon(IconName::Clock),
+        )
         .child(group)
         .into_any_element()
 }

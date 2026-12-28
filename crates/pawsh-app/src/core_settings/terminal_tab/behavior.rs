@@ -77,10 +77,10 @@ pub(super) fn render_keyboard_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::KeyboardSection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::KeyboardSection), comp)
+                .icon(IconName::Keyboard),
+        )
         .child(group)
         .into_any_element()
 }
@@ -321,10 +321,10 @@ pub(super) fn render_clipboard_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::ClipboardSection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::ClipboardSection), comp)
+                .icon(IconName::MousePointerClick),
+        )
         .child(group)
         .into_any_element()
 }
@@ -511,10 +511,10 @@ pub(super) fn render_paste_safety_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::PasteSafetySection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::PasteSafetySection), comp)
+                .icon(IconName::ShieldCheck),
+        )
         .child(group)
         .into_any_element()
 }
@@ -683,10 +683,10 @@ pub(super) fn render_audio_bell_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::AudioBellSection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::AudioBellSection), comp)
+                .icon(IconName::Bell),
+        )
         .child(group)
         .into_any_element()
 }
@@ -765,10 +765,10 @@ pub(super) fn render_window_and_title_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::WindowSection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::WindowSection), comp)
+                .icon(IconName::AppWindow),
+        )
         .child(group)
         .into_any_element()
 }
@@ -828,6 +828,7 @@ pub(super) fn render_language_section(
         .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::LanguageSection), comp)
+                .icon(IconName::Globe)
                 .trailing(badge),
         )
         .child(

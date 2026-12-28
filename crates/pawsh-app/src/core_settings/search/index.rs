@@ -59,6 +59,8 @@ pub(super) fn compute_index_fingerprint(
     let mut dyn_h = FxHasher::default();
     ctx.view.terminal_settings.font_chain().hash(&mut dyn_h);
     ctx.view.terminal_settings.font_features.hash(&mut dyn_h);
+    ctx.view.terminal_settings.term.hash(&mut dyn_h);
+    ctx.view.terminal_settings.word_separators.hash(&mut dyn_h);
     ctx.view
         .terminal_settings
         .default_working_dir

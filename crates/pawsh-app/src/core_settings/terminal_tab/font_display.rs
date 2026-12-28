@@ -201,6 +201,7 @@ pub(super) fn render_font_fallback_section(
     let cb_reset = on_action.clone();
     let is_default_chain = chain == TerminalSettings::default().font_chain().as_slice();
     let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::FontSection), comp)
+        .icon(IconName::Type)
         .trailing_element(
             Button::new(
                 "font-chain-reset",

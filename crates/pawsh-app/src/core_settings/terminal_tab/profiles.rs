@@ -36,6 +36,7 @@ pub(super) fn render_default_profile_section(
 
     let cb_refresh = on_action.clone();
     let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::ProfilesSection), comp)
+        .icon(IconName::Terminal)
         .badge(Badge::new(badge, comp))
         .trailing_element(
             Button::new(
@@ -580,10 +581,10 @@ pub(super) fn render_working_dir_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::WorkingDirSection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkingDirSection), comp)
+                .icon(IconName::FolderOpen),
+        )
         .child(group)
         .into_any_element()
 }

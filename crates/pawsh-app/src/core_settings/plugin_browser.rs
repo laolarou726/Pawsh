@@ -6,7 +6,10 @@
 
 use crate::core_settings::plugins_tab::{CorePluginsAction, CorePluginsCallback};
 use crate::i18n::ExternalPluginKey;
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div};
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, StatefulInteractiveElement, Styled, div, list, px,
+};
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, SectionHeader,
     SegmentedControl, SegmentedItem, Switch, TextEditState, TextInput, Tone,
@@ -18,6 +21,7 @@ use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
 use pawsh_ui::ui_rem;
 use rustc_hash::FxHasher;
+use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -207,6 +211,14 @@ pub struct ExternalPluginBrowserState {
     pub installed: Vec<InstalledExternalPluginUi>,
     pub catalog: Vec<CatalogPluginUi>,
     pub pending_approval: Option<PendingPluginPermissionModal>,
+    #[doc(hidden)]
+    pub installed_list_state: ListState,
+    #[doc(hidden)]
+    pub installed_list_hash: Rc<Cell<u64>>,
+    #[doc(hidden)]
+    pub catalog_list_state: ListState,
+    #[doc(hidden)]
+    pub catalog_list_hash: Rc<Cell<u64>>,
 }
 
 impl Default for ExternalPluginBrowserState {
@@ -224,6 +236,10 @@ impl Default for ExternalPluginBrowserState {
             installed: Vec::new(),
             catalog: Vec::new(),
             pending_approval: None,
+            installed_list_state: ListState::new(0, ListAlignment::Top, px(220.0)),
+            installed_list_hash: Rc::new(Cell::new(0)),
+            catalog_list_state: ListState::new(0, ListAlignment::Top, px(220.0)),
+            catalog_list_hash: Rc::new(Cell::new(0)),
         }
     }
 }
@@ -481,27 +497,43 @@ pub fn render_external_plugins_browser(
     on_action: &CorePluginsCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let mut root = div().w_full().flex().flex_col().gap(ui_rem(10.0)).child(
-        SectionHeader::new(
-            i18n.msg_shared(ExternalPluginKey::ExtPluginsSectionTitle),
-            comp,
-        )
-        .trailing(browser.installed.len().to_string()),
-    );
+    let mut header_col = div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(10.0))
+        .child(
+            SectionHeader::new(
+                i18n.msg_shared(ExternalPluginKey::ExtPluginsSectionTitle),
+                comp,
+            )
+            .icon(IconName::Package)
+            .trailing(browser.installed.len().to_string()),
+        );
 
     if !external_runtime_compiled {
-        root = root.child(
-            Card::new(comp).padding(14.0).motion(motion).child(
-                EmptyState::new(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsUnavailableTitle),
-                    comp,
-                )
-                .description(i18n.msg_shared(ExternalPluginKey::ExtPluginsUnavailableDesc))
-                .icon(IconName::Package)
-                .motion(motion),
-            ),
-        );
-        return root.into_any_element();
+        return div()
+            .id("ext-plugins-unavailable-scroll")
+            .size_full()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(10.0))
+            .child(header_col)
+            .child(
+                Card::new(comp).padding(14.0).motion(motion).child(
+                    EmptyState::new(
+                        i18n.msg_shared(ExternalPluginKey::ExtPluginsUnavailableTitle),
+                        comp,
+                    )
+                    .description(i18n.msg_shared(ExternalPluginKey::ExtPluginsUnavailableDesc))
+                    .icon(IconName::Package)
+                    .motion(motion),
+                ),
+            )
+            .into_any_element();
     }
 
     let sub_idx = match browser.sub_tab {
@@ -540,15 +572,16 @@ pub fn render_external_plugins_browser(
             cx,
         );
     });
-    root = root.child(sub_switch);
+    header_col = header_col.child(sub_switch);
 
     if let Some((tone, msg)) = &browser.status_banner {
-        root = root.child(
+        header_col = header_col.child(
             Banner::new("ext-plugins-status-banner", msg.clone(), comp)
                 .tone(*tone)
                 .motion(motion),
         );
     }
+    header_col = header_col.child(Divider::horizontal(comp));
 
     let content = match browser.sub_tab {
         ExternalBrowserSubTab::Installed => {
@@ -562,8 +595,14 @@ pub fn render_external_plugins_browser(
         }
     };
 
-    root.child(Divider::horizontal(comp))
-        .child(content)
+    div()
+        .size_full()
+        .min_h(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(10.0))
+        .child(header_col)
+        .child(div().flex_1().min_h(px(0.0)).w_full().child(content))
         .into_any_element()
 }
 
@@ -577,40 +616,78 @@ fn render_installed_external_list(
     let comp = &theme.components;
     if browser.installed.is_empty() {
         let browse_cb = Rc::clone(on_action);
-        return Card::new(comp)
-            .padding(14.0)
-            .motion(motion)
+        return div()
+            .id("ext-plugins-installed-empty-scroll")
+            .size_full()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
             .child(
-                EmptyState::new(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsEmptyTitle),
-                    comp,
-                )
-                .description(i18n.msg_shared(ExternalPluginKey::ExtPluginsEmptyDesc))
-                .icon(IconName::Package)
-                .action(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsSubtabBrowse),
-                    move |window, cx| {
-                        browse_cb(
-                            CorePluginsAction::Browser(PluginBrowserAction::SetSubTab(
-                                ExternalBrowserSubTab::Catalog,
-                            )),
-                            window,
-                            cx,
-                        );
-                    },
-                )
-                .motion(motion),
+                Card::new(comp).padding(14.0).motion(motion).child(
+                    EmptyState::new(
+                        i18n.msg_shared(ExternalPluginKey::ExtPluginsEmptyTitle),
+                        comp,
+                    )
+                    .description(i18n.msg_shared(ExternalPluginKey::ExtPluginsEmptyDesc))
+                    .icon(IconName::Package)
+                    .action(
+                        i18n.msg_shared(ExternalPluginKey::ExtPluginsSubtabBrowse),
+                        move |window, cx| {
+                            browse_cb(
+                                CorePluginsAction::Browser(PluginBrowserAction::SetSubTab(
+                                    ExternalBrowserSubTab::Catalog,
+                                )),
+                                window,
+                                cx,
+                            );
+                        },
+                    )
+                    .motion(motion),
+                ),
             )
             .into_any_element();
     }
 
-    let mut list = div().w_full().flex().flex_col().gap(ui_rem(10.0));
-    for plugin in &browser.installed {
-        list = list.child(render_installed_external_card(
-            plugin, i18n, theme, motion, on_action,
-        ));
+    let mut sh = FxHasher::default();
+    browser.installed.len().hash(&mut sh);
+    for p in &browser.installed {
+        p.id.hash(&mut sh);
+        p.capabilities.len().hash(&mut sh);
+        p.fault_reason.is_some().hash(&mut sh);
     }
-    list.into_any_element()
+    let next_hash = sh.finish();
+    if browser.installed_list_hash.get() != next_hash
+        || browser.installed_list_state.item_count() != browser.installed.len()
+    {
+        browser.installed_list_hash.set(next_hash);
+        browser
+            .installed_list_state
+            .reset_with_uniform_height(browser.installed.len(), px(140.0));
+    }
+
+    let installed_rc = Rc::new(browser.installed.clone());
+    let i18n_owned = i18n.clone();
+    let theme_rc = Rc::new(theme.clone());
+    let on_action_rc = Rc::clone(on_action);
+
+    list(browser.installed_list_state.clone(), move |ix, _w, _cx| {
+        let Some(plugin) = installed_rc.get(ix) else {
+            return div().into_any_element();
+        };
+        div()
+            .w_full()
+            .pb(ui_rem(10.0))
+            .child(render_installed_external_card(
+                plugin,
+                &i18n_owned,
+                &theme_rc,
+                motion,
+                &on_action_rc,
+            ))
+            .into_any_element()
+    })
+    .size_full()
+    .min_h(px(0.0))
+    .into_any_element()
 }
 
 fn render_installed_external_card(
@@ -930,11 +1007,6 @@ fn render_catalog_browser(
     on_action: &CorePluginsCallback,
 ) -> AnyElement {
     let comp = &theme.components;
-    let muted_fg = if comp.high_contrast {
-        comp.text
-    } else {
-        theme.text_muted
-    };
 
     let focus_cb = Rc::clone(on_action);
     let sel_cb = Rc::clone(on_action);
@@ -1024,175 +1096,242 @@ fn render_catalog_browser(
                 ),
         );
 
-    let mut container = div()
-        .w_full()
+    let container = div()
+        .size_full()
+        .min_h(px(0.0))
         .flex()
         .flex_col()
         .gap(ui_rem(10.0))
-        .child(index_controls);
+        .child(div().w_full().flex_shrink_0().child(index_controls));
 
     if browser.catalog.is_empty() {
-        container = container.child(
-            Card::new(comp).padding(14.0).motion(motion).child(
-                EmptyState::new(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsBrowseEmptyTitle),
-                    comp,
-                )
-                .description(i18n.msg_shared(ExternalPluginKey::ExtPluginsBrowseEmptyDesc))
-                .icon(IconName::Globe)
-                .motion(motion),
-            ),
-        );
-        return container.into_any_element();
+        return container
+            .child(
+                div()
+                    .id("ext-plugins-catalog-empty-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(
+                        Card::new(comp).padding(14.0).motion(motion).child(
+                            EmptyState::new(
+                                i18n.msg_shared(ExternalPluginKey::ExtPluginsBrowseEmptyTitle),
+                                comp,
+                            )
+                            .description(
+                                i18n.msg_shared(ExternalPluginKey::ExtPluginsBrowseEmptyDesc),
+                            )
+                            .icon(IconName::Globe)
+                            .motion(motion),
+                        ),
+                    ),
+            )
+            .into_any_element();
     }
 
+    let mut sh = FxHasher::default();
+    browser.catalog.len().hash(&mut sh);
     for entry in &browser.catalog {
-        let entry_hash = stable_hash(&entry.id);
-        let stage_id = entry.id.clone();
-        let stage_cb = Rc::clone(on_action);
-        let is_installed = entry.installed_version.is_some();
-        let is_update = entry
-            .installed_version
-            .as_deref()
-            .is_some_and(|v| v != entry.version);
+        entry.id.hash(&mut sh);
+        entry.version.hash(&mut sh);
+    }
+    let next_hash = sh.finish();
+    if browser.catalog_list_hash.get() != next_hash
+        || browser.catalog_list_state.item_count() != browser.catalog.len()
+    {
+        browser.catalog_list_hash.set(next_hash);
+        browser
+            .catalog_list_state
+            .reset_with_uniform_height(browser.catalog.len(), px(108.0));
+    }
 
-        let mut badges = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .flex_wrap()
-            .gap(ui_rem(5.0))
-            .child(render_runtime_badge(entry.runtime, i18n, comp))
-            .child(if entry.compatible {
-                Badge::new(
-                    format_compat_badge_label(
-                        entry.api_version,
-                        entry.min_pawsh_version.as_deref(),
-                        i18n,
-                    ),
-                    comp,
-                )
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs)
-            } else {
-                Badge::new(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsCompatBad),
-                    comp,
-                )
-                .tone(Tone::Danger)
-                .size(ControlSize::Xs)
-            })
-            .child(if entry.has_signature || entry.index_signature.is_some() {
-                Badge::new(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsSigSignedUnverified),
-                    comp,
-                )
-                .tone(Tone::Accent)
-                .icon(IconName::ShieldAlert)
-                .size(ControlSize::Xs)
-            } else {
-                Badge::new(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsSigUnsigned),
-                    comp,
-                )
-                .tone(Tone::Warning)
-                .size(ControlSize::Xs)
-            });
+    let catalog_rc = Rc::new(browser.catalog.clone());
+    let busy_staging = browser.busy_staging;
+    let i18n_owned = i18n.clone();
+    let theme_rc = Rc::new(theme.clone());
+    let on_action_rc = Rc::clone(on_action);
 
-        if is_update {
-            badges = badges.child(
-                Badge::new(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsUpdateAvailableBadge),
-                    comp,
-                )
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
-            );
-        } else if is_installed {
-            badges = badges.child(
-                Badge::new(
-                    i18n.msg_shared(ExternalPluginKey::ExtPluginsInstalledBadge),
-                    comp,
-                )
-                .tone(Tone::Success)
-                .size(ControlSize::Xs),
-            );
-        }
-
-        let btn_label = if is_update {
-            i18n.msg_shared(ExternalPluginKey::ExtPluginsUpdateBtn)
-        } else {
-            i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallBtn)
+    let vlist = list(browser.catalog_list_state.clone(), move |ix, _w, _cx| {
+        let Some(entry) = catalog_rc.get(ix) else {
+            return div().into_any_element();
         };
+        div()
+            .w_full()
+            .pb(ui_rem(10.0))
+            .child(render_catalog_entry_card(
+                entry,
+                busy_staging,
+                &i18n_owned,
+                &theme_rc,
+                motion,
+                &on_action_rc,
+            ))
+            .into_any_element()
+    })
+    .flex_1()
+    .min_h(px(0.0))
+    .w_full();
 
-        container = container.child(
-            Card::new(comp)
-                .padding(12.0)
-                .gap(6.0)
-                .motion(motion)
+    container.child(vlist).into_any_element()
+}
+
+fn render_catalog_entry_card(
+    entry: &CatalogPluginUi,
+    busy_staging: bool,
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    on_action: &CorePluginsCallback,
+) -> AnyElement {
+    let comp = &theme.components;
+    let muted_fg = if comp.high_contrast {
+        comp.text
+    } else {
+        theme.text_muted
+    };
+    let entry_hash = stable_hash(&entry.id);
+    let stage_id = entry.id.clone();
+    let stage_cb = Rc::clone(on_action);
+    let is_installed = entry.installed_version.is_some();
+    let is_update = entry
+        .installed_version
+        .as_deref()
+        .is_some_and(|v| v != entry.version);
+
+    let mut badges = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(5.0))
+        .child(render_runtime_badge(entry.runtime, i18n, comp))
+        .child(if entry.compatible {
+            Badge::new(
+                format_compat_badge_label(
+                    entry.api_version,
+                    entry.min_pawsh_version.as_deref(),
+                    i18n,
+                ),
+                comp,
+            )
+            .tone(Tone::Neutral)
+            .size(ControlSize::Xs)
+        } else {
+            Badge::new(
+                i18n.msg_shared(ExternalPluginKey::ExtPluginsCompatBad),
+                comp,
+            )
+            .tone(Tone::Danger)
+            .size(ControlSize::Xs)
+        })
+        .child(if entry.has_signature || entry.index_signature.is_some() {
+            Badge::new(
+                i18n.msg_shared(ExternalPluginKey::ExtPluginsSigSignedUnverified),
+                comp,
+            )
+            .tone(Tone::Accent)
+            .icon(IconName::ShieldAlert)
+            .size(ControlSize::Xs)
+        } else {
+            Badge::new(
+                i18n.msg_shared(ExternalPluginKey::ExtPluginsSigUnsigned),
+                comp,
+            )
+            .tone(Tone::Warning)
+            .size(ControlSize::Xs)
+        });
+
+    if is_update {
+        badges = badges.child(
+            Badge::new(
+                i18n.msg_shared(ExternalPluginKey::ExtPluginsUpdateAvailableBadge),
+                comp,
+            )
+            .tone(Tone::Accent)
+            .size(ControlSize::Xs),
+        );
+    } else if is_installed {
+        badges = badges.child(
+            Badge::new(
+                i18n.msg_shared(ExternalPluginKey::ExtPluginsInstalledBadge),
+                comp,
+            )
+            .tone(Tone::Success)
+            .size(ControlSize::Xs),
+        );
+    }
+
+    let btn_label = if is_update {
+        i18n.msg_shared(ExternalPluginKey::ExtPluginsUpdateBtn)
+    } else {
+        i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallBtn)
+    };
+
+    Card::new(comp)
+        .padding(12.0)
+        .gap(6.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .flex_wrap()
+                .gap(ui_rem(8.0))
                 .child(
                     div()
-                        .w_full()
+                        .min_w(ui_rem(0.0))
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap(ui_rem(8.0))
+                        .gap(ui_rem(6.0))
                         .child(
                             div()
-                                .min_w(ui_rem(0.0))
-                                .flex()
-                                .items_center()
-                                .gap(ui_rem(6.0))
-                                .child(
-                                    div()
-                                        .text_size(ui_rem(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .truncate()
-                                        .child(entry.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(ui_rem(10.5))
-                                        .text_color(muted_fg)
-                                        .child(format!("v{} · {}", entry.version, entry.author)),
-                                ),
+                                .text_size(ui_rem(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .truncate()
+                                .child(entry.name.clone()),
                         )
                         .child(
-                            Button::new(("ext-catalog-install", entry_hash), btn_label, comp)
-                                .variant(if is_update {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Subtle
-                                })
-                                .size(ControlSize::Xs)
-                                .icon(IconName::Download)
-                                .disabled(browser.busy_staging || !entry.compatible)
-                                .motion(motion)
-                                .on_click(move |window, cx| {
-                                    stage_cb(
-                                        CorePluginsAction::Browser(
-                                            PluginBrowserAction::StageFromCatalog(stage_id.clone()),
-                                        ),
-                                        window,
-                                        cx,
-                                    );
-                                }),
+                            div()
+                                .text_size(ui_rem(10.5))
+                                .text_color(muted_fg)
+                                .child(format!("v{} · {}", entry.version, entry.author)),
                         ),
                 )
                 .child(
-                    div()
-                        .w_full()
-                        .text_size(ui_rem(11.0))
-                        .text_color(muted_fg)
-                        .child(entry.description.clone()),
-                )
-                .child(badges),
-        );
-    }
-
-    container.into_any_element()
+                    Button::new(("ext-catalog-install", entry_hash), btn_label, comp)
+                        .variant(if is_update {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Subtle
+                        })
+                        .size(ControlSize::Xs)
+                        .icon(IconName::Download)
+                        .disabled(busy_staging || !entry.compatible)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            stage_cb(
+                                CorePluginsAction::Browser(PluginBrowserAction::StageFromCatalog(
+                                    stage_id.clone(),
+                                )),
+                                window,
+                                cx,
+                            );
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .text_size(ui_rem(11.0))
+                .text_color(muted_fg)
+                .child(entry.description.clone()),
+        )
+        .child(badges)
+        .into_any_element()
 }
 
 fn render_local_or_url_installer(
@@ -1209,78 +1348,219 @@ fn render_local_or_url_installer(
     let stage_cb = Rc::clone(on_action);
     let has_input = !browser.install_source_input.text().trim().is_empty();
 
-    Card::new(comp)
-        .padding(12.0)
-        .gap(8.0)
-        .motion(motion)
+    div()
+        .id("ext-plugins-local-installer-scroll")
+        .size_full()
+        .min_h(px(0.0))
+        .overflow_y_scroll()
+        .pb(ui_rem(4.0))
         .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallSourceLabel)),
-        )
-        .child(
-            TextInput::new(
-                "ext-plugin-install-source",
-                browser.install_source_input.text().to_string(),
-                comp,
-            )
-            .state(&browser.install_source_input)
-            .placeholder(i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallSourcePlaceholder))
-            .focused(browser.install_source_focused)
-            .size(ControlSize::Sm)
-            .clear_icon(IconName::Close)
-            .motion(motion)
-            .on_focus(move |window, cx| {
-                focus_cb(
-                    CorePluginsAction::Browser(PluginBrowserAction::FocusInstallSource),
-                    window,
-                    cx,
-                );
-            })
-            .on_selection_change(move |anchor, cursor, window, cx| {
-                sel_cb(
-                    CorePluginsAction::Browser(PluginBrowserAction::SetInstallSourceSelection {
-                        anchor,
-                        cursor,
-                    }),
-                    window,
-                    cx,
-                );
-            })
-            .on_clear(move |window, cx| {
-                clear_cb(
-                    CorePluginsAction::Browser(PluginBrowserAction::ClearInstallSource),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            div().w_full().flex().justify_end().child(
-                Button::new(
-                    "ext-plugin-stage-local",
-                    if browser.busy_staging {
-                        i18n.msg_shared(ExternalPluginKey::ExtPluginsStaging)
-                    } else {
-                        i18n.msg_shared(ExternalPluginKey::ExtPluginsStageReview)
-                    },
-                    comp,
-                )
-                .variant(ButtonVariant::Primary)
-                .size(ControlSize::Sm)
-                .icon(IconName::ShieldCheck)
-                .disabled(browser.busy_staging || !has_input)
+            Card::new(comp)
+                .padding(12.0)
+                .gap(8.0)
                 .motion(motion)
-                .on_click(move |window, cx| {
-                    stage_cb(
-                        CorePluginsAction::Browser(PluginBrowserAction::StageFromInput),
-                        window,
-                        cx,
-                    );
-                }),
-            ),
+                .child(
+                    div()
+                        .text_size(ui_rem(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.text)
+                        .child(i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallSourceLabel)),
+                )
+                .child(
+                    TextInput::new(
+                        "ext-plugin-install-source",
+                        browser.install_source_input.text().to_string(),
+                        comp,
+                    )
+                    .state(&browser.install_source_input)
+                    .placeholder(
+                        i18n.msg_shared(ExternalPluginKey::ExtPluginsInstallSourcePlaceholder),
+                    )
+                    .focused(browser.install_source_focused)
+                    .size(ControlSize::Sm)
+                    .clear_icon(IconName::Close)
+                    .motion(motion)
+                    .on_focus(move |window, cx| {
+                        focus_cb(
+                            CorePluginsAction::Browser(PluginBrowserAction::FocusInstallSource),
+                            window,
+                            cx,
+                        );
+                    })
+                    .on_selection_change(move |anchor, cursor, window, cx| {
+                        sel_cb(
+                            CorePluginsAction::Browser(
+                                PluginBrowserAction::SetInstallSourceSelection { anchor, cursor },
+                            ),
+                            window,
+                            cx,
+                        );
+                    })
+                    .on_clear(move |window, cx| {
+                        clear_cb(
+                            CorePluginsAction::Browser(PluginBrowserAction::ClearInstallSource),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    div().w_full().flex().justify_end().child(
+                        Button::new(
+                            "ext-plugin-stage-local",
+                            if browser.busy_staging {
+                                i18n.msg_shared(ExternalPluginKey::ExtPluginsStaging)
+                            } else {
+                                i18n.msg_shared(ExternalPluginKey::ExtPluginsStageReview)
+                            },
+                            comp,
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::ShieldCheck)
+                        .disabled(browser.busy_staging || !has_input)
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            stage_cb(
+                                CorePluginsAction::Browser(PluginBrowserAction::StageFromInput),
+                                window,
+                                cx,
+                            );
+                        }),
+                    ),
+                ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::test_snapshot_for_locale;
+    use gpui_kit::{AppContext, Context, Render, TestAppContext, Window, size};
+    use pawsh_core::{Locale, SurfaceStyle, ThemePalette};
+
+    fn make_installed(idx: usize) -> InstalledExternalPluginUi {
+        InstalledExternalPluginUi {
+            id: format!("ext.installed.{idx}"),
+            name: format!("Installed Extension {idx}"),
+            version: "1.0.0".to_string(),
+            author: "Pawsh".to_string(),
+            description: format!("External extension #{idx} for virtualization testing"),
+            runtime: if idx.is_multiple_of(2) {
+                PluginRuntimeBadgeKind::Wasm
+            } else {
+                PluginRuntimeBadgeKind::Lua
+            },
+            api_version: 2,
+            min_pawsh_version: Some("2.0.0".to_string()),
+            active: !idx.is_multiple_of(3),
+            fault_reason: None,
+            signature: PluginSignatureBadge::Verified {
+                key_id: "pawsh-official".to_string(),
+            },
+            capabilities: vec![ExternalCapabilityUiItem {
+                bit: 1,
+                canonical_key: "ui.settings".to_string(),
+                risk: CapabilityRiskUi::Low,
+                granted: true,
+            }],
+            allowed_domains: Vec::new(),
+            allowed_paths: Vec::new(),
+            panel_id: None,
+        }
+    }
+
+    fn make_catalog(idx: usize) -> CatalogPluginUi {
+        CatalogPluginUi {
+            id: format!("ext.catalog.{idx}"),
+            name: format!("Catalog Plugin {idx}"),
+            version: "2.1.0".to_string(),
+            author: "Community".to_string(),
+            description: format!("Remote catalog entry #{idx}"),
+            runtime: PluginRuntimeBadgeKind::Wasm,
+            api_version: 2,
+            min_pawsh_version: Some("2.0.0".to_string()),
+            download_url: format!("https://example.invalid/plugins/{idx}.pawshpkg"),
+            sha256: "0".repeat(64),
+            has_signature: true,
+            index_signature: None,
+            requested_caps: Vec::new(),
+            allowed_domains: Vec::new(),
+            allowed_paths: Vec::new(),
+            installed_version: None,
+            compatible: true,
+            incompatibility_reason: None,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn external_plugin_browser_virtualizes_large_installed_and_catalog_lists(
+        cx: &mut TestAppContext,
+    ) {
+        struct BrowserHarness {
+            browser: ExternalPluginBrowserState,
+            theme: ResolvedTheme,
+        }
+
+        impl Render for BrowserHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = test_snapshot_for_locale(Locale::En);
+                let on_action: CorePluginsCallback = Rc::new(|_, _, _| {});
+                div()
+                    .w(px(620.0))
+                    .h(px(600.0))
+                    .p(px(12.0))
+                    .child(render_external_plugins_browser(
+                        &self.browser,
+                        true,
+                        &i18n,
+                        &self.theme,
+                        MotionPolicy::instant(),
+                        &on_action,
+                    ))
+            }
+        }
+
+        let browser = ExternalPluginBrowserState {
+            installed: (0..50).map(make_installed).collect(),
+            catalog: (0..80).map(make_catalog).collect(),
+            ..ExternalPluginBrowserState::default()
+        };
+        let theme =
+            ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
+
+        let win = cx.open_window(size(px(640.0), px(640.0)), move |_, _| BrowserHarness {
+            browser: browser.clone(),
+            theme,
+        });
+
+        for sub_tab in [
+            ExternalBrowserSubTab::Installed,
+            ExternalBrowserSubTab::Catalog,
+            ExternalBrowserSubTab::LocalOrUrl,
+        ] {
+            win.update(cx, |h, _, cx| {
+                h.browser.sub_tab = sub_tab;
+                cx.notify();
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
+
+        // Verify list states were populated with exact item counts.
+        win.update(cx, |h, _, _| {
+            assert_eq!(h.browser.installed_list_state.item_count(), 50);
+            assert_eq!(h.browser.catalog_list_state.item_count(), 80);
+        })
+        .unwrap();
+    }
 }

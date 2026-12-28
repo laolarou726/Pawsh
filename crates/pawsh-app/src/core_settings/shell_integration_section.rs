@@ -298,10 +298,13 @@ pub(crate) fn render_shell_integration_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::ShellIntegrationSection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(
+                i18n.msg_shared(AppSettingsKey::ShellIntegrationSection),
+                comp,
+            )
+            .icon(IconName::Plug),
+        )
         .child(group)
         .into_any_element()
 }

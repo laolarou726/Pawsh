@@ -13,7 +13,10 @@ use crate::i18n::{
     AppSettingsKey, PluginDisplayCategory, classify_plugin_category, localized_plugin_desc,
     localized_plugin_name, plugin_meta,
 };
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, list, px,
+};
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState,
     SearchInput, SectionHeader, Switch, TextEditState, Tone,
@@ -26,11 +29,39 @@ use pawsh_ui::theme_runtime::ResolvedTheme;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, I18nUiExt};
 use rustc_hash::FxHasher;
+use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
+/// Flattened row rendered inside the virtualized Built-in Plugins `List`.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum PluginVirtualRow {
+    GroupHeader {
+        cat: PluginDisplayCategory,
+        active: usize,
+        total: usize,
+        is_first: bool,
+    },
+    Plugin(PluginDescriptor),
+}
+
+/// Cached filtered & grouped plugin rows to eliminate per-scroll query matching.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct PluginsFilterCache {
+    fingerprint: u64,
+    structure_hash: u64,
+    category_totals: [usize; 4],
+    category_match_counts: [usize; 4],
+    total_matched: usize,
+    visible_count: usize,
+    effective_category: Option<PluginDisplayCategory>,
+    rows: Rc<[PluginVirtualRow]>,
+}
+
 /// Interactive UI state for Preferences -> Plugins owned by `CoreState`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CorePluginsUiState {
     pub search_input: TextEditState,
     pub search_focused: bool,
@@ -38,6 +69,23 @@ pub struct CorePluginsUiState {
     pub selected_category: Option<PluginDisplayCategory>,
     /// External Plugins & Plugin Browser state (`P6.1`).
     pub browser: ExternalPluginBrowserState,
+    #[doc(hidden)]
+    pub list_state: ListState,
+    #[doc(hidden)]
+    pub list_cache: Rc<RefCell<Option<PluginsFilterCache>>>,
+}
+
+impl Default for CorePluginsUiState {
+    fn default() -> Self {
+        Self {
+            search_input: TextEditState::default(),
+            search_focused: false,
+            selected_category: None,
+            browser: ExternalPluginBrowserState::default(),
+            list_state: ListState::new(0, ListAlignment::Top, px(220.0)),
+            list_cache: Rc::new(RefCell::new(None)),
+        }
+    }
 }
 
 impl CorePluginsUiState {
@@ -151,7 +199,125 @@ const fn category_index(cat: PluginDisplayCategory) -> usize {
     }
 }
 
-/// Renders Core's built-in `Plugins` manager tab inside the Preferences drawer.
+fn compute_plugins_cache_fingerprint(
+    ui_state: &CorePluginsUiState,
+    descriptors: &[PluginDescriptor],
+    i18n: &I18nSnapshot,
+) -> u64 {
+    let mut h = FxHasher::default();
+    ui_state.search_input.text().hash(&mut h);
+    ui_state.selected_category.map(category_index).hash(&mut h);
+    i18n.revision().hash(&mut h);
+    descriptors.len().hash(&mut h);
+    for d in descriptors {
+        d.manifest.id.as_str().hash(&mut h);
+        d.enabled.hash(&mut h);
+        std::mem::discriminant(&d.state).hash(&mut h);
+        d.fault_reason.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn resolve_cached_plugins(
+    ui_state: &CorePluginsUiState,
+    descriptors: &[PluginDescriptor],
+    i18n: &I18nSnapshot,
+) -> PluginsFilterCache {
+    let fp = compute_plugins_cache_fingerprint(ui_state, descriptors, i18n);
+    if let Some(ref cached) = *ui_state.list_cache.borrow()
+        && cached.fingerprint == fp
+    {
+        return cached.clone();
+    }
+
+    let query_tokens = parse_search_tokens(ui_state.search_input.text());
+    let mut category_totals = [0usize; 4];
+    let mut category_matches: [Vec<&PluginDescriptor>; 4] =
+        [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+
+    for desc in descriptors {
+        let cat = classify_plugin_category(desc.manifest.id.as_str(), desc.manifest.category);
+        let idx = category_index(cat);
+        category_totals[idx] += 1;
+        if plugin_matches_query(desc, &query_tokens, i18n) {
+            category_matches[idx].push(desc);
+        }
+    }
+
+    let category_match_counts = [
+        category_matches[0].len(),
+        category_matches[1].len(),
+        category_matches[2].len(),
+        category_matches[3].len(),
+    ];
+    let effective_category = ui_state
+        .selected_category
+        .filter(|&cat| category_totals[category_index(cat)] > 0);
+    let total_matched: usize = category_match_counts.iter().sum();
+    let visible_count = effective_category.map_or(total_matched, |cat| {
+        category_match_counts[category_index(cat)]
+    });
+
+    let mut rows = Vec::with_capacity(visible_count + 4);
+    let mut sh = FxHasher::default();
+    let mut is_first_group = true;
+    for cat in PluginDisplayCategory::ALL {
+        if let Some(selected) = effective_category
+            && selected != cat
+        {
+            continue;
+        }
+        let items = &category_matches[category_index(cat)];
+        if items.is_empty() {
+            continue;
+        }
+        let cat_active = items
+            .iter()
+            .filter(|d| d.state == PluginState::Active)
+            .count();
+        rows.push(PluginVirtualRow::GroupHeader {
+            cat,
+            active: cat_active,
+            total: items.len(),
+            is_first: is_first_group,
+        });
+        is_first_group = false;
+        category_index(cat).hash(&mut sh);
+        for desc in items {
+            desc.manifest.id.as_str().hash(&mut sh);
+            desc.fault_reason.is_some().hash(&mut sh);
+            rows.push(PluginVirtualRow::Plugin((*desc).clone()));
+        }
+    }
+    let structure_hash = sh.finish();
+
+    let prev_structure = ui_state
+        .list_cache
+        .borrow()
+        .as_ref()
+        .map(|c| c.structure_hash);
+    if prev_structure != Some(structure_hash) || ui_state.list_state.item_count() != rows.len() {
+        ui_state
+            .list_state
+            .reset_with_uniform_height(rows.len(), px(78.0));
+    }
+
+    let next = PluginsFilterCache {
+        fingerprint: fp,
+        structure_hash,
+        category_totals,
+        category_match_counts,
+        total_matched,
+        visible_count,
+        effective_category,
+        rows: Rc::from(rows),
+    };
+    *ui_state.list_cache.borrow_mut() = Some(next.clone());
+    next
+}
+
+/// Renders Core's built-in `Plugins` manager tab inside the Preferences drawer with cached
+/// filtering and virtualized `List` scrolling.
 #[allow(
     clippy::too_many_arguments,
     reason = "GPUI plugins tab threads independent state, descriptors, theme, and callbacks"
@@ -177,19 +343,26 @@ pub fn render_plugins_tab(
 
     if ui_state.browser.mode == PluginsManagerTabMode::External {
         return div()
-            .w_full()
+            .size_full()
+            .min_h(px(0.0))
             .flex()
             .flex_col()
             .gap(ui_rem(10.0))
-            .child(mode_switch)
-            .child(render_external_plugins_browser(
-                &ui_state.browser,
-                cfg!(feature = "external-plugins"),
-                i18n,
-                theme,
-                *motion,
-                on_action,
-            ))
+            .child(div().w_full().flex_shrink_0().child(mode_switch))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .child(render_external_plugins_browser(
+                        &ui_state.browser,
+                        cfg!(feature = "external-plugins"),
+                        i18n,
+                        theme,
+                        *motion,
+                        on_action,
+                    )),
+            )
             .into_any_element();
     }
 
@@ -201,7 +374,10 @@ pub fn render_plugins_tab(
 
     if total == 0 {
         return div()
-            .w_full()
+            .id("core-plugins-pure-core-scroll")
+            .size_full()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(ui_rem(10.0))
@@ -217,28 +393,12 @@ pub fn render_plugins_tab(
             .into_any_element();
     }
 
-    let query_tokens = parse_search_tokens(ui_state.search_input.text());
-    let mut category_totals = [0usize; 4];
-    let mut category_matches: [Vec<&PluginDescriptor>; 4] =
-        [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-
-    for desc in descriptors {
-        let cat = classify_plugin_category(desc.manifest.id.as_str(), desc.manifest.category);
-        let idx = category_index(cat);
-        category_totals[idx] += 1;
-        if plugin_matches_query(desc, &query_tokens, i18n) {
-            category_matches[idx].push(desc);
-        }
-    }
-
-    let effective_category = ui_state
-        .selected_category
-        .filter(|&cat| category_totals[category_index(cat)] > 0);
-    let total_matched: usize = category_matches.iter().map(Vec::len).sum();
-    let visible_count = effective_category.map_or(total_matched, |cat| {
-        category_matches[category_index(cat)].len()
-    });
-    let is_filtered = !query_tokens.is_empty() || effective_category.is_some();
+    let cached = resolve_cached_plugins(ui_state, descriptors, i18n);
+    let query_non_empty = !ui_state.search_input.text().trim().is_empty();
+    let effective_category = cached.effective_category;
+    let total_matched = cached.total_matched;
+    let visible_count = cached.visible_count;
+    let is_filtered = query_non_empty || effective_category.is_some();
 
     let summary_text = if active_count == 0 {
         i18n.fmt_shared(AppSettingsKey::plugins_summary_core_only(total))
@@ -255,8 +415,8 @@ pub fn render_plugins_tab(
     let search = render_search_bar(ui_state, result_count, i18n, comp, *motion, on_action);
     let category_chips = render_category_filter_bar(
         effective_category,
-        &category_totals,
-        &category_matches,
+        &cached.category_totals,
+        &cached.category_match_counts,
         total_matched,
         i18n,
         comp,
@@ -268,45 +428,104 @@ pub fn render_plugins_tab(
 
     let body = if visible_count == 0 {
         let reset_cb = Rc::clone(on_action);
-        Card::new(comp)
-            .padding(12.0)
-            .motion(*motion)
+        div()
+            .id("core-plugins-empty-scroll")
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .overflow_y_scroll()
             .child(
-                EmptyState::new(i18n.msg_shared(AppSettingsKey::PluginsNoMatches), comp)
-                    .description(i18n.msg_shared(AppSettingsKey::PluginsNoMatchesDesc))
-                    .icon(IconName::Search)
-                    .action(
-                        i18n.msg_shared(AppSettingsKey::PluginsResetFilters),
-                        move |window, cx| reset_cb(CorePluginsAction::ResetFilters, window, cx),
-                    )
-                    .motion(*motion),
+                Card::new(comp).padding(12.0).motion(*motion).child(
+                    EmptyState::new(i18n.msg_shared(AppSettingsKey::PluginsNoMatches), comp)
+                        .description(i18n.msg_shared(AppSettingsKey::PluginsNoMatchesDesc))
+                        .icon(IconName::Search)
+                        .action(
+                            i18n.msg_shared(AppSettingsKey::PluginsResetFilters),
+                            move |window, cx| reset_cb(CorePluginsAction::ResetFilters, window, cx),
+                        )
+                        .motion(*motion),
+                ),
             )
             .into_any_element()
     } else {
-        render_grouped_plugin_list(
-            effective_category,
-            &category_matches,
-            i18n,
-            theme,
-            motion,
-            sink,
-        )
+        let rows_rc = cached.rows;
+        let i18n_owned = i18n.clone();
+        let theme_rc = Rc::new(theme.clone());
+        let motion_copy = *motion;
+        let sink_owned = sink.clone();
+        list(ui_state.list_state.clone(), move |ix, _w, _cx| {
+            let Some(row) = rows_rc.get(ix) else {
+                return div().into_any_element();
+            };
+            match row {
+                PluginVirtualRow::GroupHeader {
+                    cat,
+                    active,
+                    total,
+                    is_first,
+                } => {
+                    let pt = if *is_first { 0.0 } else { 8.0 };
+                    div()
+                        .w_full()
+                        .pt(ui_rem(pt))
+                        .pb(ui_rem(6.0))
+                        .child(
+                            SectionHeader::new(
+                                i18n_owned.msg_shared(cat.i18n_key()),
+                                &theme_rc.components,
+                            )
+                            .icon(cat.icon())
+                            .trailing(
+                                i18n_owned.fmt_shared(AppSettingsKey::plugins_group_count(
+                                    *active, *total,
+                                )),
+                            ),
+                        )
+                        .into_any_element()
+                }
+                PluginVirtualRow::Plugin(desc) => div()
+                    .w_full()
+                    .pb(ui_rem(8.0))
+                    .child(render_plugin_card(
+                        desc,
+                        &i18n_owned,
+                        &theme_rc,
+                        &motion_copy,
+                        &sink_owned,
+                    ))
+                    .into_any_element(),
+            }
+        })
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .into_any_element()
     };
 
     div()
-        .w_full()
+        .size_full()
+        .min_h(px(0.0))
         .flex()
         .flex_col()
         .gap(ui_rem(10.0))
-        .child(mode_switch)
         .child(
-            SectionHeader::new(i18n.msg_shared(AppSettingsKey::PluginsSection), comp)
-                .trailing(summary_text),
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(10.0))
+                .child(mode_switch)
+                .child(
+                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::PluginsSection), comp)
+                        .icon(IconName::Puzzle)
+                        .trailing(summary_text),
+                )
+                .child(search)
+                .child(category_chips)
+                .child(quick_actions)
+                .child(Divider::horizontal(comp)),
         )
-        .child(search)
-        .child(category_chips)
-        .child(quick_actions)
-        .child(Divider::horizontal(comp))
         .child(body)
         .into_any_element()
 }
@@ -350,12 +569,12 @@ fn render_search_bar(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "filter chip bar receives category totals, match buckets, theme, and callback"
+    reason = "filter chip bar receives category totals, match counts, theme, and callback"
 )]
 fn render_category_filter_bar(
     effective_category: Option<PluginDisplayCategory>,
     category_totals: &[usize; 4],
-    category_matches: &[Vec<&PluginDescriptor>; 4],
+    category_match_counts: &[usize; 4],
     total_matched: usize,
     i18n: &I18nSnapshot,
     comp: &pawsh_components::ComponentTheme,
@@ -394,7 +613,7 @@ fn render_category_filter_bar(
             continue;
         }
         let cat_cb = Rc::clone(on_action);
-        let match_count = category_matches[idx].len();
+        let match_count = category_match_counts[idx];
         bar = bar.child(
             Chip::new(
                 SharedString::from(format!("plugins-cat-{}", cat.slug())),
@@ -489,58 +708,6 @@ fn render_quick_actions(
             }),
         )
         .into_any_element()
-}
-
-fn render_grouped_plugin_list(
-    effective_category: Option<PluginDisplayCategory>,
-    category_matches: &[Vec<&PluginDescriptor>; 4],
-    i18n: &I18nSnapshot,
-    theme: &ResolvedTheme,
-    motion: &MotionPolicy,
-    sink: &HostActionSink,
-) -> AnyElement {
-    let comp = &theme.components;
-    let mut groups = div().w_full().flex().flex_col().gap(ui_rem(14.0));
-
-    for cat in PluginDisplayCategory::ALL {
-        if let Some(selected) = effective_category
-            && selected != cat
-        {
-            continue;
-        }
-        let items = &category_matches[category_index(cat)];
-        if items.is_empty() {
-            continue;
-        }
-        let cat_active = items
-            .iter()
-            .filter(|d| d.state == PluginState::Active)
-            .count();
-
-        let mut list = div().w_full().flex().flex_col().gap(ui_rem(8.0));
-        for desc in items {
-            list = list.child(render_plugin_card(desc, i18n, theme, motion, sink));
-        }
-
-        groups = groups.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(ui_rem(8.0))
-                .child(
-                    SectionHeader::new(i18n.msg_shared(cat.i18n_key()), comp)
-                        .icon(cat.icon())
-                        .trailing(i18n.fmt_shared(AppSettingsKey::plugins_group_count(
-                            cat_active,
-                            items.len(),
-                        ))),
-                )
-                .child(list),
-        );
-    }
-
-    groups.into_any_element()
 }
 
 fn render_plugin_card(
@@ -881,6 +1048,7 @@ mod tests {
                 let on_action: CorePluginsCallback = Rc::new(|_, _, _| {});
                 div()
                     .w(px(self.width))
+                    .h(px(600.0))
                     .p(px(12.0))
                     .child(render_plugins_tab(
                         &self.ui,
@@ -946,5 +1114,24 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn plugins_filter_cache_preserves_structure_hash_across_enable_toggle() {
+        let en = test_snapshot_for_locale(Locale::En);
+        let ui = CorePluginsUiState::default();
+        let mut catalog = sample_catalog();
+
+        let first = resolve_cached_plugins(&ui, &catalog, &en);
+        let second = resolve_cached_plugins(&ui, &catalog, &en);
+        assert!(Rc::ptr_eq(&first.rows, &second.rows));
+
+        // Toggling a plugin's active state refreshes rows WITHOUT changing structure_hash,
+        // so the virtualized ListState preserves the user's scroll position!
+        catalog[1].state = PluginState::Active;
+        catalog[1].enabled = true;
+        let toggled = resolve_cached_plugins(&ui, &catalog, &en);
+        assert_eq!(first.structure_hash, toggled.structure_hash);
+        assert_eq!(first.rows.len(), toggled.rows.len());
     }
 }

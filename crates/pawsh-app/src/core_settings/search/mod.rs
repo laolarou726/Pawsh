@@ -26,10 +26,16 @@ pub use matcher::{compute_highlight_ranges, parse_query_tokens};
 pub(crate) use view::wrap_highlighted_section;
 pub use view::{render_search_context_banner, render_settings_search_pane};
 
-use crate::core_settings::CoreKeybindingsUiState;
+use crate::core_settings::{
+    AboutSettingsCategory, CoreKeybindingsUiState, TerminalSettingsCategory,
+    WorkspaceSettingsCategory,
+};
 use crate::i18n::AppSettingsKey;
 use crate::updater::UpdateSnapshot;
-use gpui_kit::{App, Bounds, Pixels, ScrollHandle, SharedString, Window, point, px};
+use gpui_kit::{
+    App, Bounds, Pixels, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle,
+    Window, point, px,
+};
 use index::{build_settings_search_index, compute_index_fingerprint};
 use matcher::run_search_query;
 use pawsh_components::{IconSource, TextEditState, Tone};
@@ -39,14 +45,14 @@ use pawsh_config::{
 };
 use pawsh_term::LocalProfileCatalog;
 use pawsh_ui::{UiExtensionRegistry, WorkspaceRenderView};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// Maximum number of ranked results rendered in the DOM to keep scrolling instantaneous.
-pub const MAX_DISPLAYED_RESULTS: usize = 60;
+/// Maximum number of ranked results exposed to the virtualized results list.
+pub const MAX_DISPLAYED_RESULTS: usize = 200;
 
 /// Scope filter chip for Preferences global search results.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -289,12 +295,16 @@ pub struct CoreSettingsSearchUiState {
     pub selected_index: usize,
     pub scope: SettingsSearchScope,
     pub highlighted_target: Option<SettingsHighlightTarget>,
-    pub results_scroll: ScrollHandle,
+    pub results_scroll: UniformListScrollHandle,
     pub results_scroll_dirty: Cell<bool>,
     pub content_scroll: ScrollHandle,
     pub content_viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub pending_anchor_scroll: Rc<Cell<bool>>,
     pub focused_a11y_node: Option<pawsh_ui::a11y::A11yNodeId>,
+    pub(crate) terminal_category: Rc<Cell<TerminalSettingsCategory>>,
+    pub(crate) workspace_category: Rc<Cell<WorkspaceSettingsCategory>>,
+    pub(crate) about_category: Rc<Cell<AboutSettingsCategory>>,
+    pub(crate) collapsed_nav_groups: Rc<RefCell<FxHashSet<u8>>>,
     plugin_config_revision: u64,
     cache: RefCell<SettingsSearchCache>,
 }
@@ -308,12 +318,16 @@ impl Default for CoreSettingsSearchUiState {
             selected_index: 0,
             scope: SettingsSearchScope::All,
             highlighted_target: None,
-            results_scroll: ScrollHandle::new(),
+            results_scroll: UniformListScrollHandle::new(),
             results_scroll_dirty: Cell::new(false),
             content_scroll: ScrollHandle::new(),
             content_viewport_bounds: Rc::new(Cell::new(None)),
             pending_anchor_scroll: Rc::new(Cell::new(false)),
             focused_a11y_node: None,
+            terminal_category: Rc::new(Cell::new(TerminalSettingsCategory::All)),
+            workspace_category: Rc::new(Cell::new(WorkspaceSettingsCategory::All)),
+            about_category: Rc::new(Cell::new(AboutSettingsCategory::All)),
+            collapsed_nav_groups: Rc::new(RefCell::new(FxHashSet::default())),
             plugin_config_revision: 0,
             cache: RefCell::new(SettingsSearchCache::default()),
         }
@@ -364,6 +378,9 @@ impl CoreSettingsSearchUiState {
         self.results_scroll_dirty.set(false);
         self.pending_anchor_scroll.set(false);
         self.content_viewport_bounds.set(None);
+        self.terminal_category.set(TerminalSettingsCategory::All);
+        self.workspace_category.set(WorkspaceSettingsCategory::All);
+        self.about_category.set(AboutSettingsCategory::All);
     }
 
     /// Returns `true` when the trimmed search query is non-empty.
@@ -386,7 +403,12 @@ impl CoreSettingsSearchUiState {
         self.showing_results = active;
         self.selected_index = 0;
         self.results_scroll_dirty.set(true);
-        self.results_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.results_scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.0), px(0.0)));
+        self.results_scroll.scroll_to_item(0, ScrollStrategy::Top);
         if !active {
             self.scope = SettingsSearchScope::All;
             self.highlighted_target = None;

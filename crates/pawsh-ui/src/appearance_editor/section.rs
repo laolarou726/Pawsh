@@ -8,8 +8,8 @@ use super::{
 use crate::icons::{ICON_SM, IconName, render_icon};
 use crate::theme_runtime::{rgb_to_hsla, swatch_dot_border};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
 };
 use pawsh_components::{
     Button, ButtonVariant, Chip, CollapsibleSection, ControlSize, Divider, FormField,
@@ -17,7 +17,7 @@ use pawsh_components::{
     TextInput, ui_rem,
 };
 use pawsh_core::{AppearanceOverrides, BackgroundImageFit, CursorShape, f32_to_u8_clamped};
-use pawsh_motion::SmoothScrollExt;
+use pawsh_plugin_api::ThemeCatalogEntry;
 use std::rc::Rc;
 
 /// Renders the full collapsible Appearance Overrides section with Live Preview card,
@@ -117,6 +117,13 @@ pub fn render_appearance_editor_section(
     section.into_any_element()
 }
 
+/// Virtualized 2-column theme picker row item used by `uniform_list`.
+#[derive(Clone)]
+enum ThemePickerCell {
+    Inherit { label: SharedString },
+    Entry(ThemeCatalogEntry),
+}
+
 fn render_theme_picker_field(
     props: &AppearanceEditorProps<'_>,
     labels: &AppearanceEditorLabels,
@@ -126,121 +133,209 @@ fn render_theme_picker_field(
     let ct = &theme.components;
     let motion = props.motion;
     let catalog = resolve_theme_catalog_entries(props.services);
-    let active_theme_id = props.draft.theme.as_deref();
-    let cb_inherit_theme = Rc::clone(on_action);
+    let active_theme_id = props.draft.theme.clone();
     let inherit_theme_label = SharedString::from(format!(
         "{} ({})",
         labels.inherit_global, theme.palette.name
     ));
 
-    let mut theme_chips = div()
-        .id(SharedString::from(format!(
-            "{}-appearance-theme-list",
-            props.id_prefix
-        )))
-        .w_full()
-        .max_h(ui_rem(108.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .gap(ui_rem(5.0))
-        .child(
-            Chip::new(
-                SharedString::from(format!("{}-appearance-theme-inherit", props.id_prefix)),
-                inherit_theme_label,
-                ct,
-            )
-            .size(ControlSize::Xs)
-            .active(active_theme_id.is_none())
-            .bordered(true)
-            .motion(motion)
-            .on_click(move |window, cx| {
-                cb_inherit_theme(AppearanceEditorAction::SetTheme(None), window, cx);
-            }),
-        );
+    let mut cells: Vec<ThemePickerCell> = Vec::with_capacity(catalog.len() + 1);
+    cells.push(ThemePickerCell::Inherit {
+        label: inherit_theme_label,
+    });
+    cells.extend(catalog.into_iter().map(ThemePickerCell::Entry));
 
-    for entry in catalog {
-        let is_selected = active_theme_id.is_some_and(|sel| {
-            sel.eq_ignore_ascii_case(&entry.id) || sel.eq_ignore_ascii_case(&entry.name)
-        });
-        let entry_id = entry.id.clone();
-        let cb_theme = Rc::clone(on_action);
-        let bg_dot = rgb_to_hsla(entry.bg, 1.0);
-        let accent_dot = rgb_to_hsla(entry.accent, 1.0);
-        let dot_border = swatch_dot_border(entry.bg, theme);
+    // Pack into uniform 2-column rows for smooth O(visible) `uniform_list` virtualization
+    // even when 50–200+ built-in & custom themes are installed.
+    let row_count = cells.len().div_ceil(2);
+    let cells_rc = Rc::new(cells);
+    let theme_rc = Rc::new(theme.clone());
+    let id_prefix = props.id_prefix;
+    let on_action_rc = Rc::clone(on_action);
 
-        theme_chips = theme_chips.child(
-            div()
-                .id(SharedString::from(format!(
-                    "{}-appearance-theme-{}",
-                    props.id_prefix, entry.id
-                )))
-                .px(ui_rem(7.0))
-                .py(ui_rem(3.5))
-                .rounded(ui_rem(ct.radius_sm))
-                .border_1()
-                .border_color(if is_selected {
-                    ct.accent
-                } else {
-                    ct.border_subtle
-                })
-                .bg(if is_selected {
-                    ct.accent_subtle
-                } else {
-                    ct.control_bg
-                })
-                .cursor_pointer()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(ui_rem(5.0))
-                .on_click(move |_, window, cx| {
-                    cb_theme(
-                        AppearanceEditorAction::SetTheme(Some(entry_id.clone())),
-                        window,
-                        cx,
-                    );
-                })
-                .child(
-                    div()
-                        .w(ui_rem(10.0))
-                        .h(ui_rem(10.0))
-                        .flex_shrink_0()
-                        .rounded(ui_rem(3.0))
-                        .bg(bg_dot)
-                        .border_1()
-                        .border_color(dot_border)
-                        .flex()
-                        .items_end()
-                        .justify_end()
-                        .child(
-                            div()
-                                .w(ui_rem(4.0))
-                                .h(ui_rem(4.0))
-                                .rounded_full()
-                                .bg(accent_dot),
-                        ),
-                )
-                .child(
-                    div()
-                        .max_w(ui_rem(148.0))
-                        .text_size(ui_rem(10.5))
-                        .font_weight(if is_selected {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(if is_selected { ct.text } else { ct.text_muted })
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(entry.name),
-                ),
-        );
-    }
+    let list_el = uniform_list(
+        SharedString::from(format!("{id_prefix}-appearance-theme-list")),
+        row_count,
+        move |range, _window, _cx| {
+            let mut rows = Vec::with_capacity(range.len());
+            let ct = &theme_rc.components;
+            for row_idx in range {
+                let left_idx = row_idx * 2;
+                let right_idx = left_idx + 1;
+                let mut row_div = div()
+                    .w_full()
+                    .h(ui_rem(33.0))
+                    .pb(ui_rem(5.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(ui_rem(5.0));
 
+                for slot_idx in [left_idx, right_idx] {
+                    if let Some(cell) = cells_rc.get(slot_idx) {
+                        let cell_el: AnyElement = match cell {
+                            ThemePickerCell::Inherit { label } => {
+                                let cb = Rc::clone(&on_action_rc);
+                                let selected = active_theme_id.is_none();
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "{id_prefix}-appearance-theme-inherit"
+                                    )))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .h_full()
+                                    .px(ui_rem(7.0))
+                                    .rounded(ui_rem(ct.radius_sm))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        ct.accent
+                                    } else {
+                                        ct.border_subtle
+                                    })
+                                    .bg(if selected {
+                                        ct.accent_subtle
+                                    } else {
+                                        ct.control_bg
+                                    })
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(ui_rem(5.0))
+                                    .on_click(move |_, window, cx| {
+                                        cb(AppearanceEditorAction::SetTheme(None), window, cx);
+                                    })
+                                    .child(render_icon(
+                                        IconName::Palette,
+                                        11.0,
+                                        if selected { ct.accent } else { ct.text_muted },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_size(ui_rem(10.5))
+                                            .font_weight(if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if selected {
+                                                ct.text
+                                            } else {
+                                                ct.text_muted
+                                            })
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(label.clone()),
+                                    )
+                                    .into_any_element()
+                            }
+                            ThemePickerCell::Entry(entry) => {
+                                let is_selected = active_theme_id.as_deref().is_some_and(|sel| {
+                                    sel.eq_ignore_ascii_case(&entry.id)
+                                        || sel.eq_ignore_ascii_case(&entry.name)
+                                });
+                                let entry_id = entry.id.clone();
+                                let cb_theme = Rc::clone(&on_action_rc);
+                                let bg_dot = rgb_to_hsla(entry.bg, 1.0);
+                                let accent_dot = rgb_to_hsla(entry.accent, 1.0);
+                                let dot_border = swatch_dot_border(entry.bg, &theme_rc);
+
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "{id_prefix}-appearance-theme-{}",
+                                        entry.id
+                                    )))
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .h_full()
+                                    .px(ui_rem(7.0))
+                                    .rounded(ui_rem(ct.radius_sm))
+                                    .border_1()
+                                    .border_color(if is_selected {
+                                        ct.accent
+                                    } else {
+                                        ct.border_subtle
+                                    })
+                                    .bg(if is_selected {
+                                        ct.accent_subtle
+                                    } else {
+                                        ct.control_bg
+                                    })
+                                    .cursor_pointer()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(ui_rem(5.0))
+                                    .on_click(move |_, window, cx| {
+                                        cb_theme(
+                                            AppearanceEditorAction::SetTheme(Some(
+                                                entry_id.clone(),
+                                            )),
+                                            window,
+                                            cx,
+                                        );
+                                    })
+                                    .child(
+                                        div()
+                                            .w(ui_rem(10.0))
+                                            .h(ui_rem(10.0))
+                                            .flex_shrink_0()
+                                            .rounded(ui_rem(3.0))
+                                            .bg(bg_dot)
+                                            .border_1()
+                                            .border_color(dot_border)
+                                            .flex()
+                                            .items_end()
+                                            .justify_end()
+                                            .child(
+                                                div()
+                                                    .w(ui_rem(4.0))
+                                                    .h(ui_rem(4.0))
+                                                    .rounded_full()
+                                                    .bg(accent_dot),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .text_size(ui_rem(10.5))
+                                            .font_weight(if is_selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_selected {
+                                                ct.text
+                                            } else {
+                                                ct.text_muted
+                                            })
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(entry.name.clone()),
+                                    )
+                                    .into_any_element()
+                            }
+                        };
+                        row_div = row_div.child(cell_el);
+                    } else {
+                        row_div = row_div.child(div().flex_1().min_w(px(0.0)));
+                    }
+                }
+                rows.push(row_div);
+            }
+            rows
+        },
+    )
+    .with_sizing_behavior(ListSizingBehavior::Infer)
+    .w_full()
+    .max_h(ui_rem(148.0));
+
+    let _ = motion;
     FormField::new(labels.theme_label.clone(), ct)
-        .child(theme_chips.smooth_scroll())
+        .child(list_el)
         .into_any_element()
 }
 

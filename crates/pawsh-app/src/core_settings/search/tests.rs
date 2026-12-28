@@ -270,7 +270,7 @@ fn search_covers_core_tabs_bilingual_fuzzy_external_fallback_and_cache() {
         .with_description("Clear scrollback buffer")
         .with_category("Terminal"),
     );
-    for locale in [Locale::En, Locale::ZhCn] {
+    for locale in [Locale::ZhCn, Locale::En] {
         let i18n_loc = test_snapshot_for_locale(locale);
         let loc_view = WorkspaceRenderView {
             i18n: &i18n_loc,
@@ -789,4 +789,259 @@ fn settings_search_finds_titlebar_buttons_in_en_and_zh_cn() {
             );
         }
     }
+}
+
+#[test]
+fn settings_search_covers_individual_core_settings_in_en_and_zh_cn() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("ghost text", TAB_TERMINAL, "history"),
+        ("幽灵文本", TAB_TERMINAL, "history"),
+        ("ctrl+r", TAB_TERMINAL, "history"),
+        ("反向搜索", TAB_TERMINAL, "history"),
+        ("cursor blink", TAB_TERMINAL, "cursor"),
+        ("光标闪烁", TAB_TERMINAL, "cursor"),
+        ("smart copy", TAB_TERMINAL, "clipboard"),
+        ("clipboard read", TAB_TERMINAL, "clipboard"),
+        ("log directory", TAB_TERMINAL, "logging"),
+        ("日志目录", TAB_TERMINAL, "logging"),
+        ("setup wizard", TAB_TERMINAL, "oobe"),
+        ("minimize to tray", TAB_WORKSPACE, "window_modes"),
+        ("最小化到托盘", TAB_WORKSPACE, "window_modes"),
+        ("hide on blur", TAB_WORKSPACE, "quake_visor"),
+        ("失焦隐藏", TAB_WORKSPACE, "quake_visor"),
+        (
+            "factory reset",
+            crate::core_settings::TAB_ABOUT,
+            "settings_management",
+        ),
+        (
+            "恢复出厂",
+            crate::core_settings::TAB_ABOUT,
+            "settings_management",
+        ),
+        ("beta", crate::core_settings::TAB_ABOUT, "update_prefs"),
+        ("测试版", crate::core_settings::TAB_ABOUT, "update_prefs"),
+    ];
+
+    for locale in [Locale::ZhCn, Locale::En] {
+        let i18n = test_snapshot_for_locale(locale);
+        let theme = Arc::new(ResolvedTheme::resolve(
+            &ThemePalette::core_default(),
+            &SurfaceStyle::core_opaque(),
+        ));
+        let motion = MotionPolicy::instant();
+        let term = TerminalSettings::default();
+        let ui_ext = UiExtensionRegistry::default();
+        let services = ServiceRegistry::new();
+        let cmds = CommandRegistry::default();
+        let view = WorkspaceRenderView {
+            window_id: WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term,
+            active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: size(px(1100.0), px(760.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: true,
+            active_settings_tab: Some(TAB_TERMINAL),
+            reduce_motion: false,
+            commands: &cmds,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let kb_cfg = KeybindingsConfig::default();
+        let ws_cfg = WorkspaceSettings::default();
+        let win_cfg = WindowSettings::default();
+        let ui_cfg = UiSettings::default();
+        let log_cfg = LogConfig::default();
+        let profiles = LocalProfileCatalog::default();
+        let upd_snap = make_update_snap();
+        let upd_cfg = UpdateSettings::default();
+        let ctx = make_search_context(
+            &view,
+            &ui_ext,
+            &kb_cfg,
+            &[],
+            &ws_cfg,
+            &win_cfg,
+            &ui_cfg,
+            &log_cfg,
+            Path::new("."),
+            &profiles,
+            &upd_snap,
+            &upd_cfg,
+        );
+
+        let mut search_ui = CoreSettingsSearchUiState::default();
+        for &(query, expected_tab, expected_anchor) in cases {
+            search_ui.search_input.set_text(query);
+            let res = search_ui.evaluate(&ctx);
+            assert!(
+                res.displayed.iter().any(|m| {
+                    m.tab_id == expected_tab && m.anchor_id.as_deref() == Some(expected_anchor)
+                }),
+                "expected ({expected_tab}, {expected_anchor}) for ({locale:?}, '{query}'), got {:?}",
+                res.displayed.iter().take(5).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn virtualized_search_pane_handles_many_results_and_keyboard_scroll(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::{AppContext, ParentElement, Styled};
+    struct SearchPaneHarness {
+        search_ui: CoreSettingsSearchUiState,
+        commands: CommandRegistry,
+        theme: Arc<ResolvedTheme>,
+    }
+
+    impl gpui_kit::Render for SearchPaneHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl IntoElement {
+            let i18n = test_snapshot_for_locale(Locale::En);
+            let motion = MotionPolicy::instant();
+            let term = TerminalSettings::default();
+            let ui_ext = UiExtensionRegistry::default();
+            let services = ServiceRegistry::new();
+            let view = WorkspaceRenderView {
+                window_id: WindowId::new(),
+                theme: &self.theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &term,
+                active_sessions_display: pawsh_config::ActiveSessionsDisplay::TopTab,
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                tabs: &[],
+                active_tab: TabId::new(),
+                active_pane: None,
+                active_session: None,
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: size(px(880.0), px(720.0)),
+                active_overlay: None,
+                active_popover: None,
+                settings_open: true,
+                active_settings_tab: Some(TAB_TERMINAL),
+                reduce_motion: false,
+                commands: &self.commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            };
+            let kb_cfg = KeybindingsConfig::default();
+            let ws_cfg = WorkspaceSettings::default();
+            let win_cfg = WindowSettings::default();
+            let ui_cfg = UiSettings::default();
+            let log_cfg = LogConfig::default();
+            let profiles = LocalProfileCatalog::default();
+            let upd_snap = make_update_snap();
+            let upd_cfg = UpdateSettings::default();
+            let ctx = make_search_context(
+                &view,
+                &ui_ext,
+                &kb_cfg,
+                &[],
+                &ws_cfg,
+                &win_cfg,
+                &ui_cfg,
+                &log_cfg,
+                Path::new("."),
+                &profiles,
+                &upd_snap,
+                &upd_cfg,
+            );
+            let res = self.search_ui.evaluate(&ctx);
+            let cb: CoreSettingsSearchCallback = Rc::new(|_, _, _| {});
+            div()
+                .w(px(640.0))
+                .h(px(600.0))
+                .child(render_settings_search_pane(
+                    &self.search_ui,
+                    &res,
+                    22.0,
+                    620.0,
+                    &i18n,
+                    &self.theme,
+                    &motion,
+                    &cb,
+                ))
+        }
+    }
+
+    let mut commands = CommandRegistry::new();
+    for i in 0..140 {
+        commands.register(
+            CommandSpec::new(
+                format!("cmd.terminal.action_{i}"),
+                "pawsh.core",
+                format!("Terminal Action {i}"),
+            )
+            .with_category("Terminal"),
+        );
+    }
+    let mut search_ui = CoreSettingsSearchUiState::default();
+    search_ui.search_input.set_text("terminal");
+    search_ui.mark_query_changed();
+    let theme = Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::core_opaque(),
+    ));
+
+    let win = cx.open_window(size(px(640.0), px(600.0)), move |_, _| SearchPaneHarness {
+        search_ui,
+        commands,
+        theme,
+    });
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+
+    // Verify stepping through > 60 hits works smoothly now that MAX_DISPLAYED_RESULTS = 200.
+    win.update(cx, |h, _, cx| {
+        let cached = h.search_ui.cached_results().expect("results cached");
+        assert!(
+            cached.displayed.len() >= 140,
+            "expected >= 140 virtualized results, got {}",
+            cached.displayed.len()
+        );
+        assert!(h.search_ui.step_selection(75));
+        assert_eq!(h.search_ui.selected_index, 75);
+        cx.notify();
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(win.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
 }

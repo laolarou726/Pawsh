@@ -14,11 +14,39 @@ core-subtitle-plugins =
 core-prefs-group-general = 通用
 core-prefs-group-appearance = 外观
 core-prefs-group-tools = 终端增强
+core-prefs-group-workflow = 效率与同步
+core-prefs-group-ssh_transfers = SSH 与传输
+core-prefs-group-protocols = 协议与安全
 core-prefs-group-remote = 远程与安全
 core-prefs-group-extensions = 扩展插件
+core-prefs-nav-expand_group = 展开分组
+core-prefs-nav-collapse_group = 收起分组
 core-tab-about = 关于
 core-tab-keybindings = 快捷键
 core-tab-workspace = 工作区与窗口
+core-tab-desc-terminal = 语言、默认配置文件、字体与光标、输入交互、命令历史及应用日志
+core-tab-desc-keybindings = 搜索、录制、解绑与排查全局及插件键盘快捷键冲突
+core-tab-desc-workspace = 界面缩放、标题栏按钮、窗口与会话恢复、Quake 下拉窗口及外部集成
+core-tab-desc-plugins = 启停内置功能插件，或安装与管理外部 WASM / Lua 扩展
+core-tab-desc-about = 版本信息、自动更新、更新日志与配置导出导入或重置
+
+# In-page sub-category filters for multi-section built-in tabs
+core-term-cat-all = 全部
+core-term-cat-general = 常规与 Shell
+core-term-cat-display = 字体与光标
+core-term-cat-input = 输入与响铃
+core-term-cat-history = 历史与仿真
+core-term-cat-system = 系统与日志
+core-ws-cat-all = 全部
+core-ws-cat-interface = 界面与顶栏
+core-ws-cat-window = 窗口与会话
+core-ws-cat-quake = Quake 下拉
+core-ws-cat-integrations = 外部集成
+core-ws-quake-disabled_hint = 开启上方 Quake 下拉窗口后，可配置停靠边缘、窗口尺寸、显示器与布局预设。
+core-about-cat-all = 全部
+core-about-cat-updates = 更新与日志
+core-about-cat-backup = 备份与重置
+core-about-cat-info = 构建与链接
 
 # Generic settings action
 core-action-apply = 应用
@@ -101,6 +129,7 @@ core-font-role-emoji = 表情
 core-font-role-fallback = 回退
 core-font-size_section = 字体大小
 core-font-line_height_section = 行高
+core-font-typography_section = 排版与连字
 core-font-ligatures = 字体连字
 core-font-opentype_features = OpenType 特性
 core-font-feature-calt = 上下文替代
@@ -208,9 +237,13 @@ core-logging-dir_reset_live = 已恢复默认日志目录（实时生效）。
 core-logging-dir_invalid = 无法使用该日志目录（{ $error }），将继续使用当前目录。
 core-logging-dir_fallback_warning = 配置的日志目录“{ $path }”不可用（{ $error }），已回退到默认目录。
 
-# Setup wizard (OOBE launcher)
+# Setup wizard (OOBE launcher) & quick links
 core-oobe-section = 初始设置向导
+core-oobe-desc = 重新运行初始配置向导，快速选择主题、字体、默认 Shell 与插件预设
 core-oobe-run_btn = 重新运行初始向导
+core-quick_link-backup-title = 配置备份与重置
+core-quick_link-backup-desc = 导出或导入配置包（.zip），或前往「关于 → 备份与重置」恢复默认配置
+core-quick_link-backup-btn = 前往备份与重置
 
 # About & Updates tab and notifications
 core-about-tagline = 终端模拟器与 SSH 客户端
@@ -458,6 +491,9 @@ core-prefs-search-matched_prefix = 匹配：
 core-prefs-search-plugin_active = 已启用
 core-prefs-search-plugin_inactive = 未启用
 core-prefs-search-open_hint = 前往
+core-prefs-search-matched_section = 已定位：{ $title }
+core-prefs-search-dismiss_highlight = 关闭高亮
+core-prefs-search-kbd_hint = ↑↓ 选择 · Enter 前往 · Esc 关闭
 
 # Core Terminal -> Command History & Ghost Text settings (P2.4)
 core-history-section = 命令历史与幽灵建议

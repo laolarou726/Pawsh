@@ -1,6 +1,7 @@
 //! Core built-in `About` preferences tab featuring app identity, version + Check for Updates
 //! button, inline GitHub Releases auto-updater controls, build info, and project links.
 
+use crate::core_settings::search::{CoreSettingsSearchCallback, SettingsHighlightTarget};
 use crate::core_settings::settings_bundle_ui::{
     CoreSettingsBundleCallback, CoreSettingsBundleUiState, render_settings_bundle_section,
 };
@@ -36,6 +37,72 @@ use std::rc::Rc;
 const PROJECT_WEBSITE_URL: &str = "https://pawsh.larou.io";
 const PROJECT_GITHUB_URL: &str = "https://github.com/laolarou726/Pawsh";
 const PROJECT_ISSUES_URL: &str = "https://github.com/laolarou726/Pawsh/issues";
+
+/// Focused in-page sub-category filter for Core's `About` preferences tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AboutSettingsCategory {
+    #[default]
+    All,
+    Updates,
+    Backup,
+    Info,
+}
+
+impl AboutSettingsCategory {
+    pub const ALL: [Self; 4] = [Self::All, Self::Updates, Self::Backup, Self::Info];
+
+    pub const SUB_CATEGORIES: [Self; 3] = [Self::Updates, Self::Backup, Self::Info];
+
+    #[inline]
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Updates => "updates",
+            Self::Backup => "backup",
+            Self::Info => "info",
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn label_key(self) -> AppSettingsKey {
+        match self {
+            Self::All => AppSettingsKey::AboutCatAll,
+            Self::Updates => AppSettingsKey::AboutCatUpdates,
+            Self::Backup => AppSettingsKey::AboutCatBackup,
+            Self::Info => AppSettingsKey::AboutCatInfo,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn icon(self) -> IconName {
+        match self {
+            Self::All => IconName::LayoutGrid,
+            Self::Updates => IconName::RefreshCw,
+            Self::Backup => IconName::Download,
+            Self::Info => IconName::Info,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn for_anchor(anchor: &str) -> Self {
+        match anchor {
+            "hero" | "release_notes" | "update_prefs" => Self::Updates,
+            "settings_management" => Self::Backup,
+            "build_info" | "links" => Self::Info,
+            _ => Self::All,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn includes_anchor(self, anchor: &str) -> bool {
+        self == Self::All || Self::for_anchor(anchor) == self
+    }
+}
 
 /// Interactive actions emitted by Core's built-in `About` preferences tab.
 #[derive(Clone, Debug)]
@@ -110,6 +177,8 @@ pub fn render_about_tab(
         motion,
         on_action,
         &noop_bundle_cb,
+        AboutSettingsCategory::All,
+        None,
         None,
         None,
         None,
@@ -117,10 +186,10 @@ pub fn render_about_tab(
     )
 }
 
-/// Variant of [`render_about_tab`] supporting search-result section highlight & prepaint scroll.
+/// Variant of [`render_about_tab`] supporting category filtering, search highlight & prepaint scroll.
 #[allow(
     clippy::too_many_arguments,
-    reason = "GPUI about tab threads update snapshot, settings, plugin counts, theme, callback, and search highlight state"
+    reason = "GPUI about tab threads update snapshot, settings, plugin counts, theme, callback, category, and search highlight state"
 )]
 pub(crate) fn render_about_tab_with_highlight(
     snapshot: &UpdateSnapshot,
@@ -133,54 +202,75 @@ pub(crate) fn render_about_tab_with_highlight(
     motion: &MotionPolicy,
     on_action: &CoreUpdateCallback,
     on_bundle_action: &CoreSettingsBundleCallback,
-    highlight_anchor: Option<&str>,
+    category: AboutSettingsCategory,
+    highlight_target: Option<&SettingsHighlightTarget>,
     content_scroll: Option<&ScrollHandle>,
     viewport_bounds: Option<&Rc<Cell<Option<Bounds<Pixels>>>>>,
     pending_anchor_scroll: Option<&Rc<Cell<bool>>>,
+    on_search_action: Option<&CoreSettingsSearchCallback>,
 ) -> AnyElement {
     let comp = &theme.components;
     let updater_enabled = snapshot.is_auto_updater_enabled();
+    let effective_category = match highlight_target {
+        Some(h) if !category.includes_anchor(&h.anchor_id) => {
+            AboutSettingsCategory::for_anchor(&h.anchor_id)
+        }
+        _ => category,
+    };
+    let show = |anchor: &str| effective_category.includes_anchor(anchor);
     let wrap = |anchor: &'static str, el: AnyElement| {
         crate::core_settings::search::wrap_highlighted_section(
             anchor,
-            highlight_anchor,
+            highlight_target,
             content_scroll,
             viewport_bounds,
             pending_anchor_scroll,
+            i18n,
             theme,
+            motion,
+            on_search_action,
             el,
         )
     };
-    let mut col = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(14.0))
-        .child(wrap(
+
+    let mut sections: Vec<AnyElement> = Vec::with_capacity(6);
+    if show("hero") {
+        sections.push(wrap(
             "hero",
             render_hero_card(snapshot, settings, i18n, theme, motion, on_action),
-        ))
-        .child(Divider::horizontal(comp))
-        .child(wrap(
+        ));
+    }
+    if show("release_notes") {
+        sections.push(wrap(
             "release_notes",
             render_current_release_notes_section(snapshot, i18n, theme, motion, on_action),
         ));
-
-    if updater_enabled {
-        col = col.child(Divider::horizontal(comp)).child(wrap(
-            "update_prefs",
-            render_preferences_section(settings, i18n, theme, motion, on_action),
-        ));
-
+    }
+    if show("update_prefs") && updater_enabled {
+        let mut prefs_col =
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(10.0))
+                .child(render_preferences_section(
+                    settings, i18n, theme, motion, on_action,
+                ));
         if let Some(skipped) = &settings.skipped_version {
-            col = col.child(render_skipped_version_banner(
+            prefs_col = prefs_col.child(render_skipped_version_banner(
                 skipped, i18n, theme, motion, on_action,
             ));
         }
+        sections.push(wrap("update_prefs", prefs_col.into_any_element()));
     }
-
-    col.child(Divider::horizontal(comp))
-        .child(wrap(
+    if show("settings_management") {
+        sections.push(wrap(
+            "settings_management",
+            render_settings_bundle_section(bundle_ui, i18n, theme, motion, on_bundle_action),
+        ));
+    }
+    if show("build_info") {
+        sections.push(wrap(
             "build_info",
             render_build_info_section(
                 snapshot,
@@ -191,18 +281,23 @@ pub(crate) fn render_about_tab_with_highlight(
                 motion,
                 on_action,
             ),
-        ))
-        .child(Divider::horizontal(comp))
-        .child(wrap(
-            "settings_management",
-            render_settings_bundle_section(bundle_ui, i18n, theme, motion, on_bundle_action),
-        ))
-        .child(Divider::horizontal(comp))
-        .child(wrap(
+        ));
+    }
+    if show("links") {
+        sections.push(wrap(
             "links",
             render_links_row(snapshot, i18n, theme, motion, on_action),
-        ))
-        .into_any_element()
+        ));
+    }
+
+    let mut col = div().w_full().flex().flex_col().gap(ui_rem(14.0));
+    for (idx, sec) in sections.into_iter().enumerate() {
+        if idx > 0 {
+            col = col.child(Divider::horizontal(comp));
+        }
+        col = col.child(sec);
+    }
+    col.into_any_element()
 }
 
 fn render_hero_card(
@@ -1146,6 +1241,7 @@ fn render_current_release_notes_section(
         format!("v{}", snapshot.current_version)
     };
     let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::AboutWhatsNewSection), comp)
+        .icon(IconName::Sparkles)
         .badge(Badge::new(badge_label, comp).tone(Tone::Accent))
         .trailing_element(
             Button::new(
@@ -1477,6 +1573,7 @@ fn render_build_info_section(
     let cb_copy = on_action.clone();
 
     let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::AboutInfoSection), comp)
+        .icon(IconName::Info)
         .trailing_element(
             Button::new(
                 "about-copy-info-btn",

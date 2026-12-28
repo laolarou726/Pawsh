@@ -14,8 +14,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pawsh_components::{
-    AcrylicBackdrop, AcrylicSurfaceKind, Badge, Button, ButtonVariant, Card, ControlSize, Divider,
-    IconButton, SectionHeader, Tone,
+    AcrylicBackdrop, AcrylicSurfaceKind, BackdropQualityTier, Badge, Button, ButtonVariant, Card,
+    ControlSize, Divider, IconButton, SectionHeader, Tone,
 };
 use pawsh_config::{
     BundleWarning, CURRENT_CONFIG_VERSION, DiffChangeKind, FileChangeKind, ImportBundlePreview,
@@ -82,6 +82,7 @@ pub fn render_settings_bundle_section(
         i18n.msg_shared(AppSettingsKey::AboutSettingsBundleSection),
         comp,
     )
+    .icon(IconName::Download)
     .badge(
         Badge::new(format!("v{CURRENT_CONFIG_VERSION}"), comp)
             .tone(Tone::Neutral)
@@ -682,6 +683,10 @@ pub fn render_settings_import_preview_modal(
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingModal, theme.modal_bg, comp)
+                .quality_tier(BackdropQualityTier::from_policy(
+                    &motion,
+                    theme.palette.high_contrast,
+                ))
                 .radius(comp.radius_lg),
         )
         .child(header)
@@ -771,6 +776,10 @@ pub fn render_settings_reset_confirm_modal(
         .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(
             AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingModal, theme.modal_bg, comp)
+                .quality_tier(BackdropQualityTier::from_policy(
+                    &motion,
+                    theme.palette.high_contrast,
+                ))
                 .radius(comp.radius_lg),
         )
         .child(

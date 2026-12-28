@@ -6,6 +6,7 @@
 //! - Window Modes (`always_on_top`, `minimize_to_tray`, Quake drop-down visor edge/height/blur)
 //! - Terminal Audio Bell mode (`Off` / `System`)
 
+use crate::core_settings::search::{CoreSettingsSearchCallback, SettingsHighlightTarget};
 use crate::i18n::AppSettingsKey;
 use gpui_kit::{AnyElement, Bounds, IntoElement, ParentElement, Pixels, ScrollHandle, Styled, div};
 use pawsh_components::{
@@ -38,6 +39,88 @@ fn titlebar_button_id_hash(id: &str) -> u64 {
 
 /// Canonical slug for Core's built-in `Workspace & Window` preferences tab.
 pub const TAB_WORKSPACE: &str = "workspace";
+
+/// Focused in-page sub-category filter for Core's `Workspace & Window` preferences tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WorkspaceSettingsCategory {
+    #[default]
+    All,
+    Interface,
+    Window,
+    Quake,
+    Integrations,
+}
+
+impl WorkspaceSettingsCategory {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Interface,
+        Self::Window,
+        Self::Quake,
+        Self::Integrations,
+    ];
+
+    pub const SUB_CATEGORIES: [Self; 4] = [
+        Self::Interface,
+        Self::Window,
+        Self::Quake,
+        Self::Integrations,
+    ];
+
+    #[inline]
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Interface => "interface",
+            Self::Window => "window",
+            Self::Quake => "quake",
+            Self::Integrations => "integrations",
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn label_key(self) -> AppSettingsKey {
+        match self {
+            Self::All => AppSettingsKey::WsCatAll,
+            Self::Interface => AppSettingsKey::WsCatInterface,
+            Self::Window => AppSettingsKey::WsCatWindow,
+            Self::Quake => AppSettingsKey::WsCatQuake,
+            Self::Integrations => AppSettingsKey::WsCatIntegrations,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub const fn icon(self) -> IconName {
+        match self {
+            Self::All => IconName::LayoutGrid,
+            Self::Interface => IconName::ZoomIn,
+            Self::Window => IconName::AppWindow,
+            Self::Quake => IconName::PanelTopOpen,
+            Self::Integrations => IconName::Server,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn for_anchor(anchor: &str) -> Self {
+        match anchor {
+            "ui_scale" | "titlebar_buttons" | "panel_positions" => Self::Interface,
+            "workspace_restore" | "startup_size" | "window_modes" => Self::Window,
+            "quake_visor" | "quake_layout" => Self::Quake,
+            "mcp_server" => Self::Integrations,
+            _ => Self::All,
+        }
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn includes_anchor(self, anchor: &str) -> bool {
+        self == Self::All || Self::for_anchor(anchor) == self
+    }
+}
 
 /// Transient UI input state owned by Core's `Workspace & Window` preferences tab.
 #[derive(Clone, Debug)]
@@ -259,6 +342,8 @@ pub fn render_workspace_tab(
         theme,
         motion,
         on_action,
+        WorkspaceSettingsCategory::All,
+        None,
         None,
         None,
         None,
@@ -306,6 +391,8 @@ pub fn render_workspace_tab_with_docks(props: &WorkspaceTabDockRenderProps<'_>) 
         props.theme,
         props.motion,
         props.on_action,
+        WorkspaceSettingsCategory::All,
+        None,
         None,
         None,
         None,
@@ -313,10 +400,10 @@ pub fn render_workspace_tab_with_docks(props: &WorkspaceTabDockRenderProps<'_>) 
     )
 }
 
-/// Variant of [`render_workspace_tab`] supporting search-result section highlight & prepaint scroll.
+/// Variant of [`render_workspace_tab`] supporting category filtering, search highlight & prepaint scroll.
 #[allow(
     clippy::too_many_arguments,
-    reason = "GPUI workspace settings tab threads independent config slices, UI state, theme, callback, and search highlight state"
+    reason = "GPUI workspace settings tab threads independent config slices, UI state, theme, callback, category, and search highlight state"
 )]
 pub(crate) fn render_workspace_tab_with_highlight(
     workspace_ui: &CoreWorkspaceUiState,
@@ -335,20 +422,32 @@ pub(crate) fn render_workspace_tab_with_highlight(
     theme: &ResolvedTheme,
     motion: &MotionPolicy,
     on_action: &CoreWorkspaceCallback,
-    highlight_anchor: Option<&str>,
+    category: WorkspaceSettingsCategory,
+    highlight_target: Option<&SettingsHighlightTarget>,
     content_scroll: Option<&ScrollHandle>,
     viewport_bounds: Option<&Rc<Cell<Option<Bounds<Pixels>>>>>,
     pending_anchor_scroll: Option<&Rc<Cell<bool>>>,
+    on_search_action: Option<&CoreSettingsSearchCallback>,
 ) -> AnyElement {
     let ct = &theme.components;
+    let effective_category = match highlight_target {
+        Some(h) if !category.includes_anchor(&h.anchor_id) => {
+            WorkspaceSettingsCategory::for_anchor(&h.anchor_id)
+        }
+        _ => category,
+    };
+    let show = |anchor: &str| effective_category.includes_anchor(anchor);
     let wrap = |anchor: &'static str, el: AnyElement| {
         crate::core_settings::search::wrap_highlighted_section(
             anchor,
-            highlight_anchor,
+            highlight_target,
             content_scroll,
             viewport_bounds,
             pending_anchor_scroll,
+            i18n,
             theme,
+            motion,
+            on_search_action,
             el,
         )
     };
@@ -1346,97 +1445,111 @@ pub(crate) fn render_workspace_tab_with_highlight(
             }),
         );
 
-    let quake_group = SettingsGroup::new(ct)
+    let show_quake_details =
+        should_show_quake_details(quake.enabled, effective_category, highlight_target);
+    let mut quake_group = SettingsGroup::new(ct).motion(*motion).child(
+        ToggleRow::new(
+            "ws-quake-enabled",
+            i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEnabledTitle),
+            quake.enabled,
+            ct,
+        )
+        .subtitle(i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEnabledSubtitle))
         .motion(*motion)
-        .child(
-            ToggleRow::new(
-                "ws-quake-enabled",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEnabledTitle),
-                quake.enabled,
-                ct,
+        .on_toggle(move |window, cx| {
+            quake_en_cb(
+                CoreWorkspaceAction::SetQuakeEnabled(!quake_enabled),
+                window,
+                cx,
+            );
+        }),
+    );
+    if show_quake_details {
+        quake_group = quake_group
+            .child(
+                SettingRow::new(
+                    "ws-quake-edge-row",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEdgeLabel),
+                    ct,
+                )
+                .indent(true)
+                .disabled(!quake.enabled)
+                .control(edge_seg)
+                .motion(*motion),
             )
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                quake_en_cb(
-                    CoreWorkspaceAction::SetQuakeEnabled(!quake_enabled),
-                    window,
-                    cx,
-                );
-            }),
-        )
-        .child(
-            SettingRow::new(
-                "ws-quake-edge-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeEdgeLabel),
-                ct,
+            .child(
+                SettingRow::new(
+                    "ws-quake-height-row",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHeightLabel),
+                    ct,
+                )
+                .indent(true)
+                .disabled(!quake.enabled)
+                .control(height_seg)
+                .motion(*motion),
             )
-            .indent(true)
-            .disabled(!quake.enabled)
-            .control(edge_seg)
-            .motion(*motion),
-        )
-        .child(
-            SettingRow::new(
-                "ws-quake-height-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHeightLabel),
-                ct,
+            .child(
+                SettingRow::new(
+                    "ws-quake-width-row",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakeWidthLabel),
+                    ct,
+                )
+                .indent(true)
+                .disabled(!quake.enabled)
+                .control(width_seg)
+                .motion(*motion),
             )
-            .indent(true)
-            .disabled(!quake.enabled)
-            .control(height_seg)
-            .motion(*motion),
-        )
-        .child(
-            SettingRow::new(
-                "ws-quake-width-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeWidthLabel),
-                ct,
+            .child(
+                SettingRow::new(
+                    "ws-quake-margin-row",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakeMarginLabel),
+                    ct,
+                )
+                .indent(true)
+                .disabled(!quake.enabled)
+                .control(margin_seg)
+                .motion(*motion),
             )
-            .indent(true)
-            .disabled(!quake.enabled)
-            .control(width_seg)
-            .motion(*motion),
-        )
-        .child(
-            SettingRow::new(
-                "ws-quake-margin-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeMarginLabel),
-                ct,
+            .child(
+                SettingRow::new(
+                    "ws-quake-monitor-row",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakeMonitorLabel),
+                    ct,
+                )
+                .indent(true)
+                .disabled(!quake.enabled)
+                .control(monitor_seg)
+                .motion(*motion),
             )
-            .indent(true)
-            .disabled(!quake.enabled)
-            .control(margin_seg)
-            .motion(*motion),
-        )
-        .child(
-            SettingRow::new(
-                "ws-quake-monitor-row",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeMonitorLabel),
-                ct,
-            )
-            .indent(true)
-            .disabled(!quake.enabled)
-            .control(monitor_seg)
-            .motion(*motion),
-        )
-        .child(
-            ToggleRow::new(
-                "ws-quake-hide-blur",
-                i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideOnBlurTitle),
-                quake.hide_on_blur,
-                ct,
-            )
-            .indent(true)
-            .disabled(!quake.enabled)
-            .motion(*motion)
-            .on_toggle(move |window, cx| {
-                quake_blur_cb(
-                    CoreWorkspaceAction::SetQuakeHideOnBlur(!quake_hide_on_blur),
-                    window,
-                    cx,
-                );
-            }),
+            .child(
+                ToggleRow::new(
+                    "ws-quake-hide-blur",
+                    i18n.msg_shared(AppSettingsKey::WorkspaceQuakeHideOnBlurTitle),
+                    quake.hide_on_blur,
+                    ct,
+                )
+                .indent(true)
+                .disabled(!quake.enabled)
+                .motion(*motion)
+                .on_toggle(move |window, cx| {
+                    quake_blur_cb(
+                        CoreWorkspaceAction::SetQuakeHideOnBlur(!quake_hide_on_blur),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+    } else {
+        quake_group = quake_group.child(
+            div()
+                .w_full()
+                .px(ui_rem(ct.metrics.row_pad_x))
+                .py(ui_rem(ct.metrics.row_pad_y))
+                .text_size(ui_rem(11.0))
+                .text_color(ct.text_muted)
+                .child(i18n.msg_shared(AppSettingsKey::WsQuakeDisabledHint)),
         );
+    }
 
     let quake_layout_group = SettingsGroup::new(ct)
         .motion(*motion)
@@ -1594,12 +1707,11 @@ pub(crate) fn render_workspace_tab_with_highlight(
         }),
     );
 
-    let mut col = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(14.0))
-        .child(wrap(
+    let mut col = div().w_full().flex().flex_col().gap(ui_rem(14.0));
+
+    // Category 1: Interface & Chrome
+    if show("ui_scale") {
+        col = col.child(wrap(
             "ui_scale",
             div()
                 .w_full()
@@ -1615,8 +1727,10 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 )
                 .child(ui_scale_group)
                 .into_any_element(),
-        ))
-        .child(wrap(
+        ));
+    }
+    if show("titlebar_buttons") {
+        col = col.child(wrap(
             "titlebar_buttons",
             div()
                 .w_full()
@@ -1627,8 +1741,8 @@ pub(crate) fn render_workspace_tab_with_highlight(
                 .child(tb_group)
                 .into_any_element(),
         ));
-
-    if !dockable_panels.is_empty() {
+    }
+    if show("panel_positions") && !dockable_panels.is_empty() {
         col = col.child(wrap(
             "panel_positions",
             crate::core_settings::panel_positions_section::render_panel_positions_section(
@@ -1642,98 +1756,177 @@ pub(crate) fn render_workspace_tab_with_highlight(
         ));
     }
 
-    col.child(wrap(
-        "workspace_restore",
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(
-                SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionSession), ct)
+    // Category 2: Window & Sessions
+    if show("workspace_restore") {
+        col = col.child(wrap(
+            "workspace_restore",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionSession),
+                        ct,
+                    )
                     .icon(IconName::PanelTop),
-            )
-            .child(session_group)
-            .into_any_element(),
-    ))
-    .child(wrap(
-        "startup_size",
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(
-                SectionHeader::new(
-                    i18n.msg_shared(AppSettingsKey::WorkspaceSectionStartupSize),
-                    ct,
                 )
-                .icon(IconName::Maximize),
-            )
-            .child(startup_size_group)
-            .into_any_element(),
-    ))
-    .child(wrap(
-        "window_modes",
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(
-                SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow), ct)
-                    .icon(IconName::AppWindow),
-            )
-            .child(window_group)
-            .into_any_element(),
-    ))
-    .child(wrap(
-        "quake_visor",
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(
-                SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake), ct)
-                    .icon(IconName::PanelTopOpen),
-            )
-            .child(quake_group)
-            .into_any_element(),
-    ))
-    .child(wrap(
-        "quake_layout",
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(
-                SectionHeader::new(
-                    i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuakeLayout),
-                    ct,
+                .child(session_group)
+                .into_any_element(),
+        ));
+    }
+    if show("startup_size") {
+        col = col.child(wrap(
+            "startup_size",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionStartupSize),
+                        ct,
+                    )
+                    .icon(IconName::Maximize),
                 )
-                .icon(IconName::LayoutGrid),
-            )
-            .child(quake_layout_group)
-            .into_any_element(),
-    ))
-    .child(wrap(
-        "mcp_server",
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(ui_rem(6.0))
-            .child(
-                SectionHeader::new(
-                    i18n.msg_shared(AppSettingsKey::WorkspaceSectionMcpServer),
-                    ct,
+                .child(startup_size_group)
+                .into_any_element(),
+        ));
+    }
+    if show("window_modes") {
+        col = col.child(wrap(
+            "window_modes",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionWindow), ct)
+                        .icon(IconName::AppWindow),
                 )
-                .icon(IconName::Server),
-            )
-            .child(mcp_server_group)
-            .into_any_element(),
-    ))
-    .into_any_element()
+                .child(window_group)
+                .into_any_element(),
+        ));
+    }
+
+    // Category 3: Quake Visor
+    if show("quake_visor") {
+        col = col.child(wrap(
+            "quake_visor",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuake), ct)
+                        .icon(IconName::PanelTopOpen),
+                )
+                .child(quake_group)
+                .into_any_element(),
+        ));
+    }
+    if show("quake_layout") && show_quake_details {
+        col = col.child(wrap(
+            "quake_layout",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionQuakeLayout),
+                        ct,
+                    )
+                    .icon(IconName::LayoutGrid),
+                )
+                .child(quake_layout_group)
+                .into_any_element(),
+        ));
+    }
+
+    // Category 4: Integrations
+    if show("mcp_server") {
+        col = col.child(wrap(
+            "mcp_server",
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(
+                        i18n.msg_shared(AppSettingsKey::WorkspaceSectionMcpServer),
+                        ct,
+                    )
+                    .icon(IconName::Server),
+                )
+                .child(mcp_server_group)
+                .into_any_element(),
+        ));
+    }
+
+    col.into_any_element()
+}
+
+#[inline]
+fn should_show_quake_details(
+    quake_enabled: bool,
+    effective_category: WorkspaceSettingsCategory,
+    highlight_target: Option<&SettingsHighlightTarget>,
+) -> bool {
+    quake_enabled
+        || effective_category == WorkspaceSettingsCategory::Quake
+        || highlight_target
+            .is_some_and(|h| matches!(h.anchor_id.as_str(), "quake_visor" | "quake_layout"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quake_details_expand_on_visor_or_layout_search_highlight_even_when_disabled() {
+        assert!(!should_show_quake_details(
+            false,
+            WorkspaceSettingsCategory::All,
+            None
+        ));
+        assert!(should_show_quake_details(
+            true,
+            WorkspaceSettingsCategory::All,
+            None
+        ));
+        assert!(should_show_quake_details(
+            false,
+            WorkspaceSettingsCategory::Quake,
+            None
+        ));
+        for anchor in ["quake_visor", "quake_layout"] {
+            let hit = SettingsHighlightTarget {
+                tab_id: TAB_WORKSPACE.to_string(),
+                anchor_id: anchor.to_string(),
+                title: "Quake".to_string(),
+            };
+            assert!(should_show_quake_details(
+                false,
+                WorkspaceSettingsCategory::All,
+                Some(&hit)
+            ));
+        }
+        let unrelated = SettingsHighlightTarget {
+            tab_id: TAB_WORKSPACE.to_string(),
+            anchor_id: "window_modes".to_string(),
+            title: "Always on Top".to_string(),
+        };
+        assert!(!should_show_quake_details(
+            false,
+            WorkspaceSettingsCategory::All,
+            Some(&unrelated)
+        ));
+    }
 }

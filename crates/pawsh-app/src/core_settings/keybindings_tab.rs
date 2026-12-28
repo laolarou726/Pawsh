@@ -13,7 +13,9 @@
 use crate::i18n::AppSettingsKey;
 use crate::workbench::actions::{CoreActionDefault, core_default_keybindings};
 use gpui_kit::{
-    AnyElement, FontWeight, IntoElement, Keystroke, ParentElement, SharedString, Styled, div,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, div, px,
+    uniform_list,
 };
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, IconButton, SearchInput,
@@ -26,7 +28,10 @@ use pawsh_plugin_api::{CommandRegistry, CommandSpec};
 use pawsh_ui::icons::{ICON_SM, IconName};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{I18nUiExt, LocalizedTextExt, ResolvedTheme};
+use rustc_hash::FxHasher;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 /// Canonical slug for Core's built-in `Keybindings` preferences tab.
@@ -59,6 +64,17 @@ impl KeybindingsFilterMode {
     }
 }
 
+/// Cached filtered keybinding rows to avoid rebuilding & lowercasing 150+ rows on every scroll frame.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct KeybindingsFilterCache {
+    fingerprint: u64,
+    total_rows: usize,
+    total_customized: usize,
+    filtered: Rc<[EditableKeybindingRow]>,
+    action_titles: Rc<HashMap<String, SharedString>>,
+}
+
 /// Interactive UI state for Preferences -> Keybindings owned by `CoreState`.
 #[derive(Clone, Debug, Default)]
 pub struct CoreKeybindingsUiState {
@@ -67,6 +83,10 @@ pub struct CoreKeybindingsUiState {
     pub filter_mode: KeybindingsFilterMode,
     /// Action/command ID currently capturing a live keystroke chord (`None` when idle).
     pub recording_action_id: Option<String>,
+    #[doc(hidden)]
+    pub scroll_handle: UniformListScrollHandle,
+    #[doc(hidden)]
+    pub filter_cache: Rc<RefCell<Option<KeybindingsFilterCache>>>,
 }
 
 /// Actions emitted by Core's `Keybindings` preferences tab.
@@ -319,27 +339,61 @@ fn localized_spec_title(spec: &CommandSpec, i18n: &I18nSnapshot) -> SharedString
         )
 }
 
-/// Renders Core's interactive **Preferences -> Keybindings** tab.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "GPUI keybindings tab threads independent state slices, theme, and callback"
-)]
-pub fn render_keybindings_tab(
+fn compute_keybindings_cache_fingerprint(
     ui_state: &CoreKeybindingsUiState,
     commands: &CommandRegistry,
     overrides: &KeybindingsConfig,
     conflicts: &[KeybindingConflict],
     i18n: &I18nSnapshot,
-    theme: &ResolvedTheme,
-    motion: &MotionPolicy,
-    on_action: &CoreKeybindingsCallback,
-) -> AnyElement {
-    let ct = &theme.components;
-    let is_macos = cfg!(target_os = "macos");
+) -> u64 {
+    let mut h = FxHasher::default();
+    ui_state.search_input.text().hash(&mut h);
+    ui_state.filter_mode.to_index().hash(&mut h);
+    i18n.revision().hash(&mut h);
+    commands.all().len().hash(&mut h);
+    for spec in commands.all() {
+        spec.id.as_str().hash(&mut h);
+        spec.title.hash(&mut h);
+    }
+    overrides.bindings.len().hash(&mut h);
+    for (k, v) in &overrides.bindings {
+        k.hash(&mut h);
+        std::mem::discriminant(v).hash(&mut h);
+        for ch in v.chords() {
+            ch.hash(&mut h);
+        }
+    }
+    conflicts.len().hash(&mut h);
+    for c in conflicts {
+        c.normalized_chord.hash(&mut h);
+        c.first_action_id.hash(&mut h);
+        c.second_action_id.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn resolve_cached_keybindings(
+    ui_state: &CoreKeybindingsUiState,
+    commands: &CommandRegistry,
+    overrides: &KeybindingsConfig,
+    conflicts: &[KeybindingConflict],
+    i18n: &I18nSnapshot,
+    is_macos: bool,
+) -> KeybindingsFilterCache {
+    let fp = compute_keybindings_cache_fingerprint(ui_state, commands, overrides, conflicts, i18n);
+    if let Some(ref cached) = *ui_state.filter_cache.borrow()
+        && cached.fingerprint == fp
+    {
+        return cached.clone();
+    }
 
     let all_rows = build_editable_rows(commands, overrides, conflicts, i18n);
+    let total_rows = all_rows.len();
     let total_customized = all_rows.iter().filter(|r| r.is_customized).count();
-    let total_conflicts = conflicts.len();
+    let action_titles: HashMap<String, SharedString> = all_rows
+        .iter()
+        .map(|r| (r.action_id.clone(), r.title.clone()))
+        .collect();
 
     let query_tokens: Vec<String> = ui_state
         .search_input
@@ -349,8 +403,8 @@ pub fn render_keybindings_tab(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let filtered: Vec<&EditableKeybindingRow> = all_rows
-        .iter()
+    let filtered: Vec<EditableKeybindingRow> = all_rows
+        .into_iter()
         .filter(|row| match ui_state.filter_mode {
             KeybindingsFilterMode::All => true,
             KeybindingsFilterMode::Customized => row.is_customized,
@@ -384,26 +438,69 @@ pub fn render_keybindings_tab(
         })
         .collect();
 
-    let mut root = div().w_full().flex().flex_col().gap(ui_rem(10.0)).child(
-        SectionHeader::new(i18n.msg_shared(AppSettingsKey::KeybindingsSection), ct)
-            .icon(IconName::Command)
-            .trailing_element(
-                Button::new(
-                    "core-kb-reset-all",
-                    i18n.msg_shared(AppSettingsKey::KeybindingsResetAll),
-                    ct,
-                )
-                .variant(ButtonVariant::Secondary)
-                .size(ControlSize::Xs)
-                .icon(IconName::RotateCcw)
-                .disabled(overrides.is_empty())
-                .motion(*motion)
-                .on_click({
-                    let cb = Rc::clone(on_action);
-                    move |window, cx| cb(CoreKeybindingsAction::ResetAll, window, cx)
-                }),
-            ),
-    );
+    let next = KeybindingsFilterCache {
+        fingerprint: fp,
+        total_rows,
+        total_customized,
+        filtered: Rc::from(filtered),
+        action_titles: Rc::new(action_titles),
+    };
+    *ui_state.filter_cache.borrow_mut() = Some(next.clone());
+    next
+}
+
+/// Renders Core's interactive **Preferences -> Keybindings** tab with cached filtering and
+/// `uniform_list` virtualization for silky scroll performance across 150–300+ commands.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "GPUI keybindings tab threads independent state slices, theme, and callback"
+)]
+pub fn render_keybindings_tab(
+    ui_state: &CoreKeybindingsUiState,
+    commands: &CommandRegistry,
+    overrides: &KeybindingsConfig,
+    conflicts: &[KeybindingConflict],
+    i18n: &I18nSnapshot,
+    theme: &ResolvedTheme,
+    motion: &MotionPolicy,
+    on_action: &CoreKeybindingsCallback,
+) -> AnyElement {
+    let ct = &theme.components;
+    let is_macos = cfg!(target_os = "macos");
+
+    let cached =
+        resolve_cached_keybindings(ui_state, commands, overrides, conflicts, i18n, is_macos);
+    let total_rows = cached.total_rows;
+    let total_customized = cached.total_customized;
+    let total_conflicts = conflicts.len();
+    let filtered = cached.filtered;
+
+    let mut pinned = div()
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(ui_rem(10.0))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::KeybindingsSection), ct)
+                .icon(IconName::Command)
+                .trailing_element(
+                    Button::new(
+                        "core-kb-reset-all",
+                        i18n.msg_shared(AppSettingsKey::KeybindingsResetAll),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Xs)
+                    .icon(IconName::RotateCcw)
+                    .disabled(overrides.is_empty())
+                    .motion(*motion)
+                    .on_click({
+                        let cb = Rc::clone(on_action);
+                        move |window, cx| cb(CoreKeybindingsAction::ResetAll, window, cx)
+                    }),
+                ),
+        );
 
     // Conflict warning banner if any conflicts exist
     if total_conflicts > 0 {
@@ -420,7 +517,7 @@ pub fn render_keybindings_tab(
             })
             .collect();
         let detail = preview_chords.join(" · ");
-        root = root.child(
+        pinned = pinned.child(
             Banner::new("core-kb-conflict-banner", detail, ct)
                 .title(
                     i18n.fmt_shared(AppSettingsKey::keybindings_conflict_banner(total_conflicts)),
@@ -466,7 +563,7 @@ pub fn render_keybindings_tab(
             SegmentedItem::new(format!(
                 "{} ({})",
                 i18n.msg(AppSettingsKey::KeybindingsFilterAll),
-                all_rows.len()
+                total_rows
             )),
             SegmentedItem::new(format!(
                 "{} ({})",
@@ -494,7 +591,7 @@ pub fn render_keybindings_tab(
         );
     });
 
-    root = root.child(search).child(
+    pinned = pinned.child(search).child(
         div()
             .w_full()
             .flex()
@@ -505,12 +602,12 @@ pub fn render_keybindings_tab(
 
     // Recording prompt banner when actively capturing a chord
     if let Some(ref rec_id) = ui_state.recording_action_id {
-        let rec_label = all_rows
-            .iter()
-            .find(|r| r.action_id == *rec_id)
-            .map_or_else(|| rec_id.clone(), |r| r.title.to_string());
+        let rec_label = cached
+            .action_titles
+            .get(rec_id)
+            .map_or_else(|| rec_id.clone(), ToString::to_string);
         let cancel_cb = Rc::clone(on_action);
-        root = root.child(
+        pinned = pinned.child(
             Banner::new(
                 "core-kb-recording-banner",
                 i18n.fmt_shared(AppSettingsKey::keybindings_recording_hint(&rec_label)),
@@ -527,33 +624,71 @@ pub fn render_keybindings_tab(
         );
     }
 
-    // List of editable keybinding rows
+    let mut root = div()
+        .size_full()
+        .min_h(px(0.0))
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(10.0))
+        .child(pinned);
+
+    // Virtualized list of editable keybinding rows
     if filtered.is_empty() {
         root = root.child(
-            Card::new(ct).padding(8.0).motion(*motion).child(
-                EmptyState::new(i18n.msg_shared(AppSettingsKey::KeybindingsEmpty), ct)
-                    .icon(IconName::Search)
-                    .motion(*motion),
-            ),
+            div()
+                .id("core-kb-empty-scroll")
+                .flex_1()
+                .min_h(px(0.0))
+                .w_full()
+                .overflow_y_scroll()
+                .child(
+                    Card::new(ct).padding(8.0).motion(*motion).child(
+                        EmptyState::new(i18n.msg_shared(AppSettingsKey::KeybindingsEmpty), ct)
+                            .icon(IconName::Search)
+                            .motion(*motion),
+                    ),
+                ),
         );
     } else {
-        let mut list = div().w_full().flex().flex_col().gap(ui_rem(5.0));
-        for row in filtered {
-            let is_recording = ui_state
-                .recording_action_id
-                .as_deref()
-                .is_some_and(|id| id == row.action_id);
-            list = list.child(render_keybinding_row(
-                row,
-                is_recording,
-                is_macos,
-                i18n,
-                theme,
-                motion,
-                on_action,
-            ));
-        }
-        root = root.child(list);
+        let row_h = if ct.metrics.row_pad_y <= 5.0 {
+            49.0
+        } else {
+            55.0
+        };
+        let rows_rc = Rc::clone(&filtered);
+        let rec_id_opt = ui_state.recording_action_id.clone();
+        let i18n_owned = i18n.clone();
+        let theme_rc = Rc::new(theme.clone());
+        let motion_copy = *motion;
+        let on_action_rc = Rc::clone(on_action);
+
+        let vlist = uniform_list("core-kb-vlist", rows_rc.len(), move |range, _w, _cx| {
+            let mut out = Vec::with_capacity(range.len());
+            for idx in range {
+                if let Some(row) = rows_rc.get(idx) {
+                    let is_recording = rec_id_opt.as_deref().is_some_and(|id| id == row.action_id);
+                    out.push(div().w_full().h(ui_rem(row_h)).pb(ui_rem(5.0)).child(
+                        render_keybinding_row(
+                            row,
+                            is_recording,
+                            is_macos,
+                            &i18n_owned,
+                            &theme_rc,
+                            &motion_copy,
+                            &on_action_rc,
+                        ),
+                    ));
+                }
+            }
+            out
+        })
+        .track_scroll(&ui_state.scroll_handle)
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full();
+
+        root = root.child(vlist);
     }
 
     root.into_any_element()
@@ -780,7 +915,9 @@ fn render_keybinding_row(
 
     div()
         .w_full()
+        .h_full()
         .min_w(ui_rem(0.0))
+        .overflow_hidden()
         .px(ui_rem(ct.metrics.row_pad_x))
         .py(ui_rem(ct.metrics.row_pad_y))
         .rounded(ui_rem(ct.radius_md))
@@ -799,7 +936,6 @@ fn render_keybinding_row(
         })
         .flex()
         .flex_row()
-        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(ui_rem(8.0))
@@ -841,5 +977,84 @@ mod tests {
         assert_eq!(format_chord_display("ctrl-alt-b", false), "Ctrl+Alt+B");
         assert_eq!(format_chord_display("cmd-shift-t", true), "⌘⇧T");
         assert_eq!(format_chord_display("ctrl--", false), "Ctrl+-");
+    }
+
+    #[gpui_kit::test]
+    fn keybindings_virtualized_list_renders_large_catalog_and_reuses_filter_cache(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::i18n::test_snapshot_for_locale;
+        use gpui_kit::{AppContext, Context, Render, Window, size};
+        use pawsh_core::{Locale, SurfaceStyle, ThemePalette};
+
+        struct KbHarness {
+            ui: CoreKeybindingsUiState,
+            commands: CommandRegistry,
+            overrides: KeybindingsConfig,
+            theme: ResolvedTheme,
+        }
+
+        impl Render for KbHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = test_snapshot_for_locale(Locale::En);
+                let on_action: CoreKeybindingsCallback = Rc::new(|_, _, _| {});
+                div()
+                    .w(px(620.0))
+                    .h(px(600.0))
+                    .p(px(12.0))
+                    .child(render_keybindings_tab(
+                        &self.ui,
+                        &self.commands,
+                        &self.overrides,
+                        &[],
+                        &i18n,
+                        &self.theme,
+                        &MotionPolicy::instant(),
+                        &on_action,
+                    ))
+            }
+        }
+
+        let mut commands = CommandRegistry::new();
+        for i in 0..160 {
+            commands.register(
+                CommandSpec::new(
+                    format!("cmd.bulk.action_{i}"),
+                    "pawsh.core",
+                    format!("Bulk Action {i}"),
+                )
+                .with_category("Terminal"),
+            );
+        }
+        let ui = CoreKeybindingsUiState::default();
+        let overrides = KeybindingsConfig::default();
+        let i18n = test_snapshot_for_locale(Locale::En);
+        let first = resolve_cached_keybindings(&ui, &commands, &overrides, &[], &i18n, false);
+        let second = resolve_cached_keybindings(&ui, &commands, &overrides, &[], &i18n, false);
+        assert!(Rc::ptr_eq(&first.filtered, &second.filtered));
+        assert!(
+            first.filtered.len() >= 160,
+            "expected >= 160 editable keybindings (built-ins + 160 custom), got {}",
+            first.filtered.len()
+        );
+        assert_eq!(first.total_rows, first.filtered.len());
+
+        let theme =
+            ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
+        let win = cx.open_window(size(px(640.0), px(640.0)), move |_, _| KbHarness {
+            ui,
+            commands,
+            overrides,
+            theme,
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
     }
 }

@@ -14,12 +14,40 @@ core-subtitle-plugins =
 # Preferences navigation rail groups & built-in tabs
 core-prefs-group-general = GENERAL
 core-prefs-group-appearance = APPEARANCE
-core-prefs-group-tools = TERMINAL & TOOLS
+core-prefs-group-tools = TERMINAL TOOLS
+core-prefs-group-workflow = WORKFLOW & SYNC
+core-prefs-group-ssh_transfers = SSH & TRANSFERS
+core-prefs-group-protocols = PROTOCOLS & SECURITY
 core-prefs-group-remote = REMOTE & SECURITY
 core-prefs-group-extensions = EXTENSIONS
+core-prefs-nav-expand_group = Expand group
+core-prefs-nav-collapse_group = Collapse group
 core-tab-about = About
 core-tab-keybindings = Keybindings
 core-tab-workspace = Workspace & Window
+core-tab-desc-terminal = Language, profiles, fonts, cursor, input, command history, and logs
+core-tab-desc-keybindings = Search, record, unbind, and resolve shortcut conflicts
+core-tab-desc-workspace = UI scaling, titlebar, window behavior, sessions, Quake visor, and MCP
+core-tab-desc-plugins = Enable built-in features or install external WASM & Lua extensions
+core-tab-desc-about = Version info, updates, release notes, and settings backup or reset
+
+# In-page sub-category filters for multi-section built-in tabs
+core-term-cat-all = All
+core-term-cat-general = General & Shell
+core-term-cat-display = Fonts & Cursor
+core-term-cat-input = Input & Bell
+core-term-cat-history = History & Emulation
+core-term-cat-system = System & Logs
+core-ws-cat-all = All
+core-ws-cat-interface = Interface & Chrome
+core-ws-cat-window = Window & Sessions
+core-ws-cat-quake = Quake Visor
+core-ws-cat-integrations = Integrations
+core-ws-quake-disabled_hint = Enable Quake Drop-Down above to configure screen edge, size, monitor, and visor layout presets.
+core-about-cat-all = All
+core-about-cat-updates = Updates & Notes
+core-about-cat-backup = Backup & Reset
+core-about-cat-info = Build & Links
 
 # Generic settings action
 core-action-apply = Apply
@@ -110,6 +138,7 @@ core-font-role-emoji = Emoji
 core-font-role-fallback = Fallback
 core-font-size_section = Font Size
 core-font-line_height_section = Line Height
+core-font-typography_section = TYPOGRAPHY & LIGATURES
 core-font-ligatures = Font Ligatures
 core-font-opentype_features = OpenType Features
 core-font-feature-calt = Contextual Alternates
@@ -225,9 +254,13 @@ core-logging-dir_reset_live = Reset to default log directory (active now).
 core-logging-dir_invalid = Cannot use this log directory ({ $error }). Keeping current directory.
 core-logging-dir_fallback_warning = Configured log directory "{ $path }" is unavailable ({ $error }); using default directory.
 
-# Setup wizard (OOBE launcher)
+# Setup wizard (OOBE launcher) & quick links
 core-oobe-section = SETUP WIZARD
+core-oobe-desc = Re-open the guided onboarding wizard to pick theme, font, default shell, and plugins
 core-oobe-run_btn = Run Setup Wizard
+core-quick_link-backup-title = Settings Backup & Reset
+core-quick_link-backup-desc = Export or import settings bundles (.zip), or restore defaults in About → Backup & Reset
+core-quick_link-backup-btn = Open Backup & Reset
 
 # About & Updates tab and notifications
 core-about-tagline = Terminal emulator and SSH client
@@ -483,6 +516,9 @@ core-prefs-search-matched_prefix = Matched:
 core-prefs-search-plugin_active = Active
 core-prefs-search-plugin_inactive = Inactive
 core-prefs-search-open_hint = Open
+core-prefs-search-matched_section = Matched: { $title }
+core-prefs-search-dismiss_highlight = Dismiss highlight
+core-prefs-search-kbd_hint = ↑↓ Navigate · Enter Open · Esc Close
 
 # Core Terminal -> Command History & Ghost Text settings (P2.4)
 core-history-section = COMMAND HISTORY & GHOST TEXT

@@ -339,10 +339,10 @@ pub fn render_emulation_section(
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
-        .child(SectionHeader::new(
-            i18n.msg_shared(AppSettingsKey::EmulationSection),
-            comp,
-        ))
+        .child(
+            SectionHeader::new(i18n.msg_shared(AppSettingsKey::EmulationSection), comp)
+                .icon(IconName::Cpu),
+        )
         .child(group)
         .into_any_element()
 }
