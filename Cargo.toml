@@ -154,7 +154,7 @@ lru = "0.19"
 image = { version = "0.25", default-features = false }
 # Pinned to 1.x (latest 1.16.7): gpui 0.3.0's `RenderImage::new` takes `smallvec 1.x::SmallVec<[Frame; 1]>`,
 # whereas `smallvec 2.0` switched to const-generic `SmallVec<T, N>`. Revisit when `gpui` migrates to 2.x.
-smallvec = "1.16"
+smallvec = "2.0"
 
 # Pure-Rust Project Fluent localization runtime & Unicode BCP-47 language identifiers (MIT/Apache-2.0)
 fluent-bundle = "0.16"
