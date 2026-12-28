@@ -496,13 +496,12 @@ async fn spawn_server_with_certs(
     if mock.allowed_pubkey.is_some() || mock.allowed_user_ca.is_some() {
         methods.push(MethodKind::PublicKey);
     }
-    let config = Arc::new(server::Config {
-        keys: vec![server_key],
-        certificates,
-        methods,
-        auth_rejection_time: Duration::from_millis(5),
-        ..Default::default()
-    });
+    let mut cfg = server::Config::default();
+    cfg.keys = vec![server_key];
+    cfg.certificates = certificates;
+    cfg.methods = methods;
+    cfg.auth_rejection_time = Duration::from_millis(5);
+    let config = Arc::new(cfg);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock SSH TcpListener");
@@ -2455,12 +2454,11 @@ mod tests {
         let server_pub = server_key.public_key().clone();
         let mut methods = MethodSet::empty();
         methods.push(MethodKind::Password);
-        let cfg = Arc::new(server::Config {
-            keys: vec![server_key],
-            methods,
-            auth_rejection_time: Duration::from_millis(5),
-            ..Default::default()
-        });
+        let mut server_cfg = server::Config::default();
+        server_cfg.keys = vec![server_key];
+        server_cfg.methods = methods;
+        server_cfg.auth_rejection_time = Duration::from_millis(5);
+        let cfg = Arc::new(server_cfg);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let srv_handle = tokio::spawn(async move {

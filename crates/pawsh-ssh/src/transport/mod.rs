@@ -729,12 +729,11 @@ mod tests {
         if mock.kbi_answer.is_some() {
             methods.push(MethodKind::KeyboardInteractive);
         }
-        let config = Arc::new(server::Config {
-            keys: vec![server_key],
-            methods,
-            auth_rejection_time: Duration::from_millis(10),
-            ..Default::default()
-        });
+        let mut cfg = server::Config::default();
+        cfg.keys = vec![server_key];
+        cfg.methods = methods;
+        cfg.auth_rejection_time = Duration::from_millis(10);
+        let config = Arc::new(cfg);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = tokio::spawn(async move {
@@ -1699,12 +1698,11 @@ mod tests {
         // Part B: PAM-style single "Password: " KBI prompt allows saving & auto-fills on reconnect.
         let mut methods = MethodSet::empty();
         methods.push(MethodKind::KeyboardInteractive);
-        let config = Arc::new(server::Config {
-            keys: vec![server_key.clone()],
-            methods,
-            auth_rejection_time: Duration::from_millis(10),
-            ..Default::default()
-        });
+        let mut cfg = server::Config::default();
+        cfg.keys = vec![server_key.clone()];
+        cfg.methods = methods;
+        cfg.auth_rejection_time = Duration::from_millis(10);
+        let config = Arc::new(cfg);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let pam_port = listener.local_addr().unwrap().port();
         let pam_handle = tokio::spawn(async move {
@@ -1970,12 +1968,11 @@ mod tests {
             };
             let mut methods = MethodSet::empty();
             methods.push(MethodKind::Password);
-            let cfg = Arc::new(server::Config {
-                keys: vec![server_key],
-                methods,
-                auth_rejection_time: Duration::from_millis(10),
-                ..Default::default()
-            });
+            let mut server_cfg = server::Config::default();
+            server_cfg.keys = vec![server_key];
+            server_cfg.methods = methods;
+            server_cfg.auth_rejection_time = Duration::from_millis(10);
+            let cfg = Arc::new(server_cfg);
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let srv = tokio::spawn(async move {

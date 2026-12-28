@@ -124,7 +124,7 @@ unicode-bidi = "0.3.18"
 unicode-width = "0.2.3"
 
 # Pure-Rust / ring-backed cross-platform async SSH (no OpenSSL / libssh2 / CMake dependency)
-russh = { version = "0.66.2", default-features = false, features = [
+russh = { version = "0.67.1", default-features = false, features = [
     "ring",
     "flate2",
     "cipher-aes-cbc",
@@ -152,6 +152,8 @@ rustc-hash = "2.1"
 arc-swap = "1.9"
 lru = "0.19"
 image = { version = "0.25", default-features = false }
+# Pinned to 1.x (latest 1.16.7): gpui 0.3.0's `RenderImage::new` takes `smallvec 1.x::SmallVec<[Frame; 1]>`,
+# whereas `smallvec 2.0` switched to const-generic `SmallVec<T, N>`. Revisit when `gpui` migrates to 2.x.
 smallvec = "1.16"
 
 # Pure-Rust Project Fluent localization runtime & Unicode BCP-47 language identifiers (MIT/Apache-2.0)
@@ -172,7 +174,7 @@ thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 bitflags = { version = "2.13", features = ["serde"] }
-uuid = { version = "1.29", features = ["v4", "serde"] }
+uuid = { version = "1.30", features = ["v4", "serde"] }
 zeroize = { version = "1.9", features = ["zeroize_derive"] }
 raw-window-handle = "0.6.2"
 aho-corasick = "1.1"
@@ -184,7 +186,7 @@ argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 base64 = "0.23.1"
 cipher = "0.5"
 des = { version = "0.9", features = ["zeroize"] }
-flate2 = "1.1"
+flate2 = "1.2"
 hex = "0.4.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "json", "gzip", "system-proxy"] }
 ring = "0.17.14"

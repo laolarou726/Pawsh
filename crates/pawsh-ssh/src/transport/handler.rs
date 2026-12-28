@@ -538,12 +538,11 @@ mod tests {
         let mut methods = MethodSet::empty();
         methods.push(MethodKind::Password);
 
-        let srv_cfg = Arc::new(server::Config {
-            keys: vec![server_key],
-            methods,
-            auth_rejection_time: Duration::from_millis(5),
-            ..Default::default()
-        });
+        let mut cfg = server::Config::default();
+        cfg.keys = vec![server_key];
+        cfg.methods = methods;
+        cfg.auth_rejection_time = Duration::from_millis(5);
+        let srv_cfg = Arc::new(cfg);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let ssh_port = listener.local_addr().unwrap().port();
 

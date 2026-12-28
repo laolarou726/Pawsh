@@ -2343,17 +2343,16 @@ async fn build_russh_config(
         );
     }
 
-    Arc::new(RusshConfig {
-        client_id: SshId::Standard(Cow::Borrowed(concat!(
-            "SSH-2.0-Pawsh_",
-            env!("CARGO_PKG_VERSION")
-        ))),
-        keepalive_interval,
-        keepalive_max,
-        nodelay: true,
-        preferred,
-        ..Default::default()
-    })
+    let mut config = RusshConfig::default();
+    config.client_id = SshId::Standard(Cow::Borrowed(concat!(
+        "SSH-2.0-Pawsh_",
+        env!("CARGO_PKG_VERSION")
+    )));
+    config.keepalive_interval = keepalive_interval;
+    config.keepalive_max = keepalive_max;
+    config.nodelay = true;
+    config.preferred = preferred;
+    Arc::new(config)
 }
 
 async fn wait_cancelled(cancel_rx: &mut watch::Receiver<bool>) {

@@ -115,13 +115,12 @@ async fn start_mock_ssh_server(
     let pub_key = host_key.public_key().clone();
     let mut methods = russh::MethodSet::empty();
     methods.push(russh::MethodKind::Password);
-    let cfg = Arc::new(server::Config {
-        keys: vec![host_key],
-        methods,
-        auth_rejection_time: Duration::from_millis(10),
-        auth_rejection_time_initial: Some(Duration::from_millis(0)),
-        ..Default::default()
-    });
+    let mut server_cfg = server::Config::default();
+    server_cfg.keys = vec![host_key];
+    server_cfg.methods = methods;
+    server_cfg.auth_rejection_time = Duration::from_millis(10);
+    server_cfg.auth_rejection_time_initial = Some(Duration::from_millis(0));
+    let cfg = Arc::new(server_cfg);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock ssh listener");

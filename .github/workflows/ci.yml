@@ -310,7 +310,7 @@ jobs:
 
       - name: Upload coverage artifacts (LCOV + HTML + JSON)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: |
@@ -365,7 +365,7 @@ jobs:
           key: ci-bench-linux-x86_64
 
       - name: Restore main branch Criterion baseline
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: bench-baseline
           key: bench-baseline-main-${{ github.sha }}-${{ github.run_id }}
@@ -389,7 +389,7 @@ jobs:
 
       - name: Save main branch Criterion baseline
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: bench-baseline
           key: bench-baseline-main-${{ github.sha }}-${{ github.run_id }}
@@ -412,7 +412,7 @@ jobs:
 
       - name: Upload benchmark report artifacts
         if: always() && github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bench-regression-report
           path: |

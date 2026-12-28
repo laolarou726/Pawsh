@@ -528,12 +528,11 @@ mod tests {
         let server_pub = server_key.public_key().clone();
         let mut methods = MethodSet::empty();
         methods.push(MethodKind::Password);
-        let config = Arc::new(server::Config {
-            keys: vec![server_key],
-            methods,
-            auth_rejection_time: Duration::from_millis(10),
-            ..Default::default()
-        });
+        let mut cfg = server::Config::default();
+        cfg.keys = vec![server_key];
+        cfg.methods = methods;
+        cfg.auth_rejection_time = Duration::from_millis(10);
+        let config = Arc::new(cfg);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let srv = tokio::spawn(async move {

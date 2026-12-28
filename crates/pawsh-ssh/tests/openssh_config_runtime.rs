@@ -189,13 +189,12 @@ async fn spawn_server(
     if srv.allowed_pubkey.is_some() {
         methods.push(MethodKind::PublicKey);
     }
-    let config = Arc::new(server::Config {
-        keys: vec![server_key],
-        methods,
-        preferred,
-        auth_rejection_time: Duration::from_millis(5),
-        ..Default::default()
-    });
+    let mut cfg = server::Config::default();
+    cfg.keys = vec![server_key];
+    cfg.methods = methods;
+    cfg.preferred = preferred;
+    cfg.auth_rejection_time = Duration::from_millis(5);
+    let config = Arc::new(cfg);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind loopback listener");
@@ -555,12 +554,11 @@ mod tests {
         let retry_task = tokio::spawn(async move {
             let mut methods = MethodSet::empty();
             methods.push(MethodKind::Password);
-            let cfg = Arc::new(server::Config {
-                keys: vec![server_key],
-                methods,
-                auth_rejection_time: Duration::from_millis(5),
-                ..Default::default()
-            });
+            let mut server_cfg = server::Config::default();
+            server_cfg.keys = vec![server_key];
+            server_cfg.methods = methods;
+            server_cfg.auth_rejection_time = Duration::from_millis(5);
+            let cfg = Arc::new(server_cfg);
             while let Ok((stream, _)) = retry_listener.accept().await {
                 let n = accept_count_srv.fetch_add(1, Ordering::SeqCst) + 1;
                 if n < 3 {
