@@ -8,6 +8,29 @@
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-28
+
+### 亮点
+
+Pawsh 2.0 的首个综合打磨、渲染质量、长列表性能与安全补丁版本：重塑**偏好设置**信息架构，提供 6 组均衡可折叠导航、子分类页眉切换、单设置项级双语深度搜索与高亮定位滚动，以及设置列表/主题画廊虚拟化；在 `pawsh-components` 中新增零 `Entity` 的 GPUI 0.3 **通用虚拟列表引擎**（`VirtualList` 与 `DynamicList`），全量虚拟化工作台及 14 个内置插件共 17 处大列表并消除滚动每帧克隆与重排开销；彻底修复 **OSC 133 命令块**在 Windows PowerShell/ConPTY `cls`/`Clear-Host`、`Ctrl+L`、窗口缩放重排、备用屏缩放、DEC 2026 同步输出及字体缩放下的错位与幽灵绿条；修复**滚动条缩略图（Minimap）**空白断层、跨行采样混叠、窄窗格横向缺口与节流停滞问题；全面升级**应用内毛玻璃背景模糊**至 HiDPI 等比高清缓冲、IEC 61966-2-1 精确线性光预滤波、连续高斯/4 遍 Kovesi 模糊、IGN 抖动与 1:1 物理像素平铺微颗粒；并升级 **Cargo 依赖**（含修复 9 项安全公告的 `russh 0.67.1`）与 GitHub Actions 工作流。
+
+### 新增
+
+- **可复用 GPUI 0.3 虚拟列表引擎（`pawsh-components`）**：在 `crates/pawsh-components/src/virtual_list.rs` 中新增零 `Entity` 的 `VirtualList`（支持等高、自动首行测量等高及 `O(log N)` 前缀和变高行，内置 `VirtualScrollHandle`、预渲染过扫描、行间距与遵循 `MotionPolicy` 的平滑滚动）与 `DynamicList`（面向任意折行变高卡片的真 `O(visible)` 按需测量，支持 `FollowMode::Tail`、`append_only`、缩放感知自动重测与外部 `ListState` 同步）。
+
+### 变更
+
+- **偏好设置信息架构重构、深度检索与列表虚拟化（`pawsh-app`、`pawsh-ui`）**：将偏好设置侧边栏由 4 组拥挤平铺列表重组为 6 组均衡可折叠分组（每组 `<= 7` 项，带计数徽章与活跃项/搜索自动展开）；为超长页面（**终端**、**工作区与窗口**、**关于**）拆分子分类并新增固定页眉面包屑与分类胶囊栏；扩展中英双语搜索索引至单个具体设置项（结果上限由 60 提升至 200），新增固定搜索上下文横幅、命中设置高亮徽章及可靠的预绘制滚动定位；折叠未启用的 Quake 下拉终端控件，接入显式 `BackdropQualityTier` 并在终端页新增一键跳转**设置备份与重置**入口；全量虚拟化快捷键表、搜索结果、插件列表、外部插件浏览器与外观主题画廊。
+- **全界面长列表虚拟化与每帧零冗余缓存（`pawsh-app`、`pawsh.sftp`、`pawsh.history`、`pawsh.command_palette`、`pawsh.ssh`、`pawsh.containers`、`pawsh.ai`、`pawsh.snippets`、`pawsh.tabs`、`pawsh.themes`、`pawsh.intellisense`、`pawsh.shortcuts_hud`、`pawsh.triggers`、`pawsh.runbooks`、`pawsh.recorder`）**：完成 14 个内置插件与 3 个工作台弹窗/浮层的滚动列表虚拟化，完整保留拖拽排序、键盘选中滚动跟随、右键菜单、悬停操作与无障碍支持；通过 SFTP 锁内原子版本号缓存（`snapshot_instance_with_revision`）、历史记录侧边栏与 `Ctrl+R` 浮层 `Rc<[HistoryMatch]>` 缓存（浮层上限由 150 提升至 1,000）、命令面板 `PaletteVirtualLayout` 缓存、容器活跃会话预索引（详情 JSON 虚拟化上限由 400 行提升至 50,000 行）以及触发器捕获输出 `O(1)` 会话映射彻底消除每帧克隆与重复过滤，并移除 SFTP、AI Agent 审计、命令片段与标签页侧边栏中的低截断上限。
+- **依赖安全更新与 CI 工作流升级（`Cargo.toml`、`Cargo.lock`、`pawsh-ssh`、`pawsh-i18n-macros`、`pawsh.vnc`、`.github/workflows`）**：升级 `russh`（`0.66.2 → 0.67.1`，修复含客户端 GSSAPI/通道 DoS 与重协商主机密钥校验在内的 9 项 GHSA 安全公告）、`flate2`（`1.1 → 1.2`）、`uuid`（`1.29 → 1.30`）、`syn`（`2 → 3`）、`num-bigint`（`0.4 → 0.5`）及 46 个锁定依赖包（`tokio 1.55.1`、`zip 9.10.1`、`curve25519-dalek 5.1.1`、`gpui-fast* 0.1.25` 等）；同步升级 `ci.yml` 与 `fuzz-nightly.yml` 中的 `actions/upload-artifact@v7` 及 `actions/cache/{restore,save}@v6`。
+
+### 修复
+
+- **OSC 133 命令块定位与浮层同步修复（`pawsh-term`、`pawsh-app`、`pawsh.command_blocks`）**：通过在 `TermProxy` 中于 VT 清屏事件发生的精确时刻同步修订命令块并维护严格单调顺序，彻底修复 Windows PowerShell/ConPTY 执行 `cls`/`Clear-Host`（`ClearMode::Below`）、`ClearMode::Above`、`Ctrl+L`（`ClearMode::All`）、`CSI 3 J`（`ClearMode::Saved`）、`DECCOLM` 与终端重置后活动提示符下方残留幽灵绿条的问题；新增缩放时纵向 + 横向逻辑行（`WRAPLINE`）精确重排坐标映射与备用屏退出对齐；在 DEC 2026（`BSU`..`ESU`）同步输出期间遇到 OSC 133 或内联图形时精确刷新并恢复剩余超时窗口；为 PowerShell 包装脚本增加 `133;D` 保护避免空回车/`Ctrl+C` 误发完成标记；补齐缩放、字体缩放（`font_dirty` 即时重算行高）、显隐切换与亚行像素滚动时的浮层同步，并过滤越界提示符刻度与非有限浮层数值。
+- **滚动条缩略图空白断层、混叠与同步停滞修复（`pawsh-term`、`pawsh-app`、`pawsh.minimap`）**：修复增量更新错误复用旧屏幕未填满空行导致缩略图出现大段空白的根因（严格以 `prev_abs_screen_top`、`layout_epoch` 与 `abs_line_zero` 对齐校验复用，并在 `RIS`/`CSI 2 J`/`CSI 3 J` 时递增 `layout_epoch`）；引入相位稳定不重叠采样窗口与窄窗格（`cols < 64`）全宽填充分箱，消除跨行空行混叠与横向缺口；在后台 Worker 镜像 `prompt_marks_rev` 防止陈旧发布；新增突发输出 120ms 节流尾沿刷新定时器与切回标准滚动条时的状态清理；修复已淘汰/越界标记误画在顶部、滑块与点击映射偏差及空回滚拖拽卡死问题。
+- **应用内毛玻璃背景模糊画质与磨砂质感升级（`pawsh-components`、`pawsh-app`）**：将固定 `4×` / `320×200` 低分采样升级为保持宽高比且感知 HiDPI 的各向同性缓冲（`Full` 档最高 `768×480`，`BalancedLite` 档最高 `122,880` 像素），并纳入缩放因子与亚像素滚动哈希；新增线性光解析抗锯齿字符/矩形预滤波并校准字形密度权重，彻底消除偏好设置背后出现摩尔纹条纹与霓虹色块；模糊管线升级为精确 IEC 61966-2-1 sRGB 查找表、连续精确可分离高斯（`sigma <= 3.5`）+ 4 遍 Kovesi 盒式模糊 + 平滑 3 遍散射光晕、亮度衰减饱和度增强与交错梯度噪声（IGN）抖动；微颗粒纹理改为 1:1 物理像素无缝平铺并恢复高光玻璃倒角，同时在开启减弱动态效果时严格降级为 `Flat`。
+- **云同步与 Windows 运行时稳定性修复（`pawsh.cloud_sync`、`pawsh-app`、`pawsh-term`）**：消除云同步中的 `Notify` 唤醒丢失竞态，并加固 Windows 运行时命令重试与 ConPTY 边界场景。
+
 ## [2.0.0] - 2026-12-28
 
 ### 亮点
