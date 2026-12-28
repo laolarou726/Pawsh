@@ -943,8 +943,12 @@ PS1='USER_BASH> '\n";
         );
 
         // Both blocks removed from bashrc AND symlink preserved on Unix!
+        #[cfg(unix)]
+        let migrated_bashrc = &bash_target;
+        #[cfg(not(unix))]
+        let migrated_bashrc = &bashrc_path;
         assert_eq!(
-            std::fs::read_to_string(&bash_target).unwrap(),
+            std::fs::read_to_string(migrated_bashrc).unwrap(),
             "export FOO=1\n\nexport BAR=2\n"
         );
         #[cfg(unix)]

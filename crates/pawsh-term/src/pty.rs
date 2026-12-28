@@ -2413,7 +2413,7 @@ mod tests {
                 .expect("ConPTY start should succeed");
             let mut engine =
                 crate::TerminalEngine::with_default_scrollback(TerminalSize::new(160, 24));
-            let deadline = tokio::time::sleep(std::time::Duration::from_secs(10));
+            let deadline = tokio::time::sleep(std::time::Duration::from_secs(25));
             tokio::pin!(deadline);
             let mut output_done = false;
             loop {

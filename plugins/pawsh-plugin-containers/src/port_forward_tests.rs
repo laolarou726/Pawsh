@@ -167,7 +167,7 @@ async fn port_forward_manager_detects_ready_state_stops_and_cleans_up_on_drop() 
         program: "cmd.exe".to_string(),
         args: vec![
             "/C".to_string(),
-            "echo Forwarding from 127.0.0.1:18432 -> 80 && ping -n 30 127.0.0.1 >nul".to_string(),
+            "echo Forwarding from 127.0.0.1:18432 -^> 80 && ping -n 30 127.0.0.1 >nul".to_string(),
         ],
         display_command: "cmd mock-port-forward".to_string(),
     };

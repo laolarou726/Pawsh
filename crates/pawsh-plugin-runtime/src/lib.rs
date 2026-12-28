@@ -444,7 +444,7 @@ pawsh.register_command({{
     handler = function() return pawsh.http_request({{ url = "https://evil.example/x" }}) end,
 }})
 "#,
-                sample_file.display()
+                sample_file.to_string_lossy().replace('\\', "\\\\")
             ),
         )
         .unwrap();

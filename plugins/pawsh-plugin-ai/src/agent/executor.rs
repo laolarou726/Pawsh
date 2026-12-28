@@ -309,7 +309,9 @@ pub async fn execute_run_command_bounded(
     #[cfg(windows)]
     let mut cmd = {
         let mut c = Command::new("cmd.exe");
-        c.args(["/C", command]);
+        // `/S /C` strips exactly the outermost quote pair so embedded double-quoted paths
+        // (e.g. `type "C:\path\file.txt"`) are not corrupted by Rust's `\"` argv escaping.
+        c.args(["/S", "/C"]).raw_arg(format!("\"{command}\""));
         c
     };
     #[cfg(not(windows))]

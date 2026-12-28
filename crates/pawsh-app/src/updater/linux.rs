@@ -273,7 +273,7 @@ pub fn validate_appimage_env_path(raw: &str) -> Option<PathBuf> {
         return None;
     }
     let path = PathBuf::from(trimmed);
-    if !path.is_absolute() {
+    if !trimmed.starts_with('/') && !path.is_absolute() {
         return None;
     }
     if path.components().any(|c| matches!(c, Component::ParentDir)) {

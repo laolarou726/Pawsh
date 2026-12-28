@@ -462,7 +462,8 @@ where
     }
 
     let fish_dir = bundle.fish_xdg_dir.to_string_lossy().into_owned();
-    // Guard against colon inside path on Unix `XDG_DATA_DIRS` list.
+    // Guard against colon inside path on Unix `XDG_DATA_DIRS` list (Windows drive prefixes use `:`).
+    #[cfg(unix)]
     if fish_dir.contains(':') {
         return None;
     }

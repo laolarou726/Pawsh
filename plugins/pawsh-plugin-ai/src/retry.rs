@@ -179,8 +179,23 @@ pub fn is_retryable_transport_error(err: &reqwest::Error) -> bool {
         return false;
     }
     let mut chain = err.to_string().to_ascii_lowercase();
+    let mut has_retryable_io_kind = false;
     let mut src = std::error::Error::source(err);
     while let Some(cause) = src {
+        if let Some(io_err) = cause.downcast_ref::<std::io::Error>()
+            && matches!(
+                io_err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::Interrupted
+            )
+        {
+            has_retryable_io_kind = true;
+        }
         chain.push(' ');
         chain.push_str(&cause.to_string().to_ascii_lowercase());
         src = cause.source();
@@ -192,13 +207,17 @@ pub fn is_retryable_transport_error(err: &reqwest::Error) -> bool {
     {
         return false;
     }
-    err.is_connect()
+    has_retryable_io_kind
+        || err.is_connect()
         || err.is_timeout()
         || chain.contains("connection reset")
         || chain.contains("connection closed")
         || chain.contains("connection refused")
+        || chain.contains("forcibly closed")
+        || chain.contains("connection was aborted")
         || chain.contains("broken pipe")
         || chain.contains("unexpected eof")
+        || chain.contains("early eof")
         || chain.contains("incomplete message")
         || chain.contains("channel closed")
 }
