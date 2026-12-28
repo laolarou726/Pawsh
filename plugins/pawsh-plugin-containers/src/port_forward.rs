@@ -752,7 +752,7 @@ impl PortForwardManager {
         Ok(entry)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn child_pid(&self, id: u64) -> Option<u32> {
         self.tunnels.lock().get(&id).and_then(|slot| {
             slot.child

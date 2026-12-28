@@ -472,15 +472,6 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
     select_tab_spec.show_in_palette = false;
     registry.register(select_tab_spec);
 
-    if crate::updater::is_current_platform_auto_updater_supported() {
-        registry.register(
-            CommandSpec::new("core.check_updates", owner.clone(), "Check for Updates…")
-                .with_description("Check GitHub Releases for a newer version of Pawsh")
-                .with_category("Preferences")
-                .with_icon(IconName::RefreshCw.asset_path()),
-        );
-    }
-
     #[cfg(target_os = "macos")]
     {
         let macos_keyboard_specs = [
@@ -524,7 +515,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
             .with_icon(IconName::Command.asset_path()),
             CommandSpec::new(
                 "core.option_as_alt_both",
-                owner,
+                owner.clone(),
                 "Option as Alt: Both Option Keys",
             )
             .with_description("Treat both macOS Option keys as Meta/Alt escape modifiers")
@@ -534,6 +525,15 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         for spec in macos_keyboard_specs {
             registry.register(spec);
         }
+    }
+
+    if crate::updater::is_current_platform_auto_updater_supported() {
+        registry.register(
+            CommandSpec::new("core.check_updates", owner, "Check for Updates…")
+                .with_description("Check GitHub Releases for a newer version of Pawsh")
+                .with_category("Preferences")
+                .with_icon(IconName::RefreshCw.asset_path()),
+        );
     }
 }
 

@@ -1578,10 +1578,10 @@ mod tests {
         assert!(help.contains("--no-plugins"));
         assert!(help.contains("--oobe"));
         assert!(help.contains("--skip-oobe"));
-        #[cfg(not(target_os = "linux"))]
-        assert!(help.contains("--no-update-check"));
-        #[cfg(target_os = "linux")]
-        assert!(!help.contains("--no-update-check"));
+        assert_eq!(
+            help.contains("--no-update-check"),
+            crate::updater::is_current_platform_auto_updater_supported()
+        );
         assert!(help.contains("--version"));
         assert!(help.contains("--theme <value>"));
         assert!(help.contains("pawsh.themes"));

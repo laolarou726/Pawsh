@@ -15,20 +15,18 @@ fn register_core_commands_gates_check_updates_on_platform() {
         .all()
         .iter()
         .any(|c| c.id.as_str() == "core.check_updates");
-    #[cfg(target_os = "linux")]
-    assert!(!has_check_updates);
-    #[cfg(not(target_os = "linux"))]
-    assert!(has_check_updates);
+    let supported = crate::updater::is_current_platform_auto_updater_supported();
+    assert_eq!(has_check_updates, supported);
 
     let about = registry
         .all()
         .iter()
         .find(|c| c.id.as_str() == "core.open_about")
         .expect("core.open_about command registered");
-    #[cfg(target_os = "linux")]
-    assert!(!about.description.to_ascii_lowercase().contains("update"));
-    #[cfg(not(target_os = "linux"))]
-    assert!(about.description.to_ascii_lowercase().contains("update"));
+    assert_eq!(
+        about.description.to_ascii_lowercase().contains("update"),
+        supported
+    );
 
     for id in [
         "core.next_tab",

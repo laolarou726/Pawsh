@@ -30,7 +30,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use zeroize::Zeroizing;
 
 enum ActiveMcpConnection {
-    Stdio(McpStdioClient),
+    Stdio(Box<McpStdioClient>),
     Http(McpHttpClient),
 }
 
@@ -145,7 +145,7 @@ impl McpClientManager {
 
         let mut fresh = match server.transport {
             McpTransportKind::Stdio => {
-                ActiveMcpConnection::Stdio(McpStdioClient::connect(server, cancel).await?)
+                ActiveMcpConnection::Stdio(Box::new(McpStdioClient::connect(server, cancel).await?))
             }
             McpTransportKind::StreamableHttp => ActiveMcpConnection::Http(
                 McpHttpClient::connect(server, allow_insecure_http, auth_secret, cancel).await?,
