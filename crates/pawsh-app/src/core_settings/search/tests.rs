@@ -614,9 +614,12 @@ fn full_builtin_plugin_search_is_fast_and_finds_arbitrary_settings(
         );
     }
     let elapsed = t0.elapsed();
+    // Unoptimized debug builds under parallel nextest load on virtualized Intel CI runners need
+    // headroom for initial Fluent-backed index build across all 36 built-in plugins.
+    let budget_ms: u128 = if cfg!(debug_assertions) { 5_000 } else { 500 };
     assert!(
-        elapsed.as_millis() < 500,
-        "20 queries including initial index build took {elapsed:?}"
+        elapsed.as_millis() < budget_ms,
+        "20 queries including initial index build took {elapsed:?} (budget {budget_ms}ms)"
     );
     let _ = std::fs::remove_dir_all(&cfg_dir);
 }
