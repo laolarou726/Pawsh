@@ -69,6 +69,18 @@ pub(crate) fn is_plain_enter_input(event: &TerminalInputEvent) -> bool {
     )
 }
 
+/// Returns `true` when `event` is a line-cancelling control key (`Ctrl+C`, `Ctrl+U`, `Ctrl+D`, `Ctrl+L`).
+#[inline]
+fn is_line_cancel_control_key(event: &TerminalInputEvent) -> bool {
+    matches!(
+        extract_active_key(event),
+        Some((KeyCode::Char(ch), modifiers))
+            if modifiers.contains(TermModifiers::CTRL)
+                && !modifiers.intersects(TermModifiers::ALT | TermModifiers::SUPER)
+                && matches!(ch.to_ascii_lowercase(), 'c' | 'u' | 'd' | 'l')
+    )
+}
+
 /// Synchronizes the fallback per-session command-line tracker on editing/control keys across
 /// both `TerminalInputEvent::Key` and `TerminalInputEvent::KeyEvent` (ignoring `Release`).
 pub(crate) fn sync_command_line_tracker_for_input(
@@ -1123,8 +1135,19 @@ impl PawshWorkbench {
                     && let Some(text) = item.text()
                     && !text.is_empty()
                 {
+                    let should_arm_paste = !pane.read(cx).pane_in_mode()
+                        && !pane.read(cx).bracketed_paste_enabled()
+                        && text.contains(['\r', '\n'])
+                        && self.should_capture_non_osc133_prompt_history(session_id);
+                    let armed = should_arm_paste
+                        && pane
+                            .read(cx)
+                            .arm_prompt_command_capture(text.starts_with(' '));
                     let paste_ev = TerminalInputEvent::Paste(text.clone());
                     pane.update(cx, |p, cx| p.send_input(&paste_ev, cx));
+                    if armed && pane.read(cx).has_pending_paste() {
+                        pane.read(cx).cancel_prompt_command_capture();
+                    }
                     self.sessions
                         .command_line_tracker
                         .push_paste(session_id, &text);
@@ -1155,8 +1178,20 @@ impl PawshWorkbench {
                     && let Some(text) = item.text()
                     && !text.is_empty()
                 {
+                    let should_arm_paste = !pane.read(cx).in_alt_screen()
+                        && !pane.read(cx).pane_in_mode()
+                        && !pane.read(cx).bracketed_paste_enabled()
+                        && text.contains(['\r', '\n'])
+                        && self.should_capture_non_osc133_prompt_history(session_id);
+                    let armed = should_arm_paste
+                        && pane
+                            .read(cx)
+                            .arm_prompt_command_capture(text.starts_with(' '));
                     let paste_ev = TerminalInputEvent::Paste(text.clone());
                     pane.update(cx, |p, cx| p.send_input(&paste_ev, cx));
+                    if armed && pane.read(cx).has_pending_paste() {
+                        pane.read(cx).cancel_prompt_command_capture();
+                    }
                     self.sessions
                         .command_line_tracker
                         .push_paste(session_id, &text);
@@ -1293,6 +1328,24 @@ impl PawshWorkbench {
                     }
                 }
 
+                // Arm echo-verified non-OSC-133 prompt command capture BEFORE forwarding Enter
+                // to the transport so fast local/LAN SSH echoes never race ahead of arming.
+                let armed_prompt_capture = if !pane_in_mode
+                    && !in_alt_screen
+                    && input_ev.as_ref().is_some_and(is_plain_enter_input)
+                    && self.should_capture_non_osc133_prompt_history(session_id)
+                {
+                    let input_started_with_space = self
+                        .sessions
+                        .command_line_tracker
+                        .raw_current_line(session_id)
+                        .is_some_and(|raw| raw.starts_with(' '));
+                    pane.read(cx)
+                        .arm_prompt_command_capture(input_started_with_space)
+                } else {
+                    false
+                };
+
                 let handled = pane.update(cx, |pane, cx| pane.send_key_down(event, cx));
                 if handled {
                     cx.stop_propagation();
@@ -1300,15 +1353,27 @@ impl PawshWorkbench {
                         let p = pane.read(cx);
                         p.has_pending_paste() || p.is_hints_mode() || p.is_vi_mode()
                     };
+                    if armed_prompt_capture && (pane_in_mode || pane_still_in_mode) {
+                        pane.read(cx).cancel_prompt_command_capture();
+                    }
                     if !pane_in_mode
                         && !pane_still_in_mode
                         && let Some(ref ev) = input_ev
                     {
+                        if is_line_cancel_control_key(ev) {
+                            pane.read(cx).cancel_prompt_command_capture();
+                        }
                         if !in_alt_screen && is_plain_enter_input(ev) {
                             let raw_submitted = pane
                                 .read(cx)
                                 .active_prompt_snapshot()
-                                .map(|snap| snap.input.to_string())
+                                .map(|snap| {
+                                    if snap.line_after_cursor.is_empty() {
+                                        snap.input.to_string()
+                                    } else {
+                                        format!("{}{}", snap.input, snap.line_after_cursor)
+                                    }
+                                })
                                 .filter(|s| !s.trim().is_empty())
                                 .or_else(|| {
                                     self.sessions
@@ -1352,6 +1417,8 @@ impl PawshWorkbench {
                             cx,
                         );
                     }
+                } else if armed_prompt_capture {
+                    pane.read(cx).cancel_prompt_command_capture();
                 }
             }
         }

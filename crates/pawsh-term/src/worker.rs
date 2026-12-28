@@ -11,10 +11,10 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{
-    ClipboardLoadRequest, CommandBlock, CommandBlockId, ConnectionState, KeyCode,
-    KittyKeyboardFlags, MinimapSnapshot, Modifiers, ModifyOtherKeysMode, RgbColor, RowHighlighter,
-    SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId, SessionNotice,
-    SessionScrollMetrics, SessionTransport, TerminalInputEvent, TerminalModeFlags,
+    CapturedPromptCommand, ClipboardLoadRequest, CommandBlock, CommandBlockId, ConnectionState,
+    KeyCode, KittyKeyboardFlags, MinimapSnapshot, Modifiers, ModifyOtherKeysMode, RgbColor,
+    RowHighlighter, SearchMatchSnapshot, SearchQuery, SessionControlEvent, SessionId,
+    SessionNotice, SessionScrollMetrics, SessionTransport, TerminalInputEvent, TerminalModeFlags,
     TerminalProgress, TerminalProtocolEvent, TerminalSize, TerminalSnapshot, ThemePalette,
     TransportControl, TransportError, VisibleImagePlacement, empty_visible_images,
 };
@@ -1265,6 +1265,17 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| engine.active_line_before_cursor())
     }
 
+    /// Arms echo-verified prompt command capture on this session's engine for a non-OSC-133
+    /// `Enter` submission (returns `false` on alt-screen, OSC 133 shells, or password/non-shell prompts).
+    pub fn arm_prompt_command_capture(&self, input_started_with_space: bool) -> bool {
+        self.with_engine(|engine| engine.arm_prompt_command_capture(input_started_with_space))
+    }
+
+    /// Cancels any armed non-OSC-133 prompt command capture (e.g. on `Ctrl+C` / `Ctrl+U` / `Ctrl+D`).
+    pub fn cancel_prompt_command_capture(&self) {
+        self.with_engine(TerminalEngine::cancel_prompt_command_capture);
+    }
+
     /// Returns the scrollback row immediately above the current viewport's top row
     /// for sub-pixel smooth scrolling overscan (`None` at oldest edge, alt-screen, or
     /// when any OSC 133 command block is collapsed).
@@ -2513,6 +2524,7 @@ struct FlushedEngineState {
     clipboard_loads: Vec<ClipboardLoadRequest>,
     progress_change: Option<TerminalProgress>,
     notifications: Vec<pawsh_core::TerminalNotification>,
+    captured_prompt_commands: Vec<CapturedPromptCommand>,
 }
 
 fn drain_and_sync_engine_locked(
@@ -2535,6 +2547,7 @@ fn drain_and_sync_engine_locked(
     let clipboard_loads = eng.take_clipboard_loads();
     let progress_change = eng.take_progress_change();
     let notifications = eng.take_notifications();
+    let captured_prompt_commands = eng.take_captured_prompt_commands();
 
     // Hidden background tabs defer snapshot/image/prompt materialization until re-shown or queried,
     // while still draining all control events, PTY replies, and lock-free mode mirrors immediately.
@@ -2564,6 +2577,7 @@ fn drain_and_sync_engine_locked(
         clipboard_loads,
         progress_change,
         notifications,
+        captured_prompt_commands,
     }
 }
 
@@ -2600,6 +2614,11 @@ fn dispatch_flushed_engine_state(
     }
     for notif in flushed.notifications {
         let ev = TerminalProtocolEvent::Notification(notif).into_plugin_event(session_id);
+        let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
+    }
+    for captured in flushed.captured_prompt_commands {
+        let ev =
+            TerminalProtocolEvent::PromptCommandSubmitted(captured).into_plugin_event(session_id);
         let _ = control_tx.send((session_id, SessionControlEvent::PluginEvent(ev)));
     }
     if let Some(new_cwd) = flushed.cwd_change {
@@ -3531,7 +3550,7 @@ mod tests {
                                 assert_eq!(req.target, ClipboardTarget::Clipboard);
                                 clip_req = Some(req);
                             }
-                            None => {}
+                            Some(TerminalProtocolEvent::PromptCommandSubmitted(_)) | None => {}
                         }
                     }
                     Some(_) => {}
@@ -4197,5 +4216,80 @@ mod tests {
         worker.close();
         assert!(worker.is_closed());
         assert_eq!(worker.pending_command_bytes(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_emits_prompt_command_submitted_for_non_osc133_remote_shell() {
+        let sid = SessionId::new();
+        let mock = MockTransportHandle::new(sid);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            mock.transport,
+            WorkerConfig {
+                initial_size: TerminalSize::with_cell_px(80, 12, 8, 16),
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            event_tx,
+        );
+
+        // Remote Debian bash prompt without OSC 133.
+        mock.out_tx
+            .send(Bytes::from_static(b"root@localhost:/opt# pwd"))
+            .await
+            .unwrap();
+
+        let deadline = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(deadline);
+        loop {
+            if worker
+                .active_prompt_snapshot_any()
+                .is_some_and(|s| s.input.as_ref() == "pwd")
+            {
+                break;
+            }
+            tokio::select! {
+                () = &mut deadline => panic!("timed out waiting for remote prompt to render"),
+                () = tokio::time::sleep(Duration::from_millis(5)) => {}
+            }
+        }
+
+        assert!(worker.arm_prompt_command_capture(false));
+        mock.out_tx
+            .send(Bytes::from_static(b"\r\n/opt\r\nroot@localhost:/opt# "))
+            .await
+            .unwrap();
+
+        let deadline2 = tokio::time::sleep(Duration::from_secs(3));
+        tokio::pin!(deadline2);
+        let mut captured = None;
+        while captured.is_none() {
+            tokio::select! {
+                () = &mut deadline2 => panic!("timed out waiting for PromptCommandSubmitted"),
+                ev = event_rx.recv() => match ev {
+                    Some((ev_sid, SessionControlEvent::PluginEvent(pe))) => {
+                        assert_eq!(ev_sid, sid);
+                        if let Some(TerminalProtocolEvent::PromptCommandSubmitted(cmd)) =
+                            TerminalProtocolEvent::from_plugin_event(&pe)
+                        {
+                            captured = Some(cmd);
+                        }
+                    }
+                    Some(_) => {}
+                    None => break,
+                }
+            }
+        }
+
+        let cmd = captured.expect("PromptCommandSubmitted event emitted");
+        assert_eq!(cmd.command, "pwd");
+        assert_eq!(cmd.cwd.as_deref(), Some("/opt"));
+        assert!(!cmd.started_with_space);
+        worker.close();
     }
 }

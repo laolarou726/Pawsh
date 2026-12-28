@@ -196,6 +196,9 @@ pub struct CoreSessionMeta {
     /// Last raw untrimmed command submitted via Enter (preserves leading ASCII space `' '`
     /// for Pawsh command history's `ignore_space_prefix` privacy control).
     pub last_submitted_raw_command: Option<String>,
+    /// Last command recorded via echo-verified non-OSC-133 prompt capture `(trimmed_cmd, ts_ms)`,
+    /// used strictly to prevent duplicate recording if OSC 133 activates mid-transition.
+    pub last_prompt_recorded: Option<(String, i64)>,
     /// Last untruncated running command broadcast on `HostEvent::SessionRunningCommandChanged`.
     pub last_broadcast_running_command: Option<String>,
 }
@@ -224,6 +227,7 @@ impl CoreSessionMeta {
             progress: None,
             last_submitted_remote_command: None,
             last_submitted_raw_command: None,
+            last_prompt_recorded: None,
             last_broadcast_running_command: None,
         }
     }

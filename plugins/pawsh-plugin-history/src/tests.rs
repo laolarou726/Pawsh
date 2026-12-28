@@ -840,3 +840,202 @@ fn search_focus_releases_on_pane_tab_change_insert_run_and_enter_keys(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn live_remote_commands_invalidate_cache_and_surface_first_across_filters(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use pawsh_core::NewHistoryEntry;
+
+    let now_ms = 1_750_000_000_000_i64;
+    // Seed 150 older remote entries for host `"雨见"` (exact panel cap in the bug screenshot).
+    let seeded: Vec<HistoryRecord> = (0..150u64)
+        .map(|i| {
+            rec(
+                i + 1,
+                &format!("older-cmd-{i}"),
+                "/root",
+                "雨见",
+                "bash",
+                Some(0),
+                now_ms - 60_000 - (i64::try_from(i).unwrap() * 1_000),
+            )
+        })
+        .collect();
+    let svc = HistoryService::in_memory_seeded(seeded);
+    let host = PluginHost::new();
+    host.services().register_core(Arc::clone(&svc));
+
+    let coord = Arc::new(HistoryPanelCoordinator::new());
+    coord.sync_services(host.services());
+    coord.ui.write().scope = HistoryScopeFilter::ThisHost;
+    let direct_ui = HistorySidePanelUiPlugin::new(Arc::clone(&coord));
+
+    let sid = SessionId::new();
+    let tab_id = pawsh_core::TabId::new();
+    let commands = CommandRegistry::new();
+    let theme = Arc::new(pawsh_ui::ResolvedTheme::resolve(
+        &pawsh_core::ThemePalette::core_default(),
+        &pawsh_core::SurfaceStyle::core_opaque(),
+    ));
+    let motion = MotionPolicy::instant();
+    let i18n = Arc::new(pawsh_core::I18nRegistry::new().snapshot());
+    let term = pawsh_config::TerminalSettings::default();
+    let remote_target = SessionTarget::custom("ssh", "雨见", &serde_json::json!({})).unwrap();
+    let active_summary = pawsh_ui::SessionSummary {
+        id: sid,
+        target: remote_target,
+        title: "雨见".to_string(),
+        detail_text: Some("/opt".to_string()),
+        connection_state: pawsh_core::ConnectionState::Connected,
+        size: pawsh_core::TerminalSize::default(),
+    };
+    let active_ctx = ActiveSessionContext {
+        session_id: Some(sid),
+        is_local: false,
+        is_remote: true,
+        host_label: Some("雨见".to_string()),
+        transport_id: Some("ssh".to_string()),
+        shell_name: Some("ssh".to_string()),
+        cwd: Some("/opt".to_string()),
+        can_fetch_remote: true,
+    };
+
+    let win = cx.add_window(|_, _| gpui_kit::EmptyView);
+    gpui_kit::AppContext::update_window(cx, win.into(), |_, _, _| {
+        let view_now = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &term,
+            active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: tab_id,
+            active_pane: None,
+            active_session: Some(&active_summary),
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: Some(100),
+            window_focused: true,
+            viewport_size: gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(700.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: host.services(),
+        };
+
+        // Prime cache under ThisHost (150 older records).
+        let before = direct_ui.resolve_results(&view_now, &active_ctx);
+        assert_eq!(before.len(), DEFAULT_MAX_VISIBLE_ROWS);
+        assert_eq!(before[0].record.command, "older-cmd-0");
+
+        // Record freshly executed remote commands (`cd /opt/`, `ll`, `ls`, `pwd`).
+        for (offset, (cmd, cwd)) in [
+            ("cd /opt/", "~"),
+            ("ll", "/opt"),
+            ("ls", "/opt"),
+            ("pwd", "/opt"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(svc.record_async(NewHistoryEntry::new(
+                cmd,
+                cwd,
+                "雨见",
+                "ssh",
+                None,
+                None,
+                now_ms + (i64::try_from(offset).unwrap() * 1_000),
+            )));
+        }
+
+        // 1. ThisHost immediately invalidates results_cache and surfaces newest commands first.
+        let after_host = direct_ui.resolve_results(&view_now, &active_ctx);
+        assert!(!Rc::ptr_eq(&before, &after_host));
+        assert_eq!(after_host.len(), DEFAULT_MAX_VISIBLE_ROWS);
+        let top4: Vec<&str> = after_host
+            .iter()
+            .take(4)
+            .map(|m| m.record.command.as_str())
+            .collect();
+        assert_eq!(top4, vec!["pwd", "ls", "ll", "cd /opt/"]);
+
+        // 2. Remote filter also shows newest commands first.
+        coord.ui.write().scope = HistoryScopeFilter::Remote;
+        let after_remote = direct_ui.resolve_results(&view_now, &active_ctx);
+        let top4_remote: Vec<&str> = after_remote
+            .iter()
+            .take(4)
+            .map(|m| m.record.command.as_str())
+            .collect();
+        assert_eq!(top4_remote, vec!["pwd", "ls", "ll", "cd /opt/"]);
+
+        // 3. ThisCwd (`/opt`) immediately shows commands executed in `/opt` (`pwd`, `ls`, `ll`).
+        coord.ui.write().scope = HistoryScopeFilter::ThisCwd;
+        let after_cwd = direct_ui.resolve_results(&view_now, &active_ctx);
+        let cwd_cmds: Vec<&str> = after_cwd
+            .iter()
+            .map(|m| m.record.command.as_str())
+            .collect();
+        assert_eq!(cwd_cmds, vec!["pwd", "ls", "ll"]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn remote_fetch_dedups_un_timestamped_bash_history_against_live_ssh_entries() {
+    let now_ms = 1_750_000_000_000_i64;
+    let sid = SessionId::new();
+    // Live-captured commands recorded under `shell = "ssh"` on host `"雨见"`.
+    let existing = vec![
+        rec(1, "pwd", "/opt", "雨见", "ssh", None, now_ms - 1_000),
+        rec(2, "ls", "/opt", "雨见", "ssh", None, now_ms - 2_000),
+        rec(3, "cd /opt/", "~", "雨见", "ssh", None, now_ms - 3_000),
+    ];
+    let history_svc = HistoryService::in_memory_seeded(existing);
+    let raw_output = concat!(
+        "===PAWSH_HIST:bash===\n",
+        "cd /opt/\n",
+        "ls\n",
+        "pwd\n",
+        "df -h\n",
+    );
+    let runner: Arc<dyn RemoteCommandRunner> = Arc::new(MockRemoteRunner {
+        supported: sid,
+        output: Ok(raw_output.to_string()),
+    });
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let outcome = rt
+        .block_on(fetch_and_merge_remote_history(
+            runner,
+            Arc::clone(&history_svc),
+            sid,
+            "雨见".to_string(),
+            HistoryPrivacyPolicy::default(),
+            now_ms,
+        ))
+        .expect("remote fetch succeeds");
+
+    assert_eq!(outcome.inserted, 1, "only df -h should be newly inserted");
+    assert_eq!(
+        outcome.deduplicated, 3,
+        "live ssh-recorded cd/ls/pwd must deduplicate against un-timestamped bash history"
+    );
+    assert_eq!(history_svc.cached_len(), 4);
+}

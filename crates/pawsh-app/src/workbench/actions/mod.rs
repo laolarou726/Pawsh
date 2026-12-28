@@ -564,9 +564,21 @@ impl PawshWorkbench {
                 return;
             }
             if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
+                let should_arm_paste = !pane.read(cx).in_alt_screen()
+                    && !pane.read(cx).pane_in_mode()
+                    && !pane.read(cx).bracketed_paste_enabled()
+                    && text.contains(['\r', '\n'])
+                    && self.should_capture_non_osc133_prompt_history(session_id);
+                let armed = should_arm_paste
+                    && pane
+                        .read(cx)
+                        .arm_prompt_command_capture(text.starts_with(' '));
                 pane.update(cx, |pane, cx| {
                     pane.paste_text(text.clone(), cx);
                 });
+                if armed && pane.read(cx).has_pending_paste() {
+                    pane.read(cx).cancel_prompt_command_capture();
+                }
                 self.sessions
                     .command_line_tracker
                     .push_paste(session_id, &text);

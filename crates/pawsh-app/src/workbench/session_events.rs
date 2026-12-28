@@ -583,6 +583,16 @@ impl PawshWorkbench {
                                 });
                             }
                         }
+                        Some(TerminalProtocolEvent::PromptCommandSubmitted(captured)) => {
+                            if self.record_prompt_submitted_command(
+                                session_id,
+                                &captured.command,
+                                captured.started_with_space,
+                                captured.cwd,
+                            ) {
+                                needs_notify = true;
+                            }
+                        }
                         None => {
                             if let Some(xfer_ev) =
                                 pawsh_term::transfer::TerminalTransferEvent::from_plugin_event(

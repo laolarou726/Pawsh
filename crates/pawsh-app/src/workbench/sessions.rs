@@ -1313,6 +1313,11 @@ impl PawshWorkbench {
                     if pending.command_already_on_prompt {
                         if let Some(pane) = self.sessions.pane_views.get(&pending.pane_id).cloned()
                         {
+                            if self.should_capture_non_osc133_prompt_history(pending.session_id) {
+                                let _ = pane
+                                    .read(cx)
+                                    .arm_prompt_command_capture(pending.command.starts_with(' '));
+                            }
                             pane.update(cx, |pane, cx| {
                                 pane.send_input(&pending.pending_enter_event, cx);
                             });
@@ -1322,6 +1327,12 @@ impl PawshWorkbench {
                                 .write_bytes(pending.session_id, vec![b'\r']);
                         }
                     } else {
+                        let pane_cwd_hint = self
+                            .sessions
+                            .pane_views
+                            .get(&pending.pane_id)
+                            .and_then(|p| p.read(cx).active_prompt_snapshot())
+                            .and_then(|s| s.cwd_hint.map(|c| c.to_string()));
                         if let Some(meta) = self.state.sessions.get_mut(&pending.session_id) {
                             meta.last_submitted_raw_command = Some(pending.command.clone());
                         }
@@ -1336,6 +1347,11 @@ impl PawshWorkbench {
                             Some(pending.pane_id),
                             bytes,
                             cx,
+                        );
+                        let _ = self.record_programmatic_non_osc133_command(
+                            pending.session_id,
+                            &pending.command,
+                            pane_cwd_hint,
                         );
                     }
                 }

@@ -226,6 +226,80 @@ impl PawshWorkbench {
         }
     }
 
+    /// Returns `true` when `session_id` should use echo-verified prompt-line history capture
+    /// (remote SSH / non-OSC-133 sessions, or interactive nested subshells like `sudo -i` /
+    /// `docker exec` running inside a remote OSC 133 session).
+    pub(super) fn should_capture_non_osc133_prompt_history(&self, session_id: SessionId) -> bool {
+        if !self.state.config.history.enabled {
+            return false;
+        }
+        let Some(meta) = self.state.sessions.get(&session_id) else {
+            return false;
+        };
+        let worker = self.sessions.manager.get(session_id);
+        let has_osc133 =
+            meta.has_osc133 || worker.is_some_and(pawsh_term::SessionWorkerHandle::has_osc133);
+        if !has_osc133 {
+            if !meta.target.is_local() {
+                return true;
+            }
+            // Local non-OSC-133 shell: avoid mislabeling interactive `ssh`/`mosh`/`docker exec`
+            // sub-commands as `"local"` while that remote tool owns the terminal.
+            let in_nested_remote = meta.last_submitted_remote_command.is_some()
+                || meta
+                    .running_command
+                    .as_deref()
+                    .is_some_and(pawsh_term::is_interactive_remote_command);
+            return !in_nested_remote;
+        }
+        // Native remote session with OSC 133: also capture commands run inside a nested
+        // interactive subshell (`sudo -i`, `docker exec -it ... bash`, `su`, `bash`) where the
+        // outer OSC 133 block stays Running and inner prompts omit OSC 133 markers.
+        !meta.target.is_local()
+            && worker
+                .and_then(pawsh_term::SessionWorkerHandle::running_command)
+                .as_deref()
+                .is_some_and(pawsh_term::is_interactive_subshell_command)
+    }
+
+    fn resolve_history_session_fields(
+        &self,
+        session_id: SessionId,
+        cwd: Option<String>,
+        prefer_osc_cwd: bool,
+    ) -> (String, String, String) {
+        match self.state.sessions.get(&session_id) {
+            Some(meta) => {
+                let worker = self.sessions.manager.get(session_id);
+                let resolved_prog =
+                    worker.and_then(pawsh_term::SessionWorkerHandle::resolved_shell_program);
+                let osc_cwd = worker
+                    .and_then(|w| w.latest_snapshot().cwd.as_ref().map(ToString::to_string))
+                    .filter(|s| !s.trim().is_empty());
+                let host = history_host_for_target(&meta.target);
+                let shell = detect_session_shell_name(&meta.target, resolved_prog.as_deref());
+                let supplied_cwd = cwd.filter(|s| !s.trim().is_empty());
+                let eff_cwd = if prefer_osc_cwd {
+                    osc_cwd
+                        .or(supplied_cwd)
+                        .or_else(|| meta.cwd.clone())
+                        .unwrap_or_default()
+                } else {
+                    supplied_cwd
+                        .or(osc_cwd)
+                        .or_else(|| meta.cwd.clone())
+                        .unwrap_or_default()
+                };
+                (host, shell, eff_cwd)
+            }
+            None => (
+                "local".to_string(),
+                "shell".to_string(),
+                cwd.unwrap_or_default(),
+            ),
+        }
+    }
+
     /// Records a completed OSC 133 command asynchronously into Pawsh's `redb` history store
     /// (zero blocking I/O on the GPUI thread; mandatory P1.5 redaction & privacy rules applied).
     pub(super) fn record_osc133_completed_command(
@@ -240,11 +314,13 @@ impl PawshWorkbench {
         if !self.state.config.history.enabled {
             return;
         }
-        let raw_submitted = self
-            .state
-            .sessions
-            .get_mut(&session_id)
-            .and_then(|meta| meta.last_submitted_raw_command.take());
+        let (raw_submitted, prev_prompt_rec) = match self.state.sessions.get_mut(&session_id) {
+            Some(meta) => (
+                meta.last_submitted_raw_command.take(),
+                meta.last_prompt_recorded.take(),
+            ),
+            None => (None, None),
+        };
         let started_with_space = osc133_started_with_space
             || command.starts_with(' ')
             || raw_submitted
@@ -259,29 +335,18 @@ impl PawshWorkbench {
             return;
         };
 
-        let (host, shell, effective_cwd) = match self.state.sessions.get(&session_id) {
-            Some(meta) => {
-                let resolved_prog = self
-                    .sessions
-                    .manager
-                    .get(session_id)
-                    .and_then(pawsh_term::SessionWorkerHandle::resolved_shell_program);
-                let host = history_host_for_target(&meta.target);
-                let shell = detect_session_shell_name(&meta.target, resolved_prog.as_deref());
-                let eff_cwd = cwd
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| meta.cwd.clone())
-                    .unwrap_or_default();
-                (host, shell, eff_cwd)
-            }
-            None => (
-                "local".to_string(),
-                "shell".to_string(),
-                cwd.unwrap_or_default(),
-            ),
-        };
-
         let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(i64::MAX);
+        // If a non-OSC-133 -> OSC-133 transition just recorded the exact same command moments
+        // earlier, skip inserting a duplicate record.
+        if let Some((prev_cmd, prev_ts)) = prev_prompt_rec
+            && prev_cmd == raw_command.trim()
+            && now_ms.saturating_sub(prev_ts).abs() <= 30_000
+        {
+            return;
+        }
+
+        let (host, shell, effective_cwd) =
+            self.resolve_history_session_fields(session_id, cwd, false);
         let mut entry = NewHistoryEntry::new(
             raw_command,
             effective_cwd,
@@ -294,6 +359,83 @@ impl PawshWorkbench {
         entry.started_with_space = started_with_space;
         let _ = self.services.history_service.record_async(entry);
         self.state.terminal_ui.history_entry_count = self.services.history_service.cached_len();
+    }
+
+    /// Records an echo-verified command captured from a non-OSC-133 interactive shell prompt
+    /// (or nested remote subshell) into `HistoryService` with privacy & P1.5 redaction enforced.
+    pub(super) fn record_prompt_submitted_command(
+        &mut self,
+        session_id: SessionId,
+        command: &str,
+        prompt_started_with_space: bool,
+        cwd: Option<String>,
+    ) -> bool {
+        if !self.should_capture_non_osc133_prompt_history(session_id) {
+            return false;
+        }
+        let in_nested_osc133_subshell = self
+            .state
+            .sessions
+            .get(&session_id)
+            .is_some_and(|meta| meta.has_osc133)
+            || self
+                .sessions
+                .manager
+                .get(session_id)
+                .is_some_and(pawsh_term::SessionWorkerHandle::has_osc133);
+        let raw_submitted = self
+            .state
+            .sessions
+            .get_mut(&session_id)
+            .and_then(|meta| meta.last_submitted_raw_command.take());
+        let started_with_space = prompt_started_with_space
+            || command.starts_with(' ')
+            || raw_submitted
+                .as_deref()
+                .is_some_and(|raw| raw.starts_with(' '));
+
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+
+        let (host, shell, effective_cwd) =
+            self.resolve_history_session_fields(session_id, cwd, !in_nested_osc133_subshell);
+        let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(i64::MAX);
+        let mut entry = NewHistoryEntry::new(
+            command.to_string(),
+            effective_cwd,
+            host,
+            shell,
+            None,
+            None,
+            now_ms,
+        );
+        entry.started_with_space = started_with_space;
+        let recorded = self.services.history_service.record_async(entry);
+        if recorded {
+            self.state.terminal_ui.history_entry_count = self.services.history_service.cached_len();
+            if let Some(meta) = self.state.sessions.get_mut(&session_id) {
+                meta.last_prompt_recorded = Some((trimmed.to_string(), now_ms));
+            }
+        }
+        recorded
+    }
+
+    /// Records a command executed programmatically via Pawsh UI (History Panel Run, Ctrl+R
+    /// `Alt+Enter`, Command Guard Execute, or Runbook/Snippet `ExecuteGuardedCommand`) on a
+    /// non-OSC-133 session so remote history updates immediately without waiting for OSC 133.
+    pub(crate) fn record_programmatic_non_osc133_command(
+        &mut self,
+        session_id: SessionId,
+        command: &str,
+        pane_cwd_hint: Option<String>,
+    ) -> bool {
+        if !self.should_capture_non_osc133_prompt_history(session_id) {
+            return false;
+        }
+        let started_with_space = command.starts_with(' ');
+        self.record_prompt_submitted_command(session_id, command, started_with_space, pane_cwd_hint)
     }
 
     /// Toggles `history.ctrl_r_mode` between `Intercept` and `Off` (invoked from Command Palette).
@@ -726,6 +868,10 @@ impl PawshWorkbench {
         }
 
         if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
+            let pane_cwd_hint = pane
+                .read(cx)
+                .active_prompt_snapshot()
+                .and_then(|s| s.cwd_hint.map(|c| c.to_string()));
             if let Some(meta) = self.state.sessions.get_mut(&session_id) {
                 meta.last_submitted_raw_command = Some(clean.clone());
             }
@@ -737,6 +883,9 @@ impl PawshWorkbench {
                 p.send_input_bypassing_paste_guard(&enter_ev, cx);
             });
             self.sessions.command_line_tracker.clear(session_id);
+            if self.record_programmatic_non_osc133_command(session_id, &clean, pane_cwd_hint) {
+                cx.notify();
+            }
             self.notify_intellisense_input(
                 session_id,
                 pane_id,

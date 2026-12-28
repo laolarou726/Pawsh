@@ -2664,3 +2664,240 @@ fn scrollback_tail_export_and_sanitized_restore_roundtrip() {
     src.process_bytes(b"\x1b[?1049hALT_CONTENT");
     assert_eq!(src.export_scrollback_tail_ansi(100), "");
 }
+
+#[test]
+fn remote_non_osc133_prompt_capture_matches_debian_bash_session_and_cwd() {
+    // Reproduces the exact Debian remote SSH bash session from the bug report:
+    // `root@localhost:~#` -> `ls`, blank Enter, `ls`, `cd /opt/`, `root@localhost:/opt#` -> `ll`, `ls`, `pwd`.
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 200);
+
+    engine.process_bytes(b"Linux localhost 5.10.0-34-amd64 #1 SMP Debian\r\n");
+    engine.process_bytes(b"root@localhost:~# ls");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\nfile1  file2\r\nroot@localhost:~# ");
+
+    // Blank Enter must NOT emit an empty command.
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\nroot@localhost:~# ls");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\nfile1  file2\r\nroot@localhost:~# cd /opt/");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\nroot@localhost:/opt# ll");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\n-bash: ll: command not found\r\nroot@localhost:/opt# ls");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\ncontainerd\r\nroot@localhost:/opt# pwd");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\n/opt\r\nroot@localhost:/opt# ");
+
+    let captured = engine.take_captured_prompt_commands();
+    let pairs: Vec<(&str, Option<&str>, bool)> = captured
+        .iter()
+        .map(|c| (c.command.as_str(), c.cwd.as_deref(), c.started_with_space))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("ls", Some("~"), false),
+            ("ls", Some("~"), false),
+            ("cd /opt/", Some("~"), false),
+            ("ll", Some("/opt"), false),
+            ("ls", Some("/opt"), false),
+            ("pwd", Some("/opt"), false),
+        ]
+    );
+    assert_eq!(engine.take_captured_prompt_commands(), Vec::new());
+}
+
+#[test]
+fn remote_prompt_capture_handles_high_latency_wrap_midline_rprompt_autosuggest_clear_vim_and_scroll()
+ {
+    // 1. High-latency SSH: armed on prompt BEFORE keystrokes echo back from the server.
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, 12), 200);
+    engine.process_bytes(b"root@localhost:/opt# ");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"cd /var/log/nginx\r\nroot@localhost:/var/log/nginx# ");
+    let got = engine.take_captured_prompt_commands();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].command, "cd /var/log/nginx");
+    assert_eq!(got[0].cwd.as_deref(), Some("/opt"));
+
+    // 2. Soft-wrapped command across multiple terminal rows (`WRAPLINE`).
+    engine.process_bytes(b"echo alpha-bravo-charlie-delta-echo-foxtrot");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\nalpha-bravo-charlie-delta-echo-foxtrot\r\n");
+    let wrapped = engine.take_captured_prompt_commands();
+    assert_eq!(wrapped.len(), 1);
+    assert_eq!(
+        wrapped[0].command,
+        "echo alpha-bravo-charlie-delta-echo-foxtrot"
+    );
+    assert_eq!(wrapped[0].cwd.as_deref(), Some("/var/log/nginx"));
+
+    // 3. Mid-line cursor Enter: cursor moved left before pressing Enter -> captures full command.
+    engine.process_bytes(b"root@localhost:/opt# echo hello world\x1b[6D");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\r\nhello world\r\n");
+    let midline = engine.take_captured_prompt_commands();
+    assert_eq!(midline.len(), 1);
+    assert_eq!(midline[0].command, "echo hello world");
+
+    // 4. zsh-autosuggestions ghost text cleared with `\x1b[K` right before `\r\n`.
+    engine.process_bytes(b"root@localhost:/opt# ls\x1b[90m -la /etc/nginx\x1b[0m\x1b[15D");
+    assert!(engine.arm_prompt_command_capture(false));
+    engine.process_bytes(b"\x1b[K\r\ncontainerd\r\n");
+    let autosuggest = engine.take_captured_prompt_commands();
+    assert_eq!(autosuggest.len(), 1);
+    assert_eq!(autosuggest[0].command, "ls");
+
+    // 5. Right-aligned RPROMPT flush against right margin (width 40) is stripped on both
+    //    real commands and blank Enters.
+    let mut rprompt_eng = TerminalEngine::new(TerminalSize::new(40, 8), 100);
+    rprompt_eng.process_bytes(b"user@host:/srv$ df -h\x1b[1;33H14:30:00\x1b[1;22H");
+    assert!(rprompt_eng.arm_prompt_command_capture(false));
+    rprompt_eng.process_bytes(b"\r\nFilesystem\r\n");
+    let rp_cmd = rprompt_eng.take_captured_prompt_commands();
+    assert_eq!(rp_cmd.len(), 1);
+    assert_eq!(rp_cmd[0].command, "df -h");
+
+    rprompt_eng.process_bytes(b"user@host:/srv$ \x1b[3;33H14:30:01\x1b[3;17H");
+    assert!(rprompt_eng.arm_prompt_command_capture(false));
+    rprompt_eng.process_bytes(b"\r\n");
+    assert!(
+        rprompt_eng.take_captured_prompt_commands().is_empty(),
+        "blank Enter with RPROMPT must never capture RPROMPT text as a command"
+    );
+
+    // 6. `clear` (`CSI 2 J`) and `vim` (`CSI ? 1049 h`) commit BEFORE screen erase / alt-screen swap.
+    let mut tui_eng = TerminalEngine::new(TerminalSize::new(60, 10), 100);
+    tui_eng.process_bytes(b"root@localhost:/opt# clear");
+    assert!(tui_eng.arm_prompt_command_capture(false));
+    tui_eng.process_bytes(b"\x1b[H\x1b[2Jroot@localhost:/opt# ");
+    let clear_cmds = tui_eng.take_captured_prompt_commands();
+    assert_eq!(clear_cmds.len(), 1);
+    assert_eq!(clear_cmds[0].command, "clear");
+
+    tui_eng.process_bytes(b"vim /etc/hosts");
+    assert!(tui_eng.arm_prompt_command_capture(false));
+    tui_eng.process_bytes(b"\x1b[?1049hVIM BUFFER");
+    let vim_cmds = tui_eng.take_captured_prompt_commands();
+    assert_eq!(vim_cmds.len(), 1);
+    assert_eq!(vim_cmds[0].command, "vim /etc/hosts");
+
+    // 7. Scrolled up in scrollback (`display_offset > 0`) still arms and captures on Enter.
+    let mut scroll_eng = TerminalEngine::new(TerminalSize::new(60, 4), 100);
+    for i in 0..10 {
+        scroll_eng.process_bytes(format!("line {i}\r\n").as_bytes());
+    }
+    scroll_eng.process_bytes(b"root@localhost:/opt# uname -a");
+    scroll_eng.scroll_display(3);
+    assert!(scroll_eng.snapshot().display_offset > 0);
+    assert!(scroll_eng.arm_prompt_command_capture(false));
+    scroll_eng.scroll_to_bottom();
+    scroll_eng.process_bytes(b"\r\nLinux\r\n");
+    let sc_cmds = scroll_eng.take_captured_prompt_commands();
+    assert_eq!(sc_cmds.len(), 1);
+    assert_eq!(sc_cmds[0].command, "uname -a");
+}
+
+#[test]
+fn remote_prompt_capture_blocks_no_echo_passwords_masked_repls_alt_screen_and_ctrl_c() {
+    // 1. Password / passphrase / confirmation / REPL prompts must NEVER arm.
+    for prompt in [
+        "[sudo] password for root: ",
+        "Password: ",
+        "Enter passphrase for key '/root/.ssh/id_ed25519': ",
+        "2FA verification code: ",
+        "Do you want to continue? [Y/n] ",
+        ">>> ",
+        "mysql> ",
+        "postgres-# ",
+    ] {
+        let mut engine = TerminalEngine::new(TerminalSize::new(80, 10), 100);
+        engine.process_bytes(prompt.as_bytes());
+        assert!(
+            !engine.arm_prompt_command_capture(false),
+            "prompt {prompt:?} must NEVER arm command capture"
+        );
+        engine.process_bytes(b"supersecret123\r\n");
+        assert_eq!(engine.take_captured_prompt_commands(), Vec::new());
+    }
+
+    // 2. Adversarial no-echo prompt mimicking a shell prompt (`read -s -p "root@localhost:/opt# "`):
+    //    Because echo is off, zero characters appear in the grid, so nothing can ever be captured!
+    let mut no_echo = TerminalEngine::new(TerminalSize::new(80, 10), 100);
+    no_echo.process_bytes(b"root@localhost:/opt# ");
+    assert!(no_echo.arm_prompt_command_capture(false));
+    no_echo.process_bytes(b"\r\n");
+    assert!(
+        no_echo.take_captured_prompt_commands().is_empty(),
+        "no-echo input must NEVER be captured even on a shell-like prompt"
+    );
+
+    // 3. Masked secret input (`****`, `••••`) is explicitly rejected even if echoed.
+    let mut masked = TerminalEngine::new(TerminalSize::new(80, 10), 100);
+    masked.process_bytes(b"root@localhost:/opt# ********");
+    assert!(masked.arm_prompt_command_capture(false));
+    masked.process_bytes(b"\r\n");
+    assert_eq!(masked.take_captured_prompt_commands(), Vec::new());
+
+    // 4. Alternate screen (`vim` / `less` / `htop`) must never arm or capture.
+    let mut alt = TerminalEngine::new(TerminalSize::new(80, 10), 100);
+    alt.process_bytes(b"\x1b[?1049hroot@localhost:/opt# :wq");
+    assert!(!alt.arm_prompt_command_capture(false));
+    alt.process_bytes(b"\r\n");
+    assert_eq!(alt.take_captured_prompt_commands(), Vec::new());
+
+    // 5. Leading ASCII space preserves `started_with_space = true` for `ignore_space_prefix`.
+    let mut space_eng = TerminalEngine::new(TerminalSize::new(80, 10), 100);
+    space_eng.process_bytes(b"root@localhost:/opt#  export SECRET_KEY=hidden");
+    assert!(space_eng.arm_prompt_command_capture(true));
+    space_eng.process_bytes(b"\r\n");
+    let sp = space_eng.take_captured_prompt_commands();
+    assert_eq!(sp.len(), 1);
+    assert!(sp[0].started_with_space);
+
+    // 6. `Ctrl+C` cancels pending capture so subsequent `\r\n` does not record aborted input.
+    let mut cancel_eng = TerminalEngine::new(TerminalSize::new(80, 10), 100);
+    cancel_eng.process_bytes(b"root@localhost:/opt# rm -rf /tmp/oops");
+    assert!(cancel_eng.arm_prompt_command_capture(false));
+    cancel_eng.cancel_prompt_command_capture();
+    cancel_eng.process_bytes(b"^C\r\nroot@localhost:/opt# ");
+    assert_eq!(cancel_eng.take_captured_prompt_commands(), Vec::new());
+}
+
+#[test]
+fn remote_prompt_capture_defers_to_osc133_but_captures_nested_interactive_subshell() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 12), 100);
+
+    // Native OSC 133 session: outer shell prompt MUST NOT arm heuristic prompt capture.
+    engine.process_bytes(b"\x1b]133;A\x07user@prod:~$ \x1b]133;B\x07ls");
+    assert!(
+        !engine.arm_prompt_command_capture(false),
+        "native OSC 133 prompt must defer to OSC 133 to avoid duplicate history entries"
+    );
+    engine.process_bytes(b"\x1b]133;C\x07\r\nfile.txt\r\n\x1b]133;D;0\x07");
+    assert_eq!(engine.take_captured_prompt_commands(), Vec::new());
+
+    // Launch a nested interactive subshell (`sudo -i`): outer OSC 133 block stays `Running`,
+    // inner shell has no OSC 133 markers -> inner commands ARE captured with inner CWD!
+    engine.process_bytes(
+        b"\x1b]133;A\x07user@prod:~$ \x1b]133;B\x07sudo -i\x1b]133;C\x07\r\nroot@prod:/etc# cat hosts",
+    );
+    assert!(
+        engine.arm_prompt_command_capture(false),
+        "nested interactive subshell inside OSC 133 session must arm prompt capture"
+    );
+    engine.process_bytes(b"\r\n127.0.0.1 localhost\r\nroot@prod:/etc# ");
+    let nested = engine.take_captured_prompt_commands();
+    assert_eq!(nested.len(), 1);
+    assert_eq!(nested[0].command, "cat hosts");
+    assert_eq!(nested[0].cwd.as_deref(), Some("/etc"));
+
+    // Transition guard: if armed before OSC 133;C arrives, OSC 133;C cancels pending capture.
+    let mut trans = TerminalEngine::new(TerminalSize::new(80, 12), 100);
+    trans.process_bytes(b"user@prod:~$ source /etc/profile");
+    assert!(trans.arm_prompt_command_capture(false));
+    trans.process_bytes(b"\x1b]133;C\x07\r\n\x1b]133;D;0\x07");
+    assert_eq!(trans.take_captured_prompt_commands(), Vec::new());
+}

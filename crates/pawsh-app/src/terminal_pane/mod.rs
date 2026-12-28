@@ -536,7 +536,8 @@ impl TerminalPaneView {
         self.snapshot.mode.contains(TerminalModeFlags::ALT_SCREEN)
     }
 
-    /// Lock-free read of the current prompt snapshot when waiting at a verified shell prompt.
+    /// Reads the current prompt snapshot when waiting at a verified shell prompt (lock-free
+    /// when IntelliSense hooks are subscribed, direct engine fallback otherwise).
     pub fn active_prompt_snapshot(&self) -> Option<PromptSnapshot> {
         let mode = self.snapshot.mode;
         if self.in_alt_screen()
@@ -551,7 +552,34 @@ impl TerminalPaneView {
         {
             return None;
         }
-        self.worker.as_ref()?.latest_prompt_snapshot()
+        self.worker.as_ref()?.active_prompt_snapshot_any()
+    }
+
+    /// Arms echo-verified non-OSC-133 prompt command capture on this pane's session worker.
+    /// Returns `false` when not on a verified primary-screen shell prompt.
+    pub fn arm_prompt_command_capture(&self, input_started_with_space: bool) -> bool {
+        let mode = self.snapshot.mode;
+        if self.in_alt_screen()
+            || self.pane_in_mode()
+            || !mode.contains(TerminalModeFlags::SHOW_CURSOR)
+            || mode.intersects(
+                TerminalModeFlags::MOUSE_REPORT_CLICK
+                    | TerminalModeFlags::MOUSE_DRAG
+                    | TerminalModeFlags::MOUSE_MOTION,
+            )
+        {
+            return false;
+        }
+        self.worker
+            .as_ref()
+            .is_some_and(|w| w.arm_prompt_command_capture(input_started_with_space))
+    }
+
+    /// Cancels any armed non-OSC-133 prompt command capture on this pane's session worker.
+    pub fn cancel_prompt_command_capture(&self) {
+        if let Some(worker) = &self.worker {
+            worker.cancel_prompt_command_capture();
+        }
     }
 
     /// Reads the current command line preceding the cursor when waiting at a verified shell prompt.

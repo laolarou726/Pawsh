@@ -5363,3 +5363,239 @@ capabilities = ["COMMAND_PALETTE"]
     .expect("hot-disable external runtime cleanup assertions");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(feature = "plugin-history")]
+#[gpui_kit::test]
+fn remote_ssh_non_osc133_commands_update_history_and_side_panel_live(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use pawsh_core::{
+        CapturedPromptCommand, HistoryDateFilter, NewHistoryEntry, Osc133Marker,
+        SessionControlEvent, TerminalProtocolEvent,
+    };
+    use pawsh_plugin_history::{
+        ActiveSessionContext, HistoryScopeFilter, query_history_panel_records,
+    };
+
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let win = cx.open_window(size(px(1024.0), px(680.0)), |window, cx| {
+        let (mut wb, tabs, _) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        let sid = tabs[0].2;
+        if let Some(meta) = wb.state.sessions.get_mut(&sid) {
+            meta.target = SessionTarget::custom("ssh", "雨见", &serde_json::json!({})).unwrap();
+            meta.has_osc133 = false;
+            meta.cwd = None;
+        }
+        // Seed 150 older history records for `"雨见"` (reproducing the screenshot state).
+        let base_ts = 1_700_000_000_000_i64;
+        for i in 0..150i64 {
+            assert!(
+                wb.services
+                    .history_service
+                    .record_async(NewHistoryEntry::new(
+                        format!("du -sh /var/{i}"),
+                        "/root",
+                        "雨见",
+                        "bash",
+                        Some(0),
+                        Some(50),
+                        base_ts + i * 1_000,
+                    ))
+            );
+        }
+        wb
+    });
+    cx.run_until_parked();
+
+    win.update(cx, |wb, window, cx| {
+        let sid = wb
+            .state
+            .active_pane_and_session()
+            .expect("active session")
+            .1;
+        let rev_before = wb.services.history_service.revision();
+
+        // 1. Simulate live non-OSC-133 SSH commands emitted from `TermProxy` via worker events:
+        //    `ls`, `cd /opt/`, `ll`, `pwd`, a leading-space private command, and a token-bearing command.
+        let batch = vec![
+            (
+                sid,
+                SessionControlEvent::PluginEvent(
+                    TerminalProtocolEvent::PromptCommandSubmitted(CapturedPromptCommand {
+                        command: "ls".to_string(),
+                        started_with_space: false,
+                        cwd: Some("~".to_string()),
+                    })
+                    .into_plugin_event(sid),
+                ),
+            ),
+            (
+                sid,
+                SessionControlEvent::PluginEvent(
+                    TerminalProtocolEvent::PromptCommandSubmitted(CapturedPromptCommand {
+                        command: "cd /opt/".to_string(),
+                        started_with_space: false,
+                        cwd: Some("~".to_string()),
+                    })
+                    .into_plugin_event(sid),
+                ),
+            ),
+            (
+                sid,
+                SessionControlEvent::PluginEvent(
+                    TerminalProtocolEvent::PromptCommandSubmitted(CapturedPromptCommand {
+                        command: "ll".to_string(),
+                        started_with_space: false,
+                        cwd: Some("/opt".to_string()),
+                    })
+                    .into_plugin_event(sid),
+                ),
+            ),
+            (
+                sid,
+                SessionControlEvent::PluginEvent(
+                    TerminalProtocolEvent::PromptCommandSubmitted(CapturedPromptCommand {
+                        command: "pwd".to_string(),
+                        started_with_space: false,
+                        cwd: Some("/opt".to_string()),
+                    })
+                    .into_plugin_event(sid),
+                ),
+            ),
+            (
+                sid,
+                SessionControlEvent::PluginEvent(
+                    TerminalProtocolEvent::PromptCommandSubmitted(CapturedPromptCommand {
+                        command: "secret_ignored_cmd".to_string(),
+                        started_with_space: true,
+                        cwd: Some("/opt".to_string()),
+                    })
+                    .into_plugin_event(sid),
+                ),
+            ),
+            (
+                sid,
+                SessionControlEvent::PluginEvent(
+                    TerminalProtocolEvent::PromptCommandSubmitted(CapturedPromptCommand {
+                        command: "export GITHUB_TOKEN=ghp_1234567890abcdef1234567890abcdef1234"
+                            .to_string(),
+                        started_with_space: false,
+                        cwd: Some("/opt".to_string()),
+                    })
+                    .into_plugin_event(sid),
+                ),
+            ),
+        ];
+        wb.handle_control_event_batch(batch, window, cx);
+
+        assert!(
+            wb.services.history_service.revision() > rev_before,
+            "HistoryService revision must advance immediately when remote commands are submitted"
+        );
+
+        // 2. Programmatic guarded Run (`HostAction::ExecuteGuardedCommand`) on non-OSC-133 SSH
+        //    also records into HistoryService immediately.
+        wb.dispatch_host_action(
+            HostAction::ExecuteGuardedCommand {
+                session_id: sid,
+                command: "uname -a".to_string(),
+            },
+            window,
+            cx,
+        );
+
+        let all = wb.services.history_service.recent_records(usize::MAX);
+        // Leading-space command must NEVER be recorded.
+        assert!(!all.iter().any(|r| r.command.contains("secret_ignored_cmd")));
+        // Mandatory P1.5 secret redaction must scrub the GitHub token.
+        assert!(!all.iter().any(|r| r.command.contains("ghp_1234567890")));
+        assert!(
+            all.iter()
+                .any(|r| r.command.starts_with("export GITHUB_TOKEN=") && r.host == "雨见")
+        );
+
+        // 3. Query under ThisHost (`当前主机`), Remote (`远程`), and ThisCwd (`当前目录`).
+        let ctx = ActiveSessionContext {
+            session_id: Some(sid),
+            is_local: false,
+            is_remote: true,
+            host_label: Some("雨见".to_string()),
+            transport_id: Some("ssh".to_string()),
+            shell_name: Some("ssh".to_string()),
+            cwd: Some("/opt".to_string()),
+            can_fetch_remote: true,
+        };
+        let now_ms = i64::MAX / 2;
+        let host_res = query_history_panel_records(
+            &all,
+            "",
+            HistoryScopeFilter::ThisHost,
+            HistoryDateFilter::All,
+            &ctx,
+            now_ms,
+            150,
+        );
+        let top_host: Vec<&str> = host_res
+            .iter()
+            .take(6)
+            .map(|m| m.record.command.as_str())
+            .collect();
+        assert_eq!(top_host[0], "uname -a");
+        assert!(top_host[1].starts_with("export GITHUB_TOKEN="));
+        assert_eq!(&top_host[2..6], &["pwd", "ll", "cd /opt/", "ls"]);
+
+        let remote_res = query_history_panel_records(
+            &all,
+            "",
+            HistoryScopeFilter::Remote,
+            HistoryDateFilter::All,
+            &ctx,
+            now_ms,
+            150,
+        );
+        assert_eq!(remote_res[0].record.command, "uname -a");
+
+        let cwd_res = query_history_panel_records(
+            &all,
+            "",
+            HistoryScopeFilter::ThisCwd,
+            HistoryDateFilter::All,
+            &ctx,
+            now_ms,
+            150,
+        );
+        let cwd_cmds: Vec<&str> = cwd_res.iter().map(|m| m.record.command.as_str()).collect();
+        assert!(cwd_cmds.contains(&"pwd"));
+        assert!(cwd_cmds.contains(&"ll"));
+        assert!(!cwd_cmds.contains(&"cd /opt/"));
+
+        // 4. Non-OSC-133 -> OSC-133 transition deduplication: if OSC 133 CommandFinished
+        //    arrives right after the same command was recorded via prompt capture, skip duplicate.
+        let count_before_osc = wb.services.history_service.cached_len();
+        wb.record_osc133_completed_command(
+            sid,
+            "uname -a".to_string(),
+            false,
+            Some(0),
+            Some(10),
+            Some("/opt".to_string()),
+        );
+        assert_eq!(
+            wb.services.history_service.cached_len(),
+            count_before_osc,
+            "OSC 133 completion right after prompt capture of identical command must not duplicate"
+        );
+
+        // Once OSC 133 is active on the outer shell, prompt capture is disabled.
+        if let Some(meta) = wb.state.sessions.get_mut(&sid) {
+            meta.has_osc133 = true;
+        }
+        assert!(!wb.should_capture_non_osc133_prompt_history(sid));
+        let _ = Osc133Marker::CommandStart;
+
+        wb.sessions.manager.close_all();
+    })
+    .expect("remote non-OSC-133 live history integration assertions");
+    let _ = std::fs::remove_dir_all(&dir);
+}

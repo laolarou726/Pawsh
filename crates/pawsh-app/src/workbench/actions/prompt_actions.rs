@@ -401,8 +401,18 @@ impl PawshWorkbench {
             }
         }
 
+        let pane_cwd_hint = target_pane
+            .as_ref()
+            .and_then(|p| p.read(cx).active_prompt_snapshot())
+            .and_then(|s| s.cwd_hint.map(|c| c.to_string()));
+        if let Some(meta) = self.state.sessions.get_mut(&session_id) {
+            meta.last_submitted_raw_command = Some(clean_cmd.clone());
+        }
         let bytes = encode_rerun_command_bytes(&clean_cmd);
         self.write_rerun_bytes_to_session(session_id, pane_id, bytes, cx);
+        if self.record_programmatic_non_osc133_command(session_id, &clean_cmd, pane_cwd_hint) {
+            cx.notify();
+        }
     }
 
     /// Writes validated rerun command bytes to `session_id`, notifying `RAW_INPUT` observers

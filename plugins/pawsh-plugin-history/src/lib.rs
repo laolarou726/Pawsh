@@ -58,7 +58,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const PLUGIN_ID: &str = "pawsh.history";
 /// Canonical static default side-panel edge for `pawsh.history`.
@@ -328,6 +328,7 @@ pub struct HistorySidePanelUiPlugin {
     sink_slot: Rc<RefCell<Option<HostActionSink>>>,
     wakeup_task: Option<Task<()>>,
     history_watch_task: Option<Task<()>>,
+    history_watch_alive: Arc<AtomicBool>,
 }
 
 impl HistorySidePanelUiPlugin {
@@ -340,6 +341,7 @@ impl HistorySidePanelUiPlugin {
             sink_slot: Rc::new(RefCell::new(None)),
             wakeup_task: None,
             history_watch_task: None,
+            history_watch_alive: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -392,22 +394,45 @@ impl HistorySidePanelUiPlugin {
             }));
         }
 
-        if self.history_watch_task.is_none()
+        if (!self.history_watch_alive.load(Ordering::Acquire) || self.history_watch_task.is_none())
             && let Some(svc) = self.coordinator.history_service.read().clone()
         {
             let coordinator = Arc::clone(&self.coordinator);
             let notify = svc.change_notify();
-            self.history_watch_task = Some(pawsh_ui::spawn_notify_refresh_task(
-                notify,
-                move || {
-                    if !*coordinator.active.read() {
-                        return None;
+            let sink_slot = Rc::clone(&self.sink_slot);
+            let alive = Arc::new(AtomicBool::new(true));
+            self.history_watch_alive = Arc::clone(&alive);
+
+            self.history_watch_task =
+                Some(window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+                    let mut last_rev = svc.revision();
+                    loop {
+                        let notified = notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        if !*coordinator.active.read() {
+                            break;
+                        }
+                        let cur_rev = svc.revision();
+                        if cur_rev != last_rev {
+                            last_rev = cur_rev;
+                            if coordinator.ui.read().panel_open {
+                                let res = cx.update(|window, app| {
+                                    if let Some(sink) = sink_slot.borrow().clone() {
+                                        sink(HostAction::NotifyPluginUi, window, app);
+                                    }
+                                    window.refresh();
+                                });
+                                if res.is_err() {
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        notified.await;
                     }
-                    Some(svc.revision())
-                },
-                window,
-                cx,
-            ));
+                    alive.store(false, Ordering::Release);
+                }));
         }
     }
 
@@ -889,6 +914,7 @@ impl UiPlugin for HistorySidePanelUiPlugin {
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut App) -> Vec<HostAction> {
         self.wakeup_task = None;
         self.history_watch_task = None;
+        self.history_watch_alive.store(false, Ordering::Release);
         *self.sink_slot.borrow_mut() = None;
         let mut ui = self.coordinator.ui.write();
         ui.panel_open = false;

@@ -38,9 +38,9 @@ use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Osc52, TermM
 use alacritty_terminal::vte::ansi::{ClearMode, Handler, NamedColor, Processor, Rgb, Timeout};
 use parking_lot::Mutex;
 use pawsh_core::{
-    AmbiguousWidth, ClipboardLoadRequest, ClipboardTarget, CommandBlock, CommandBlockId,
-    CommandBlockState, InlineImageData, KittyKeyboardFlags, ModifyOtherKeysMode, Osc133Marker,
-    RgbColor, SessionId, TerminalInputEvent, TerminalModeFlags, TerminalNotification,
+    AmbiguousWidth, CapturedPromptCommand, ClipboardLoadRequest, ClipboardTarget, CommandBlock,
+    CommandBlockId, CommandBlockState, InlineImageData, KittyKeyboardFlags, ModifyOtherKeysMode,
+    Osc133Marker, RgbColor, SessionId, TerminalInputEvent, TerminalModeFlags, TerminalNotification,
     TerminalProgress, TerminalRow, TerminalSize, TerminalSnapshot, ThemePalette,
     VisibleImagePlacement, resolve_xterm_256,
 };
@@ -396,6 +396,7 @@ pub struct TerminalEngine {
     osc_scanner: osc133::OscScanner,
     pub(crate) abs_tracker: osc133::AbsLineTracker,
     pub(crate) blocks: osc133::CommandBlockTracker,
+    prompt_capture: osc133::PromptCommandCaptureState,
     pre_alt_primary: Option<osc133::PreAltPrimaryState>,
     pub(crate) graphics: InlineGraphicsStore,
 
@@ -468,6 +469,7 @@ impl TerminalEngine {
             osc_scanner: osc133::OscScanner::new(),
             abs_tracker: osc133::AbsLineTracker::new(dims.rows),
             blocks: osc133::CommandBlockTracker::new(),
+            prompt_capture: osc133::PromptCommandCaptureState::default(),
             pre_alt_primary: None,
             graphics: InlineGraphicsStore::default(),
             cached_rows: Vec::with_capacity(dims.rows),
@@ -539,6 +541,7 @@ impl TerminalEngine {
             let parser = &mut self.parser;
             let abs_tracker = &mut self.abs_tracker;
             let blocks = &mut self.blocks;
+            let prompt_capture = &mut self.prompt_capture;
             let pre_alt_primary = &mut self.pre_alt_primary;
             let graphics = &mut self.graphics;
             let kbd = &mut self.keyboard_protocol;
@@ -597,6 +600,7 @@ impl TerminalEngine {
                  parser: &mut Processor<PawshSyncTimeout>,
                  abs_tracker: &mut osc133::AbsLineTracker,
                  blocks: &mut osc133::CommandBlockTracker,
+                 prompt_capture: &mut osc133::PromptCommandCaptureState,
                  pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  graphics: &mut InlineGraphicsStore,
                  kbd: &mut osc133::KeyboardProtocolState,
@@ -616,6 +620,7 @@ impl TerminalEngine {
                             term,
                             abs_tracker,
                             blocks,
+                            prompt_capture,
                             pre_alt_primary,
                             kbd,
                             event_proxy,
@@ -644,6 +649,7 @@ impl TerminalEngine {
                  parser: &mut Processor<PawshSyncTimeout>,
                  abs_tracker: &mut osc133::AbsLineTracker,
                  blocks: &mut osc133::CommandBlockTracker,
+                 prompt_capture: &mut osc133::PromptCommandCaptureState,
                  pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  kbd: &mut osc133::KeyboardProtocolState,
                  sgr_pixel_mouse: &mut bool| {
@@ -659,6 +665,7 @@ impl TerminalEngine {
                         term,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
@@ -675,6 +682,7 @@ impl TerminalEngine {
                  term: &mut Term<EngineEventProxy>,
                  abs_tracker: &mut osc133::AbsLineTracker,
                  blocks: &mut osc133::CommandBlockTracker,
+                 prompt_capture: &mut osc133::PromptCommandCaptureState,
                  pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  kbd: &mut osc133::KeyboardProtocolState,
                  event_proxy: &EngineEventProxy,
@@ -689,6 +697,7 @@ impl TerminalEngine {
                             term,
                             abs_tracker,
                             blocks,
+                            prompt_capture,
                             pre_alt_primary,
                             kbd,
                             event_proxy,
@@ -713,6 +722,7 @@ impl TerminalEngine {
                         term,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
@@ -744,6 +754,7 @@ impl TerminalEngine {
                         parser,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         graphics,
                         kbd,
@@ -760,6 +771,7 @@ impl TerminalEngine {
                         term,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
@@ -773,6 +785,7 @@ impl TerminalEngine {
                         parser,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         kbd,
                         sgr_pixel_mouse,
@@ -784,6 +797,7 @@ impl TerminalEngine {
                         parser,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         graphics,
                         kbd,
@@ -800,6 +814,7 @@ impl TerminalEngine {
                         term,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
@@ -813,6 +828,7 @@ impl TerminalEngine {
                         parser,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         kbd,
                         sgr_pixel_mouse,
@@ -824,6 +840,7 @@ impl TerminalEngine {
                         parser,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         graphics,
                         kbd,
@@ -840,6 +857,7 @@ impl TerminalEngine {
                         term,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         kbd,
                         event_proxy,
@@ -853,6 +871,7 @@ impl TerminalEngine {
                         parser,
                         abs_tracker,
                         blocks,
+                        prompt_capture,
                         pre_alt_primary,
                         kbd,
                         sgr_pixel_mouse,
@@ -887,6 +906,7 @@ impl TerminalEngine {
                                 parser,
                                 abs_tracker,
                                 blocks,
+                                prompt_capture,
                                 pre_alt_primary,
                                 graphics,
                                 kbd,
@@ -896,6 +916,15 @@ impl TerminalEngine {
                                 progress_dirty,
                                 &mut saw_layout_reset,
                             );
+                            if matches!(
+                                marker,
+                                Osc133Marker::CommandExecuted
+                                    | Osc133Marker::CommandFinished { .. }
+                            ) {
+                                // Native OSC 133 is authoritative for this command; cancel any
+                                // armed heuristic fallback capture to prevent double-recording.
+                                prompt_capture.cancel();
+                            }
                             if !term.mode().contains(TermMode::ALT_SCREEN) {
                                 // A finished command or fresh prompt guarantees the previous command
                                 // is no longer running; clear any stale OSC 9;4 indicator left behind
@@ -962,6 +991,7 @@ impl TerminalEngine {
                                 parser,
                                 abs_tracker,
                                 blocks,
+                                prompt_capture,
                                 pre_alt_primary,
                                 kbd,
                                 sgr_pixel_mouse,
@@ -1002,6 +1032,7 @@ impl TerminalEngine {
             || sanitized.cell_height_px != self.size.cell_height_px;
         self.size = sanitized;
         if dims_changed {
+            self.prompt_capture.cancel();
             let dims = TermDimensions::from_terminal_size(sanitized);
             let old_cols = self.term.columns();
             let old_rows = self.term.screen_lines();
@@ -1157,6 +1188,7 @@ impl TerminalEngine {
         self.osc_scanner.reset();
         self.abs_tracker.on_reset(self.term.screen_lines());
         self.blocks.clear();
+        self.prompt_capture.clear_all();
         self.pre_alt_primary = None;
         self.graphics.clear_all();
         self.keyboard_protocol.reset();
@@ -1269,6 +1301,7 @@ impl TerminalEngine {
                 &mut self.term,
                 &mut self.abs_tracker,
                 &mut self.blocks,
+                &mut self.prompt_capture,
                 &mut self.pre_alt_primary,
                 &mut self.keyboard_protocol,
                 &self.event_proxy,
@@ -1698,6 +1731,118 @@ impl TerminalEngine {
     /// Drains all pending `(CommandBlockId, Osc133Marker)` lifecycle transitions since the last call.
     pub fn take_block_events(&mut self) -> Vec<(CommandBlockId, Osc133Marker)> {
         self.blocks.take_events()
+    }
+
+    /// Arms echo-verified command capture for an interactive `Enter` submitted on a session
+    /// without OSC 133 shell integration (or inside an interactive nested subshell such as
+    /// `sudo -i` / `docker exec` running inside a remote OSC 133 session).
+    ///
+    /// Returns `true` ONLY when the terminal is currently positioned on a recognized interactive
+    /// shell prompt on the primary screen (never in alt-screen, mouse mode, hidden cursor, or on
+    /// password/confirmation/REPL prompts). The actual command text is extracted strictly from
+    /// echoed terminal grid cells when the PTY commits the line, making no-echo secret capture
+    /// impossible.
+    pub fn arm_prompt_command_capture(&mut self, input_started_with_space: bool) -> bool {
+        let mode = *self.term.mode();
+        if mode.contains(TermMode::ALT_SCREEN)
+            || !mode.contains(TermMode::SHOW_CURSOR)
+            || mode.intersects(
+                TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+            )
+        {
+            self.prompt_capture.cancel();
+            return false;
+        }
+
+        // When OSC 133 is active on the outer shell, defer to OSC 133 unless an interactive
+        // nested subshell (`sudo -i`, `docker exec`, `su`, `bash`, etc.) owns the inner prompt.
+        if self.blocks.has_osc133() {
+            let in_nested_subshell = self.blocks.active_prompt_block().is_none()
+                && self
+                    .running_command()
+                    .is_some_and(is_interactive_subshell_command);
+            if !in_nested_subshell {
+                self.prompt_capture.cancel();
+                return false;
+            }
+        }
+
+        let cursor = self.term.grid().cursor.point;
+        let cur_abs = self.abs_tracker.line_to_abs(cursor.line);
+        let cur_col = usize_to_u16_sat(cursor.column.0);
+
+        let mut prompt_start_abs = cur_abs;
+        let min_walk = cur_abs.saturating_sub(16);
+        while prompt_start_abs > min_walk
+            && is_soft_wrapped_continuation(
+                &self.term,
+                &self.abs_tracker,
+                prompt_start_abs - 1,
+                prompt_start_abs,
+            )
+        {
+            prompt_start_abs -= 1;
+        }
+
+        let before_cursor = extract_grid_range_text(
+            &self.term,
+            &self.abs_tracker,
+            prompt_start_abs,
+            0,
+            cur_abs,
+            cur_col,
+            false,
+        );
+        let after_cursor =
+            extract_line_after_cursor(&self.term, &self.abs_tracker, cur_abs, cur_col);
+        let mut combined = String::with_capacity(before_cursor.len() + after_cursor.len());
+        combined.push_str(&before_cursor);
+        combined.push_str(&after_cursor);
+
+        let Some((delim, _)) = osc133::find_heuristic_prompt_split(&combined) else {
+            self.prompt_capture.cancel();
+            return false;
+        };
+
+        let prefix = &combined[..delim];
+        let mut cwd_hint = osc133::extract_cwd_hint_from_prompt_prefix(prefix);
+        if cwd_hint.is_none()
+            && prompt_start_abs > 0
+            && !is_soft_wrapped_continuation(
+                &self.term,
+                &self.abs_tracker,
+                prompt_start_abs - 1,
+                prompt_start_abs,
+            )
+        {
+            let cols = usize_to_u16_sat(self.term.grid().columns());
+            let prev = extract_grid_range_text(
+                &self.term,
+                &self.abs_tracker,
+                prompt_start_abs - 1,
+                0,
+                prompt_start_abs - 1,
+                cols,
+                true,
+            );
+            if osc133::looks_like_multiline_prompt_header(&prev, prefix) {
+                cwd_hint = osc133::extract_cwd_hint_from_prompt_prefix(&prev);
+            }
+        }
+
+        self.prompt_capture
+            .arm(prompt_start_abs, cwd_hint, input_started_with_space);
+        true
+    }
+
+    /// Cancels any armed non-OSC-133 prompt command capture (e.g. on `Ctrl+C`, `Ctrl+U`, `Ctrl+D`).
+    pub fn cancel_prompt_command_capture(&mut self) {
+        self.prompt_capture.cancel();
+    }
+
+    /// Drains all echo-verified non-OSC-133 prompt commands captured since the last call.
+    pub fn take_captured_prompt_commands(&mut self) -> Vec<CapturedPromptCommand> {
+        self.prompt_capture.take_captured()
     }
 
     /// Lock-free-publishable snapshot of the active interactive shell prompt input and optional

@@ -725,6 +725,13 @@ impl PawshWorkbench {
                     ),
                     None => (false, String::new(), String::new(), None),
                 }
+            } else if !in_alt_screen
+                && !pane_in_mode
+                && pane.snapshot().cwd.is_none()
+                && meta.is_none_or(|m| m.cwd.is_none())
+            {
+                let hint = pane.active_prompt_snapshot().and_then(|snap| snap.cwd_hint);
+                (false, String::new(), String::new(), hint)
             } else {
                 (false, String::new(), String::new(), None)
             };

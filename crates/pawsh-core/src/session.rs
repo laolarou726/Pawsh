@@ -165,6 +165,22 @@ pub const TERMINAL_EVENT_NOTIFICATION: &str = "terminal.notification";
 /// [`TransportPluginEvent::kind`] for OSC 52 clipboard read (`?`) requests.
 pub const TERMINAL_EVENT_CLIPBOARD_LOAD: &str = "terminal.clipboard_load";
 
+/// [`TransportPluginEvent::kind`] for echo-verified prompt command captures on sessions without
+/// OSC 133 shell integration (e.g. standard remote SSH shells).
+pub const TERMINAL_EVENT_PROMPT_COMMAND: &str = "terminal.prompt_command";
+
+/// Echo-verified command line captured from a non-OSC-133 interactive shell prompt when the
+/// remote or local PTY echoes and commits the submitted line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapturedPromptCommand {
+    /// Trimmed command line text echoed after the shell prompt delimiter.
+    pub command: String,
+    /// `true` when the submitted command began with an ASCII space `' '` (for `ignore_space_prefix`).
+    pub started_with_space: bool,
+    /// Best-effort working directory extracted from the prompt prefix (when OSC 7 is absent).
+    pub cwd: Option<String>,
+}
+
 /// Typed modern terminal protocol events emitted by `pawsh-term` over
 /// [`SessionControlEvent::PluginEvent`] without breaking existing exhaustive control matches.
 #[derive(Clone, Debug)]
@@ -175,6 +191,8 @@ pub enum TerminalProtocolEvent {
     Notification(TerminalNotification),
     /// OSC 52 clipboard read query awaiting app-layer policy enforcement (`disabled | prompt | allow`).
     ClipboardLoad(ClipboardLoadRequest),
+    /// Echo-verified command submitted on a non-OSC-133 interactive shell prompt.
+    PromptCommandSubmitted(CapturedPromptCommand),
 }
 
 impl TerminalProtocolEvent {
@@ -185,6 +203,7 @@ impl TerminalProtocolEvent {
             Self::ProgressChanged(_) => TERMINAL_EVENT_PROGRESS,
             Self::Notification(_) => TERMINAL_EVENT_NOTIFICATION,
             Self::ClipboardLoad(_) => TERMINAL_EVENT_CLIPBOARD_LOAD,
+            Self::PromptCommandSubmitted(_) => TERMINAL_EVENT_PROMPT_COMMAND,
         };
         TransportPluginEvent::new(TERMINAL_EVENT_SOURCE_ID, session_id, kind, self)
     }
@@ -205,6 +224,9 @@ impl TerminalProtocolEvent {
         }
         if let Some(req) = event.downcast_ref::<ClipboardLoadRequest>() {
             return Some(Self::ClipboardLoad(req.clone()));
+        }
+        if let Some(cmd) = event.downcast_ref::<CapturedPromptCommand>() {
+            return Some(Self::PromptCommandSubmitted(cmd.clone()));
         }
         None
     }

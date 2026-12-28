@@ -1,22 +1,285 @@
 use std::cmp;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::EventListener;
 use alacritty_terminal::grid::{BidirectionalIterator, Dimensions, GridCell};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::Flags as AlacFlags;
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, CursorShape as AnsiCursorShape, CursorStyle as AnsiCursorStyle,
     Handler, Hyperlink, KeyboardModes, KeyboardModesApplyBehavior, LineClearMode, Mode,
     ModifyOtherKeys, NamedPrivateMode, PrivateMode, Rgb, ScpCharPath, ScpUpdateMode,
     StandardCharset, TabulationClearMode,
 };
+use pawsh_core::CapturedPromptCommand;
 
+use super::heuristics::{
+    extract_cwd_hint_from_prompt_prefix, find_heuristic_prompt_split,
+    looks_like_masked_secret_input,
+};
 use super::parser::{
     KeyboardProtocolState, convert_vte_keyboard_modes, convert_vte_modify_other_keys,
 };
 use super::reflow::PreAltPrimaryState;
 use super::tracker::CommandBlockTracker;
+
+/// Maximum time an armed non-OSC-133 prompt submission waits for its remote/local PTY echo
+/// linefeed before expiring cleanly without capturing anything.
+const PENDING_PROMPT_CAPTURE_TTL: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Debug)]
+struct PendingPromptCapture {
+    prompt_start_abs_line: u64,
+    cwd_hint: Option<String>,
+    input_started_with_space: bool,
+    armed_at: Instant,
+}
+
+/// Echo-verified non-OSC-133 prompt command capture state.
+///
+/// Armed on interactive `Enter` ONLY when the cursor rests on a verified shell prompt (never
+/// on password, confirmation, or REPL prompts, and never on alternate screen), then committed
+/// inside [`TermProxy`] right as the PTY echoes the line and advances via `linefeed` / `newline`
+/// (or immediately before screen clear / alt-screen swap). Because command text is extracted
+/// strictly from echoed terminal grid cells, `stty -echo` / `read -s` / `sudo` passwords are
+/// physically impossible to capture.
+#[derive(Default)]
+pub(crate) struct PromptCommandCaptureState {
+    pending: Option<PendingPromptCapture>,
+    captured: Vec<CapturedPromptCommand>,
+}
+
+impl PromptCommandCaptureState {
+    #[inline(always)]
+    pub(crate) fn is_armed(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn arm(
+        &mut self,
+        prompt_start_abs_line: u64,
+        cwd_hint: Option<String>,
+        input_started_with_space: bool,
+    ) {
+        self.pending = Some(PendingPromptCapture {
+            prompt_start_abs_line,
+            cwd_hint,
+            input_started_with_space,
+            armed_at: Instant::now(),
+        });
+    }
+
+    #[inline]
+    pub(crate) fn cancel(&mut self) {
+        self.pending = None;
+    }
+
+    pub(crate) fn clear_all(&mut self) {
+        self.pending = None;
+        self.captured.clear();
+    }
+
+    pub(crate) fn take_captured(&mut self) -> Vec<CapturedPromptCommand> {
+        if self.captured.is_empty() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.captured)
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) fn commit_on_linefeed<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        tracker: &AbsLineTracker,
+    ) {
+        self.commit_impl(term, tracker, true);
+    }
+
+    #[inline(never)]
+    pub(crate) fn commit_before_erase<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        tracker: &AbsLineTracker,
+    ) {
+        self.commit_impl(term, tracker, false);
+    }
+
+    #[inline(never)]
+    pub(crate) fn commit_if_erasing_prompt<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        tracker: &AbsLineTracker,
+        erased_from_abs: u64,
+    ) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| erased_from_abs <= p.prompt_start_abs_line)
+        {
+            self.commit_impl(term, tracker, false);
+        }
+    }
+
+    #[inline(never)]
+    fn commit_impl<T: EventListener>(
+        &mut self,
+        term: &Term<T>,
+        tracker: &AbsLineTracker,
+        require_cursor_on_prompt: bool,
+    ) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        if pending.armed_at.elapsed() > PENDING_PROMPT_CAPTURE_TTL {
+            return;
+        }
+
+        let grid = term.grid();
+        let cols = grid.columns();
+        if cols == 0 {
+            return;
+        }
+        let min_line = -super::super::usize_to_i32_sat(grid.history_size());
+        let max_line = super::super::usize_to_i32_sat(grid.screen_lines()) - 1;
+
+        let start_abs = pending.prompt_start_abs_line;
+        let walk_from = if require_cursor_on_prompt {
+            let cursor = grid.cursor.point;
+            let cur_abs = tracker.line_to_abs(cursor.line);
+            if cur_abs < start_abs {
+                return;
+            }
+            if cur_abs > start_abs {
+                if cur_abs - start_abs > 16 {
+                    return;
+                }
+                for abs in start_abs..cur_abs {
+                    let Some(gl) = tracker.abs_to_line(abs) else {
+                        return;
+                    };
+                    if gl.0 < min_line
+                        || gl.0 > max_line
+                        || !grid[gl][Column(cols - 1)]
+                            .flags
+                            .contains(AlacFlags::WRAPLINE)
+                    {
+                        return;
+                    }
+                }
+            }
+            cur_abs
+        } else {
+            start_abs
+        };
+
+        // Walk forward across any remaining soft-wrapped continuation rows of the command line.
+        let max_abs = tracker.abs_line_zero + grid.screen_lines().saturating_sub(1) as u64;
+        let max_walk = (start_abs + 16).min(max_abs);
+        let mut end_abs = walk_from;
+        while end_abs < max_walk {
+            let Some(gl) = tracker.abs_to_line(end_abs) else {
+                break;
+            };
+            if gl.0 < min_line
+                || gl.0 > max_line
+                || !grid[gl][Column(cols - 1)]
+                    .flags
+                    .contains(AlacFlags::WRAPLINE)
+            {
+                break;
+            }
+            end_abs += 1;
+        }
+
+        // Extract the full echoed logical line from `(start_abs, 0)` through `end_abs`.
+        let mut full_line = String::new();
+        for abs in start_abs..=end_abs {
+            let Some(gl) = tracker.abs_to_line(abs) else {
+                continue;
+            };
+            if gl.0 < min_line || gl.0 > max_line {
+                continue;
+            }
+            let row = &grid[gl];
+            let mut row_text = String::with_capacity(cols);
+            for col in 0..cols {
+                let cell = &row[Column(col)];
+                if cell
+                    .flags
+                    .intersects(AlacFlags::WIDE_CHAR_SPACER | AlacFlags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                row_text.push(cell.c);
+                if let Some(zerowidth) = cell.zerowidth() {
+                    for &zw in zerowidth {
+                        row_text.push(zw);
+                    }
+                }
+            }
+            let wrapped =
+                abs < end_abs && row[Column(cols - 1)].flags.contains(AlacFlags::WRAPLINE);
+            if wrapped {
+                full_line.push_str(&row_text);
+            } else {
+                full_line.push_str(row_text.trim_end_matches(' '));
+            }
+        }
+
+        let Some((delim, after)) = find_heuristic_prompt_split(&full_line) else {
+            return;
+        };
+
+        let mut after_prompt = &full_line[after..];
+
+        // On a single non-wrapped row, strip any right-aligned RPROMPT text flush against the
+        // right margin separated by >= 4 blank cells so RPROMPT clocks/status never leak into
+        // captured commands (and blank Enter with RPROMPT stays empty).
+        if end_abs == start_abs
+            && let Some(gl) = tracker.abs_to_line(start_abs)
+            && gl.0 >= min_line
+            && gl.0 <= max_line
+        {
+            let row = &grid[gl];
+            let mut last_non_blank_col = None;
+            for col in (0..cols).rev() {
+                let cell = &row[Column(col)];
+                if cell.c != ' '
+                    && !cell.flags.intersects(
+                        AlacFlags::WIDE_CHAR_SPACER | AlacFlags::LEADING_WIDE_CHAR_SPACER,
+                    )
+                {
+                    last_non_blank_col = Some(col);
+                    break;
+                }
+            }
+            if last_non_blank_col.is_some_and(|c| c + 2 >= cols)
+                && let Some(gap_idx) = after_prompt.find("    ")
+            {
+                after_prompt = &after_prompt[..gap_idx];
+            }
+        }
+
+        let started_with_space = after_prompt.starts_with(' ') || pending.input_started_with_space;
+        let trimmed = after_prompt.trim();
+        if trimmed.is_empty() || looks_like_masked_secret_input(trimmed) {
+            return;
+        }
+
+        let cwd = extract_cwd_hint_from_prompt_prefix(&full_line[..delim]).or(pending.cwd_hint);
+        self.captured.push(CapturedPromptCommand {
+            command: trimmed.to_string(),
+            started_with_space,
+            cwd,
+        });
+    }
+}
 
 /// Exact scroll-region and scroll-off tracking state synchronized with `alacritty_terminal::Term`.
 #[derive(Clone, Copy, Debug)]
@@ -358,6 +621,7 @@ pub(crate) struct TermProxy<'a, T: EventListener> {
     pub(crate) term: &'a mut Term<T>,
     pub(crate) tracker: &'a mut AbsLineTracker,
     pub(crate) blocks: &'a mut CommandBlockTracker,
+    pub(crate) prompt_capture: &'a mut PromptCommandCaptureState,
     pub(crate) pre_alt_primary: &'a mut Option<PreAltPrimaryState>,
     pub(crate) kbd: &'a mut KeyboardProtocolState,
     pub(crate) event_proxy: &'a super::super::EngineEventProxy,
@@ -377,6 +641,7 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
         term: &'a mut Term<T>,
         tracker: &'a mut AbsLineTracker,
         blocks: &'a mut CommandBlockTracker,
+        prompt_capture: &'a mut PromptCommandCaptureState,
         pre_alt_primary: &'a mut Option<PreAltPrimaryState>,
         kbd: &'a mut KeyboardProtocolState,
         event_proxy: &'a super::super::EngineEventProxy,
@@ -389,6 +654,7 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
             term,
             tracker,
             blocks,
+            prompt_capture,
             pre_alt_primary,
             kbd,
             event_proxy,
@@ -606,6 +872,10 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn linefeed(&mut self) {
+        if self.prompt_capture.is_armed() {
+            self.prompt_capture
+                .commit_on_linefeed(self.term, self.tracker);
+        }
         let will_scroll = self.tracker.scroll_region_top == 0
             && self.term.grid().cursor.point.line.0 + 1 == self.tracker.scroll_region_bottom;
         self.term.linefeed();
@@ -626,6 +896,10 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn newline(&mut self) {
+        if self.prompt_capture.is_armed() {
+            self.prompt_capture
+                .commit_on_linefeed(self.term, self.tracker);
+        }
         let will_scroll = self.tracker.scroll_region_top == 0
             && self.term.grid().cursor.point.line.0 + 1 == self.tracker.scroll_region_bottom;
         self.term.newline();
@@ -728,6 +1002,10 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         let in_primary = !self.term.mode().contains(TermMode::ALT_SCREEN);
         match mode {
             ClearMode::All if in_primary => {
+                if self.prompt_capture.is_armed() {
+                    self.prompt_capture
+                        .commit_before_erase(self.term, self.tracker);
+                }
                 // Mirror `alacritty_terminal::Grid::clear_viewport` exact scroll line count.
                 let grid = self.term.grid();
                 let screen_lines = grid.screen_lines();
@@ -767,6 +1045,13 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 } else {
                     cursor_abs.saturating_add(1)
                 };
+                if self.prompt_capture.is_armed() {
+                    self.prompt_capture.commit_if_erasing_prompt(
+                        self.term,
+                        self.tracker,
+                        erased_from,
+                    );
+                }
                 self.term.clear_screen(mode);
                 self.blocks.on_clear_below(erased_from);
             }
@@ -811,6 +1096,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         self.tracker.on_reset(screen_lines);
         self.tracker.saw_reset = true;
         self.blocks.clear();
+        self.prompt_capture.cancel();
         *self.pre_alt_primary = None;
         self.kbd.reset();
         *self.sgr_pixel_mouse = false;
@@ -858,14 +1144,18 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 return;
             }
             PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
-                if !self.term.mode().contains(TermMode::ALT_SCREEN)
-                    && !self.blocks.blocks().is_empty()
-                {
-                    *self.pre_alt_primary = Some(PreAltPrimaryState::capture(
-                        self.term.grid(),
-                        self.tracker.abs_line_zero,
-                        self.blocks.blocks(),
-                    ));
+                if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+                    if self.prompt_capture.is_armed() {
+                        self.prompt_capture
+                            .commit_before_erase(self.term, self.tracker);
+                    }
+                    if !self.blocks.blocks().is_empty() {
+                        *self.pre_alt_primary = Some(PreAltPrimaryState::capture(
+                            self.term.grid(),
+                            self.tracker.abs_line_zero,
+                            self.blocks.blocks(),
+                        ));
+                    }
                 }
                 self.kbd.set_alt_screen(true);
                 self.tracker.live_scroll_invalidated = true;

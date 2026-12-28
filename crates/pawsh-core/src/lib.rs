@@ -125,13 +125,14 @@ pub use redaction::{
     validate_redaction_pattern,
 };
 pub use session::{
-    CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, ConnectionState,
-    DEFAULT_LESSCHARSET, DEFAULT_OUTPUT_CHANNEL_CAPACITY, DEFAULT_UTF8_LOCALE, LOCAL_TRANSPORT_ID,
-    LocalShellConfig, NoticeLevel, SessionControlEvent, SessionNotice, SessionTarget,
-    TERMINAL_EVENT_CLIPBOARD_LOAD, TERMINAL_EVENT_NOTIFICATION, TERMINAL_EVENT_PROGRESS,
-    TERMINAL_EVENT_SOURCE_ID, TerminalProtocolEvent, TransportControl, TransportPluginEvent,
-    TransportStreams, Utf8LocaleEnvPlan, is_bare_utf8_locale, is_utf8_lesscharset,
-    is_valid_utf8_locale, merge_wslenv_entries, plan_utf8_pty_locale_env,
+    CONTROL_NETWORK_CHANGED, CONTROL_SILENT_RECONNECT, CONTROL_SYSTEM_WAKE, CapturedPromptCommand,
+    ConnectionState, DEFAULT_LESSCHARSET, DEFAULT_OUTPUT_CHANNEL_CAPACITY, DEFAULT_UTF8_LOCALE,
+    LOCAL_TRANSPORT_ID, LocalShellConfig, NoticeLevel, SessionControlEvent, SessionNotice,
+    SessionTarget, TERMINAL_EVENT_CLIPBOARD_LOAD, TERMINAL_EVENT_NOTIFICATION,
+    TERMINAL_EVENT_PROGRESS, TERMINAL_EVENT_PROMPT_COMMAND, TERMINAL_EVENT_SOURCE_ID,
+    TerminalProtocolEvent, TransportControl, TransportPluginEvent, TransportStreams,
+    Utf8LocaleEnvPlan, is_bare_utf8_locale, is_utf8_lesscharset, is_valid_utf8_locale,
+    merge_wslenv_entries, plan_utf8_pty_locale_env,
 };
 pub use template::{
     BuiltinVar, ParsedTemplate, TemplateContext, TemplateToken, TemplateVarSpec,

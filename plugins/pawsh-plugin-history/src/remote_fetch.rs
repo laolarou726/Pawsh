@@ -270,12 +270,13 @@ pub fn parse_and_redact_remote_output(
     let sections = split_remote_sections(bounded);
 
     // Pre-index existing records for this remote host so repeated fetches of un-timestamped
-    // `.bash_history` / `.zsh_history` files are 100% idempotent.
-    let mut existing_host_cmds: FxHashSet<(String, String)> = FxHashSet::default();
+    // `.bash_history` / `.zsh_history` files are 100% idempotent — including against live
+    // remote commands recorded with `shell = "ssh"` before a manual remote history fetch.
+    let mut existing_host_cmds: FxHashSet<String> = FxHashSet::default();
     let mut existing_timestamped: FxHashSet<(i64, String, String)> = FxHashSet::default();
     for rec in existing_records {
         if rec.host.eq_ignore_ascii_case(host) {
-            existing_host_cmds.insert((rec.shell.clone(), rec.command.clone()));
+            existing_host_cmds.insert(rec.command.clone());
             existing_timestamped.insert((rec.timestamp_ms, rec.shell.clone(), rec.command.clone()));
         }
     }
@@ -331,7 +332,7 @@ pub fn parse_and_redact_remote_output(
                 }
             } else {
                 let key = (shell.clone(), scrubbed_cmd.clone());
-                if existing_host_cmds.contains(&key) || !seen_untimestamped.insert(key) {
+                if existing_host_cmds.contains(&scrubbed_cmd) || !seen_untimestamped.insert(key) {
                     deduplicated_local += 1;
                     continue;
                 }

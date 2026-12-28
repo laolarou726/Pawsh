@@ -13,13 +13,22 @@ fn looks_like_interactive_or_non_shell_prefix(prefix: &str, allow_status_questio
         "[y/n/q]",
         "[y/n/a]",
         "password:",
+        "password ",
         "passphrase",
         "'s password",
         "verification code",
         "enter pin",
         "pin:",
         "passcode:",
+        "passcode ",
         "otp:",
+        "2fa",
+        "mfa",
+        "totp",
+        "secret:",
+        "token:",
+        "api key",
+        "private key",
         "login:",
         "username:",
         "continue?",
@@ -131,7 +140,7 @@ fn is_valid_dollar_prompt(prefix: &str) -> bool {
 fn is_valid_hash_prompt(prefix: &str) -> bool {
     if prefix.chars().count() > MAX_HEURISTIC_PROMPT_CHARS
         || looks_like_interactive_or_non_shell_prefix(prefix, false)
-        || prefix.ends_with('=')
+        || prefix.ends_with(['=', '-'])
     {
         return false;
     }
@@ -496,6 +505,16 @@ pub fn is_interactive_subshell_command(cmd: &str) -> bool {
         exe.to_ascii_lowercase().as_str(),
         "su" | "bash" | "zsh" | "fish" | "sh" | "dash" | "ash" | "tmux" | "screen"
     )
+}
+
+/// Returns `true` when `cmd` consists solely of password-masking glyphs (e.g. `****`, `••••`),
+/// ensuring masked interactive secret prompts are never recorded into command history.
+pub(crate) fn looks_like_masked_secret_input(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .chars()
+            .all(|ch| matches!(ch, '*' | '•' | '●' | '◦' | '·' | '▪'))
 }
 
 /// Extracts a best-effort local/remote CWD hint directly from a shell prompt prefix (never inspecting
