@@ -36,6 +36,8 @@ try {
 
 $global:__pawshOriginalPrompt = $function:prompt
 $global:__pawshPromptReady = $false
+$global:__pawshHasReadLineHook = $false
+$global:__pawshCmdExecuted = $false
 $global:__pawshLastError = if ($global:Error.Count -gt 0) { $global:Error[0] } else { $null }
 
 function global:prompt {
@@ -48,7 +50,7 @@ function global:prompt {
     $e = [char]27
     $bel = [char]7
     $osc = ""
-    if ($global:__pawshPromptReady) {
+    if ($global:__pawshPromptReady -and (-not $global:__pawshHasReadLineHook -or $global:__pawshCmdExecuted)) {
         $ec = if ($ok) {
             0
         } elseif ($isNewPsErr) {
@@ -60,6 +62,7 @@ function global:prompt {
         }
         $osc += "$e]133;D;$ec$bel"
     }
+    $global:__pawshCmdExecuted = $false
     $global:__pawshPromptReady = $true
 
     $loc = $executionContext.SessionState.Path.CurrentLocation
@@ -87,10 +90,12 @@ function global:prompt {
 }
 
 if (Test-Path Function:\PSConsoleHostReadLine) {
+    $global:__pawshHasReadLineHook = $true
     $global:__pawshOriginalReadLine = $function:PSConsoleHostReadLine
     function global:PSConsoleHostReadLine {
         $line = & $global:__pawshOriginalReadLine
         if (-not [string]::IsNullOrWhiteSpace($line)) {
+            $global:__pawshCmdExecuted = $true
             [Console]::Write("$([char]27)]133;C$([char]7)")
         }
         return $line

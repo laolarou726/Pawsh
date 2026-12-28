@@ -124,6 +124,11 @@ impl PawshSyncTimeout {
     }
 
     #[inline]
+    pub(crate) fn cap(&self) -> Duration {
+        Duration::from_micros(self.cap_us.load(Ordering::Relaxed))
+    }
+
+    #[inline]
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
@@ -391,6 +396,7 @@ pub struct TerminalEngine {
     osc_scanner: osc133::OscScanner,
     pub(crate) abs_tracker: osc133::AbsLineTracker,
     pub(crate) blocks: osc133::CommandBlockTracker,
+    pre_alt_primary: Option<osc133::PreAltPrimaryState>,
     pub(crate) graphics: InlineGraphicsStore,
 
     // Incremental snapshot row cache state
@@ -462,6 +468,7 @@ impl TerminalEngine {
             osc_scanner: osc133::OscScanner::new(),
             abs_tracker: osc133::AbsLineTracker::new(dims.rows),
             blocks: osc133::CommandBlockTracker::new(),
+            pre_alt_primary: None,
             graphics: InlineGraphicsStore::default(),
             cached_rows: Vec::with_capacity(dims.rows),
             last_display_offset: 0,
@@ -532,6 +539,7 @@ impl TerminalEngine {
             let parser = &mut self.parser;
             let abs_tracker = &mut self.abs_tracker;
             let blocks = &mut self.blocks;
+            let pre_alt_primary = &mut self.pre_alt_primary;
             let graphics = &mut self.graphics;
             let kbd = &mut self.keyboard_protocol;
             let sgr_pixel_mouse = &mut self.sgr_pixel_mouse;
@@ -543,10 +551,131 @@ impl TerminalEngine {
             let notif_assembler = &mut self.notification_assembler;
             let size = self.size;
 
+            let drain_proxy_side_effects =
+                |before_alt: bool,
+                 term: &Term<EngineEventProxy>,
+                 abs_tracker: &mut osc133::AbsLineTracker,
+                 graphics: &mut InlineGraphicsStore,
+                 notif_assembler: &mut osc133::NotificationAssembler,
+                 progress: &mut TerminalProgress,
+                 progress_dirty: &mut bool,
+                 saw_layout_reset: &mut bool| {
+                    let after_alt = term.mode().contains(TermMode::ALT_SCREEN);
+                    if before_alt != after_alt {
+                        graphics.set_alt_screen(after_alt);
+                    }
+                    if abs_tracker.saw_reset {
+                        abs_tracker.saw_reset = false;
+                        *saw_layout_reset = true;
+                        graphics.clear_all();
+                        notif_assembler.clear();
+                        if *progress != TerminalProgress::HIDDEN {
+                            *progress = TerminalProgress::HIDDEN;
+                            *progress_dirty = true;
+                        }
+                    }
+                    if abs_tracker.saw_clear_saved {
+                        abs_tracker.saw_clear_saved = false;
+                        *saw_layout_reset = true;
+                        let oldest =
+                            abs_tracker.oldest_retained_abs_line(term.grid().history_size());
+                        graphics.prune_before(oldest);
+                    }
+                    if abs_tracker.saw_clear_all {
+                        abs_tracker.saw_clear_all = false;
+                        *saw_layout_reset = true;
+                        graphics.clear_viewport(abs_tracker.abs_line_zero, term.screen_lines());
+                    }
+                    if abs_tracker.saw_alt_clear_all {
+                        abs_tracker.saw_alt_clear_all = false;
+                        graphics.clear_viewport(abs_tracker.abs_line_zero, term.screen_lines());
+                    }
+                };
+
+            let flush_sync_for_cursor_event =
+                |term: &mut Term<EngineEventProxy>,
+                 parser: &mut Processor<PawshSyncTimeout>,
+                 abs_tracker: &mut osc133::AbsLineTracker,
+                 blocks: &mut osc133::CommandBlockTracker,
+                 pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
+                 graphics: &mut InlineGraphicsStore,
+                 kbd: &mut osc133::KeyboardProtocolState,
+                 sgr_pixel_mouse: &mut bool,
+                 notif_assembler: &mut osc133::NotificationAssembler,
+                 progress: &mut TerminalProgress,
+                 progress_dirty: &mut bool,
+                 saw_layout_reset: &mut bool|
+                 -> Option<Option<Instant>> {
+                    if !parser.sync_timeout().pending_timeout() {
+                        return None;
+                    }
+                    let saved_deadline = parser.sync_timeout().deadline();
+                    let before_alt = term.mode().contains(TermMode::ALT_SCREEN);
+                    {
+                        let mut proxy = osc133::TermProxy::new(
+                            term,
+                            abs_tracker,
+                            blocks,
+                            pre_alt_primary,
+                            kbd,
+                            event_proxy,
+                            true,
+                            sgr_pixel_mouse,
+                            ambiguous_width,
+                        );
+                        parser.stop_sync(&mut proxy);
+                    }
+                    drain_proxy_side_effects(
+                        before_alt,
+                        term,
+                        abs_tracker,
+                        graphics,
+                        notif_assembler,
+                        progress,
+                        progress_dirty,
+                        saw_layout_reset,
+                    );
+                    Some(saved_deadline)
+                };
+
+            let rearm_sync_after_cursor_event =
+                |saved_deadline: Option<Option<Instant>>,
+                 term: &mut Term<EngineEventProxy>,
+                 parser: &mut Processor<PawshSyncTimeout>,
+                 abs_tracker: &mut osc133::AbsLineTracker,
+                 blocks: &mut osc133::CommandBlockTracker,
+                 pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
+                 kbd: &mut osc133::KeyboardProtocolState,
+                 sgr_pixel_mouse: &mut bool| {
+                    let Some(deadline) = saved_deadline else {
+                        return;
+                    };
+                    let orig_cap = parser.sync_timeout().cap();
+                    if let Some(d) = deadline {
+                        let remaining = d.saturating_duration_since(Instant::now());
+                        parser.sync_timeout().set_cap(remaining);
+                    }
+                    let mut proxy = osc133::TermProxy::new(
+                        term,
+                        abs_tracker,
+                        blocks,
+                        pre_alt_primary,
+                        kbd,
+                        event_proxy,
+                        false,
+                        sgr_pixel_mouse,
+                        ambiguous_width,
+                    );
+                    parser.advance(&mut proxy, b"\x1b[?2026h");
+                    parser.sync_timeout().set_cap(orig_cap);
+                };
+
             let apply_graphics_outcome =
                 |outcome: graphics::GraphicsCommandOutcome,
                  term: &mut Term<EngineEventProxy>,
                  abs_tracker: &mut osc133::AbsLineTracker,
+                 blocks: &mut osc133::CommandBlockTracker,
+                 pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  kbd: &mut osc133::KeyboardProtocolState,
                  event_proxy: &EngineEventProxy,
                  sync_active: bool,
@@ -559,6 +688,8 @@ impl TerminalEngine {
                         let mut proxy = osc133::TermProxy::new(
                             term,
                             abs_tracker,
+                            blocks,
+                            pre_alt_primary,
                             kbd,
                             event_proxy,
                             sync_active,
@@ -581,6 +712,8 @@ impl TerminalEngine {
                     let mut proxy = osc133::TermProxy::new(
                         term,
                         abs_tracker,
+                        blocks,
+                        pre_alt_primary,
                         kbd,
                         event_proxy,
                         sync_active,
@@ -588,37 +721,16 @@ impl TerminalEngine {
                         ambiguous_width,
                     );
                     parser.advance(&mut proxy, passthrough);
-                    let after_alt = term.mode().contains(TermMode::ALT_SCREEN);
-                    if before_alt != after_alt {
-                        graphics.set_alt_screen(after_alt);
-                    }
-                    if abs_tracker.saw_reset {
-                        abs_tracker.saw_reset = false;
-                        saw_layout_reset = true;
-                        blocks.clear();
-                        graphics.clear_all();
-                        notif_assembler.clear();
-                        if *progress != TerminalProgress::HIDDEN {
-                            *progress = TerminalProgress::HIDDEN;
-                            *progress_dirty = true;
-                        }
-                    }
-                    if abs_tracker.saw_clear_saved {
-                        abs_tracker.saw_clear_saved = false;
-                        saw_layout_reset = true;
-                        blocks.prune_before(abs_tracker.abs_line_zero);
-                        graphics.prune_before(abs_tracker.abs_line_zero);
-                    }
-                    if abs_tracker.saw_clear_all {
-                        abs_tracker.saw_clear_all = false;
-                        saw_layout_reset = true;
-                        blocks.invalidate_active_prompt_origin();
-                        graphics.clear_viewport(abs_tracker.abs_line_zero, term.screen_lines());
-                    }
-                    if abs_tracker.saw_alt_clear_all {
-                        abs_tracker.saw_alt_clear_all = false;
-                        graphics.clear_viewport(abs_tracker.abs_line_zero, term.screen_lines());
-                    }
+                    drain_proxy_side_effects(
+                        before_alt,
+                        term,
+                        abs_tracker,
+                        graphics,
+                        notif_assembler,
+                        progress,
+                        progress_dirty,
+                        &mut saw_layout_reset,
+                    );
                 }
                 osc133::OscScanChunk::Csi16tCellSizeQuery => {
                     event_proxy.push_raw_reply(
@@ -627,48 +739,123 @@ impl TerminalEngine {
                     );
                 }
                 osc133::OscScanChunk::KittyApc(payload) => {
-                    let sync_active = parser.sync_timeout().pending_timeout();
+                    let saved_sync = flush_sync_for_cursor_event(
+                        term,
+                        parser,
+                        abs_tracker,
+                        blocks,
+                        pre_alt_primary,
+                        graphics,
+                        kbd,
+                        sgr_pixel_mouse,
+                        notif_assembler,
+                        progress,
+                        progress_dirty,
+                        &mut saw_layout_reset,
+                    );
                     let ctx = build_placement_ctx(term, abs_tracker, size);
                     let outcome = graphics.handle_kitty_apc(payload, ctx);
                     apply_graphics_outcome(
                         outcome,
                         term,
                         abs_tracker,
+                        blocks,
+                        pre_alt_primary,
                         kbd,
                         event_proxy,
-                        sync_active,
+                        saved_sync.is_some(),
                         sgr_pixel_mouse,
                         ambiguous_width,
                     );
+                    rearm_sync_after_cursor_event(
+                        saved_sync,
+                        term,
+                        parser,
+                        abs_tracker,
+                        blocks,
+                        pre_alt_primary,
+                        kbd,
+                        sgr_pixel_mouse,
+                    );
                 }
                 osc133::OscScanChunk::SixelDcs { params, body } => {
-                    let sync_active = parser.sync_timeout().pending_timeout();
+                    let saved_sync = flush_sync_for_cursor_event(
+                        term,
+                        parser,
+                        abs_tracker,
+                        blocks,
+                        pre_alt_primary,
+                        graphics,
+                        kbd,
+                        sgr_pixel_mouse,
+                        notif_assembler,
+                        progress,
+                        progress_dirty,
+                        &mut saw_layout_reset,
+                    );
                     let ctx = build_placement_ctx(term, abs_tracker, size);
                     let outcome = graphics.handle_sixel_dcs(params, body, ctx);
                     apply_graphics_outcome(
                         outcome,
                         term,
                         abs_tracker,
+                        blocks,
+                        pre_alt_primary,
                         kbd,
                         event_proxy,
-                        sync_active,
+                        saved_sync.is_some(),
                         sgr_pixel_mouse,
                         ambiguous_width,
                     );
+                    rearm_sync_after_cursor_event(
+                        saved_sync,
+                        term,
+                        parser,
+                        abs_tracker,
+                        blocks,
+                        pre_alt_primary,
+                        kbd,
+                        sgr_pixel_mouse,
+                    );
                 }
                 osc133::OscScanChunk::ITerm2Osc1337(payload) => {
-                    let sync_active = parser.sync_timeout().pending_timeout();
+                    let saved_sync = flush_sync_for_cursor_event(
+                        term,
+                        parser,
+                        abs_tracker,
+                        blocks,
+                        pre_alt_primary,
+                        graphics,
+                        kbd,
+                        sgr_pixel_mouse,
+                        notif_assembler,
+                        progress,
+                        progress_dirty,
+                        &mut saw_layout_reset,
+                    );
                     let ctx = build_placement_ctx(term, abs_tracker, size);
                     let outcome = graphics.handle_iterm2_osc1337(payload, ctx);
                     apply_graphics_outcome(
                         outcome,
                         term,
                         abs_tracker,
+                        blocks,
+                        pre_alt_primary,
                         kbd,
                         event_proxy,
-                        sync_active,
+                        saved_sync.is_some(),
                         sgr_pixel_mouse,
                         ambiguous_width,
+                    );
+                    rearm_sync_after_cursor_event(
+                        saved_sync,
+                        term,
+                        parser,
+                        abs_tracker,
+                        blocks,
+                        pre_alt_primary,
+                        kbd,
+                        sgr_pixel_mouse,
                     );
                 }
                 osc133::OscScanChunk::Osc(kind, payload) => {
@@ -692,49 +879,92 @@ impl TerminalEngine {
                             marker,
                             cmdline_hint,
                         } => {
-                            if term.mode().contains(TermMode::ALT_SCREEN) {
-                                return;
-                            }
-                            // A finished command or fresh prompt guarantees the previous command
-                            // is no longer running; clear any stale OSC 9;4 indicator left behind
-                            // by an interrupted or crashing process that omitted `OSC 9;4;0`.
-                            if matches!(
-                                marker,
-                                Osc133Marker::CommandFinished { .. } | Osc133Marker::PromptStart
-                            ) && *progress != TerminalProgress::HIDDEN
-                            {
-                                *progress = TerminalProgress::HIDDEN;
-                                *progress_dirty = true;
-                            }
-                            let cursor = term.grid().cursor.point;
-                            let cursor_abs_line = abs_tracker.line_to_abs(cursor.line);
-                            let cursor_col = usize_to_u16_sat(cursor.column.0);
-                            blocks.handle_marker(
-                                marker,
-                                cmdline_hint,
-                                cursor_abs_line,
-                                cursor_col,
-                                |s_line, s_col, e_line, e_col| {
-                                    let text = extract_grid_range_text(
-                                        term,
-                                        abs_tracker,
-                                        s_line,
-                                        s_col,
-                                        e_line,
-                                        e_col,
-                                        true,
-                                    );
-                                    let leading_space = !text.is_empty()
-                                        && grid_range_starts_with_space(
+                            // Flush any buffered DEC 2026 sync bytes preceding this OSC 133 marker
+                            // so cursor coordinates, alt-screen state, and grid text are byte-exact,
+                            // then re-arm sync with the original deadline to preserve tear-free freeze.
+                            let saved_sync = flush_sync_for_cursor_event(
+                                term,
+                                parser,
+                                abs_tracker,
+                                blocks,
+                                pre_alt_primary,
+                                graphics,
+                                kbd,
+                                sgr_pixel_mouse,
+                                notif_assembler,
+                                progress,
+                                progress_dirty,
+                                &mut saw_layout_reset,
+                            );
+                            if !term.mode().contains(TermMode::ALT_SCREEN) {
+                                // A finished command or fresh prompt guarantees the previous command
+                                // is no longer running; clear any stale OSC 9;4 indicator left behind
+                                // by an interrupted or crashing process that omitted `OSC 9;4;0`.
+                                if matches!(
+                                    marker,
+                                    Osc133Marker::CommandFinished { .. }
+                                        | Osc133Marker::PromptStart
+                                ) && *progress != TerminalProgress::HIDDEN
+                                {
+                                    *progress = TerminalProgress::HIDDEN;
+                                    *progress_dirty = true;
+                                }
+                                let cursor = term.grid().cursor.point;
+                                let cursor_abs_line = abs_tracker.line_to_abs(cursor.line);
+                                let cursor_col = usize_to_u16_sat(cursor.column.0);
+                                let active_has_b = blocks.active_prompt_has_command_start();
+                                blocks.handle_marker(
+                                    marker,
+                                    cmdline_hint,
+                                    cursor_abs_line,
+                                    cursor_col,
+                                    |s_line, s_col, e_line, e_col| {
+                                        let text = extract_grid_range_text(
                                             term,
                                             abs_tracker,
                                             s_line,
                                             s_col,
                                             e_line,
                                             e_col,
+                                            true,
                                         );
-                                    (text, leading_space)
-                                },
+                                        if !active_has_b && s_col == 0 && !text.is_empty() {
+                                            let first_end = text.find('\n').unwrap_or(text.len());
+                                            if let Some((_, input_start)) =
+                                                osc133::find_heuristic_prompt_split(
+                                                    &text[..first_end],
+                                                )
+                                            {
+                                                let after_prompt = &text[input_start..];
+                                                let leading_space = after_prompt.starts_with(' ');
+                                                return (
+                                                    after_prompt.trim().to_string(),
+                                                    leading_space,
+                                                );
+                                            }
+                                        }
+                                        let leading_space = !text.is_empty()
+                                            && grid_range_starts_with_space(
+                                                term,
+                                                abs_tracker,
+                                                s_line,
+                                                s_col,
+                                                e_line,
+                                                e_col,
+                                            );
+                                        (text, leading_space)
+                                    },
+                                );
+                            }
+                            rearm_sync_after_cursor_event(
+                                saved_sync,
+                                term,
+                                parser,
+                                abs_tracker,
+                                blocks,
+                                pre_alt_primary,
+                                kbd,
+                                sgr_pixel_mouse,
                             );
                         }
                     }
@@ -748,14 +978,12 @@ impl TerminalEngine {
 
         if !self.blocks.blocks().is_empty() || self.graphics.has_active_placements() {
             let history_size = self.term.grid().history_size();
-            if history_size >= self.scrollback_lines {
-                let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
-                if !self.blocks.blocks().is_empty() {
-                    self.blocks.prune_evicted(oldest);
-                }
-                if self.graphics.has_active_placements() {
-                    self.graphics.prune_scrollback(oldest);
-                }
+            let oldest = self.abs_tracker.oldest_retained_abs_line(history_size);
+            if !self.blocks.blocks().is_empty() {
+                self.blocks.prune_evicted(oldest);
+            }
+            if history_size >= self.scrollback_lines && self.graphics.has_active_placements() {
+                self.graphics.prune_scrollback(oldest);
             }
         }
 
@@ -775,15 +1003,78 @@ impl TerminalEngine {
         self.size = sanitized;
         if dims_changed {
             let dims = TermDimensions::from_terminal_size(sanitized);
-            let old_hist = self.term.grid().history_size();
-            self.term.resize(dims);
+            let old_cols = self.term.columns();
+            let old_rows = self.term.screen_lines();
+
+            if self.term.mode().contains(TermMode::ALT_SCREEN) {
+                if let Some(pre_alt) = self.pre_alt_primary.as_mut() {
+                    pre_alt.resized = true;
+                }
+                self.term.resize(dims);
+                self.abs_tracker.on_resize_viewport_only(dims.rows);
+            } else {
+                // Phase 1: Vertical resize (exact `from_history` / `required_scrolling` accounting,
+                // accurate even when scrollback is at capacity and `hist_delta == 0`).
+                if dims.rows != old_rows {
+                    let old_hist = self.term.grid().history_size();
+                    let old_cursor_line =
+                        usize::try_from(self.term.grid().cursor.point.line.0).unwrap_or(0);
+                    self.term.resize(TermDimensions {
+                        cols: old_cols,
+                        rows: dims.rows,
+                    });
+                    self.abs_tracker.on_vertical_resize(
+                        old_rows,
+                        dims.rows,
+                        old_hist,
+                        old_cursor_line,
+                    );
+                }
+
+                // Phase 2: Horizontal resize with exact logical-line reflow remapping for all
+                // retained OSC 133 command blocks.
+                if dims.cols != old_cols {
+                    let grew_columns = dims.cols > old_cols;
+                    let old_hist = self.term.grid().history_size();
+                    let anchors = (!self.blocks.blocks().is_empty()).then(|| {
+                        osc133::ReflowAnchorSet::capture(
+                            self.term.grid(),
+                            self.abs_tracker.abs_line_zero,
+                            self.blocks.blocks(),
+                        )
+                    });
+                    self.term.resize(dims);
+                    if let Some(anchors) = anchors {
+                        anchors.apply_horizontal_reflow(
+                            self.term.grid(),
+                            &mut self.abs_tracker.abs_line_zero,
+                            grew_columns,
+                            &mut self.blocks,
+                        );
+                    } else {
+                        let new_hist = self.term.grid().history_size();
+                        let hist_delta = i64::try_from(new_hist).unwrap_or(i64::MAX)
+                            - i64::try_from(old_hist).unwrap_or(i64::MAX);
+                        self.abs_tracker.abs_line_zero = self
+                            .abs_tracker
+                            .abs_line_zero
+                            .saturating_add_signed(hist_delta)
+                            .max(new_hist as u64);
+                    }
+                    self.abs_tracker.on_resize_viewport_only(dims.rows);
+                }
+
+                if !self.blocks.blocks().is_empty() {
+                    let oldest = self
+                        .abs_tracker
+                        .oldest_retained_abs_line(self.term.grid().history_size());
+                    self.blocks.prune_evicted(oldest);
+                }
+            }
+
             if self.term.selection.is_none() {
                 self.vi.clear_selection();
             }
-            let new_hist = self.term.grid().history_size();
-            let hist_delta = i64::try_from(new_hist).unwrap_or(i64::MAX)
-                - i64::try_from(old_hist).unwrap_or(i64::MAX);
-            self.abs_tracker.on_resize(dims.rows, hist_delta);
             self.flush_events();
             self.layout_epoch = self.layout_epoch.saturating_add(1);
             self.force_full_damage = true;
@@ -866,6 +1157,7 @@ impl TerminalEngine {
         self.osc_scanner.reset();
         self.abs_tracker.on_reset(self.term.screen_lines());
         self.blocks.clear();
+        self.pre_alt_primary = None;
         self.graphics.clear_all();
         self.keyboard_protocol.reset();
         self.sgr_pixel_mouse = false;
@@ -976,6 +1268,8 @@ impl TerminalEngine {
             let mut proxy = osc133::TermProxy::new(
                 &mut self.term,
                 &mut self.abs_tracker,
+                &mut self.blocks,
+                &mut self.pre_alt_primary,
                 &mut self.keyboard_protocol,
                 &self.event_proxy,
                 true,
@@ -990,7 +1284,6 @@ impl TerminalEngine {
             if self.abs_tracker.saw_reset {
                 self.abs_tracker.saw_reset = false;
                 self.layout_epoch = self.layout_epoch.saturating_add(1);
-                self.blocks.clear();
                 self.graphics.clear_all();
                 self.notification_assembler.clear();
                 if self.progress != TerminalProgress::HIDDEN {
@@ -1001,13 +1294,14 @@ impl TerminalEngine {
             if self.abs_tracker.saw_clear_saved {
                 self.abs_tracker.saw_clear_saved = false;
                 self.layout_epoch = self.layout_epoch.saturating_add(1);
-                self.blocks.prune_before(self.abs_tracker.abs_line_zero);
-                self.graphics.prune_before(self.abs_tracker.abs_line_zero);
+                let oldest = self
+                    .abs_tracker
+                    .oldest_retained_abs_line(self.term.grid().history_size());
+                self.graphics.prune_before(oldest);
             }
             if self.abs_tracker.saw_clear_all {
                 self.abs_tracker.saw_clear_all = false;
                 self.layout_epoch = self.layout_epoch.saturating_add(1);
-                self.blocks.invalidate_active_prompt_origin();
                 self.graphics
                     .clear_viewport(self.abs_tracker.abs_line_zero, self.term.screen_lines());
             }

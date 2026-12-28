@@ -273,3 +273,599 @@ fn scrollback_pruning_evicts_old_prompts_and_updates_prompt_marks_and_minimap_ca
         Some(PromptMarkStatus::Failed)
     );
 }
+
+fn snapshot_row_text(snap: &TerminalSnapshot, row: usize) -> String {
+    snap.row_cells(row)
+        .iter()
+        .filter(|c| !c.flags.contains(pawsh_core::CellFlags::WIDE_CHAR_SPACER))
+        .map(|c| c.ch)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+fn grid_abs_line_text(engine: &TerminalEngine, abs_line: u64) -> String {
+    extract_grid_lines_text(&engine.term, &engine.abs_tracker, abs_line, abs_line)
+}
+
+fn assert_blocks_strictly_monotonic(engine: &TerminalEngine) {
+    let blocks = engine.command_blocks();
+    for pair in blocks.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        assert!(
+            a.id.0 < b.id.0,
+            "block IDs must be strictly increasing: {a:?} vs {b:?}"
+        );
+        assert!(
+            a.prompt_start_abs_line <= b.prompt_start_abs_line,
+            "prompt_start_abs_line out of order: {a:?} vs {b:?}"
+        );
+        assert!(
+            a.state != CommandBlockState::Running,
+            "only the final block may be Running: {a:?} followed by {b:?}"
+        );
+        if let Some(a_end) = a.end_abs_line {
+            assert!(
+                a_end <= b.prompt_start_abs_line,
+                "finished block end ({a_end}) extends past next block start ({}): {a:?} vs {b:?}",
+                b.prompt_start_abs_line
+            );
+        }
+    }
+    for b in blocks {
+        assert!(
+            b.prompt_start_abs_line <= b.command_start_abs_line,
+            "prompt_start > command_start: {b:?}"
+        );
+        if let Some(end) = b.end_abs_line {
+            assert!(
+                end >= b.command_start_abs_line,
+                "end < command_start: {b:?}"
+            );
+            if let Some(out) = b.output_start_abs_line {
+                assert!(out <= end, "output_start ({out}) > end ({end}): {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn conpty_cls_clear_below_never_leaves_phantom_green_block_below_active_prompt() {
+    // Reproduces the exact Windows PowerShell / ConPTY screenshot bug:
+    // Row 0..1: prior command, Row 2: `cls` -> ConPTY emits `\x1b[1;1H\x1b[0J`,
+    // then `OSC 133;D;0`, `133;A`, prompt, `133;B`, followed by a blank Enter to Row 1.
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 10), 200);
+    let ps_prompt = "(base) PS C:\\Users\\paullrluo> ";
+
+    feed_osc133_cmd(&mut engine, ps_prompt, "echo hi", &["hi"], 0);
+
+    // Run `cls` on row 2.
+    engine.process_bytes(b"\x1b]133;A\x07");
+    engine.process_bytes(ps_prompt.as_bytes());
+    engine.process_bytes(b"\x1b]133;B\x07cls\r\n\x1b]133;C\x07");
+    let cls_id = engine.command_blocks().last().unwrap().id;
+    let _ = engine.take_block_events();
+
+    // ConPTY executes `cls` in place: cursor home + CSI 0 J (ClearMode::Below), then D;0 + A + B.
+    engine.process_bytes(b"\x1b[1;1H\x1b[0J\x1b]133;D;0\x07\x1b]133;A\x07");
+    engine.process_bytes(ps_prompt.as_bytes());
+    engine.process_bytes(b"\x1b]133;B\x07");
+
+    // User presses blank Enter -> new prompt on Row 1.
+    engine.process_bytes(b"\r\n\x1b]133;A\x07");
+    engine.process_bytes(ps_prompt.as_bytes());
+    engine.process_bytes(b"\x1b]133;B\x07");
+
+    // Completion event for `cls` was still emitted, yet NO phantom Finished green block exists!
+    let events = engine.take_block_events();
+    assert!(
+        events
+            .iter()
+            .any(|&(id, m)| id == cls_id
+                && m == Osc133Marker::CommandFinished { exit_code: Some(0) }),
+        "expected CommandFinished event for erased `cls` block, got {events:?}"
+    );
+    assert_blocks_strictly_monotonic(&engine);
+    assert_eq!(engine.command_blocks().len(), 1);
+    assert_eq!(
+        engine.command_blocks()[0].state,
+        CommandBlockState::Prompting
+    );
+    assert_eq!(engine.command_blocks()[0].prompt_start_abs_line, 1);
+
+    let snap = engine.sync_snapshot();
+    assert_eq!(snap.visible_blocks.len(), 1);
+    assert_eq!(snap.visible_blocks[0].start_row, 1);
+    assert_eq!(snap.visible_blocks[0].end_row, 1);
+    assert_eq!(snap.visible_blocks[0].state, CommandBlockState::Prompting);
+    assert!(snapshot_row_text(&snap, 1).contains("PS C:\\Users\\paullrluo>"));
+    assert_eq!(snapshot_row_text(&snap, 2), "");
+
+    // Defense-in-depth: even if a TUI clears with `\x1b[1;1H\x1b[K` (without CSI 0 J),
+    // jumping cursor above a Running block before `D` drops the stale block cleanly.
+    engine.process_bytes(b"overwrite\r\n\x1b]133;C\x07output\r\n\x1b[1;1H\x1b[K\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_blocks_strictly_monotonic(&engine);
+    assert_eq!(engine.command_blocks().len(), 1);
+    assert_eq!(engine.command_blocks()[0].prompt_start_abs_line, 0);
+    assert_eq!(
+        engine.command_blocks()[0].state,
+        CommandBlockState::Prompting
+    );
+}
+
+#[test]
+fn conpty_cls_with_scrollback_preserves_history_and_clamps_partially_erased_block() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, 4), 100);
+    // Push block 1 across history + viewport (`abs 0..=4`), `abs_line_zero` becomes 3.
+    feed_osc133_cmd(&mut engine, "$ ", "hist", &["h1", "h2", "h3", "h4"], 0);
+    // Start `cls` at `abs = 5` (in viewport).
+    engine.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07cls\r\n\x1b]133;C\x07");
+    let abs_zero = engine.abs_tracker.abs_line_zero;
+    assert!(abs_zero > 0, "expected scrollback lines above viewport");
+
+    // In-place viewport clear `\x1b[1;1H\x1b[0J` erases `[abs_zero ..)` only.
+    engine.process_bytes(b"\x1b[1;1H\x1b[0J\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_blocks_strictly_monotonic(&engine);
+
+    let blocks = engine.command_blocks();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].command_text, "hist");
+    assert_eq!(blocks[0].end_abs_line, Some(abs_zero - 1));
+    assert_eq!(blocks[1].state, CommandBlockState::Prompting);
+    assert_eq!(blocks[1].prompt_start_abs_line, abs_zero);
+}
+
+#[test]
+fn psreadline_clear_below_autocomplete_and_in_place_redraw_preserve_active_prompt() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(60, 8), 100);
+    feed_osc133_cmd(&mut engine, "PS> ", "echo ok", &["ok"], 0);
+    engine.process_bytes(b"\x1b]133;A\x07PS> \x1b]133;B\x07get-");
+
+    // 1. Autocomplete menu clear at col > 0 (`CSI 0 J`): active Prompting stays untouched.
+    engine.process_bytes(b"\x1b[0Jitem");
+    assert_eq!(engine.command_blocks().len(), 2);
+    assert_eq!(engine.command_blocks()[1].prompt_start_abs_line, 2);
+    assert_eq!(engine.command_blocks()[1].command_start_col, 4);
+
+    // 2. Line editor redraws active prompt in place from col 0 (`\r\x1b[0J`): still untouched.
+    engine.process_bytes(b"\r\x1b[0JPS> dir\r\n\x1b]133;C\x07file.txt\r\n\x1b]133;D;0\x07");
+    assert_blocks_strictly_monotonic(&engine);
+    assert_eq!(engine.command_blocks().len(), 2);
+    assert_eq!(engine.command_blocks()[1].prompt_start_abs_line, 2);
+    assert_eq!(engine.command_blocks()[1].command_text, "dir");
+    assert_eq!(
+        engine.extract_block_output(engine.command_blocks()[1].id),
+        Some("file.txt".to_string())
+    );
+
+    // 3. Viewport-wide Ctrl+L via `\x1b[1;1H\x1b[0J` without re-emitting A/B re-anchors Prompting
+    //    to row 0 and strips the heuristic prompt prefix when `C` fires.
+    engine.process_bytes(b"\x1b]133;A\x07PS C:\\tmp> \x1b]133;B\x07");
+    engine.process_bytes(
+        b"\x1b[1;1H\x1b[0JPS C:\\tmp> whoami\r\n\x1b]133;C\x07alice\r\n\x1b]133;D;0\x07",
+    );
+    assert_blocks_strictly_monotonic(&engine);
+    assert_eq!(engine.command_blocks().len(), 1);
+    assert_eq!(engine.command_blocks()[0].prompt_start_abs_line, 0);
+    assert_eq!(engine.command_blocks()[0].command_text, "whoami");
+    assert_eq!(
+        engine.extract_block_output(engine.command_blocks()[0].id),
+        Some("alice".to_string())
+    );
+}
+
+#[test]
+fn clear_mode_all_ctrl_l_reanchors_prompt_for_bash_zsh_and_powershell() {
+    // 1. Bash / Zsh Ctrl+L: CSI 2 J + CSI H + redraw prompt + 133;B (no 133;A).
+    let mut bash = TerminalEngine::new(TerminalSize::new(60, 8), 100);
+    feed_osc133_cmd(&mut bash, "$ ", "echo a", &["a"], 0);
+    feed_osc133_cmd(&mut bash, "$ ", "echo b", &["b"], 0);
+    bash.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    // Press Ctrl+L
+    bash.process_bytes(b"\x1b[H\x1b[2J$ \x1b]133;B\x07");
+
+    let snap = bash.sync_snapshot();
+    assert_eq!(snap.visible_blocks.len(), 1);
+    assert_eq!(snap.visible_blocks[0].start_row, 0);
+    assert!(!snap.visible_blocks[0].clipped_top);
+    assert_eq!(snap.visible_blocks[0].state, CommandBlockState::Prompting);
+
+    bash.process_bytes(b"ls\r\n\x1b]133;C\x07foo\r\n\x1b]133;D;0\x07");
+    assert_blocks_strictly_monotonic(&bash);
+    let last = bash.command_blocks().last().unwrap();
+    assert_eq!(last.command_text, "ls");
+    assert_eq!(bash.extract_block_output(last.id), Some("foo".to_string()));
+    assert_eq!(bash.sync_snapshot().visible_blocks[0].start_row, 0);
+    assert!(!bash.sync_snapshot().visible_blocks[0].clipped_top);
+
+    // 2. PowerShell Ctrl+L: CSI 2 J + CSI H + redraw prompt WITHOUT A or B, then C + D.
+    let mut pwsh = TerminalEngine::new(TerminalSize::new(60, 8), 100);
+    feed_osc133_cmd(&mut pwsh, "(base) PS C:\\> ", "echo 1", &["1"], 0);
+    pwsh.process_bytes(b"\x1b]133;A\x07(base) PS C:\\> \x1b]133;B\x07");
+    pwsh.process_bytes(b"\x1b[2J\x1b[H(base) PS C:\\> ");
+
+    let pwsh_snap = pwsh.sync_snapshot();
+    assert_eq!(pwsh_snap.visible_blocks.len(), 1);
+    assert_eq!(pwsh_snap.visible_blocks[0].start_row, 0);
+    assert!(!pwsh_snap.visible_blocks[0].clipped_top);
+
+    pwsh.process_bytes(b"Get-Date\r\n\x1b]133;C\x072026\r\n\x1b]133;D;0\x07");
+    assert_blocks_strictly_monotonic(&pwsh);
+    let pwsh_last = pwsh.command_blocks().last().unwrap();
+    assert_eq!(pwsh_last.command_text, "Get-Date");
+    assert_eq!(
+        pwsh.extract_block_output(pwsh_last.id),
+        Some("2026".to_string())
+    );
+    let pwsh_snap2 = pwsh.sync_snapshot();
+    assert_eq!(pwsh_snap2.visible_blocks.len(), 1);
+    assert_eq!(pwsh_snap2.visible_blocks[0].start_row, 0);
+    assert_eq!(pwsh_snap2.visible_blocks[0].end_row, 1);
+    assert!(!pwsh_snap2.visible_blocks[0].clipped_top);
+}
+
+#[test]
+fn clear_command_csi_2j_3j_prunes_evicted_blocks_immediately_and_handles_above_and_deccolm() {
+    // 1. Linux `clear`: `\x1b[H\x1b[2J\x1b[3J` with huge scrollback cap (10_000) —
+    //    `clear`'s own finished block is below `oldest_retained` and must be pruned immediately!
+    let mut linux = TerminalEngine::new(TerminalSize::new(40, 6), 10_000);
+    feed_osc133_cmd(&mut linux, "$ ", "echo old", &["old"], 0);
+    linux.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07clear\r\n\x1b]133;C\x07\x1b[H\x1b[2J\x1b[3J\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_blocks_strictly_monotonic(&linux);
+    assert_eq!(linux.command_blocks().len(), 1);
+    assert_eq!(
+        linux.command_blocks()[0].state,
+        CommandBlockState::Prompting
+    );
+    assert_eq!(linux.sync_snapshot().visible_blocks[0].start_row, 0);
+
+    // 2. macOS/BSD `clear`: `\x1b[3J\x1b[H\x1b[2J` in one chunk — lines scrolled into scrollback
+    //    by `2J` AFTER `3J` are still retained in scrollback and must keep their blocks!
+    let mut bsd = TerminalEngine::new(TerminalSize::new(40, 4), 10_000);
+    feed_osc133_cmd(&mut bsd, "$ ", "hist_evict", &["e1", "e2", "e3", "e4"], 0);
+    feed_osc133_cmd(&mut bsd, "$ ", "still_vis", &["sv"], 0);
+    bsd.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07clear\r\n\x1b]133;C\x07\x1b[3J\x1b[H\x1b[2J\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_blocks_strictly_monotonic(&bsd);
+    let oldest = bsd
+        .abs_tracker
+        .oldest_retained_abs_line(bsd.term.grid().history_size());
+    assert!(
+        bsd.command_blocks()
+            .iter()
+            .any(|b| b.command_text == "still_vis" && b.end_abs_line.unwrap() >= oldest),
+        "viewport block pushed into scrollback after CSI 3 J must survive"
+    );
+    assert!(
+        bsd.command_blocks()
+            .iter()
+            .all(|b| b.end_abs_line.unwrap_or(b.prompt_start_abs_line) >= oldest),
+        "no evicted block may remain below oldest={oldest}"
+    );
+
+    // 3. `CSI 1 J` (ClearMode::Above) + `DECCOLM` (`\x1b[?3h`) clear erased blocks cleanly.
+    let mut misc = TerminalEngine::new(TerminalSize::new(40, 6), 100);
+    feed_osc133_cmd(&mut misc, "$ ", "top1", &["t1"], 0);
+    feed_osc133_cmd(&mut misc, "$ ", "top2", &["t2"], 0);
+    misc.process_bytes(b"\x1b[3;1H\x1b[1J"); // Clears rows 0..2 above cursor on row 2
+    assert_blocks_strictly_monotonic(&misc);
+    assert!(
+        misc.command_blocks()
+            .iter()
+            .all(|b| b.command_text != "top1"),
+        "top1 in rows 0..=1 was erased by CSI 1 J"
+    );
+    misc.process_bytes(b"\x1b[?3h"); // DECCOLM resets entire viewport in place
+    assert_eq!(misc.command_blocks(), []);
+}
+
+#[test]
+fn dec2026_synchronized_output_records_exact_osc133_positions_while_freezing_snapshot() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(60, 10), 100);
+    engine.process_bytes(b"banner line 0\r\nbanner line 1\r\n");
+    let baseline = engine.sync_snapshot();
+    assert_eq!(snapshot_row_text(&baseline, 0), "banner line 0");
+    assert_eq!(snapshot_row_text(&baseline, 1), "banner line 1");
+    assert!(baseline.visible_blocks.is_empty());
+
+    // Shell wraps prompt + command + output inside DEC 2026 BSU..ESU (`\x1b[?2026h` .. `\x1b[?2026l`).
+    engine.process_bytes(
+        b"\x1b[?2026h\x1b]133;A\x07PS> \x1b]133;B\x07echo sync\r\n\x1b]133;C\x07sync-out\r\n\x1b]133;D;0\x07",
+    );
+    // Mid-frame: sync update is still active and `sync_snapshot()` stays frozen on baseline!
+    assert!(engine.is_sync_update_active());
+    let mid_snap = engine.sync_snapshot();
+    assert!(Arc::ptr_eq(&baseline, &mid_snap));
+
+    // Close sync frame with ESU.
+    engine.process_bytes(b"\x1b[?2026l");
+    assert!(!engine.is_sync_update_active());
+    assert_blocks_strictly_monotonic(&engine);
+
+    let blocks = engine.command_blocks();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].prompt_start_abs_line, 2);
+    assert_eq!(blocks[0].command_start_abs_line, 2);
+    assert_eq!(blocks[0].command_start_col, 4);
+    assert_eq!(blocks[0].command_text, "echo sync");
+    assert_eq!(blocks[0].output_start_abs_line, Some(3));
+    assert_eq!(blocks[0].end_abs_line, Some(3));
+    assert_eq!(
+        engine.extract_block_output(blocks[0].id),
+        Some("sync-out".to_string())
+    );
+
+    let final_snap = engine.sync_snapshot();
+    assert_eq!(final_snap.visible_blocks.len(), 1);
+    assert_eq!(final_snap.visible_blocks[0].start_row, 2);
+    assert_eq!(final_snap.visible_blocks[0].end_row, 3);
+    assert_eq!(snapshot_row_text(&final_snap, 2), "PS> echo sync");
+    assert_eq!(snapshot_row_text(&final_snap, 3), "sync-out");
+}
+
+#[test]
+fn horizontal_resize_reflow_remaps_blocks_across_shrink_grow_cjk_and_full_scrollback() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(60, 12), 200);
+    let cases = [
+        (
+            "P0> ",
+            "echo alpha-0123456789-abcdefghijklmnopqrstuvwxyz",
+            "OUT0-0123456789-abcdefghijklmnopqrstuvwxyz-end0",
+            0,
+        ),
+        (
+            "中文P1> ",
+            "echo 你好世界你好世界你好世界",
+            "结果1-中文宽字符测试内容结束",
+            1,
+        ),
+        (
+            "P2> ",
+            "echo third-block-command-line-long-text",
+            "OUT2-third-output-line",
+            0,
+        ),
+    ];
+
+    for &(prompt, cmd, out, ec) in &cases {
+        feed_osc133_cmd(&mut engine, prompt, cmd, &[out], ec);
+    }
+    engine.process_bytes(b"\x1b]133;A\x07ACTIVE_PROMPT_123456> \x1b]133;B\x07typing");
+
+    let verify_alignment = |eng: &mut TerminalEngine, stage: &str| {
+        assert_blocks_strictly_monotonic(eng);
+        let blocks: Vec<CommandBlock> = eng.command_blocks().to_vec();
+        assert_eq!(blocks.len(), 4, "stage={stage}: expected all 4 blocks");
+
+        for (i, &(prompt, _cmd, out, _ec)) in cases.iter().enumerate() {
+            let b = &blocks[i];
+            let prompt_row_text = grid_abs_line_text(eng, b.prompt_start_abs_line);
+            let marker = prompt.trim_end();
+            let prefix_chars: String = marker.chars().take(4).collect();
+            assert!(
+                prompt_row_text.starts_with(&prefix_chars),
+                "stage={stage} block {i}: expected prompt row at abs {} to start with {prefix_chars:?}, got {prompt_row_text:?}",
+                b.prompt_start_abs_line
+            );
+            assert_eq!(
+                eng.extract_block_output(b.id).as_deref(),
+                Some(out),
+                "stage={stage} block {i}: extracted output drifted after reflow"
+            );
+            // Output end line must cover the full wrapped output line (contains its tail).
+            let end_text = grid_abs_line_text(eng, b.end_abs_line.unwrap());
+            let tail_char = out.chars().last().unwrap();
+            assert!(
+                end_text.contains(tail_char),
+                "stage={stage} block {i}: end_abs_line {} missing tail {tail_char:?}, got {end_text:?}",
+                b.end_abs_line.unwrap()
+            );
+        }
+
+        // Verify active Prompting block's prompt row AND `command_start_col`!
+        let active = &blocks[3];
+        assert_eq!(active.state, CommandBlockState::Prompting);
+        assert!(
+            grid_abs_line_text(eng, active.prompt_start_abs_line).starts_with("ACTIVE_"),
+            "stage={stage}: active prompt row drifted: {:?}",
+            grid_abs_line_text(eng, active.prompt_start_abs_line)
+        );
+        let cmd_from_b = extract_grid_range_text(
+            &eng.term,
+            &eng.abs_tracker,
+            active.command_start_abs_line,
+            active.command_start_col,
+            eng.abs_tracker
+                .line_to_abs(eng.term.grid().cursor.point.line),
+            usize_to_u16_sat(eng.term.grid().cursor.point.column.0),
+            true,
+        );
+        assert_eq!(
+            cmd_from_b, "typing",
+            "stage={stage}: command_start_col drifted after reflow (block={active:?})"
+        );
+
+        // Verify visible_blocks rows match snapshot row text directly.
+        let snap = eng.sync_snapshot();
+        for span in snap.visible_blocks.iter() {
+            if !span.clipped_top {
+                let row_txt = snapshot_row_text(&snap, usize::from(span.start_row));
+                assert!(
+                    !row_txt.is_empty(),
+                    "stage={stage}: visible block span {span:?} points at blank row"
+                );
+            }
+        }
+    };
+
+    verify_alignment(&mut engine, "initial-60");
+    // Repeated shrinks and grows including odd widths that trigger CJK LEADING_WIDE_CHAR_SPACER!
+    for cols in [25, 19, 15, 31, 45, 80, 17, 60] {
+        engine.resize(TerminalSize::new(cols, 12));
+        verify_alignment(&mut engine, &format!("cols-{cols}"));
+    }
+
+    // Shrink columns at FULL scrollback capacity (scrollback_lines = 6) so wrapping evicts top rows!
+    let mut capped = TerminalEngine::new(TerminalSize::new(40, 4), 6);
+    for i in 0..5 {
+        let prompt = format!("B{i}> ");
+        let out = format!("LINE{i}-0123456789-ABCDEFGHIJKLMNO");
+        feed_osc133_cmd(&mut capped, &prompt, &format!("cmd{i}"), &[&out], 0);
+    }
+    capped.resize(TerminalSize::new(16, 4));
+    assert_blocks_strictly_monotonic(&capped);
+    let oldest = capped
+        .abs_tracker
+        .oldest_retained_abs_line(capped.term.grid().history_size());
+    assert_ne!(capped.command_blocks(), []);
+    for b in capped.command_blocks() {
+        assert!(b.end_abs_line.unwrap() >= oldest);
+        if b.prompt_start_abs_line >= oldest {
+            let prompt_txt = grid_abs_line_text(&capped, b.prompt_start_abs_line);
+            assert!(
+                prompt_txt.starts_with('B'),
+                "surviving block {b:?} misaligned after capped shrink: got {prompt_txt:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn vertical_resize_at_full_scrollback_and_diagonal_resize_keep_exact_block_positions() {
+    // Scrollback capacity = 4, initial rows = 6. Fill until history is completely full!
+    let mut engine = TerminalEngine::new(TerminalSize::new(40, 6), 4);
+    for i in 0..6 {
+        feed_osc133_cmd(
+            &mut engine,
+            &format!("V{i}> "),
+            &format!("c{i}"),
+            &[&format!("out{i}")],
+            0,
+        );
+    }
+    assert_eq!(engine.term.grid().history_size(), 4);
+
+    // Shrink rows 6 -> 3 while scrollback is ALREADY full (`hist_delta == 0`, `required_scrolling > 0`).
+    engine.resize(TerminalSize::new(40, 3));
+    assert_blocks_strictly_monotonic(&engine);
+    let verify_v = |eng: &TerminalEngine, stage: &str| {
+        let oldest = eng
+            .abs_tracker
+            .oldest_retained_abs_line(eng.term.grid().history_size());
+        for b in eng.command_blocks() {
+            if b.prompt_start_abs_line >= oldest {
+                let txt = grid_abs_line_text(eng, b.prompt_start_abs_line);
+                let expected = format!("V{}", &b.command_text[1..]);
+                assert!(
+                    txt.starts_with(&expected),
+                    "stage={stage}: expected {expected:?} at abs {}, got {txt:?}",
+                    b.prompt_start_abs_line
+                );
+            }
+        }
+    };
+    verify_v(&engine, "shrink-rows-6-to-3");
+
+    // Grow rows back 3 -> 7 (pulls from history).
+    engine.resize(TerminalSize::new(40, 7));
+    verify_v(&engine, "grow-rows-3-to-7");
+
+    // Diagonal resize (both cols and rows change simultaneously).
+    engine.resize(TerminalSize::new(18, 4));
+    verify_v(&engine, "diagonal-40x7-to-18x4");
+
+    engine.resize(TerminalSize::new(50, 8));
+    verify_v(&engine, "diagonal-18x4-to-50x8");
+}
+
+#[test]
+fn resize_inside_alt_screen_remaps_primary_blocks_accurately_on_exit() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(60, 10), 100);
+    feed_osc133_cmd(
+        &mut engine,
+        "A0> ",
+        "echo first-long-command-0123456789",
+        &["FIRST-OUT-0123456789-abcdefghij"],
+        0,
+    );
+    feed_osc133_cmd(
+        &mut engine,
+        "A1> ",
+        "echo second-long-command-0123456789",
+        &["SECOND-OUT-0123456789-klmnopqrst"],
+        0,
+    );
+    engine.process_bytes(b"\x1b]133;A\x07A2> \x1b]133;B\x07vim\r\n\x1b]133;C\x07");
+
+    // Enter alt screen (e.g. `vim`), perform multiple mixed vertical & horizontal resizes.
+    engine.process_bytes(b"\x1b[?1049hALT SCREEN CONTENT");
+    engine.resize(TerminalSize::new(22, 6));
+    engine.resize(TerminalSize::new(35, 8));
+    engine.resize(TerminalSize::new(20, 7));
+
+    // Exit alt screen followed immediately by `D;0` and a fresh prompt in the same chunk!
+    engine.process_bytes(b"\x1b[?1049l\x1b]133;D;0\x07\x1b]133;A\x07A3> \x1b]133;B\x07");
+    assert_blocks_strictly_monotonic(&engine);
+
+    let blocks = engine.command_blocks();
+    assert_eq!(blocks.len(), 4);
+    for (idx, prefix) in [(0, "A0>"), (1, "A1>"), (2, "A2>"), (3, "A3>")] {
+        let txt = grid_abs_line_text(&engine, blocks[idx].prompt_start_abs_line);
+        assert!(
+            txt.starts_with(prefix),
+            "block {idx} after alt-screen resize: expected {prefix:?} at abs {}, got {txt:?}",
+            blocks[idx].prompt_start_abs_line
+        );
+    }
+    assert_eq!(
+        engine.extract_block_output(blocks[0].id).as_deref(),
+        Some("FIRST-OUT-0123456789-abcdefghij")
+    );
+    assert_eq!(
+        engine.extract_block_output(blocks[1].id).as_deref(),
+        Some("SECOND-OUT-0123456789-klmnopqrst")
+    );
+}
+
+#[test]
+fn multiline_zero_output_dangling_running_and_decawm_off_invariants() {
+    // 1. Multiline / wrapped zero-output command spans all command rows (not truncated to row 1).
+    let mut engine = TerminalEngine::new(TerminalSize::new(20, 8), 100);
+    engine.process_bytes(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07echo one && \\\r\n  true\r\n\x1b]133;C\x07\x1b]133;D;0\x07",
+    );
+    let b = &engine.command_blocks()[0];
+    assert_eq!(b.prompt_start_abs_line, 0);
+    assert_eq!(b.command_start_abs_line, 0);
+    assert_eq!(b.output_start_abs_line, None);
+    assert_eq!(
+        b.end_abs_line,
+        Some(1),
+        "2-row zero-output command must span rows 0..=1"
+    );
+
+    // 2. Dangling Running block is closed cleanly by stray B or stray C (no leaked Running block).
+    engine.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07hang1\r\n\x1b]133;C\x07out1\r\n");
+    engine.process_bytes(b"$ \x1b]133;B\x07hang2\r\n\x1b]133;C\x07out2\r\n");
+    engine.process_bytes(b"\x1b]133;C\x07out3\r\n\x1b]133;D;0\x07");
+    assert_blocks_strictly_monotonic(&engine);
+    assert!(
+        engine
+            .command_blocks()
+            .iter()
+            .all(|blk| matches!(blk.state, CommandBlockState::Finished { .. })),
+        "no dangling Running block may remain: {:?}",
+        engine.command_blocks()
+    );
+
+    // 3. `DECAWM` off (`\x1b[?7l`) at scroll bottom with full scrollback must NOT bump abs_line_zero.
+    let mut nowrap = TerminalEngine::new(TerminalSize::new(10, 3), 2);
+    nowrap.process_bytes(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");
+    assert_eq!(nowrap.term.grid().history_size(), 2);
+    let before_abs_zero = nowrap.abs_tracker.abs_line_zero;
+    nowrap.process_bytes(b"\x1b[?7l0123456789ABCDEF");
+    assert_eq!(
+        nowrap.abs_tracker.abs_line_zero, before_abs_zero,
+        "writing past last column with DECAWM off must not advance abs_line_zero"
+    );
+}

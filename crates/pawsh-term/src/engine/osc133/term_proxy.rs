@@ -15,6 +15,8 @@ use alacritty_terminal::vte::ansi::{
 use super::parser::{
     KeyboardProtocolState, convert_vte_keyboard_modes, convert_vte_modify_other_keys,
 };
+use super::reflow::PreAltPrimaryState;
+use super::tracker::CommandBlockTracker;
 
 /// Exact scroll-region and scroll-off tracking state synchronized with `alacritty_terminal::Term`.
 #[derive(Clone, Copy, Debug)]
@@ -58,16 +60,27 @@ impl AbsLineTracker {
     }
 
     #[inline]
-    pub(crate) fn on_resize(&mut self, new_screen_lines: usize, history_delta: i64) {
-        if history_delta > 0 {
-            self.abs_line_zero = self
-                .abs_line_zero
-                .saturating_add(history_delta.cast_unsigned());
-        } else if history_delta < 0 {
-            self.abs_line_zero = self
-                .abs_line_zero
-                .saturating_sub(history_delta.unsigned_abs());
+    pub(crate) fn on_vertical_resize(
+        &mut self,
+        old_rows: usize,
+        new_rows: usize,
+        old_hist: usize,
+        old_cursor_line: usize,
+    ) {
+        if new_rows > old_rows {
+            let from_history = old_hist.min(new_rows - old_rows);
+            self.abs_line_zero = self.abs_line_zero.saturating_sub(from_history as u64);
+        } else if new_rows < old_rows {
+            let required_scrolling = old_cursor_line.saturating_add(1).saturating_sub(new_rows);
+            self.abs_line_zero = self.abs_line_zero.saturating_add(required_scrolling as u64);
         }
+        self.scroll_region_top = 0;
+        self.scroll_region_bottom = super::super::usize_to_i32_sat(new_rows);
+        self.live_scroll_invalidated = true;
+    }
+
+    #[inline]
+    pub(crate) fn on_resize_viewport_only(&mut self, new_screen_lines: usize) {
         self.scroll_region_top = 0;
         self.scroll_region_bottom = super::super::usize_to_i32_sat(new_screen_lines);
         self.live_scroll_invalidated = true;
@@ -344,6 +357,8 @@ pub fn char_display_width(c: char, mode: pawsh_core::AmbiguousWidth) -> Option<u
 pub(crate) struct TermProxy<'a, T: EventListener> {
     pub(crate) term: &'a mut Term<T>,
     pub(crate) tracker: &'a mut AbsLineTracker,
+    pub(crate) blocks: &'a mut CommandBlockTracker,
+    pub(crate) pre_alt_primary: &'a mut Option<PreAltPrimaryState>,
     pub(crate) kbd: &'a mut KeyboardProtocolState,
     pub(crate) event_proxy: &'a super::super::EngineEventProxy,
     pub(crate) sync_update_active: bool,
@@ -354,9 +369,15 @@ pub(crate) struct TermProxy<'a, T: EventListener> {
 
 impl<'a, T: EventListener> TermProxy<'a, T> {
     #[inline]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "TermProxy borrows engine state slices directly for zero-overhead VTE Handler forwarding"
+    )]
     pub(crate) fn new(
         term: &'a mut Term<T>,
         tracker: &'a mut AbsLineTracker,
+        blocks: &'a mut CommandBlockTracker,
+        pre_alt_primary: &'a mut Option<PreAltPrimaryState>,
         kbd: &'a mut KeyboardProtocolState,
         event_proxy: &'a super::super::EngineEventProxy,
         sync_update_active: bool,
@@ -367,6 +388,8 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
         Self {
             term,
             tracker,
+            blocks,
+            pre_alt_primary,
             kbd,
             event_proxy,
             sync_update_active,
@@ -430,7 +453,11 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
         let prev_hist = self.term.grid().history_size();
         let prev_needs_wrap = self.term.grid().cursor.input_needs_wrap;
         let prev_col = self.term.grid().cursor.point.column.0;
-        let prev_line = self.term.grid().cursor.point.line;
+        let line_wrap = self.term.mode().contains(TermMode::LINE_WRAP);
+        let char_width = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+        let will_wrap = line_wrap
+            && char_width > 0
+            && (prev_needs_wrap || (char_width == 2 && prev_col + 1 >= self.cols));
 
         self.term.input(c);
 
@@ -440,25 +467,9 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
                 .tracker
                 .abs_line_zero
                 .saturating_add((new_hist - prev_hist) as u64);
-        } else {
-            // Scrollback ring is at capacity (or max_scroll_limit == 0): detect wrap directly.
-            let cursor = &self.term.grid().cursor;
-            let new_col = cursor.point.column.0;
-            let new_needs_wrap = cursor.input_needs_wrap;
-            let wrapped = if prev_needs_wrap {
-                // Non-zero-width char cleared wrap flag OR wrapped cursor to column 0/1.
-                !new_needs_wrap
-                    || new_col < prev_col
-                    || (self.cols <= 2
-                        && cursor.point.line == prev_line
-                        && self.term.grid()[prev_line][Column(0)].c == c)
-            } else {
-                // Wide char didn't fit on last column and wrapped to the next line.
-                prev_col + 1 >= self.cols && new_col < prev_col
-            };
-            if wrapped {
-                self.tracker.abs_line_zero = self.tracker.abs_line_zero.saturating_add(1);
-            }
+        } else if will_wrap {
+            // Scrollback ring is at capacity (or max_scroll_limit == 0): advance directly on wrap.
+            self.tracker.abs_line_zero = self.tracker.abs_line_zero.saturating_add(1);
         }
     }
 
@@ -714,8 +725,9 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn clear_screen(&mut self, mode: ClearMode) {
         self.tracker.live_scroll_invalidated = true;
+        let in_primary = !self.term.mode().contains(TermMode::ALT_SCREEN);
         match mode {
-            ClearMode::All if !self.term.mode().contains(TermMode::ALT_SCREEN) => {
+            ClearMode::All if in_primary => {
                 // Mirror `alacritty_terminal::Grid::clear_viewport` exact scroll line count.
                 let grid = self.term.grid();
                 let screen_lines = grid.screen_lines();
@@ -732,6 +744,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 let positions = usize::try_from(iter.point().line.0 + 1).unwrap_or(0);
                 self.term.clear_screen(mode);
                 self.record_primary_scroll_up(positions);
+                self.blocks.on_clear_all(self.tracker.abs_line_zero);
                 self.tracker.saw_clear_all = true;
             }
             ClearMode::All => {
@@ -740,7 +753,40 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             }
             ClearMode::Saved => {
                 self.term.clear_screen(mode);
+                let oldest = self
+                    .tracker
+                    .oldest_retained_abs_line(self.term.grid().history_size());
+                self.blocks.prune_before(oldest);
                 self.tracker.saw_clear_saved = true;
+            }
+            ClearMode::Below if in_primary => {
+                let cursor = self.term.grid().cursor.point;
+                let cursor_abs = self.tracker.line_to_abs(cursor.line);
+                let erased_from = if cursor.column.0 == 0 {
+                    cursor_abs
+                } else {
+                    cursor_abs.saturating_add(1)
+                };
+                self.term.clear_screen(mode);
+                self.blocks.on_clear_below(erased_from);
+            }
+            ClearMode::Above if in_primary => {
+                let cursor = self.term.grid().cursor.point;
+                let cursor_abs = self.tracker.line_to_abs(cursor.line);
+                let line_fully_erased = cursor.column.0.saturating_add(1) >= self.cols;
+                self.term.clear_screen(mode);
+                if cursor.line.0 > 1 {
+                    let end_excl = if line_fully_erased {
+                        cursor_abs.saturating_add(1)
+                    } else {
+                        cursor_abs
+                    };
+                    self.blocks
+                        .on_clear_above(self.tracker.abs_line_zero, end_excl);
+                } else if line_fully_erased {
+                    self.blocks
+                        .on_clear_above(cursor_abs, cursor_abs.saturating_add(1));
+                }
             }
             _ => {
                 self.term.clear_screen(mode);
@@ -764,6 +810,8 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         let screen_lines = self.term.screen_lines();
         self.tracker.on_reset(screen_lines);
         self.tracker.saw_reset = true;
+        self.blocks.clear();
+        *self.pre_alt_primary = None;
         self.kbd.reset();
         *self.sgr_pixel_mouse = false;
     }
@@ -798,12 +846,27 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     fn set_private_mode(&mut self, mode: PrivateMode) {
         match mode {
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
+                let in_primary = !self.term.mode().contains(TermMode::ALT_SCREEN);
                 self.tracker.scroll_region_top = 0;
                 self.tracker.scroll_region_bottom =
                     super::super::usize_to_i32_sat(self.term.screen_lines());
                 self.tracker.live_scroll_invalidated = true;
+                self.term.set_private_mode(mode);
+                if in_primary {
+                    self.blocks.on_clear_below(self.tracker.abs_line_zero);
+                }
+                return;
             }
             PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
+                if !self.term.mode().contains(TermMode::ALT_SCREEN)
+                    && !self.blocks.blocks().is_empty()
+                {
+                    *self.pre_alt_primary = Some(PreAltPrimaryState::capture(
+                        self.term.grid(),
+                        self.tracker.abs_line_zero,
+                        self.blocks.blocks(),
+                    ));
+                }
                 self.kbd.set_alt_screen(true);
                 self.tracker.live_scroll_invalidated = true;
             }
@@ -834,14 +897,26 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     fn unset_private_mode(&mut self, mode: PrivateMode) {
         match mode {
             PrivateMode::Named(NamedPrivateMode::ColumnMode) => {
+                let in_primary = !self.term.mode().contains(TermMode::ALT_SCREEN);
                 self.tracker.scroll_region_top = 0;
                 self.tracker.scroll_region_bottom =
                     super::super::usize_to_i32_sat(self.term.screen_lines());
                 self.tracker.live_scroll_invalidated = true;
+                self.term.unset_private_mode(mode);
+                if in_primary {
+                    self.blocks.on_clear_below(self.tracker.abs_line_zero);
+                }
+                return;
             }
             PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
+                let leaving_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
                 self.kbd.set_alt_screen(false);
                 self.tracker.live_scroll_invalidated = true;
+                self.term.unset_private_mode(mode);
+                if leaving_alt && let Some(pre_alt) = self.pre_alt_primary.take() {
+                    pre_alt.restore_after_alt_exit(self.term.grid(), self.tracker, self.blocks);
+                }
+                return;
             }
             PrivateMode::Named(NamedPrivateMode::Origin) => {
                 self.tracker.live_scroll_invalidated = true;

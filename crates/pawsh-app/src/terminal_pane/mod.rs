@@ -1106,6 +1106,7 @@ impl TerminalPaneView {
             if became_visible {
                 let _ = worker.take_dirty();
                 self.snapshot = worker.latest_snapshot();
+                self.reconcile_external_snapshot_scroll();
             }
         }
 
@@ -1745,7 +1746,9 @@ impl TerminalPaneView {
     }
 
     fn current_metrics(&self) -> CellMetrics {
-        if let Some(bundle) = &self.font_bundle {
+        if !self.font_dirty
+            && let Some(bundle) = &self.font_bundle
+        {
             return bundle.metrics;
         }
         let sz = self.terminal_settings.font_size.clamp(9.0, 32.0);
@@ -1912,6 +1915,8 @@ impl TerminalPaneView {
             worker.resize(measured);
             self.snapshot = worker.latest_snapshot();
             self.reconcile_external_snapshot_scroll();
+            self.sync_workbench_overlays_if_changed(cx);
+            self.emit_a11y_snapshot_if_active(cx);
             if let Some(cb) = &self.on_size_changed {
                 cb(self.session_id, measured, cx);
             }
@@ -1965,7 +1970,10 @@ impl TerminalPaneView {
 
 impl Render for TerminalPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let prev_line_height = self.font_bundle.as_ref().map(|b| b.metrics.line_height);
         let font_bundle = self.ensure_font_bundle(window);
+        let line_height_changed = prev_line_height
+            .is_some_and(|prev| (prev - font_bundle.metrics.line_height).abs() > 0.05);
         let reduce_motion = cx.reduce_motion();
         self.reduce_motion = reduce_motion;
         if self.should_run_blink_timer(reduce_motion) != self.blink_task.is_some() {
@@ -2011,6 +2019,10 @@ impl Render for TerminalPaneView {
         };
 
         if self.is_visible && self.on_overlay_sync.is_some() {
+            if line_height_changed && self.command_blocks_overlay_active && self.last_blocks_fp != 0
+            {
+                defer_overlay_sync = true;
+            }
             if ((self.command_blocks_overlay_active && self.last_blocks_fp != 0)
                 || self.custom_scrollbar_active)
                 && (scroll_offset_y - self.last_overlay_scroll_y).abs() > 0.05

@@ -24,6 +24,10 @@ pub(crate) struct CommandBlockTracker {
     collapsed_count: usize,
     pending_events: Vec<(CommandBlockId, Osc133Marker)>,
     leading_space_blocks: Vec<CommandBlockId>,
+    /// Preserves the ID of a `Running` block whose rows were erased in place (e.g. ConPTY `cls`
+    /// via `CSI H + CSI 0 J`) so its subsequent `OSC 133;D` still emits a completion event
+    /// without resurrecting a phantom block on an erased row.
+    erased_running_id: Option<CommandBlockId>,
     cwd: Option<Arc<str>>,
     cwd_dirty: bool,
     active_prompt_has_b: bool,
@@ -46,6 +50,7 @@ impl CommandBlockTracker {
             collapsed_count: 0,
             pending_events: Vec::new(),
             leading_space_blocks: Vec::new(),
+            erased_running_id: None,
             cwd: None,
             cwd_dirty: false,
             active_prompt_has_b: false,
@@ -67,6 +72,7 @@ impl CommandBlockTracker {
         self.collapsed_count = 0;
         self.pending_events.clear();
         self.leading_space_blocks.clear();
+        self.erased_running_id = None;
         self.active_prompt_has_b = false;
         self.cached_prompt_marks = empty_prompt_marks();
         self.prompt_marks_dirty = false;
@@ -145,41 +151,32 @@ impl CommandBlockTracker {
 
         match marker {
             Osc133Marker::PromptStart => {
-                // Close any dangling previous block cleanly (e.g. interrupted command / Ctrl+C).
-                if let Some(last) = self.blocks.last_mut() {
-                    match last.state {
-                        CommandBlockState::Running => {
-                            let end = finish_end_line(
-                                last.output_start_abs_line,
-                                last.command_start_abs_line,
-                                cursor_abs_line,
-                                cursor_col,
-                            );
-                            if end < last.output_start_abs_line.unwrap_or(0) {
-                                last.output_start_abs_line = None;
-                            }
-                            last.end_abs_line = Some(end);
-                            last.state = CommandBlockState::Finished { exit_code: None };
-                            last.finished_at_unix_ms = Some(now);
-                            last.duration_ms = Some(now.saturating_sub(last.started_at_unix_ms));
-                        }
-                        CommandBlockState::Prompting => {
-                            // Unexecuted prompt (e.g. blank Enter or Ctrl+C at prompt): reuse slot.
-                            let id = last.id;
-                            last.prompt_start_abs_line = cursor_abs_line;
-                            last.command_start_abs_line = cursor_abs_line;
-                            last.command_start_col = cursor_col;
-                            last.command_text.clear();
-                            last.cwd = self.cwd.as_deref().map(ToOwned::to_owned);
-                            last.started_at_unix_ms = now;
-                            self.active_prompt_has_b = false;
-                            self.mark_prompt_marks_dirty();
-                            self.pending_events.push((id, marker));
-                            return Some(id);
-                        }
-                        CommandBlockState::Finished { .. } => {}
-                    }
+                self.erased_running_id = None;
+
+                // Reuse an unexecuted Prompting slot (e.g. blank Enter or Ctrl+C at prompt)
+                // while enforcing monotonic block ordering if the cursor moved upward.
+                if let Some(mut reused) = self
+                    .blocks
+                    .pop_if(|b| b.state == CommandBlockState::Prompting)
+                {
+                    self.truncate_overwritten_tail(cursor_abs_line, cursor_col);
+                    let id = reused.id;
+                    reused.prompt_start_abs_line = cursor_abs_line;
+                    reused.command_start_abs_line = cursor_abs_line;
+                    reused.command_start_col = cursor_col;
+                    reused.command_text.clear();
+                    reused.cwd = self.cwd.as_deref().map(ToOwned::to_owned);
+                    reused.started_at_unix_ms = now;
+                    self.blocks.push(reused);
+                    self.active_prompt_has_b = false;
+                    self.mark_prompt_marks_dirty();
+                    self.pending_events.push((id, marker));
+                    return Some(id);
                 }
+
+                // Close any dangling previous Running block cleanly (e.g. interrupted command).
+                self.close_dangling_running(cursor_abs_line, cursor_col, now);
+                self.truncate_overwritten_tail(cursor_abs_line, cursor_col);
 
                 let id = self.alloc_block_id();
                 self.blocks.push(CommandBlock {
@@ -204,15 +201,26 @@ impl CommandBlockTracker {
                 Some(id)
             }
             Osc133Marker::CommandStart => {
-                let id = if let Some(last) = self.blocks.last_mut()
-                    && last.state == CommandBlockState::Prompting
+                self.erased_running_id = None;
+                let id = if let Some(mut active) = self
+                    .blocks
+                    .pop_if(|b| b.state == CommandBlockState::Prompting)
                 {
-                    last.command_start_abs_line = cursor_abs_line;
-                    last.command_start_col = cursor_col;
-                    last.cwd = self.cwd.as_deref().map(ToOwned::to_owned);
-                    last.id
+                    if cursor_abs_line < active.prompt_start_abs_line {
+                        self.truncate_overwritten_tail(cursor_abs_line, cursor_col);
+                        active.prompt_start_abs_line = cursor_abs_line;
+                        self.mark_prompt_marks_dirty();
+                    }
+                    active.command_start_abs_line = cursor_abs_line;
+                    active.command_start_col = cursor_col;
+                    active.cwd = self.cwd.as_deref().map(ToOwned::to_owned);
+                    let id = active.id;
+                    self.blocks.push(active);
+                    id
                 } else {
-                    // Shell emitted `B` without a preceding `A`.
+                    // Shell emitted `B` without a preceding `A`: close any dangling Running block.
+                    self.close_dangling_running(cursor_abs_line, cursor_col, now);
+                    self.truncate_overwritten_tail(cursor_abs_line, cursor_col);
                     let id = self.alloc_block_id();
                     self.blocks.push(CommandBlock {
                         id,
@@ -238,33 +246,45 @@ impl CommandBlockTracker {
                 Some(id)
             }
             Osc133Marker::CommandExecuted => {
-                let (id, started_with_space) = if let Some(last) = self.blocks.last_mut()
-                    && last.state == CommandBlockState::Prompting
+                self.erased_running_id = None;
+                let (id, started_with_space) = if let Some(mut active) = self
+                    .blocks
+                    .pop_if(|b| b.state == CommandBlockState::Prompting)
                 {
+                    if cursor_abs_line < active.prompt_start_abs_line {
+                        self.truncate_overwritten_tail(cursor_abs_line, 0);
+                        active.prompt_start_abs_line = cursor_abs_line;
+                        active.command_start_abs_line = cursor_abs_line;
+                        active.command_start_col = 0;
+                    }
                     let (extracted, grid_leading_space) = extract_cmd(
-                        last.command_start_abs_line,
-                        last.command_start_col,
+                        active.command_start_abs_line,
+                        active.command_start_col,
                         cursor_abs_line,
                         cursor_col,
                     );
                     let leading_space = if extracted.is_empty() {
                         let space = cmdline_hint.as_deref().is_some_and(|s| s.starts_with(' '));
-                        last.command_text = cmdline_hint.map_or_default(|s| s.trim().to_string());
+                        active.command_text = cmdline_hint.map_or_default(|s| s.trim().to_string());
                         space
                     } else {
-                        last.command_text = extracted;
+                        active.command_text = extracted;
                         grid_leading_space
                     };
-                    last.output_start_abs_line = Some(if cursor_col > 0 {
+                    active.output_start_abs_line = Some(if cursor_col > 0 {
                         cursor_abs_line.saturating_add(1)
                     } else {
                         cursor_abs_line
                     });
-                    last.state = CommandBlockState::Running;
-                    last.started_at_unix_ms = now;
-                    (last.id, leading_space)
+                    active.state = CommandBlockState::Running;
+                    active.started_at_unix_ms = now;
+                    let id = active.id;
+                    self.blocks.push(active);
+                    (id, leading_space)
                 } else {
-                    // Shell emitted `C` directly without `A`/`B`.
+                    // Shell emitted `C` directly without `A`/`B`: close any dangling Running block.
+                    self.close_dangling_running(cursor_abs_line, cursor_col, now);
+                    self.truncate_overwritten_tail(cursor_abs_line, cursor_col);
                     let leading_space = cmdline_hint.as_deref().is_some_and(|s| s.starts_with(' '));
                     let id = self.alloc_block_id();
                     self.blocks.push(CommandBlock {
@@ -294,40 +314,43 @@ impl CommandBlockTracker {
                 Some(id)
             }
             Osc133Marker::CommandFinished { exit_code } => {
+                // If the Running block's screen rows were erased in place (e.g. ConPTY `cls`
+                // via `CSI H + CSI 0 J`), emit its completion event without creating a ghost bar.
+                if let Some(erased_id) = self.erased_running_id.take() {
+                    self.active_prompt_has_b = false;
+                    self.pending_events.push((erased_id, marker));
+                    return Some(erased_id);
+                }
+
                 // Find the active Running block (ignore stray startup `D` when no command ran).
-                let last = self.blocks.last_mut()?;
-                if last.state != CommandBlockState::Running {
-                    return None;
-                }
+                let mut running = self
+                    .blocks
+                    .pop_if(|b| b.state == CommandBlockState::Running)?;
 
-                let output_start = last.output_start_abs_line;
-                if let Some(out_start) = output_start {
-                    if cursor_abs_line == out_start && cursor_col == 0 {
-                        // Command produced zero output lines.
-                        last.output_start_abs_line = None;
-                        last.end_abs_line = Some(last.command_start_abs_line);
-                    } else {
-                        let end = finish_end_line(
-                            Some(out_start),
-                            last.command_start_abs_line,
-                            cursor_abs_line,
-                            cursor_col,
-                        );
-                        if end < out_start {
-                            last.output_start_abs_line = None;
-                            last.end_abs_line = Some(last.command_start_abs_line);
-                        } else {
-                            last.end_abs_line = Some(end);
-                        }
+                let prompt_start = running.prompt_start_abs_line;
+                let output_start = running.output_start_abs_line;
+
+                // If the cursor jumped back to or above the command's prompt row without
+                // scrolling (e.g. in-place screen clear/overwrite without CSI 0 J), drop the
+                // erased block instead of pinning a phantom Finished bar below the cursor.
+                let overwritten_in_place = cursor_abs_line < prompt_start
+                    || (cursor_abs_line == prompt_start
+                        && cursor_col == 0
+                        && output_start.is_some_and(|o| o > prompt_start));
+                if overwritten_in_place {
+                    if running.collapsed {
+                        self.collapsed_count = self.collapsed_count.saturating_sub(1);
                     }
-                } else {
-                    last.end_abs_line = Some(last.command_start_abs_line);
+                    self.active_prompt_has_b = false;
+                    self.mark_prompt_marks_dirty();
+                    self.prune_leading_space_markers();
+                    self.pending_events.push((running.id, marker));
+                    return Some(running.id);
                 }
 
-                last.state = CommandBlockState::Finished { exit_code };
-                last.finished_at_unix_ms = Some(now);
-                last.duration_ms = Some(now.saturating_sub(last.started_at_unix_ms));
-                let id = last.id;
+                finalize_running_block(&mut running, cursor_abs_line, cursor_col, exit_code, now);
+                let id = running.id;
+                self.blocks.push(running);
                 self.active_prompt_has_b = false;
                 self.mark_prompt_marks_dirty();
                 self.pending_events.push((id, marker));
@@ -560,12 +583,254 @@ impl CommandBlockTracker {
         self.active_prompt_has_b
     }
 
-    /// Invalidates stale OSC 133 `B` cursor coordinates after a primary-screen clear (`Ctrl+L` /
-    /// `CSI 2 J`) so prompt detection seamlessly falls back to heuristic extraction until the next `B`.
-    #[inline]
-    pub(crate) fn invalidate_active_prompt_origin(&mut self) {
-        if self.active_prompt_block().is_some() {
+    /// Re-anchors the active `Prompting` block to `new_abs_line_zero` after a primary-screen
+    /// `ClearMode::All` (`CSI 2 J` / `Ctrl+L`) scrolled prior rows into scrollback, invalidating
+    /// stale OSC 133 `B` cursor coordinates until the next `B` (falling back to heuristic prompt
+    /// splitting if the shell redraws without re-emitting `A`/`B`, e.g. PowerShell `Ctrl+L`).
+    pub(crate) fn on_clear_all(&mut self, new_abs_line_zero: u64) {
+        if let Some(last) = self.blocks.last_mut()
+            && last.state == CommandBlockState::Prompting
+        {
+            last.prompt_start_abs_line = new_abs_line_zero;
+            last.command_start_abs_line = new_abs_line_zero;
+            last.command_start_col = 0;
+            last.command_text.clear();
             self.active_prompt_has_b = false;
+            self.mark_prompt_marks_dirty();
+        }
+    }
+
+    /// Reconciles blocks after an in-place screen erase from `erased_from_abs` downward
+    /// (`CSI 0 J` / `ClearMode::Below` or `DECCOLM`), removing erased `Finished`/`Running` blocks
+    /// so subsequent `OSC 133;D`/`A` markers never leave phantom bars below the active prompt.
+    pub(crate) fn on_clear_below(&mut self, erased_from_abs: u64) {
+        if self.blocks.is_empty() {
+            return;
+        }
+
+        // Preserve an active Prompting block when the line editor clears at or above it:
+        // - `erased_from_abs > prompt_start`: completion menu clear below prompt (untouched).
+        // - `erased_from_abs == prompt_start`: in-place prompt redraw via `\r\x1b[0J` (untouched).
+        // - `erased_from_abs < prompt_start`: viewport-wide clear (e.g. ConPTY Ctrl+L via
+        //   `\x1b[1;1H\x1b[0J`), re-anchoring the active Prompting block to `erased_from_abs`.
+        let mut preserved_prompting = self
+            .blocks
+            .pop_if(|b| b.state == CommandBlockState::Prompting)
+            .map(|mut active| {
+                if erased_from_abs < active.prompt_start_abs_line {
+                    active.prompt_start_abs_line = erased_from_abs;
+                    active.command_start_abs_line = erased_from_abs;
+                    active.command_start_col = 0;
+                    active.command_text.clear();
+                    self.active_prompt_has_b = false;
+                    self.mark_prompt_marks_dirty();
+                }
+                active
+            });
+
+        let mut changed = false;
+        while let Some(removed) = self
+            .blocks
+            .pop_if(|b| b.prompt_start_abs_line >= erased_from_abs)
+        {
+            if removed.collapsed {
+                self.collapsed_count = self.collapsed_count.saturating_sub(1);
+            }
+            if removed.state == CommandBlockState::Running {
+                self.erased_running_id = Some(removed.id);
+            }
+            changed = true;
+        }
+        if let Some(last) = self.blocks.last_mut()
+            && let Some(end) = last.end_abs_line
+            && end >= erased_from_abs
+        {
+            let clamped = erased_from_abs
+                .saturating_sub(1)
+                .max(last.prompt_start_abs_line);
+            last.end_abs_line = Some(clamped);
+            if last.command_start_abs_line > clamped {
+                last.command_start_abs_line = clamped;
+            }
+            if last.output_start_abs_line.is_some_and(|o| o > clamped) {
+                last.output_start_abs_line = None;
+            }
+            changed = true;
+        }
+
+        if let Some(active) = preserved_prompting.take() {
+            self.blocks.push(active);
+        }
+        if changed {
+            self.mark_prompt_marks_dirty();
+            self.prune_leading_space_markers();
+        }
+    }
+
+    /// Reconciles blocks after an in-place screen erase covering `[start_abs .. end_abs_excl)`
+    /// (`CSI 1 J` / `ClearMode::Above`), pruning blocks wholly erased in place.
+    pub(crate) fn on_clear_above(&mut self, start_abs: u64, end_abs_excl: u64) {
+        if self.blocks.is_empty() || end_abs_excl <= start_abs {
+            return;
+        }
+        let mut changed = false;
+        let mut erased_running = None;
+        let mut removed_collapsed = 0usize;
+
+        self.blocks.retain_mut(|block| {
+            let b_start = block.prompt_start_abs_line;
+            if b_start >= end_abs_excl {
+                return true;
+            }
+            match block.state {
+                CommandBlockState::Running => {
+                    if b_start >= start_abs {
+                        erased_running = Some(block.id);
+                        if block.collapsed {
+                            removed_collapsed += 1;
+                        }
+                        changed = true;
+                        return false;
+                    }
+                }
+                CommandBlockState::Prompting => {
+                    if b_start >= start_abs {
+                        // Prompt row itself was completely erased above cursor.
+                        changed = true;
+                        return false;
+                    }
+                }
+                CommandBlockState::Finished { .. } => {
+                    let b_end = block
+                        .end_abs_line
+                        .unwrap_or(block.command_start_abs_line)
+                        .max(b_start);
+                    if b_end < start_abs {
+                        return true;
+                    }
+                    if b_start >= start_abs && b_end < end_abs_excl {
+                        if block.collapsed {
+                            removed_collapsed += 1;
+                        }
+                        changed = true;
+                        return false;
+                    }
+                    if b_start >= start_abs && b_end >= end_abs_excl {
+                        block.prompt_start_abs_line = end_abs_excl;
+                        block.command_start_abs_line =
+                            block.command_start_abs_line.max(end_abs_excl);
+                        if let Some(out) = block.output_start_abs_line {
+                            block.output_start_abs_line = Some(out.max(end_abs_excl));
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            true
+        });
+
+        if let Some(id) = erased_running {
+            self.erased_running_id = Some(id);
+        }
+        if removed_collapsed > 0 {
+            self.collapsed_count = self.collapsed_count.saturating_sub(removed_collapsed);
+        }
+        if changed {
+            if !self
+                .blocks
+                .last()
+                .is_some_and(|b| b.state == CommandBlockState::Prompting)
+            {
+                self.active_prompt_has_b = false;
+            }
+            self.mark_prompt_marks_dirty();
+            self.prune_leading_space_markers();
+        }
+    }
+
+    /// Applies an in-place reflow remapping closure across all tracked blocks, recomputing
+    /// `collapsed_count`, prompt marks, and leading-space markers.
+    pub(crate) fn remap_after_reflow<F>(&mut self, _new_oldest: u64, f: F)
+    where
+        F: FnOnce(&mut Vec<CommandBlock>),
+    {
+        if self.blocks.is_empty() {
+            return;
+        }
+        f(&mut self.blocks);
+        self.collapsed_count = self.blocks.iter().filter(|b| b.collapsed).count();
+        if !self
+            .blocks
+            .last()
+            .is_some_and(|b| b.state == CommandBlockState::Prompting)
+        {
+            self.active_prompt_has_b = false;
+        }
+        self.mark_prompt_marks_dirty();
+        self.prune_leading_space_markers();
+    }
+
+    /// Closes any dangling `Running` block before anchoring a new marker (`A`, stray `B`, or stray `C`).
+    fn close_dangling_running(&mut self, cursor_abs_line: u64, cursor_col: u16, now: u64) {
+        let Some(mut running) = self
+            .blocks
+            .pop_if(|b| b.state == CommandBlockState::Running)
+        else {
+            return;
+        };
+        let prompt_start = running.prompt_start_abs_line;
+        let output_start = running.output_start_abs_line;
+        let overwritten_in_place = cursor_abs_line < prompt_start
+            || (cursor_abs_line == prompt_start
+                && cursor_col == 0
+                && output_start.is_some_and(|o| o > prompt_start));
+        if overwritten_in_place {
+            if running.collapsed {
+                self.collapsed_count = self.collapsed_count.saturating_sub(1);
+            }
+            self.mark_prompt_marks_dirty();
+            self.prune_leading_space_markers();
+            return;
+        }
+        finalize_running_block(&mut running, cursor_abs_line, cursor_col, None, now);
+        self.blocks.push(running);
+    }
+
+    /// Removes or clamps trailing blocks overwritten when the cursor moves upward in place
+    /// without scrolling, preserving the strict ascending `prompt_start_abs_line` invariant.
+    fn truncate_overwritten_tail(&mut self, cursor_abs_line: u64, cursor_col: u16) {
+        let mut changed = false;
+        while let Some(removed) = self.blocks.pop_if(|b| {
+            b.prompt_start_abs_line > cursor_abs_line
+                || (b.prompt_start_abs_line == cursor_abs_line && cursor_col == 0)
+        }) {
+            if removed.collapsed {
+                self.collapsed_count = self.collapsed_count.saturating_sub(1);
+            }
+            changed = true;
+        }
+        if let Some(last) = self.blocks.last_mut()
+            && let Some(end) = last.end_abs_line
+            && (end > cursor_abs_line || (end == cursor_abs_line && cursor_col == 0))
+        {
+            let new_end = if cursor_col == 0 && cursor_abs_line > last.prompt_start_abs_line {
+                cursor_abs_line - 1
+            } else {
+                cursor_abs_line
+            };
+            let clamped = new_end.max(last.prompt_start_abs_line);
+            last.end_abs_line = Some(clamped);
+            if last.command_start_abs_line > clamped {
+                last.command_start_abs_line = clamped;
+            }
+            if last.output_start_abs_line.is_some_and(|o| o > clamped) {
+                last.output_start_abs_line = None;
+            }
+            changed = true;
+        }
+        if changed {
+            self.mark_prompt_marks_dirty();
+            self.prune_leading_space_markers();
         }
     }
 
@@ -606,6 +871,49 @@ const fn prompt_mark_status_for(state: CommandBlockState) -> PromptMarkStatus {
             PromptMarkStatus::Neutral
         }
     }
+}
+
+#[inline]
+fn finalize_running_block(
+    block: &mut CommandBlock,
+    cursor_abs_line: u64,
+    cursor_col: u16,
+    exit_code: Option<i32>,
+    now: u64,
+) {
+    if let Some(out_start) = block.output_start_abs_line {
+        // Preserve multi-line / soft-wrapped zero-output command rows (`cmd_start..=out_start-1`).
+        let min_cmd_end = out_start
+            .saturating_sub(1)
+            .max(block.command_start_abs_line);
+        if cursor_abs_line == out_start && cursor_col == 0 {
+            block.output_start_abs_line = None;
+            block.end_abs_line = Some(min_cmd_end);
+        } else {
+            let end = finish_end_line(
+                Some(out_start),
+                block.command_start_abs_line,
+                cursor_abs_line,
+                cursor_col,
+            );
+            if end < out_start {
+                block.output_start_abs_line = None;
+                block.end_abs_line = Some(
+                    min_cmd_end
+                        .min(cursor_abs_line)
+                        .max(block.command_start_abs_line),
+                );
+            } else {
+                block.end_abs_line = Some(end);
+            }
+        }
+    } else {
+        block.end_abs_line = Some(block.command_start_abs_line);
+    }
+
+    block.state = CommandBlockState::Finished { exit_code };
+    block.finished_at_unix_ms = Some(now);
+    block.duration_ms = Some(now.saturating_sub(block.started_at_unix_ms));
 }
 
 #[inline]

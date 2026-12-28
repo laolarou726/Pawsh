@@ -2156,3 +2156,190 @@ fn minimap_throttled_content_sync_schedules_trailing_flush_and_clears_when_disab
     worker.close();
     drop(rt);
 }
+
+#[gpui_kit::test]
+fn resize_syncs_command_block_overlays_and_font_dirty_uses_fresh_metrics(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::size;
+    use parking_lot::Mutex;
+    use pawsh_core::{
+        LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TransportError,
+        TransportStreams,
+    };
+    use pawsh_term::{SessionWorkerHandle, WorkerConfig};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use tokio::sync::mpsc;
+
+    struct NoopTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+    }
+
+    impl SessionTransport for NoopTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+        fn start<'life0, 'async_trait>(
+            &'life0 mut self,
+            _initial_size: TerminalSize,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            let out_rx = self.out_rx.lock().take();
+            let ctrl_rx = self.ctrl_rx.lock().take();
+            Box::pin(async move {
+                Ok(TransportStreams {
+                    output_rx: out_rx.ok_or(TransportError::Closed)?,
+                    control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                })
+            })
+        }
+        fn write<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _data: &'life1 [u8],
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn resize<'life0, 'async_trait>(
+            &'life0 self,
+            _size: TerminalSize,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn close<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let sid = SessionId::new();
+    let pid = PaneId::new();
+    let (_out_tx, out_rx) = mpsc::channel(16);
+    let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+    let transport = Box::new(NoopTransport {
+        session_id: sid,
+        target: SessionTarget::local(&LocalShellConfig::default()),
+        out_rx: Mutex::new(Some(out_rx)),
+        ctrl_rx: Mutex::new(Some(ctrl_rx)),
+    });
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let dirty_notify = Arc::new(Notify::new());
+    let dn_clone = Arc::clone(&dirty_notify);
+    let worker = SessionWorkerHandle::spawn(
+        rt.handle(),
+        sid,
+        transport,
+        WorkerConfig {
+            initial_size: TerminalSize::new(60, 10),
+            ..WorkerConfig::default()
+        },
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(move || dn_clone.notify_one()),
+        event_tx,
+    );
+
+    worker.with_engine(|eng| {
+        eng.process_bytes(
+            b"\x1b]133;A\x07$ \x1b]133;B\x07echo 012345678901234567890123456789\r\n\x1b]133;C\x07012345678901234567890123456789\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+        );
+    });
+
+    let overlay_sync_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&overlay_sync_hits);
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+    let theme = Arc::new(ResolvedTheme::core_default());
+    let worker_for_pane = worker.clone();
+    let notify_for_pane = Arc::clone(&dirty_notify);
+    let pane_window = cx.open_window(size(px(800.0), px(400.0)), move |_win, cx| {
+        let mut pane = TerminalPaneView::new(
+            pid,
+            sid,
+            TerminalSize::new(60, 10),
+            Arc::clone(&theme),
+            TerminalSettings::default(),
+            true,
+            MotionPolicy::instant(),
+            true,
+            true,
+            sink,
+            None,
+            cx,
+        );
+        pane.set_on_overlay_sync(Some(Rc::new(move |_| {
+            hits_clone.fetch_add(1, Ordering::Relaxed);
+        })));
+        pane.bind_worker(worker_for_pane, notify_for_pane, cx);
+        pane
+    });
+    cx.run_until_parked();
+
+    pane_window
+        .update(cx, |pane, win, cx| {
+            let _ = pane.ensure_font_bundle(win);
+            let old_lh = pane.current_metrics().line_height;
+
+            // 1. Shrinking columns reflows blocks and MUST invoke `on_overlay_sync`.
+            let hits_before = overlay_sync_hits.load(Ordering::Relaxed);
+            pane.apply_resize_now(TerminalSize::new(20, 10), cx);
+            assert!(
+                overlay_sync_hits.load(Ordering::Relaxed) > hits_before,
+                "expected apply_resize_now to sync workbench command-block overlays after reflow"
+            );
+
+            // 2. Updating font size marks `font_dirty = true` and `current_metrics()` MUST
+            //    reflect the new font size immediately instead of returning stale bundle metrics.
+            let mut zoomed = pane.terminal_settings.clone();
+            zoomed.font_size = 24.0;
+            pane.update_appearance(
+                Arc::clone(&pane.theme),
+                pane.motion,
+                zoomed,
+                pane.bold_as_bright,
+                cx,
+            );
+            assert!(pane.font_dirty);
+            let new_lh = pane.current_metrics().line_height;
+            assert!(
+                new_lh > old_lh + 4.0,
+                "expected current_metrics() to return zoomed line_height immediately (old={old_lh}, new={new_lh})"
+            );
+        })
+        .unwrap();
+
+    worker.close();
+    drop(rt);
+}

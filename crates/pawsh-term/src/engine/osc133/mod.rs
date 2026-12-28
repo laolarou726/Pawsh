@@ -16,6 +16,7 @@
 
 mod heuristics;
 mod parser;
+mod reflow;
 mod scanner;
 mod term_proxy;
 mod tracker;
@@ -31,6 +32,7 @@ pub(crate) use heuristics::{
 };
 pub use heuristics::{is_interactive_remote_command, is_interactive_subshell_command};
 pub(crate) use parser::{KeyboardProtocolState, NotificationAssembler};
+pub(crate) use reflow::{PreAltPrimaryState, ReflowAnchorSet};
 pub(crate) use scanner::OscScanner;
 pub(crate) use term_proxy::{AbsLineTracker, TermProxy};
 pub use term_proxy::{char_display_width, is_ambiguous_wide_char};

@@ -130,6 +130,8 @@ end"
   $global:__pawshOsc133Loaded = $true
   $global:__pawshOriginalPrompt = $function:prompt
   $global:__pawshPromptReady = $false
+  $global:__pawshHasReadLineHook = $false
+  $global:__pawshCmdExecuted = $false
   $global:__pawshLastError = if ($global:Error.Count -gt 0) { $global:Error[0] } else { $null }
   function global:prompt {
     $ok = $?
@@ -139,10 +141,11 @@ end"
     $global:__pawshLastError = $curErr
     $e = [char]27; $bel = [char]7
     $osc = ""
-    if ($global:__pawshPromptReady) {
+    if ($global:__pawshPromptReady -and (-not $global:__pawshHasReadLineHook -or $global:__pawshCmdExecuted)) {
       $ec = if ($ok) { 0 } elseif ($isNewPsErr) { 1 } elseif ($null -ne $lastCode -and $lastCode -ne 0) { $lastCode } else { 1 }
       $osc += "$e]133;D;$ec$bel"
     }
+    $global:__pawshCmdExecuted = $false
     $global:__pawshPromptReady = $true
     $loc = $executionContext.SessionState.Path.CurrentLocation
     if ($loc.Provider.Name -eq "FileSystem") {
@@ -156,10 +159,12 @@ end"
     "$inner$e]133;B$bel"
   }
   if (Test-Path Function:\PSConsoleHostReadLine) {
+    $global:__pawshHasReadLineHook = $true
     $global:__pawshOriginalReadLine = $function:PSConsoleHostReadLine
     function global:PSConsoleHostReadLine {
       $line = & $global:__pawshOriginalReadLine
       if (-not [string]::IsNullOrWhiteSpace($line)) {
+        $global:__pawshCmdExecuted = $true
         [Console]::Write("$([char]27)]133;C$([char]7)")
       }
       return $line

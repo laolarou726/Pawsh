@@ -747,7 +747,20 @@ impl TerminalPaneView {
                     self.scroll_wake_task = None;
                     self.scroll_last_step_at = None;
                 }
-                self.sync_engine_to_scroll_floor(cx);
+                let mut notify_overlay = self.sync_engine_to_scroll_floor_inner();
+                let next_scroll_y = self.scroll_offset_y();
+                if self.is_visible
+                    && self.on_overlay_sync.is_some()
+                    && ((self.command_blocks_overlay_active && self.last_blocks_fp != 0)
+                        || self.custom_scrollbar_active)
+                    && (next_scroll_y - self.last_overlay_scroll_y).abs() > 0.05
+                {
+                    self.last_overlay_scroll_y = next_scroll_y;
+                    notify_overlay = true;
+                }
+                if notify_overlay && let Some(cb) = &self.on_overlay_sync {
+                    cb(cx);
+                }
                 self.wake_scrollbar(cx);
                 cx.notify();
             }

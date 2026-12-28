@@ -322,14 +322,24 @@ pub(crate) fn resolve_gutter_stripe(
     scroll_offset_y: f32,
     grid_h: Option<f32>,
 ) -> Option<(f32, f32)> {
+    let lh = if line_height.is_finite() {
+        line_height.max(10.0)
+    } else {
+        10.0
+    };
+    let scroll_y = if scroll_offset_y.is_finite() {
+        scroll_offset_y
+    } else {
+        0.0
+    };
     let stripe_top = if block.clipped_top {
         // Block continues above row 0 (including into `overscan_top_row`): stay flush with top clip.
         0.0
     } else {
-        scroll_offset_y + f32::from(block.start_row) * line_height + 2.0
+        scroll_y + f32::from(block.start_row) * lh + 2.0
     };
 
-    let raw_bottom = scroll_offset_y + (f32::from(block.end_row) + 1.0) * line_height;
+    let raw_bottom = scroll_y + (f32::from(block.end_row) + 1.0) * lh;
     let stripe_bottom = if block.clipped_bottom {
         grid_h.map_or(raw_bottom, |h| h.max(raw_bottom))
     } else {
@@ -365,12 +375,22 @@ pub(crate) fn resolve_block_pill_top(
         return None;
     }
 
-    let center_offset = ((line_height - pill_h) * 0.5).max(0.0);
+    let lh = if line_height.is_finite() {
+        line_height.max(10.0)
+    } else {
+        10.0
+    };
+    let scroll_y = if scroll_offset_y.is_finite() {
+        scroll_offset_y
+    } else {
+        0.0
+    };
+    let center_offset = ((lh - pill_h) * 0.5).max(0.0);
     let pill_top = if block.clipped_top {
         if block.collapsed {
             // Collapsed block whose prompt scrolled off still shows its summary row at `end_row`;
             // keep the Expand pill anchored to that summary row.
-            scroll_offset_y + f32::from(block.end_row) * line_height + center_offset
+            scroll_y + f32::from(block.end_row) * lh + center_offset
         } else {
             // Uncollapsed header scrolled above the viewport: pin the pill sticky at the top row
             // without adding `scroll_offset_y` so it stays steady during sub-pixel smooth scrolling
@@ -378,7 +398,7 @@ pub(crate) fn resolve_block_pill_top(
             center_offset
         }
     } else {
-        scroll_offset_y + f32::from(block.start_row) * line_height + center_offset
+        scroll_y + f32::from(block.start_row) * lh + center_offset
     };
 
     if grid_h.is_some_and(|h| pill_top >= h - 1.0) {
@@ -407,8 +427,21 @@ pub fn render_command_blocks_overlay(
     }
 
     let theme = view.theme.as_ref();
-    let line_height = ctx.line_height.max(10.0);
-    let padding = ctx.padding.max(0.0);
+    let line_height = if ctx.line_height.is_finite() {
+        ctx.line_height.max(10.0)
+    } else {
+        10.0
+    };
+    let scroll_offset_y = if ctx.scroll_offset_y.is_finite() {
+        ctx.scroll_offset_y
+    } else {
+        0.0
+    };
+    let padding = if ctx.padding.is_finite() {
+        ctx.padding.max(0.0)
+    } else {
+        0.0
+    };
     let pane_h = f32::from(ctx.pane_bounds.size.height);
     let grid_h = (pane_h > padding * 2.0 + 1.0).then_some(pane_h - padding * 2.0);
     let scale = view.scale();
@@ -431,7 +464,7 @@ pub fn render_command_blocks_overlay(
         // 1. Left gutter accent stripe (non-interactive)
         if config.show_gutter
             && let Some((stripe_top, stripe_h)) =
-                resolve_gutter_stripe(block, line_height, ctx.scroll_offset_y, grid_h)
+                resolve_gutter_stripe(block, line_height, scroll_offset_y, grid_h)
         {
             let stripe_alpha = match block.state {
                 CommandBlockState::Prompting => 0.28,
@@ -470,7 +503,7 @@ pub fn render_command_blocks_overlay(
             block,
             config,
             line_height,
-            ctx.scroll_offset_y,
+            scroll_offset_y,
             pill_h,
             grid_h,
             last_pill_bottom,
@@ -1328,5 +1361,41 @@ mod tests {
             CommandBlockState::Finished { exit_code: None },
             "echo ok"
         ));
+    }
+
+    #[test]
+    fn gutter_and_pill_geometry_sanitize_non_finite_scroll_and_line_height() {
+        let span = CommandBlockVisualSpan {
+            id: CommandBlockId(7),
+            start_row: 2,
+            end_row: 3,
+            clipped_top: false,
+            header_in_overscan_top: false,
+            clipped_bottom: false,
+            state: CommandBlockState::Finished { exit_code: Some(0) },
+            duration_ms: Some(120),
+            started_at_unix_ms: 1_700_000_000_000,
+            collapsed: false,
+            hidden_lines: 0,
+            command_preview: Arc::from("echo ok"),
+        };
+        let cfg = CommandBlocksConfig::default();
+
+        let (top, height) = resolve_gutter_stripe(&span, f32::NAN, f32::INFINITY, Some(200.0))
+            .expect("finite stripe geometry");
+        assert!(top.is_finite() && height.is_finite() && height >= 4.0);
+        assert!((top - 22.0).abs() < 1e-3);
+
+        let pill_top = resolve_block_pill_top(
+            &span,
+            &cfg,
+            f32::INFINITY,
+            f32::NAN,
+            16.0,
+            Some(200.0),
+            f32::NEG_INFINITY,
+        )
+        .expect("finite pill top");
+        assert!(pill_top.is_finite() && (pill_top - 20.0).abs() < 1e-3);
     }
 }

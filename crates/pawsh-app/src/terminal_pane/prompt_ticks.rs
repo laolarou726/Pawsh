@@ -118,7 +118,11 @@ pub fn compute_prompt_tick_layout(
         if mark.abs_line < oldest_abs {
             continue;
         }
-        let rel = mark.abs_line.saturating_sub(oldest_abs) as f32;
+        let rel_u64 = mark.abs_line.saturating_sub(oldest_abs);
+        if rel_u64 >= total_lines as u64 {
+            continue;
+        }
+        let rel = rel_u64 as f32;
         let frac = (rel / denom).clamp(0.0, 1.0);
         let rel_y = frac * span_h;
         let bucket_f = (rel_y * 0.5).floor();
@@ -262,6 +266,15 @@ mod tests {
             PromptMark {
                 abs_line: 771,
                 status: PromptMarkStatus::Neutral,
+            },
+            // Out-of-range mark (>= oldest_abs + total_lines = 1020) is ignored cleanly.
+            PromptMark {
+                abs_line: 1020,
+                status: PromptMarkStatus::Failed,
+            },
+            PromptMark {
+                abs_line: 1500,
+                status: PromptMarkStatus::Success,
             },
         ]);
 
