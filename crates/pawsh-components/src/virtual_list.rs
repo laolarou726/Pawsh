@@ -21,11 +21,11 @@
 use crate::scale::UiScale;
 use gpui_kit::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, ContentMask, DispatchPhase, Div,
-    Element, ElementId, FollowMode, GlobalElementId, Hitbox, InspectorElementId,
-    InteractiveElement, Interactivity, IntoElement, LayoutId, ListAlignment, ListSizingBehavior,
-    ListState, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, ScrollStrategy,
-    SharedString, Size, Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Task,
-    Window, div, list as gpui_list, point, px, size,
+    Element, ElementId, FollowMode, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
+    InteractiveElement, Interactivity, IntoElement, LayoutId, ListAlignment, ListOffset,
+    ListSizingBehavior, ListState, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource,
+    ScrollStrategy, SharedString, Size, Stateful, StatefulInteractiveElement, StyleRefinement,
+    Styled, Task, Window, div, list as gpui_list, point, px, size,
 };
 use pawsh_motion::{
     MotionPolicy, SMOOTH_SCROLL_POS_EPSILON_PX, SMOOTH_SCROLL_VEL_EPSILON_PX, SmoothScrollAxis,
@@ -1483,8 +1483,220 @@ pub fn virtual_row_id(prefix: &'static str, index: usize) -> ElementId {
 /// Default overdraw band (in design pixels scaled via `ui_rem`) for [`DynamicList`].
 pub const DEFAULT_DYNAMIC_LIST_OVERDRAW_PX: f32 = 220.0;
 
+/// Line height (logical pixels) used by upstream `gpui::List` when converting `ScrollDelta::Lines`
+/// wheel events to pixel deltas.
+const DYNAMIC_LIST_LINE_HEIGHT_PX: f32 = 20.0;
+
+/// Threshold within the bottom edge where `gpui::ListState::set_offset_from_scrollbar` snaps
+/// back into `FollowMode::Tail`.
+const DYNAMIC_LIST_TAIL_LATCH_PX: f32 = 1.0;
+
+/// Virtual headroom added when `gpui::List` still has unmeasured off-screen items beyond its
+/// current `overdraw` window so fast wheel flicks are not prematurely truncated before `List`
+/// lazily measures upcoming items on subsequent animation frames.
+const DYNAMIC_LIST_UNMEASURED_HEADROOM_PX: f32 = 10_000.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DynamicListScrollBounds {
+    cur_top: f32,
+    max_scroll: f32,
+    room_up: f32,
+    room_down: f32,
+}
+
+/// Computes `(cur_scroll_top_px, max_scroll_px)` for a GPUI [`ListState`] including vertical
+/// content insets (`padding + border`), handling both [`ListAlignment::Top`] and
+/// [`ListAlignment::Bottom`] / [`FollowMode::Tail`] cleanly.
+#[must_use]
+pub fn compute_dynamic_list_scroll_bounds(
+    item_count: usize,
+    logical_item_ix: usize,
+    max_no_pad_px: f32,
+    raw_scroll_y_px: f32,
+    viewport_h_px: f32,
+    last_item_bottom_rel_top_px: Option<f32>,
+    insets_y_px: f32,
+) -> (f32, f32) {
+    if item_count == 0 || !viewport_h_px.is_finite() || viewport_h_px <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let insets = if insets_y_px.is_finite() && insets_y_px > 0.0 {
+        insets_y_px
+    } else {
+        0.0
+    };
+    let max_no_pad = if max_no_pad_px.is_finite() && max_no_pad_px > 0.0 {
+        max_no_pad_px
+    } else {
+        0.0
+    };
+    let raw_top = if raw_scroll_y_px.is_finite() {
+        (-raw_scroll_y_px).max(0.0)
+    } else {
+        0.0
+    };
+
+    let max_scroll = if max_no_pad > 0.0 {
+        max_no_pad + insets
+    } else if let Some(last_bottom_rel) = last_item_bottom_rel_top_px {
+        if last_bottom_rel.is_finite() {
+            // When `items_height <= viewport_h`, all items are measured & visible;
+            // `last_bottom_rel + raw_top` equals `items.summary().height` exactly.
+            let items_h = (last_bottom_rel + raw_top).max(0.0);
+            (items_h + insets - viewport_h_px).max(0.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
+    if max_scroll <= 0.0 {
+        return (0.0, 0.0);
+    }
+
+    let cur_top = if logical_item_ix >= item_count {
+        max_scroll
+    } else {
+        raw_top.clamp(0.0, max_scroll)
+    };
+    (cur_top, max_scroll)
+}
+
+fn measure_list_scroll_bounds(list_state: &ListState, insets_y_px: f32) -> DynamicListScrollBounds {
+    let item_count = list_state.item_count();
+    let viewport = list_state.viewport_bounds();
+    let viewport_h = f32::from(viewport.size.height);
+    let max_no_pad = f32::from(list_state.max_offset_for_scrollbar().y);
+    let raw_y = f32::from(list_state.scroll_px_offset_for_scrollbar().y);
+    let logical_ix = list_state.logical_scroll_top().item_ix;
+    let last_bounds = if item_count > 0 {
+        list_state.bounds_for_item(item_count - 1)
+    } else {
+        None
+    };
+    let last_bottom_rel = if max_no_pad <= 0.0 {
+        last_bounds.map(|b| f32::from(b.bottom() - viewport.top()))
+    } else {
+        None
+    };
+    let (cur_top, max_scroll) = compute_dynamic_list_scroll_bounds(
+        item_count,
+        logical_ix,
+        max_no_pad,
+        raw_y,
+        viewport_h,
+        last_bottom_rel,
+        insets_y_px,
+    );
+
+    if max_scroll <= 0.0 {
+        return DynamicListScrollBounds {
+            cur_top: 0.0,
+            max_scroll: 0.0,
+            room_up: 0.0,
+            room_down: 0.0,
+        };
+    }
+
+    let has_unknown_heights = list_state.is_scrolled_to_end().is_none();
+    let has_unmeasured_above =
+        has_unknown_heights && logical_ix > 0 && list_state.bounds_for_item(0).is_none();
+    let has_unmeasured_below =
+        has_unknown_heights && logical_ix < item_count && last_bounds.is_none();
+
+    let room_up = if has_unmeasured_above {
+        cur_top + DYNAMIC_LIST_UNMEASURED_HEADROOM_PX
+    } else {
+        cur_top
+    };
+    let base_room_down = (max_scroll - cur_top).max(0.0);
+    let room_down = if has_unmeasured_below {
+        base_room_down + DYNAMIC_LIST_UNMEASURED_HEADROOM_PX
+    } else {
+        base_room_down
+    };
+
+    DynamicListScrollBounds {
+        cur_top,
+        max_scroll,
+        room_up,
+        room_down,
+    }
+}
+
+fn vertical_content_insets_px(
+    style: &StyleRefinement,
+    viewport_h: Pixels,
+    rem_size: Pixels,
+) -> f32 {
+    let pad_top = style
+        .padding
+        .top
+        .map_or(px(0.0), |l| l.to_pixels(viewport_h.into(), rem_size));
+    let pad_bottom = style
+        .padding
+        .bottom
+        .map_or(px(0.0), |l| l.to_pixels(viewport_h.into(), rem_size));
+    let border_top = style
+        .border_widths
+        .top
+        .map_or(px(0.0), |l| l.to_pixels(rem_size));
+    let border_bottom = style
+        .border_widths
+        .bottom
+        .map_or(px(0.0), |l| l.to_pixels(rem_size));
+    f32::from(pad_top + pad_bottom + border_top + border_bottom).max(0.0)
+}
+
+struct DynamicScrollRuntime {
+    list_state: ListState,
+    axis_y: SmoothScrollAxis,
+    /// Residual upward delta carried across frames if an initial tiny step on ultra-high-refresh
+    /// displays stays inside `ListState`'s 1px `FollowMode::Tail` latch band.
+    carry_dy: f32,
+    last_step_at: Instant,
+    wake: Option<(Instant, Task<()>)>,
+    displayed_offset: ListOffset,
+    displayed_y: f32,
+    insets_y: f32,
+    initialized: bool,
+}
+
+impl DynamicScrollRuntime {
+    fn new(list_state: ListState, now: Instant) -> Self {
+        let displayed_offset = list_state.logical_scroll_top();
+        Self {
+            list_state,
+            axis_y: SmoothScrollAxis::new(0.0),
+            carry_dy: 0.0,
+            last_step_at: now,
+            wake: None,
+            displayed_offset,
+            displayed_y: 0.0,
+            insets_y: 0.0,
+            initialized: false,
+        }
+    }
+
+    fn stop_animating(&mut self) {
+        self.axis_y.snap(0.0);
+        self.carry_dy = 0.0;
+        self.wake = None;
+    }
+
+    fn reset_runtime(&mut self, list_state: ListState) {
+        self.displayed_offset = list_state.logical_scroll_top();
+        self.list_state = list_state;
+        self.stop_animating();
+        self.displayed_y = 0.0;
+        self.initialized = false;
+    }
+}
+
 struct DynamicListRuntime {
     state: ListState,
+    scroll: Rc<RefCell<DynamicScrollRuntime>>,
     item_count: usize,
     alignment: ListAlignment,
     follow_mode: FollowMode,
@@ -1492,6 +1704,14 @@ struct DynamicListRuntime {
     layout_key: u64,
     tail_key: Option<u64>,
     last_rem_size: Pixels,
+}
+
+#[doc(hidden)]
+pub struct DynamicListFrameState {
+    child: AnyElement,
+    scroll: Rc<RefCell<DynamicScrollRuntime>>,
+    policy: MotionPolicy,
+    style: StyleRefinement,
 }
 
 type DynamicRenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
@@ -1504,6 +1724,9 @@ type DynamicRenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement
 /// container/pod cards, grouped cheatsheets) where callers do not hold a GPUI `Entity<V>`:
 /// - Persists its [`ListState`] automatically in GPUI element state keyed by `ElementId`.
 /// - Renders and measures ONLY visible rows plus an overdraw margin (`O(visible)` per frame).
+/// - **Integrated `MotionPolicy`-aware smooth scrolling**: discrete mouse-wheel notches glide
+///   through [`pawsh_motion::SmoothScrollAxis`], precise trackpad/touch gestures pass through 1:1,
+///   and `LowEnd` / `Minimal` / `Off` / OS reduced-motion profiles snap immediately.
 /// - Preserves scroll position across structural changes (expand/collapse/append/stream updates)
 ///   and automatically remeasures when UI scale (`window.rem_size()`) changes.
 /// - Supports [`ListAlignment::Bottom`] and [`FollowMode::Tail`] for chat/log timelines.
@@ -1520,6 +1743,7 @@ pub struct DynamicList {
     append_only: bool,
     tail_key: Option<u64>,
     external_state: Option<ListState>,
+    policy: Option<MotionPolicy>,
     render_item: Option<Box<DynamicRenderItemFn>>,
     style: StyleRefinement,
 }
@@ -1547,6 +1771,7 @@ impl DynamicList {
             append_only: false,
             tail_key: None,
             external_state: None,
+            policy: None,
             render_item: Some(Box::new(move |ix, window, cx| {
                 render_item(ix, window, cx).into_any_element()
             })),
@@ -1629,6 +1854,14 @@ impl DynamicList {
         self.external_state = Some(state);
         self
     }
+
+    /// Overrides the [`MotionPolicy`] used for smooth wheel scrolling (defaults to `MotionPolicy::from_cx(cx)`).
+    #[inline]
+    #[must_use]
+    pub const fn motion(mut self, policy: MotionPolicy) -> Self {
+        self.policy = Some(policy);
+        self
+    }
 }
 
 impl Styled for DynamicList {
@@ -1638,8 +1871,8 @@ impl Styled for DynamicList {
 }
 
 impl Element for DynamicList {
-    type RequestLayoutState = AnyElement;
-    type PrepaintState = ();
+    type RequestLayoutState = DynamicListFrameState;
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
@@ -1657,6 +1890,8 @@ impl Element for DynamicList {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let global_id = global_id.expect("DynamicList always provides an ElementId");
+        let now = cx.background_executor().now();
+        let policy = self.policy.unwrap_or_else(|| MotionPolicy::from_cx(cx));
         let rem_size = window.rem_size();
         let overdraw_px = self.overdraw.to_pixels(rem_size).max(px(0.0));
         let est_px = self
@@ -1673,112 +1908,130 @@ impl Element for DynamicList {
         let tail_key = self.tail_key;
         let external_state = self.external_state.clone();
 
-        let state = window.with_element_state::<DynamicListRuntime, _>(global_id, |prev, _| {
-            let Some(mut rt) = prev else {
-                let state = if let Some(ext) = external_state {
-                    if ext.item_count() != item_count {
-                        if let Some(h) = est_px {
-                            ext.reset_with_uniform_height(item_count, h);
-                        } else {
-                            ext.reset(item_count);
+        let (state, scroll) =
+            window.with_element_state::<DynamicListRuntime, _>(global_id, |prev, _| {
+                let Some(mut rt) = prev else {
+                    let state = if let Some(ext) = external_state {
+                        if ext.item_count() != item_count {
+                            if let Some(h) = est_px {
+                                ext.reset_with_uniform_height(item_count, h);
+                            } else {
+                                ext.reset(item_count);
+                            }
                         }
-                    }
-                    ext
-                } else {
-                    let base = ListState::new(item_count, alignment, overdraw_px);
-                    match est_px {
-                        Some(h) => base.with_uniform_item_height(h),
-                        None => base,
-                    }
-                };
-                if follow_mode != FollowMode::Normal {
-                    state.set_follow_mode(follow_mode);
-                }
-                let rt = DynamicListRuntime {
-                    state: state.clone(),
-                    item_count,
-                    alignment,
-                    follow_mode,
-                    reset_key,
-                    layout_key,
-                    tail_key,
-                    last_rem_size: rem_size,
-                };
-                return (state, rt);
-            };
-
-            if let Some(ext) = external_state {
-                rt.state = ext;
-            }
-
-            if reset_key != rt.reset_key || alignment != rt.alignment {
-                if alignment != rt.alignment {
-                    let base = ListState::new(item_count, alignment, overdraw_px);
-                    rt.state = match est_px {
-                        Some(h) => base.with_uniform_item_height(h),
-                        None => base,
-                    };
-                } else if let Some(h) = est_px {
-                    rt.state.reset_with_uniform_height(item_count, h);
-                } else {
-                    rt.state.reset(item_count);
-                }
-                rt.state.set_follow_mode(follow_mode);
-            } else {
-                if follow_mode != rt.follow_mode {
-                    rt.state.set_follow_mode(follow_mode);
-                }
-
-                let current_count = rt.state.item_count();
-                let needs_full_remeasure = layout_key != rt.layout_key
-                    || (f32::from(rem_size) - f32::from(rt.last_rem_size)).abs() > 0.05;
-
-                if item_count != current_count {
-                    if item_count == 0 {
-                        rt.state.reset(0);
-                    } else if current_count == 0 {
-                        if let Some(h) = est_px {
-                            rt.state.reset_with_uniform_height(item_count, h);
-                        } else {
-                            rt.state.reset(item_count);
-                        }
-                        if follow_mode != FollowMode::Normal {
-                            rt.state.set_follow_mode(follow_mode);
-                        }
-                    } else if append_only && item_count > current_count {
-                        rt.state
-                            .splice(current_count..current_count, item_count - current_count);
-                        if needs_full_remeasure {
-                            rt.state.remeasure();
-                        } else if tail_key != rt.tail_key {
-                            rt.state.remeasure_items(current_count - 1..current_count);
-                        }
-                    } else if item_count > current_count {
-                        rt.state
-                            .splice(current_count..current_count, item_count - current_count);
-                        rt.state.remeasure();
+                        ext
                     } else {
-                        rt.state.splice(item_count..current_count, 0);
-                        rt.state.remeasure();
+                        let base = ListState::new(item_count, alignment, overdraw_px);
+                        match est_px {
+                            Some(h) => base.with_uniform_item_height(h),
+                            None => base,
+                        }
+                    };
+                    if follow_mode != FollowMode::Normal {
+                        state.set_follow_mode(follow_mode);
                     }
-                } else if needs_full_remeasure {
-                    rt.state.remeasure();
-                } else if tail_key != rt.tail_key && item_count > 0 {
-                    rt.state.remeasure_items(item_count - 1..item_count);
+                    let scroll =
+                        Rc::new(RefCell::new(DynamicScrollRuntime::new(state.clone(), now)));
+                    let rt = DynamicListRuntime {
+                        state: state.clone(),
+                        scroll: Rc::clone(&scroll),
+                        item_count,
+                        alignment,
+                        follow_mode,
+                        reset_key,
+                        layout_key,
+                        tail_key,
+                        last_rem_size: rem_size,
+                    };
+                    return ((state, scroll), rt);
+                };
+
+                if let Some(ext) = external_state {
+                    rt.state = ext;
                 }
-            }
 
-            rt.item_count = item_count;
-            rt.alignment = alignment;
-            rt.follow_mode = follow_mode;
-            rt.reset_key = reset_key;
-            rt.layout_key = layout_key;
-            rt.tail_key = tail_key;
-            rt.last_rem_size = rem_size;
+                let mut should_reset_scroll = false;
 
-            let out = rt.state.clone();
-            (out, rt)
-        });
+                if reset_key != rt.reset_key || alignment != rt.alignment {
+                    if alignment != rt.alignment {
+                        let base = ListState::new(item_count, alignment, overdraw_px);
+                        rt.state = match est_px {
+                            Some(h) => base.with_uniform_item_height(h),
+                            None => base,
+                        };
+                    } else if let Some(h) = est_px {
+                        rt.state.reset_with_uniform_height(item_count, h);
+                    } else {
+                        rt.state.reset(item_count);
+                    }
+                    rt.state.set_follow_mode(follow_mode);
+                    should_reset_scroll = true;
+                } else {
+                    if follow_mode != rt.follow_mode {
+                        rt.state.set_follow_mode(follow_mode);
+                    }
+
+                    let current_count = rt.state.item_count();
+                    let needs_full_remeasure = layout_key != rt.layout_key
+                        || (f32::from(rem_size) - f32::from(rt.last_rem_size)).abs() > 0.05;
+
+                    if item_count != current_count {
+                        if item_count == 0 {
+                            rt.state.reset(0);
+                            should_reset_scroll = true;
+                        } else if current_count == 0 {
+                            if let Some(h) = est_px {
+                                rt.state.reset_with_uniform_height(item_count, h);
+                            } else {
+                                rt.state.reset(item_count);
+                            }
+                            if follow_mode != FollowMode::Normal {
+                                rt.state.set_follow_mode(follow_mode);
+                            }
+                            should_reset_scroll = true;
+                        } else if append_only && item_count > current_count {
+                            rt.state
+                                .splice(current_count..current_count, item_count - current_count);
+                            if needs_full_remeasure {
+                                rt.state.remeasure();
+                            } else if tail_key != rt.tail_key {
+                                rt.state.remeasure_items(current_count - 1..current_count);
+                            }
+                        } else if item_count > current_count {
+                            rt.state
+                                .splice(current_count..current_count, item_count - current_count);
+                            rt.state.remeasure();
+                        } else {
+                            rt.state.splice(item_count..current_count, 0);
+                            rt.state.remeasure();
+                        }
+                    } else if needs_full_remeasure {
+                        rt.state.remeasure();
+                    } else if tail_key != rt.tail_key && item_count > 0 {
+                        rt.state.remeasure_items(item_count - 1..item_count);
+                    }
+                }
+
+                {
+                    let mut scroll_rt = rt.scroll.borrow_mut();
+                    if should_reset_scroll {
+                        scroll_rt.reset_runtime(rt.state.clone());
+                    } else {
+                        scroll_rt.list_state = rt.state.clone();
+                    }
+                }
+
+                rt.item_count = item_count;
+                rt.alignment = alignment;
+                rt.follow_mode = follow_mode;
+                rt.reset_key = reset_key;
+                rt.layout_key = layout_key;
+                rt.tail_key = tail_key;
+                rt.last_rem_size = rem_size;
+
+                let out = (rt.state.clone(), Rc::clone(&rt.scroll));
+                (out, rt)
+            });
 
         let render_item = self
             .render_item
@@ -1788,19 +2041,123 @@ impl Element for DynamicList {
         *inner.style() = self.style.clone();
         let mut child = inner.into_any_element();
         let layout_id = child.request_layout(window, cx);
-        (layout_id, child)
+        (
+            layout_id,
+            DynamicListFrameState {
+                child,
+                scroll,
+                policy,
+                style: self.style.clone(),
+            },
+        )
     }
 
     fn prepaint(
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        child: &mut Self::RequestLayoutState,
+        bounds: Bounds<Pixels>,
+        frame_state: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        child.prepaint(window, cx);
+        let now = cx.background_executor().now();
+        let smooth_enabled = frame_state.policy.allows_smooth_scrolling() && !cx.reduce_motion();
+        let insets_y =
+            vertical_content_insets_px(&frame_state.style, bounds.size.height, window.rem_size());
+
+        // Step A: detect external `ListState` mutations (scrollbar drag / programmatic scroll)
+        // or advance in-flight smooth wheel animation BEFORE `gpui::List` prepaints visible rows.
+        {
+            let mut rt = frame_state.scroll.borrow_mut();
+            rt.insets_y = insets_y;
+
+            if rt.initialized {
+                let current_offset = rt.list_state.logical_scroll_top();
+                let dragging = rt.list_state.is_scrollbar_dragging();
+
+                if dragging || current_offset != rt.displayed_offset {
+                    rt.stop_animating();
+                } else if !smooth_enabled {
+                    if rt.axis_y.animating {
+                        let rem = (rt.axis_y.target - rt.axis_y.current) + rt.carry_dy;
+                        let sb = measure_list_scroll_bounds(&rt.list_state, rt.insets_y);
+                        let next_top = (sb.cur_top - rem).clamp(0.0, sb.max_scroll);
+                        rt.list_state
+                            .set_offset_from_scrollbar(point(px(0.0), px(-next_top)));
+                        rt.stop_animating();
+                    }
+                } else if rt.axis_y.animating {
+                    let sb = measure_list_scroll_bounds(&rt.list_state, rt.insets_y);
+                    let min_bound = rt.axis_y.current - sb.room_down;
+                    let max_bound = rt.axis_y.current + sb.room_up;
+
+                    let dt = now.saturating_duration_since(rt.last_step_at).as_secs_f32();
+                    rt.last_step_at = now;
+                    let prev = rt.axis_y.current;
+                    let still_animating = rt.axis_y.step(
+                        dt,
+                        &frame_state.policy,
+                        min_bound,
+                        max_bound,
+                        SMOOTH_SCROLL_POS_EPSILON_PX,
+                        SMOOTH_SCROLL_VEL_EPSILON_PX,
+                    );
+                    let step_dy = (rt.axis_y.current - prev) + rt.carry_dy;
+                    rt.carry_dy = 0.0;
+
+                    if step_dy.abs() > WHEEL_DELTA_EPSILON_PX {
+                        let next_top = (sb.cur_top - step_dy).clamp(0.0, sb.max_scroll);
+                        if rt.list_state.is_following_tail()
+                            && step_dy > 0.0
+                            && sb.max_scroll > DYNAMIC_LIST_TAIL_LATCH_PX
+                            && next_top >= sb.max_scroll - DYNAMIC_LIST_TAIL_LATCH_PX
+                            && still_animating
+                        {
+                            rt.carry_dy = step_dy;
+                        } else {
+                            rt.list_state
+                                .set_offset_from_scrollbar(point(px(0.0), px(-next_top)));
+                        }
+                    }
+
+                    if !still_animating {
+                        rt.stop_animating();
+                    }
+                }
+            }
+        }
+
+        // Step B: insert a non-occluding hitbox matching `List` bounds and let `gpui::List`
+        // measure/prepaint visible rows and apply clamps/autoscroll.
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        frame_state.child.prepaint(window, cx);
+
+        // Step C: reconcile displayed state against post-prepaint geometry and schedule next
+        // animation frame only while actively gliding (zero idle wakeups once settled).
+        {
+            let mut rt = frame_state.scroll.borrow_mut();
+            let sb = measure_list_scroll_bounds(&rt.list_state, rt.insets_y);
+            rt.displayed_offset = rt.list_state.logical_scroll_top();
+            rt.displayed_y = -sb.cur_top;
+            rt.initialized = true;
+
+            let cur_axis = rt.axis_y.current;
+            rt.axis_y.clamp_range(
+                cur_axis - sb.room_down,
+                cur_axis + sb.room_up,
+                SMOOTH_SCROLL_POS_EPSILON_PX,
+                SMOOTH_SCROLL_VEL_EPSILON_PX,
+            );
+
+            if rt.axis_y.animating {
+                schedule_frame_wake(&mut rt.wake, &frame_state.policy, now, window, cx);
+            } else {
+                rt.stop_animating();
+            }
+        }
+
+        hitbox
     }
 
     fn paint(
@@ -1808,12 +2165,94 @@ impl Element for DynamicList {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
-        child: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        frame_state: &mut Self::RequestLayoutState,
+        hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        child.paint(window, cx);
+        let current_view = window.current_view();
+        let scroll_for_event = Rc::clone(&frame_state.scroll);
+        let policy = frame_state.policy;
+        let hitbox_id = hitbox.id;
+
+        // Register BEFORE `frame_state.child.paint(...)` so in GPUI's LIFO Bubble phase:
+        // 1. Nested child scrollables inside list items run first (and can stop propagation).
+        // 2. Inner `gpui::List`'s scroll listener runs next (mutating `list_state`).
+        // 3. This listener runs immediately afterward to intercept discrete wheel jumps or
+        //    allow edge-chaining when pinned at top/bottom.
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !hitbox_id.should_handle_scroll(window) {
+                return;
+            }
+
+            let raw_dy = f32::from(event.delta.pixel_delta(px(DYNAMIC_LIST_LINE_HEIGHT_PX)).y);
+            if raw_dy.abs() <= WHEEL_DELTA_EPSILON_PX {
+                return;
+            }
+
+            let mut rt = scroll_for_event.borrow_mut();
+            if !rt.initialized {
+                return;
+            }
+
+            let smooth_enabled = policy.allows_smooth_scrolling() && !cx.reduce_motion();
+            let is_precise = event.delta.precise() || event.source == ScrollSource::Touch;
+
+            if !smooth_enabled || is_precise || rt.list_state.is_scrollbar_dragging() {
+                // `gpui::List`'s own listener already applied the exact 1:1 scroll delta.
+                let sb = measure_list_scroll_bounds(&rt.list_state, rt.insets_y);
+                let post_y = -sb.cur_top;
+                let post_offset = rt.list_state.logical_scroll_top();
+                let moved = (post_y - rt.displayed_y).abs() > WHEEL_DELTA_EPSILON_PX
+                    || post_offset != rt.displayed_offset;
+                rt.stop_animating();
+                rt.displayed_y = post_y;
+                rt.displayed_offset = post_offset;
+                if moved {
+                    cx.stop_propagation();
+                    cx.notify(current_view);
+                }
+                return;
+            }
+
+            // Discrete mouse wheel with smooth scrolling enabled: undo `gpui::List`'s instant
+            // jump back to the currently displayed visual position and feed this event's
+            // incremental delta into `SmoothScrollAxis`.
+            let prev_y = rt.displayed_y;
+            let prev_offset = rt.displayed_offset;
+            let was_tail = prev_offset.item_ix >= rt.list_state.item_count();
+            if was_tail {
+                rt.list_state
+                    .set_offset_from_scrollbar(point(px(0.0), px(prev_y)));
+            } else {
+                rt.list_state.scroll_to(prev_offset);
+            }
+
+            let sb = measure_list_scroll_bounds(&rt.list_state, rt.insets_y);
+
+            if !rt.axis_y.animating {
+                rt.last_step_at = cx.background_executor().now();
+                rt.axis_y.snap(0.0);
+                rt.carry_dy = 0.0;
+            }
+
+            let min_bound = rt.axis_y.current - sb.room_down;
+            let max_bound = rt.axis_y.current + sb.room_up;
+            let active = rt.axis_y.add_wheel_delta(
+                raw_dy,
+                min_bound,
+                max_bound,
+                SMOOTH_SCROLL_POS_EPSILON_PX,
+                SMOOTH_SCROLL_VEL_EPSILON_PX,
+            );
+
+            if active {
+                cx.stop_propagation();
+                cx.notify(current_view);
+            }
+        });
+
+        frame_state.child.paint(window, cx);
     }
 }
 
@@ -2398,5 +2837,555 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(ext_state.item_count(), 5);
+    }
+
+    #[test]
+    fn dynamic_list_scroll_bounds_handles_empty_padded_short_borderline_long_and_bottom_tail() {
+        // Empty list or non-positive viewport is never scrollable.
+        assert_eq!(
+            compute_dynamic_list_scroll_bounds(0, 0, 0.0, 0.0, 300.0, None, 16.0),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            compute_dynamic_list_scroll_bounds(10, 0, 100.0, 0.0, 0.0, None, 16.0),
+            (0.0, 0.0)
+        );
+        assert_eq!(
+            compute_dynamic_list_scroll_bounds(10, 0, f32::NAN, f32::NAN, f32::NAN, None, f32::NAN),
+            (0.0, 0.0)
+        );
+
+        // Short padded list (`items_h = 100`, `insets = 16`, `viewport = 400`) must report 0 max scroll.
+        assert_eq!(
+            compute_dynamic_list_scroll_bounds(3, 0, 0.0, 0.0, 400.0, Some(100.0), 16.0),
+            (0.0, 0.0)
+        );
+
+        // Borderline padded list (`items_h = 395 <= viewport 400`, `insets = 16` -> `max = 11`).
+        assert_eq!(
+            compute_dynamic_list_scroll_bounds(10, 0, 0.0, 0.0, 400.0, Some(395.0), 16.0),
+            (0.0, 11.0)
+        );
+        // When already scrolled 5px inside that 11px range (`last_bottom_rel = 390`, `raw_y = -5`).
+        assert_eq!(
+            compute_dynamic_list_scroll_bounds(10, 0, 0.0, -5.0, 400.0, Some(390.0), 16.0),
+            (5.0, 11.0)
+        );
+
+        // Long padded list (`max_no_pad = 600`, `insets = 16` -> `max = 616`).
+        assert_eq!(
+            compute_dynamic_list_scroll_bounds(50, 5, 600.0, -200.0, 400.0, None, 16.0),
+            (200.0, 616.0)
+        );
+
+        // Bottom-aligned / tail-anchored list (`logical_item_ix >= item_count`) maps to exact `max_scroll`.
+        assert_eq!(
+            compute_dynamic_list_scroll_bounds(50, 50, 600.0, -600.0, 400.0, None, 16.0),
+            (616.0, 616.0)
+        );
+    }
+
+    fn dispatch_list_scroll(
+        window: gpui_kit::AnyWindowHandle,
+        cx: &mut TestAppContext,
+        position: Point<Pixels>,
+        delta: ScrollDelta,
+    ) {
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position,
+                    delta,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("dispatch_list_scroll succeeds");
+    }
+
+    #[gpui_kit::test]
+    fn dynamic_list_smooth_scroll_glides_compounds_reverses_tracks_trackpad_and_snaps_on_low_end(
+        cx: &mut TestAppContext,
+    ) {
+        struct SmoothDynamicView {
+            state: ListState,
+            policy: MotionPolicy,
+        }
+
+        impl Render for SmoothDynamicView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(300.0)).h(px(240.0)).flex().flex_col().child(
+                    DynamicList::new("dyn-smooth-test", 40, |ix, _, _| {
+                        let h = if ix % 4 == 0 { 28.0 } else { 44.0 };
+                        div().id(ix).w_full().h(px(h)).child(format!("Item {ix}"))
+                    })
+                    .with_state(self.state.clone())
+                    .estimated_item_height(px(40.0))
+                    .motion(self.policy)
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .py(px(8.0)),
+                )
+            }
+        }
+
+        // 1. Balanced policy: discrete wheel glides smoothly across frames and settles with 0 RAFs.
+        let state = ListState::new(40, ListAlignment::Top, px(120.0));
+        let win = cx.open_window(size(px(300.0), px(240.0)), {
+            let state = state.clone();
+            move |_, _| SmoothDynamicView {
+                state,
+                policy: MotionPolicy::balanced(),
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(f32::from(state.scroll_px_offset_for_scrollbar().y), 0.0);
+
+        // Two discrete notches in the same frame (-3 lines each = -120px total; must NOT double-count
+        // `gpui::List`'s internal coalesced delta into -180px!).
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, -3.0)),
+        );
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, -3.0)),
+        );
+        cx.run_until_parked();
+        let after_event_y = f32::from(state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            after_event_y > -60.0,
+            "smooth scroll must not snap instantly, got {after_event_y}"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(24));
+        let ran = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert!(
+            ran > 0,
+            "expected DynamicList smooth scroll to schedule RAF"
+        );
+        cx.run_until_parked();
+        let mid_y = f32::from(state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            mid_y < -2.0 && mid_y > -120.0,
+            "expected mid-flight glide, got {mid_y}"
+        );
+
+        for _ in 0..50 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        let settled_y = f32::from(state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            (settled_y + 120.0).abs() < 4.0,
+            "two -3 line notches must compound to ~-120px without double counting, got {settled_y}"
+        );
+        let idle_raf = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert_eq!(idle_raf, 0, "DynamicList must not spin RAF after settling");
+
+        // 2. Direction reversal mid-glide immediately reverses toward the new direction.
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, -4.0)),
+        );
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(24));
+        let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let down_mid = f32::from(state.scroll_px_offset_for_scrollbar().y);
+        assert!(down_mid < settled_y - 2.0);
+
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, 3.0)),
+        );
+        cx.run_until_parked();
+        for _ in 0..45 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        let reversed_y = f32::from(state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            reversed_y > down_mid + 40.0,
+            "direction reversal must glide back upward: {reversed_y} vs {down_mid}"
+        );
+
+        // 3. Precise trackpad delta applies 1:1 immediately with 0 RAFs.
+        let before_trackpad = f32::from(state.scroll_px_offset_for_scrollbar().y);
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Pixels(point(px(0.0), px(-37.0))),
+        );
+        cx.run_until_parked();
+        let after_trackpad = f32::from(state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            (after_trackpad - (before_trackpad - 37.0)).abs() < 1.5,
+            "trackpad delta must apply 1:1: before={before_trackpad}, after={after_trackpad}"
+        );
+        let trackpad_raf = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert_eq!(
+            trackpad_raf, 0,
+            "precise trackpad scroll must schedule 0 RAFs"
+        );
+
+        // 4. Scrollbar drag and programmatic `scroll_to_reveal_item` cancel in-flight glide cleanly.
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, -5.0)),
+        );
+        cx.run_until_parked();
+        state.scrollbar_drag_started();
+        let drag_target = -f32::from(state.max_offset_for_scrollbar().y).min(180.0);
+        state.set_offset_from_scrollbar(point(px(0.0), px(drag_target)));
+        let expected_after_drag = f32::from(state.scroll_px_offset_for_scrollbar().y);
+        let _ = win.update(cx, |_, _, cx| cx.notify());
+        cx.run_until_parked();
+        state.scrollbar_drag_ended();
+        // Drain any 1 RAF that was already queued on `Window` prior to drag start, then verify
+        // offset stays pinned at the dragged offset and 0 further RAFs are scheduled.
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let drag_raf = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert_eq!(
+            drag_raf, 0,
+            "scrollbar drag must cancel in-flight smooth scroll"
+        );
+        assert!(
+            (f32::from(state.scroll_px_offset_for_scrollbar().y) - expected_after_drag).abs() < 2.0,
+            "scrollbar drag offset must not snap back: got {} vs expected {expected_after_drag}",
+            f32::from(state.scroll_px_offset_for_scrollbar().y)
+        );
+
+        // Programmatic `scroll_to` cancels in-flight smooth scroll and lands cleanly without snapping back.
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, -4.0)),
+        );
+        cx.run_until_parked();
+        state.scroll_to(ListOffset {
+            item_ix: 25,
+            offset_in_item: px(0.0),
+        });
+        let _ = win.update(cx, |_, _, cx| cx.notify());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(16));
+        let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            state.logical_scroll_top().item_ix,
+            25,
+            "programmatic scroll_to must jump cleanly and not snap back"
+        );
+        let prog_raf = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert_eq!(
+            prog_raf, 0,
+            "programmatic scroll_to must cancel in-flight smooth scroll"
+        );
+
+        // 5. Low-End policy snaps immediately with 0 RAFs.
+        let low_state = ListState::new(40, ListAlignment::Top, px(120.0));
+        let low_win = cx.open_window(size(px(300.0), px(240.0)), {
+            let state = low_state.clone();
+            move |_, _| SmoothDynamicView {
+                state,
+                policy: MotionPolicy::low_end(),
+            }
+        });
+        cx.run_until_parked();
+        dispatch_list_scroll(
+            low_win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, -3.0)),
+        );
+        cx.run_until_parked();
+        assert!(
+            (f32::from(low_state.scroll_px_offset_for_scrollbar().y) + 60.0).abs() < 2.0,
+            "low-end must snap immediately"
+        );
+        let low_raf = low_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert_eq!(low_raf, 0, "low-end must schedule 0 RAFs");
+    }
+
+    #[gpui_kit::test]
+    fn dynamic_list_bottom_tail_smooth_scroll_detaches_upward_and_reengages_at_bottom(
+        cx: &mut TestAppContext,
+    ) {
+        struct TailChatView {
+            state: ListState,
+        }
+
+        impl Render for TailChatView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(300.0)).h(px(240.0)).flex().flex_col().child(
+                    DynamicList::new("dyn-tail-smooth-test", 30, |ix, _, _| {
+                        div().id(ix).w_full().h(px(40.0)).child(format!("Msg {ix}"))
+                    })
+                    .with_state(self.state.clone())
+                    .alignment(ListAlignment::Bottom)
+                    .follow_mode(FollowMode::Tail)
+                    .estimated_item_height(px(40.0))
+                    .motion(MotionPolicy::balanced())
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full(),
+                )
+            }
+        }
+
+        let state = ListState::new(30, ListAlignment::Bottom, px(120.0));
+        let win = cx.open_window(size(px(300.0), px(240.0)), {
+            let state = state.clone();
+            move |_, _| TailChatView { state }
+        });
+        cx.run_until_parked();
+        assert!(state.is_following_tail());
+        assert_eq!(state.logical_scroll_top().item_ix, 30);
+
+        // Scroll UP with a large discrete wheel flick (+12 lines = +240px > 120px overdraw!):
+        // must smoothly detach from tail and glide upward through lazily-measured rows above.
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, 12.0)),
+        );
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(24));
+        let ran = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert!(
+            ran > 0,
+            "expected RAF wakeup on upward glide from bottom tail"
+        );
+        cx.run_until_parked();
+
+        for _ in 0..55 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        // Started pinned at bottom showing items 24..30; gliding up ~240px (6 rows) must land
+        // around item 18 (well beyond the initial 120px overdraw band!).
+        let top_ix_after_up = state.logical_scroll_top().item_ix;
+        assert!(
+            top_ix_after_up <= 20,
+            "upward wheel from tail must glide ~6 rows upward beyond overdraw, got top item_ix={top_ix_after_up}"
+        );
+        assert!(!state.is_following_tail());
+
+        // Scroll back DOWN past bottom: must glide smoothly to bottom and re-engage tail follow.
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(100.0), px(100.0)),
+            ScrollDelta::Lines(point(0.0, -16.0)),
+        );
+        cx.run_until_parked();
+        for _ in 0..60 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        assert!(
+            state.is_following_tail(),
+            "scrolling back to bottom must re-engage FollowMode::Tail"
+        );
+        let idle_raf = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert_eq!(
+            idle_raf, 0,
+            "must settle with 0 idle RAFs after reaching bottom"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn dynamic_list_smooth_scroll_respects_max_fps_and_nested_edge_chaining(
+        cx: &mut TestAppContext,
+    ) {
+        use pawsh_motion::{MotionPreset, MotionSettings, SmoothScrollExt};
+
+        struct CappedDynamicView {
+            state: ListState,
+            policy: MotionPolicy,
+        }
+
+        impl Render for CappedDynamicView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(240.0)).h(px(200.0)).flex().flex_col().child(
+                    DynamicList::new("dyn-capped-fps-test", 30, |ix, _, _| {
+                        div().id(ix).w_full().h(px(40.0)).child(format!("Row {ix}"))
+                    })
+                    .with_state(self.state.clone())
+                    .estimated_item_height(px(40.0))
+                    .motion(self.policy)
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full(),
+                )
+            }
+        }
+
+        struct NestedDynamicView {
+            outer: ScrollHandle,
+            inner: ListState,
+        }
+
+        impl Render for NestedDynamicView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().size_full().child(
+                    div()
+                        .id("nested-outer-scroll")
+                        .w(px(240.0))
+                        .h(px(240.0))
+                        .overflow_y_scroll()
+                        .smooth_scroll_with(&self.outer)
+                        .motion(MotionPolicy::balanced())
+                        .child(
+                            DynamicList::new("nested-inner-dyn", 20, |ix, _, _| {
+                                div()
+                                    .id(ix)
+                                    .w_full()
+                                    .h(px(30.0))
+                                    .child(format!("Inner {ix}"))
+                            })
+                            .with_state(self.inner.clone())
+                            .estimated_item_height(px(30.0))
+                            .motion(MotionPolicy::balanced())
+                            .w_full()
+                            .h(px(120.0)),
+                        )
+                        .child(div().w_full().h(px(600.0))),
+                )
+            }
+        }
+
+        // 1. max_fps = 30 uses timer wakeup instead of vsync RAF.
+        let mut capped_cfg = MotionSettings::from_preset(MotionPreset::Balanced);
+        capped_cfg.max_fps = Some(30);
+        let capped_policy = MotionPolicy::from_settings(&capped_cfg, false);
+        let state = ListState::new(30, ListAlignment::Top, px(80.0));
+        let win = cx.open_window(size(px(240.0), px(200.0)), {
+            let state = state.clone();
+            move |_, _| CappedDynamicView {
+                state,
+                policy: capped_policy,
+            }
+        });
+        cx.run_until_parked();
+        dispatch_list_scroll(
+            win.into(),
+            cx,
+            point(px(60.0), px(60.0)),
+            ScrollDelta::Lines(point(0.0, -3.0)),
+        );
+        cx.run_until_parked();
+        let raf = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame succeeds");
+        assert_eq!(raf, 0, "max_fps cap should use timer wakeup, not vsync RAF");
+        cx.executor().advance_clock(Duration::from_millis(40));
+        cx.run_until_parked();
+        assert!(f32::from(state.scroll_px_offset_for_scrollbar().y) < -2.0);
+
+        // 2. Nested DynamicList inside an outer SmoothScrollElement: consumes while scrollable,
+        //    chains cleanly to outer container when pinned at top edge.
+        let outer = ScrollHandle::new();
+        let inner = ListState::new(20, ListAlignment::Top, px(60.0));
+        let n_win = cx.open_window(size(px(240.0), px(240.0)), {
+            let outer = outer.clone();
+            let inner = inner.clone();
+            move |_, _| NestedDynamicView { outer, inner }
+        });
+        cx.run_until_parked();
+
+        // Scroll down over inner DynamicList: inner consumes, outer stays at 0.
+        dispatch_list_scroll(
+            n_win.into(),
+            cx,
+            point(px(50.0), px(50.0)),
+            ScrollDelta::Lines(point(0.0, -3.0)),
+        );
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(24));
+        let _ = n_win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(f32::from(inner.scroll_px_offset_for_scrollbar().y) < -1.0);
+        assert_eq!(f32::from(outer.offset().y), 0.0);
+
+        // Pin inner at top (0.0) and outer scrolled to -100.0; scroll UP over inner -> chains to outer!
+        inner.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
+        outer.set_offset(point(px(0.0), px(-100.0)));
+        let _ = n_win.update(cx, |_, _, cx| cx.notify());
+        cx.run_until_parked();
+
+        dispatch_list_scroll(
+            n_win.into(),
+            cx,
+            point(px(50.0), px(50.0)),
+            ScrollDelta::Lines(point(0.0, 3.0)),
+        );
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(24));
+        let _ = n_win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!(
+            f32::from(outer.offset().y) > -99.0,
+            "outer container must receive scroll when inner DynamicList is pinned at top edge, got {:?}",
+            outer.offset().y
+        );
     }
 }

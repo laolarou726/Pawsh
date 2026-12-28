@@ -46,6 +46,7 @@ use pawsh_ui::components::{
     ListRow, Modal, SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
     SettingsGroup, Switch, TextEditOutcome, TextEditState, TextInput, ToggleRow, Tone,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     FormField, FormKeyAction, FormKeyDispatch, HostActionSink, IconName, UiPlugin,
@@ -1653,7 +1654,9 @@ impl VncUiPlugin {
                         .bg(ct.surface)
                         .text_size(ui_rem(11.0))
                         .text_color(ct.text_muted)
-                        .child(prev_fp.clone()),
+                        .child(prev_fp.clone())
+                        .smooth_scroll()
+                        .motion(motion),
                     ct,
                 ));
             }
@@ -1679,7 +1682,9 @@ impl VncUiPlugin {
                 .bg(ct.surface)
                 .text_size(ui_rem(11.0))
                 .text_color(ct.text)
-                .child(req.fingerprint.clone()),
+                .child(req.fingerprint.clone())
+                .smooth_scroll()
+                .motion(motion),
             ct,
         ));
 

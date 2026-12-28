@@ -8,14 +8,14 @@ use crate::core_settings::plugins_tab::{CorePluginsAction, CorePluginsCallback};
 use crate::i18n::ExternalPluginKey;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, StatefulInteractiveElement, Styled, div, list, px,
+    ParentElement, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, SectionHeader,
-    SegmentedControl, SegmentedItem, Switch, TextEditState, TextInput, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, DynamicList, EmptyState,
+    SectionHeader, SegmentedControl, SegmentedItem, Switch, TextEditState, TextInput, Tone,
 };
 use pawsh_core::I18nSnapshot;
-use pawsh_motion::MotionPolicy;
+use pawsh_motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::I18nUiExt;
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
@@ -533,6 +533,8 @@ pub fn render_external_plugins_browser(
                     .motion(motion),
                 ),
             )
+            .smooth_scroll()
+            .motion(motion)
             .into_any_element();
     }
 
@@ -644,6 +646,8 @@ fn render_installed_external_list(
                     .motion(motion),
                 ),
             )
+            .smooth_scroll()
+            .motion(motion)
             .into_any_element();
     }
 
@@ -669,22 +673,30 @@ fn render_installed_external_list(
     let theme_rc = Rc::new(theme.clone());
     let on_action_rc = Rc::clone(on_action);
 
-    list(browser.installed_list_state.clone(), move |ix, _w, _cx| {
-        let Some(plugin) = installed_rc.get(ix) else {
-            return div().into_any_element();
-        };
-        div()
-            .w_full()
-            .pb(ui_rem(10.0))
-            .child(render_installed_external_card(
-                plugin,
-                &i18n_owned,
-                &theme_rc,
-                motion,
-                &on_action_rc,
-            ))
-            .into_any_element()
-    })
+    DynamicList::new(
+        "ext-plugins-installed-list",
+        installed_rc.len(),
+        move |ix, _w, _cx| {
+            let Some(plugin) = installed_rc.get(ix) else {
+                return div().into_any_element();
+            };
+            div()
+                .w_full()
+                .pb(ui_rem(10.0))
+                .child(render_installed_external_card(
+                    plugin,
+                    &i18n_owned,
+                    &theme_rc,
+                    motion,
+                    &on_action_rc,
+                ))
+                .into_any_element()
+        },
+    )
+    .with_state(browser.installed_list_state.clone())
+    .estimated_item_height(ui_rem(140.0))
+    .reset_key(next_hash)
+    .motion(motion)
     .size_full()
     .min_h(px(0.0))
     .into_any_element()
@@ -1125,7 +1137,9 @@ fn render_catalog_browser(
                             .icon(IconName::Globe)
                             .motion(motion),
                         ),
-                    ),
+                    )
+                    .smooth_scroll()
+                    .motion(motion),
             )
             .into_any_element();
     }
@@ -1152,23 +1166,31 @@ fn render_catalog_browser(
     let theme_rc = Rc::new(theme.clone());
     let on_action_rc = Rc::clone(on_action);
 
-    let vlist = list(browser.catalog_list_state.clone(), move |ix, _w, _cx| {
-        let Some(entry) = catalog_rc.get(ix) else {
-            return div().into_any_element();
-        };
-        div()
-            .w_full()
-            .pb(ui_rem(10.0))
-            .child(render_catalog_entry_card(
-                entry,
-                busy_staging,
-                &i18n_owned,
-                &theme_rc,
-                motion,
-                &on_action_rc,
-            ))
-            .into_any_element()
-    })
+    let vlist = DynamicList::new(
+        "ext-plugins-catalog-list",
+        catalog_rc.len(),
+        move |ix, _w, _cx| {
+            let Some(entry) = catalog_rc.get(ix) else {
+                return div().into_any_element();
+            };
+            div()
+                .w_full()
+                .pb(ui_rem(10.0))
+                .child(render_catalog_entry_card(
+                    entry,
+                    busy_staging,
+                    &i18n_owned,
+                    &theme_rc,
+                    motion,
+                    &on_action_rc,
+                ))
+                .into_any_element()
+        },
+    )
+    .with_state(browser.catalog_list_state.clone())
+    .estimated_item_height(ui_rem(108.0))
+    .reset_key(next_hash)
+    .motion(motion)
     .flex_1()
     .min_h(px(0.0))
     .w_full();
@@ -1430,6 +1452,8 @@ fn render_local_or_url_installer(
                     ),
                 ),
         )
+        .smooth_scroll()
+        .motion(motion)
         .into_any_element()
 }
 

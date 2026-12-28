@@ -956,7 +956,6 @@ impl TerminalPaneView {
             .cursor_default()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .flex_col()
             .gap(px(10.0))
@@ -1011,7 +1010,9 @@ impl TerminalPaneView {
                     .child(cancel_btn)
                     .child(single_btn)
                     .child(paste_btn),
-            );
+            )
+            .smooth_scroll()
+            .motion(self.motion);
 
         div()
             .id(("paste-guard-scrim", self.pane_id.as_u64()))

@@ -32,13 +32,10 @@ use crate::core_settings::{
 };
 use crate::i18n::AppSettingsKey;
 use crate::updater::UpdateSnapshot;
-use gpui_kit::{
-    App, Bounds, Pixels, ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle,
-    Window, point, px,
-};
+use gpui_kit::{App, Bounds, Pixels, ScrollHandle, ScrollStrategy, SharedString, Window};
 use index::{build_settings_search_index, compute_index_fingerprint};
 use matcher::run_search_query;
-use pawsh_components::{IconSource, TextEditState, Tone};
+use pawsh_components::{IconSource, TextEditState, Tone, VirtualScrollHandle};
 use pawsh_config::{
     KeybindingConflict, KeybindingsConfig, LogConfig, UiSettings, UpdateSettings, WindowSettings,
     WorkspaceSettings,
@@ -295,7 +292,7 @@ pub struct CoreSettingsSearchUiState {
     pub selected_index: usize,
     pub scope: SettingsSearchScope,
     pub highlighted_target: Option<SettingsHighlightTarget>,
-    pub results_scroll: UniformListScrollHandle,
+    pub results_scroll: VirtualScrollHandle,
     pub results_scroll_dirty: Cell<bool>,
     pub content_scroll: ScrollHandle,
     pub content_viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -318,7 +315,7 @@ impl Default for CoreSettingsSearchUiState {
             selected_index: 0,
             scope: SettingsSearchScope::All,
             highlighted_target: None,
-            results_scroll: UniformListScrollHandle::new(),
+            results_scroll: VirtualScrollHandle::new(),
             results_scroll_dirty: Cell::new(false),
             content_scroll: ScrollHandle::new(),
             content_viewport_bounds: Rc::new(Cell::new(None)),
@@ -403,11 +400,7 @@ impl CoreSettingsSearchUiState {
         self.showing_results = active;
         self.selected_index = 0;
         self.results_scroll_dirty.set(true);
-        self.results_scroll
-            .0
-            .borrow()
-            .base_handle
-            .set_offset(point(px(0.0), px(0.0)));
+        self.results_scroll.scroll_to_top();
         self.results_scroll.scroll_to_item(0, ScrollStrategy::Top);
         if !active {
             self.scope = SettingsSearchScope::All;

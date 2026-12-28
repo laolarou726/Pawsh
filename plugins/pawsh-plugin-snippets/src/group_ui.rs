@@ -27,6 +27,7 @@ use pawsh_ui::components::{
     SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
     VirtualList,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -493,7 +494,9 @@ pub fn render_host_group_confirm_modal(
                     .font_family(platform_mono_font())
                     .text_size(ui_rem(12.0))
                     .text_color(ct.text)
-                    .child(confirm.rendered_command.clone()),
+                    .child(confirm.rendered_command.clone())
+                    .smooth_scroll()
+                    .motion(motion),
             ),
     );
 
@@ -1386,7 +1389,9 @@ fn render_host_result_card(
                     .font_family(platform_mono_font())
                     .text_size(ui_rem(11.0))
                     .text_color(ct.text)
-                    .child(res.stdout.trim_end().to_string()),
+                    .child(res.stdout.trim_end().to_string())
+                    .smooth_scroll()
+                    .motion(motion),
             );
         }
         if has_stderr {
@@ -1405,7 +1410,9 @@ fn render_host_result_card(
                     .font_family(platform_mono_font())
                     .text_size(ui_rem(11.0))
                     .text_color(theme.danger)
-                    .child(res.stderr.trim_end().to_string()),
+                    .child(res.stderr.trim_end().to_string())
+                    .smooth_scroll()
+                    .motion(motion),
             );
         }
         if !has_stdout && !has_stderr && res.error_message.is_none() {

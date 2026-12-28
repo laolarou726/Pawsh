@@ -17,6 +17,7 @@ use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, CardRow, ControlSize, EmptyState, Modal, Tone,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, MotionPolicy, ResolvedTheme, WorkspaceRenderView};
 use std::collections::BTreeSet;
@@ -397,7 +398,9 @@ fn render_field_conflict_row(
                 .overflow_x_scroll()
                 .text_size(ui_rem(11.5))
                 .text_color(theme.text)
-                .child(conflict.display_local()),
+                .child(conflict.display_local())
+                .smooth_scroll()
+                .motion(motion),
         );
 
     let remote_card = Card::new(comp)
@@ -459,7 +462,9 @@ fn render_field_conflict_row(
                 .overflow_x_scroll()
                 .text_size(ui_rem(11.5))
                 .text_color(theme.text)
-                .child(conflict.display_remote()),
+                .child(conflict.display_remote())
+                .smooth_scroll()
+                .motion(motion),
         );
 
     let comparison: AnyElement = if stacked {

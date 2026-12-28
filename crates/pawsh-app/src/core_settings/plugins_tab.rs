@@ -15,14 +15,14 @@ use crate::i18n::{
 };
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, list, px,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState,
-    SearchInput, SectionHeader, Switch, TextEditState, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, DynamicList,
+    EmptyState, SearchInput, SectionHeader, Switch, TextEditState, Tone,
 };
 use pawsh_core::{CoreKey, I18nSnapshot, Locale};
-use pawsh_motion::MotionPolicy;
+use pawsh_motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_plugin_api::{HostAction, PluginDescriptor, PluginState};
 use pawsh_ui::icons::{ICON_INLINE, IconName, render_icon};
 use pawsh_ui::theme_runtime::ResolvedTheme;
@@ -390,6 +390,8 @@ pub fn render_plugins_tab(
                         .motion(*motion),
                 ),
             )
+            .smooth_scroll()
+            .motion(*motion)
             .into_any_element();
     }
 
@@ -446,6 +448,8 @@ pub fn render_plugins_tab(
                         .motion(*motion),
                 ),
             )
+            .smooth_scroll()
+            .motion(*motion)
             .into_any_element()
     } else {
         let rows_rc = cached.rows;
@@ -453,7 +457,7 @@ pub fn render_plugins_tab(
         let theme_rc = Rc::new(theme.clone());
         let motion_copy = *motion;
         let sink_owned = sink.clone();
-        list(ui_state.list_state.clone(), move |ix, _w, _cx| {
+        DynamicList::new("core-plugins-list", rows_rc.len(), move |ix, _w, _cx| {
             let Some(row) = rows_rc.get(ix) else {
                 return div().into_any_element();
             };
@@ -496,6 +500,10 @@ pub fn render_plugins_tab(
                     .into_any_element(),
             }
         })
+        .with_state(ui_state.list_state.clone())
+        .estimated_item_height(ui_rem(78.0))
+        .reset_key(cached.structure_hash)
+        .motion(*motion)
         .flex_1()
         .min_h(px(0.0))
         .w_full()
@@ -1133,5 +1141,177 @@ mod tests {
         let toggled = resolve_cached_plugins(&ui, &catalog, &en);
         assert_eq!(first.structure_hash, toggled.structure_hash);
         assert_eq!(first.rows.len(), toggled.rows.len());
+    }
+
+    #[gpui_kit::test]
+    fn plugins_tab_list_smooth_scrolls_on_balanced_and_snaps_on_low_end(cx: &mut TestAppContext) {
+        use gpui_kit::{InputEvent, ScrollDelta, ScrollEvent, point};
+        use std::time::Duration;
+
+        struct PluginsScrollHarness {
+            ui: CorePluginsUiState,
+            descriptors: Vec<PluginDescriptor>,
+            theme: ResolvedTheme,
+            motion: MotionPolicy,
+        }
+
+        impl Render for PluginsScrollHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let i18n = test_snapshot_for_locale(Locale::ZhCn);
+                let sink = host_action_sink(|_, _, _| {});
+                let on_action: CorePluginsCallback = Rc::new(|_, _, _| {});
+                div()
+                    .w(px(540.0))
+                    .h(px(460.0))
+                    .p(px(12.0))
+                    .child(render_plugins_tab(
+                        &self.ui,
+                        &self.descriptors,
+                        &i18n,
+                        &self.theme,
+                        &self.motion,
+                        &sink,
+                        &on_action,
+                    ))
+            }
+        }
+
+        let theme =
+            ResolvedTheme::resolve(&ThemePalette::core_default(), &SurfaceStyle::core_opaque());
+        // Build enough plugins across categories so the virtualized list clearly overflows 460px.
+        let mut descriptors = sample_catalog();
+        for idx in 0..16 {
+            let id: &'static str = Box::leak(format!("pawsh.test.plugin_{idx}").into_boxed_str());
+            let name: &'static str = Box::leak(format!("Test Plugin {idx}").into_boxed_str());
+            let desc: &'static str =
+                Box::leak(format!("Scrollable test plugin entry #{idx}").into_boxed_str());
+            let cat = match idx % 4 {
+                0 => PluginCategory::Appearance,
+                1 => PluginCategory::Utility,
+                2 => PluginCategory::Transport,
+                _ => PluginCategory::Layout,
+            };
+            descriptors.push(sample_descriptor(id, name, desc, cat, PluginState::Active));
+        }
+
+        // 1. Balanced policy: discrete wheel glides smoothly across frames, then stops with 0 RAFs.
+        let ui = CorePluginsUiState::default();
+        let list_state = ui.list_state.clone();
+        let win = cx.open_window(size(px(560.0), px(480.0)), {
+            let descriptors = descriptors.clone();
+            let theme = theme.clone();
+            move |_, _| PluginsScrollHarness {
+                ui,
+                descriptors,
+                theme,
+                motion: MotionPolicy::balanced(),
+            }
+        });
+        cx.run_until_parked();
+
+        assert!(
+            f32::from(list_state.max_offset_for_scrollbar().y) > 100.0,
+            "plugins list should be scrollable"
+        );
+        let vp = list_state.viewport_bounds();
+        let hover_pos = point(
+            vp.origin.x + vp.size.width * 0.5,
+            vp.origin.y + vp.size.height * 0.5,
+        );
+
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position: hover_pos,
+                    delta: ScrollDelta::Lines(point(0.0, -4.0)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("dispatch wheel event");
+        cx.run_until_parked();
+
+        // Should NOT have jumped instantly to full 80px target on frame 0.
+        let after_event = f32::from(list_state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            after_event > -60.0,
+            "balanced policy must not snap instantly, got {after_event}"
+        );
+
+        cx.executor().advance_clock(Duration::from_millis(24));
+        let ran = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame");
+        assert!(ran > 0, "expected smooth scroll RAF wakeup on plugins list");
+        cx.run_until_parked();
+
+        let mid = f32::from(list_state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            mid < -2.0 && mid > -80.0,
+            "expected mid-flight glide on plugins list, got {mid}"
+        );
+
+        for _ in 0..45 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            let _ = win.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        let settled = f32::from(list_state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            (settled + 80.0).abs() < 2.0,
+            "expected plugins list to settle near -80px, got {settled}"
+        );
+        let idle_raf = win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame");
+        assert_eq!(idle_raf, 0, "plugins list must not spin RAF after settling");
+
+        // 2. Low-End policy: discrete wheel snaps immediately with 0 RAFs.
+        let low_ui = CorePluginsUiState::default();
+        let low_state = low_ui.list_state.clone();
+        let low_win = cx.open_window(size(px(560.0), px(480.0)), move |_, _| {
+            PluginsScrollHarness {
+                ui: low_ui,
+                descriptors,
+                theme,
+                motion: MotionPolicy::low_end(),
+            }
+        });
+        cx.run_until_parked();
+
+        let low_vp = low_state.viewport_bounds();
+        let low_pos = point(
+            low_vp.origin.x + low_vp.size.width * 0.5,
+            low_vp.origin.y + low_vp.size.height * 0.5,
+        );
+        cx.update_window(low_win.into(), |_, window, cx| {
+            window.dispatch_event(
+                ScrollEvent {
+                    position: low_pos,
+                    delta: ScrollDelta::Lines(point(0.0, -4.0)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+        })
+        .expect("dispatch wheel event");
+        cx.run_until_parked();
+
+        let low_y = f32::from(low_state.scroll_px_offset_for_scrollbar().y);
+        assert!(
+            (low_y + 80.0).abs() < 2.0,
+            "low-end policy must snap immediately to -80px, got {low_y}"
+        );
+        let low_raf = low_win
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("simulate_next_frame");
+        assert_eq!(low_raf, 0, "low-end policy must schedule 0 RAFs");
     }
 }

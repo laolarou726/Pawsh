@@ -14,6 +14,7 @@ use gpui_kit::{
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{Banner, Button, ButtonVariant, Card, ControlSize, Modal, Tone};
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -179,7 +180,8 @@ fn render_tls_cert_modal(
                 .text_size(ui_rem(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
-                .child(info.fingerprint_display.clone()),
+                .child(info.fingerprint_display.clone())
+                .smooth_scroll(),
         );
 
     if let Some(ref prev) = info.previous_fingerprint_display {
@@ -200,7 +202,8 @@ fn render_tls_cert_modal(
                     .whitespace_nowrap()
                     .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
-                    .child(prev.clone()),
+                    .child(prev.clone())
+                    .smooth_scroll(),
             );
     }
 

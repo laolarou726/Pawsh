@@ -19,6 +19,7 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, EmptyState,
     IconButton, ListRow, Modal, Slider, TextInput, Tone, VirtualList,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, IconName, MotionPolicy, ResolvedTheme, SliderPickHandler, WhenExt,
@@ -736,7 +737,7 @@ fn render_terminal_snapshot_preview(
             canvas = canvas.child(render_snapshot_row(row_idx, row, theme));
         }
     }
-    canvas.into_any_element()
+    canvas.smooth_scroll().into_any_element()
 }
 
 fn render_snapshot_row(row_idx: usize, row: &TerminalRow, theme: &ResolvedTheme) -> AnyElement {

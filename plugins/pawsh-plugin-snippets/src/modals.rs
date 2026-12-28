@@ -24,6 +24,7 @@ use pawsh_ui::components::{
     SegmentedPillStyle, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone, VirtualList,
     VirtualScrollHandle,
 };
+use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -422,7 +423,7 @@ pub fn render_param_prompt_modal(
                             )),
                         );
                     }
-                    box_el = box_el.child(opts);
+                    box_el = box_el.child(opts.smooth_scroll().motion(motion));
                 }
                 box_el.into_any_element()
             }
@@ -497,7 +498,9 @@ pub fn render_param_prompt_modal(
                 .font_family(platform_mono_font())
                 .text_size(ui_rem(12.0))
                 .text_color(ct.text)
-                .child(prompt.rendered_preview()),
+                .child(prompt.rendered_preview())
+                .smooth_scroll()
+                .motion(motion),
         );
 
     let mode_sink = Rc::clone(sink);

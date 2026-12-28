@@ -14,16 +14,16 @@ use crate::i18n::AppSettingsKey;
 use crate::workbench::actions::{CoreActionDefault, core_default_keybindings};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, Keystroke, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, div, px,
-    uniform_list,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, IconButton, SearchInput,
     SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, TextEditState, Tone,
+    VirtualList, VirtualScrollHandle,
 };
 use pawsh_config::{KeybindingConflict, KeybindingOverride, KeybindingPlatform, KeybindingsConfig};
 use pawsh_core::I18nSnapshot;
-use pawsh_motion::MotionPolicy;
+use pawsh_motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_plugin_api::{CommandRegistry, CommandSpec};
 use pawsh_ui::icons::IconName;
 use pawsh_ui::ui_rem;
@@ -84,7 +84,7 @@ pub struct CoreKeybindingsUiState {
     /// Action/command ID currently capturing a live keystroke chord (`None` when idle).
     pub recording_action_id: Option<String>,
     #[doc(hidden)]
-    pub scroll_handle: UniformListScrollHandle,
+    pub scroll_handle: VirtualScrollHandle,
     #[doc(hidden)]
     pub filter_cache: Rc<RefCell<Option<KeybindingsFilterCache>>>,
 }
@@ -648,7 +648,9 @@ pub fn render_keybindings_tab(
                             .icon(IconName::Search)
                             .motion(*motion),
                     ),
-                ),
+                )
+                .smooth_scroll()
+                .motion(*motion),
         );
     } else {
         let row_h = if ct.metrics.row_pad_y <= 5.0 {
@@ -663,26 +665,33 @@ pub fn render_keybindings_tab(
         let motion_copy = *motion;
         let on_action_rc = Rc::clone(on_action);
 
-        let vlist = uniform_list("core-kb-vlist", rows_rc.len(), move |range, _w, _cx| {
-            let mut out = Vec::with_capacity(range.len());
-            for idx in range {
-                if let Some(row) = rows_rc.get(idx) {
-                    let is_recording = rec_id_opt.as_deref().is_some_and(|id| id == row.action_id);
-                    out.push(div().w_full().h(ui_rem(row_h)).pb(ui_rem(5.0)).child(
-                        render_keybinding_row(
-                            row,
-                            is_recording,
-                            is_macos,
-                            &i18n_owned,
-                            &theme_rc,
-                            &motion_copy,
-                            &on_action_rc,
-                        ),
-                    ));
+        let vlist = VirtualList::uniform(
+            "core-kb-vlist",
+            rows_rc.len(),
+            ui_rem(row_h),
+            move |range, _w, _cx| {
+                let mut out = Vec::with_capacity(range.len());
+                for idx in range {
+                    if let Some(row) = rows_rc.get(idx) {
+                        let is_recording =
+                            rec_id_opt.as_deref().is_some_and(|id| id == row.action_id);
+                        out.push(div().w_full().h(ui_rem(row_h)).pb(ui_rem(5.0)).child(
+                            render_keybinding_row(
+                                row,
+                                is_recording,
+                                is_macos,
+                                &i18n_owned,
+                                &theme_rc,
+                                &motion_copy,
+                                &on_action_rc,
+                            ),
+                        ));
+                    }
                 }
-            }
-            out
-        })
+                out
+            },
+        )
+        .motion(*motion)
         .track_scroll(&ui_state.scroll_handle)
         .flex_1()
         .min_h(px(0.0))

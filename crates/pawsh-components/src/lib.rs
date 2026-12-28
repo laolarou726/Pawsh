@@ -88,8 +88,9 @@ pub use tokens::{
 };
 pub use virtual_list::{
     DEFAULT_DYNAMIC_LIST_OVERDRAW_PX, DEFAULT_VIRTUAL_OVERSCAN, DynamicList, PrefixHeights,
-    VirtualList, VirtualScrollHandle, compute_scroll_target_top, compute_uniform_ranges,
-    compute_uniform_total_height, virtual_row_id,
+    VirtualList, VirtualScrollHandle, compute_dynamic_list_scroll_bounds,
+    compute_scroll_target_top, compute_uniform_ranges, compute_uniform_total_height,
+    virtual_row_id,
 };
 
 #[cfg(test)]

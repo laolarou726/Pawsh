@@ -9,12 +9,12 @@ use crate::icons::{ICON_SM, IconName, render_icon};
 use crate::theme_runtime::{rgb_to_hsla, swatch_dot_border};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px, uniform_list,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_components::{
     Button, ButtonVariant, Chip, CollapsibleSection, ControlSize, Divider, FormField,
     NumericStepper, SegmentedControl, SegmentedItem, SegmentedPillStyle, Slider, SliderPickHandler,
-    TextInput, ui_rem,
+    TextInput, VirtualList, ui_rem,
 };
 use pawsh_core::{AppearanceOverrides, BackgroundImageFit, CursorShape, f32_to_u8_clamped};
 use pawsh_plugin_api::ThemeCatalogEntry;
@@ -145,7 +145,7 @@ fn render_theme_picker_field(
     });
     cells.extend(catalog.into_iter().map(ThemePickerCell::Entry));
 
-    // Pack into uniform 2-column rows for smooth O(visible) `uniform_list` virtualization
+    // Pack into uniform 2-column rows for smooth O(visible) `VirtualList` virtualization
     // even when 50–200+ built-in & custom themes are installed.
     let row_count = cells.len().div_ceil(2);
     let cells_rc = Rc::new(cells);
@@ -153,9 +153,10 @@ fn render_theme_picker_field(
     let id_prefix = props.id_prefix;
     let on_action_rc = Rc::clone(on_action);
 
-    let list_el = uniform_list(
+    let list_el = VirtualList::uniform(
         SharedString::from(format!("{id_prefix}-appearance-theme-list")),
         row_count,
+        ui_rem(33.0),
         move |range, _window, _cx| {
             let mut rows = Vec::with_capacity(range.len());
             let ct = &theme_rc.components;
@@ -329,11 +330,11 @@ fn render_theme_picker_field(
             rows
         },
     )
-    .with_sizing_behavior(ListSizingBehavior::Infer)
+    .sizing_behavior(ListSizingBehavior::Infer)
+    .motion(motion)
     .w_full()
     .max_h(ui_rem(148.0));
 
-    let _ = motion;
     FormField::new(labels.theme_label.clone(), ct)
         .child(list_el)
         .into_any_element()

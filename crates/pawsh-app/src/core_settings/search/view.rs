@@ -2,11 +2,11 @@ use crate::i18n::AppSettingsKey;
 use gpui_kit::{
     AnyElement, Bounds, ElementId, FontWeight, HighlightStyle, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, ScrollHandle, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, canvas, div, point, px, uniform_list,
+    StatefulInteractiveElement, Styled, StyledText, canvas, div, point, px,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, EmptyState, Icon, IconButton,
-    IconSource, Tone,
+    IconSource, Tone, VirtualList,
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_motion::{MotionPolicy, lerp_hsla, with_hover_motion};
@@ -244,9 +244,10 @@ pub fn render_settings_search_pane(
     let motion_copy = *motion;
     let on_action_rc = Rc::clone(on_action);
 
-    let vlist = uniform_list(
+    let vlist = VirtualList::uniform(
         "settings-search-vlist",
         item_count,
+        ui_rem(row_outer_h),
         move |range, _w, _cx| {
             let ct = &theme_rc.components;
             let highlight_bg = theme_rc.accent.alpha(if ct.is_light { 0.20 } else { 0.26 });
@@ -465,6 +466,7 @@ pub fn render_settings_search_pane(
             out
         },
     )
+    .motion(*motion)
     .track_scroll(&search_ui.results_scroll)
     .flex_1()
     .min_h(px(0.0))

@@ -514,7 +514,9 @@ pub fn render_connection_overlay(
                 .overflow_y_scroll()
                 .text_size(ui_rem(12.0))
                 .text_color(theme.text_muted)
-                .child(detail),
+                .child(detail)
+                .smooth_scroll()
+                .motion(motion),
         );
     }
 
