@@ -584,6 +584,16 @@ mod tests {
                 assert!(snippet.contains("133;B"), "{} missing 133;B", shell.label());
             }
         }
+
+        // Bash snippet must preserve Bash 5.1+ array PROMPT_COMMAND, newline-join string
+        // PROMPT_COMMAND (safe with `# comments` and trailing `&`), chain pre-existing DEBUG
+        // traps, and guard against `set -u` / `set -e`.
+        let bash = ShellKind::Bash.integration_snippet();
+        assert!(bash.contains("declare -p PROMPT_COMMAND"));
+        assert!(bash.contains(r#"${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"}"#));
+        assert!(bash.contains("__pawsh_orig_debug_trap"));
+        assert!(bash.contains("return 0"));
+        assert!(!bash.contains("PROMPT_COMMAND=\"__pawsh_precmd;"));
     }
 
     #[test]

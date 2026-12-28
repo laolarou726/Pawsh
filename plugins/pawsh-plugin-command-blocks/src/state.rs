@@ -62,30 +62,69 @@ impl ShellKind {
   __pawsh_osc133_loaded=1
   __pawsh_initialized=0
   __pawsh_at_prompt=0
+  __pawsh_cmd_executed=0
+  __pawsh_last_ec=0
+  __pawsh_orig_debug_trap=""
+  __pawsh_trap_line="$(builtin trap -p DEBUG 2>/dev/null || true)"
+  if [[ -n "$__pawsh_trap_line" && "$__pawsh_trap_line" != *__pawsh_preexec* ]]; then
+    __pawsh_orig_debug_trap="${__pawsh_trap_line#trap -- \'}"
+    __pawsh_orig_debug_trap="${__pawsh_orig_debug_trap%\' DEBUG}"
+    __pawsh_orig_debug_trap="${__pawsh_orig_debug_trap//\'\\\'\'/\'}"
+  fi
+  unset __pawsh_trap_line
   __pawsh_preexec() {
-    if [[ "$__pawsh_at_prompt" == "1" && "${BASH_COMMAND}" != *__pawsh_* ]]; then
-      __pawsh_at_prompt=0
-      printf '\e]133;C\a'
+    if [[ "${__pawsh_at_prompt:-0}" == "1" ]]; then
+      case "${BASH_COMMAND:-}" in
+        __pawsh_precmd*|__pawsh_ready*) ;;
+        *)
+          __pawsh_at_prompt=0
+          __pawsh_cmd_executed=1
+          builtin printf '\e]133;C\a'
+          ;;
+      esac
     fi
+    if [[ -n "${__pawsh_orig_debug_trap:-}" ]]; then
+      builtin eval "$__pawsh_orig_debug_trap"
+    fi
+    return 0
   }
   __pawsh_precmd() {
-    local ec=$?
+    __pawsh_last_ec=$?
     __pawsh_at_prompt=0
-    if [[ "$__pawsh_initialized" == "1" ]]; then
-      printf '\e]133;D;%s\a' "$ec"
+    if [[ "${__pawsh_initialized:-0}" == "1" ]]; then
+      if [[ "${__pawsh_cmd_executed:-0}" == "1" ]]; then
+        builtin printf '\e]133;D;%s\a' "$__pawsh_last_ec"
+      fi
+      __pawsh_cmd_executed=0
     fi
     __pawsh_initialized=1
-    printf '\e]7;file://%s%s\a\e]133;A\a' "${HOSTNAME:-localhost}" "$PWD"
+    builtin printf '\e]7;file://%s%s\a\e]133;A\a' "${HOSTNAME:-localhost}" "${PWD:-}"
+    return $__pawsh_last_ec
   }
-  __pawsh_ready() { __pawsh_at_prompt=1; }
-  trap '__pawsh_preexec' DEBUG
-  __pawsh_pc="${PROMPT_COMMAND%;}"
-  __pawsh_pc="${__pawsh_pc#;}"
-  PROMPT_COMMAND="__pawsh_precmd${__pawsh_pc:+;$__pawsh_pc};__pawsh_ready"
-  unset __pawsh_pc
-  if [[ "$PS1" != *"133;B"* ]]; then
-    PS1="${PS1}\[\e]133;B\a\]"
+  __pawsh_ready() {
+    if [[ "${PS1:-}" != *"]133;B"* ]]; then
+      PS1="${PS1:-}\[\e]133;B\a\]"
+    fi
+    __pawsh_at_prompt=1
+    return "${__pawsh_last_ec:-0}"
+  }
+  if [[ "$(builtin declare -p PROMPT_COMMAND 2>/dev/null || true)" == "declare -a"* ]]; then
+    PROMPT_COMMAND=("__pawsh_precmd" ${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"} "__pawsh_ready")
+  else
+    __pawsh_pc="${PROMPT_COMMAND:-}"
+    while [[ "$__pawsh_pc" == [[:space:]\;]* ]]; do __pawsh_pc="${__pawsh_pc#?}"; done
+    while [[ "$__pawsh_pc" == *[[:space:]\;] ]]; do __pawsh_pc="${__pawsh_pc%?}"; done
+    if [[ -n "$__pawsh_pc" ]]; then
+      PROMPT_COMMAND="__pawsh_precmd
+${__pawsh_pc}
+__pawsh_ready"
+    else
+      PROMPT_COMMAND="__pawsh_precmd
+__pawsh_ready"
+    fi
+    unset __pawsh_pc
   fi
+  builtin trap '__pawsh_preexec' DEBUG
 fi"#
             }
             Self::Zsh => {

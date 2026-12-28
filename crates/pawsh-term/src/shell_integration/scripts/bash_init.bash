@@ -1,7 +1,7 @@
 # Pawsh shell integration for Bash (compatible with Bash 3.2+ and Bash 5.1+ array PROMPT_COMMAND)
 # Emits OSC 133 (A/B/C/D), URL-encoded OSC 7 CWD, and OSC 1337 SetUserVar.
 [[ $- == *i* ]] || return 0
-if [[ -n "${PAWSH_SHELL_INTEGRATION:-}" ]]; then
+if [[ -n "${__pawsh_osc133_loaded:-}" ]]; then
   return 0
 fi
 export PAWSH_SHELL_INTEGRATION=1
@@ -13,7 +13,8 @@ __pawsh_last_ec=0
 
 __pawsh_urlencode() {
   local LC_ALL=C
-  local input="$1" out="" i len=${#1} ch ord hex
+  local input="${1:-}" out="" i ch ord hex
+  local len=${#input}
   for (( i = 0; i < len; i++ )); do
     ch="${input:i:1}"
     case "$ch" in
@@ -31,7 +32,8 @@ __pawsh_urlencode() {
 __pawsh_b64encode() {
   local LC_ALL=C
   local alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-  local input="$1" len=${#1} i=0 b0 b1 b2 o0 o1 o2 o3 out=""
+  local input="${1:-}" i=0 b0 b1 b2 o0 o1 o2 o3 out=""
+  local len=${#input}
   while (( i < len )); do
     builtin printf -v b0 '%d' "'${input:i:1}"
     b0=$(( b0 & 0xFF ))
@@ -83,7 +85,6 @@ fi
 unset __pawsh_trap_line
 
 __pawsh_preexec() {
-  local __pawsh_ec=$?
   if [[ "${__pawsh_at_prompt:-0}" == "1" ]]; then
     case "${BASH_COMMAND:-}" in
       __pawsh_precmd*|__pawsh_ready*) ;;
@@ -97,7 +98,7 @@ __pawsh_preexec() {
   if [[ -n "${__pawsh_orig_debug_trap:-}" ]]; then
     builtin eval "$__pawsh_orig_debug_trap"
   fi
-  return $__pawsh_ec
+  return 0
 }
 
 __pawsh_precmd() {
@@ -111,11 +112,11 @@ __pawsh_precmd() {
   else
     __pawsh_initialized=1
     builtin printf '\033]1337;SetUserVar=pawsh_shell=YmFzaA==\007'
-    [[ -n "${USER:-}" ]] && pawsh_set_user_var "pawsh_user" "$USER"
-    [[ -n "${HOSTNAME:-}" ]] && pawsh_set_user_var "pawsh_host" "$HOSTNAME"
+    if [[ -n "${USER:-}" ]]; then pawsh_set_user_var "pawsh_user" "$USER"; fi
+    if [[ -n "${HOSTNAME:-}" ]]; then pawsh_set_user_var "pawsh_host" "$HOSTNAME"; fi
   fi
-  __pawsh_urlencode "$PWD"
-  builtin printf '\033]7;file://%s%s\007\033]133;A\007' "${HOSTNAME:-localhost}" "${__PAWSH_URLENC:-$PWD}"
+  __pawsh_urlencode "${PWD:-}"
+  builtin printf '\033]7;file://%s%s\007\033]133;A\007' "${HOSTNAME:-localhost}" "${__PAWSH_URLENC:-${PWD:-}}"
   return $__pawsh_last_ec
 }
 
@@ -127,18 +128,21 @@ __pawsh_ready() {
   return "${__pawsh_last_ec:-0}"
 }
 
-builtin trap '__pawsh_preexec' DEBUG
-
-if [[ "$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
-  PROMPT_COMMAND=("__pawsh_precmd" "${PROMPT_COMMAND[@]}" "__pawsh_ready")
+if [[ "$(builtin declare -p PROMPT_COMMAND 2>/dev/null || true)" == "declare -a"* ]]; then
+  PROMPT_COMMAND=("__pawsh_precmd" ${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"} "__pawsh_ready")
 else
   __pawsh_pc="${PROMPT_COMMAND:-}"
   while [[ "$__pawsh_pc" == [[:space:]\;]* ]]; do __pawsh_pc="${__pawsh_pc#?}"; done
   while [[ "$__pawsh_pc" == *[[:space:]\;] ]]; do __pawsh_pc="${__pawsh_pc%?}"; done
   if [[ -n "$__pawsh_pc" ]]; then
-    PROMPT_COMMAND="__pawsh_precmd;${__pawsh_pc};__pawsh_ready"
+    PROMPT_COMMAND="__pawsh_precmd
+${__pawsh_pc}
+__pawsh_ready"
   else
-    PROMPT_COMMAND="__pawsh_precmd;__pawsh_ready"
+    PROMPT_COMMAND="__pawsh_precmd
+__pawsh_ready"
   fi
   unset __pawsh_pc
 fi
+
+builtin trap '__pawsh_preexec' DEBUG

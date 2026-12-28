@@ -869,3 +869,95 @@ fn multiline_zero_output_dangling_running_and_decawm_off_invariants() {
         "writing past last column with DECAWM off must not advance abs_line_zero"
     );
 }
+
+#[test]
+fn remote_ssh_bootstrap_prompt_redraw_osc7_and_osc133_activate_command_blocks_cleanly() {
+    // Reproduces the exact stream emitted by Pawsh's remote SSH shell integration after
+    // `BootstrapEchoFilter` strips the bootstrap command on a Debian root session:
+    // 1) MOTD + initial un-integrated `root@localhost:~# ` prompt
+    // 2) First `__pawsh_precmd` erases the pre-bootstrap prompt line in-place (`\r\x1b[2K`),
+    //    sets OSC 1337 user vars + OSC 7 `/root`, and emits OSC 133;A / prompt / 133;B
+    // 3) User runs `cd /opt && ls` (exit 0) and `ll` (exit 127)
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 24), 200);
+
+    engine.process_bytes(
+        b"Linux localhost 5.10.0-34-amd64 #1 SMP Debian 5.10.234-1 x86_64\r\n\
+          You have new mail.\r\n\
+          Last login: Mon Dec 28 20:45:09 2026 from 142.249.36.198\r\n\
+          root@localhost:~# ",
+    );
+    // Before bootstrap completes, no OSC 133 command blocks exist yet.
+    assert_eq!(engine.command_blocks(), []);
+
+    // First post-bootstrap precmd replaces the stale prompt in-place (`\r\x1b[2K`) and activates OSC 133.
+    engine.process_bytes(
+        b"\r\x1b[2K\
+          \x1b]1337;SetUserVar=pawsh_shell=YmFzaA==\x07\
+          \x1b]1337;SetUserVar=pawsh_user=cm9vdA==\x07\
+          \x1b]1337;SetUserVar=pawsh_host=bG9jYWxob3N0\x07\
+          \x1b]7;file://localhost/root\x07\
+          \x1b]133;A\x07root@localhost:~# \x1b]133;B\x07",
+    );
+    assert_eq!(engine.cwd(), Some("/root"));
+    assert_eq!(engine.command_blocks().len(), 1);
+    assert_eq!(
+        grid_abs_line_text(&engine, engine.command_blocks()[0].prompt_start_abs_line),
+        "root@localhost:~#",
+        "in-place CR+EL2 redraw must replace the pre-bootstrap prompt cleanly without duplication"
+    );
+
+    // Command 1: `cd /opt` (exit 0, empty output, updates OSC 7 CWD to `/opt`).
+    engine.process_bytes(
+        b"cd /opt\r\n\
+          \x1b]133;C\x07\
+          \x1b]133;D;0\x07\
+          \x1b]7;file://localhost/opt\x07\
+          \x1b]133;A\x07root@localhost:/opt# \x1b]133;B\x07",
+    );
+    assert_eq!(engine.cwd(), Some("/opt"));
+
+    // Command 2: `ll` -> `-bash: ll: command not found` (exit 127).
+    engine.process_bytes(
+        b"ll\r\n\
+          \x1b]133;C\x07-bash: ll: command not found\r\n\
+          \x1b]133;D;127\x07\
+          \x1b]7;file://localhost/opt\x07\
+          \x1b]133;A\x07root@localhost:/opt# \x1b]133;B\x07",
+    );
+
+    assert_blocks_strictly_monotonic(&engine);
+    let blocks = engine.command_blocks();
+    assert_eq!(blocks.len(), 3, "expected cd, ll, and active prompt blocks");
+
+    assert_eq!(blocks[0].command_text, "cd /opt");
+    assert_eq!(
+        blocks[0].state,
+        CommandBlockState::Finished { exit_code: Some(0) }
+    );
+    assert_eq!(blocks[0].cwd.as_deref(), Some("/root"));
+
+    assert_eq!(blocks[1].command_text, "ll");
+    assert_eq!(
+        blocks[1].state,
+        CommandBlockState::Finished {
+            exit_code: Some(127)
+        }
+    );
+    assert_eq!(blocks[1].cwd.as_deref(), Some("/opt"));
+    assert_eq!(
+        engine.extract_block_output(blocks[1].id).as_deref(),
+        Some("-bash: ll: command not found")
+    );
+
+    assert_eq!(blocks[2].state, CommandBlockState::Prompting);
+    assert_eq!(blocks[2].cwd.as_deref(), Some("/opt"));
+    assert!(engine.has_osc133());
+    let prompt_events = engine.take_block_events();
+    assert!(
+        prompt_events.iter().any(|(_, m)| *m
+            == Osc133Marker::CommandFinished {
+                exit_code: Some(127)
+            }),
+        "OSC 133 events must be emitted for remote SSH command blocks"
+    );
+}

@@ -24,9 +24,10 @@ use crate::transport::jump::{JumpHostResolver, resolve_jump_chain};
 use crate::transport::proxy::{SshByteStream, dial_with_proxy};
 use crate::transport::proxy_command::ProxyCommandStream;
 use crate::transport::shell_integration::{
-    BOOTSTRAP_ECHO_FILTER_TIMEOUT, BootstrapEchoFilter, BootstrapStreamSender,
+    BOOTSTRAP_ECHO_FILTER_TIMEOUT, BootstrapEchoFilter, BootstrapStreamSender, PromptReadyAction,
+    RemotePromptDetector, RemoteShellKind, build_fish_remote_source_command,
     build_in_memory_bootstrap_command, build_remote_install_exec_command,
-    build_remote_source_command, generate_bootstrap_nonce,
+    build_remote_source_command, generate_bootstrap_nonce, parse_remote_shell_probe_stdout,
 };
 use crate::transport::x11::{X11ForwardingConfig, resolve_process_pty_env_vars_tagged};
 use crate::types::{
@@ -421,12 +422,22 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
         // Forward any early shell output observed while awaiting `request_shell` reply.
         for chunk in early_output {
             let now = Instant::now();
+            if let Some(ref mut detector) = bootstrap.prompt_detector {
+                match detector.observe(&chunk, now) {
+                    PromptReadyAction::AlreadyIntegrated | PromptReadyAction::AbortUnsafe => {
+                        bootstrap.cancel_pending();
+                    }
+                    PromptReadyAction::Wait | PromptReadyAction::InjectNow => {}
+                }
+            }
             let to_send = if let Some(ref mut filter) = bootstrap.echo_filter {
+                let was_ready = filter.ready_seen();
                 let filtered = filter.filter_chunk(&chunk, now);
-                if filter.ready_seen()
-                    && let Some(ref mut sender) = bootstrap.sender
-                {
-                    sender.mark_ready(now);
+                if !was_ready && filter.ready_seen() {
+                    filter.refresh_deadline(now);
+                    if let Some(ref mut sender) = bootstrap.sender {
+                        sender.mark_ready(now);
+                    }
                 }
                 if !filter.is_active() {
                     bootstrap.echo_filter = None;
@@ -444,14 +455,27 @@ pub(crate) async fn run_ssh_session(cfg: SessionDriverConfig) {
             }
         }
 
-        // Flush any buffered input typed during a silent reconnect (deferring behind active
-        // multi-chunk remote shell-integration streaming so bytes never interleave inside base64).
+        // Flush any buffered input typed during a silent reconnect (cancelling deferred pre-prompt
+        // bootstrap so we never inject into user input, or deferring behind active streaming).
         if !pending_writes.is_empty() {
             let drained = std::mem::take(&mut pending_writes);
-            if bootstrap.has_pending_sender() {
+            if bootstrap.has_pending_prompt_bootstrap() {
+                bootstrap.cancel_pending();
+                for deferred in bootstrap.take_all_deferred() {
+                    let _ = channel.data_bytes(deferred).await;
+                }
+                let _ = channel.data_bytes(drained).await;
+            } else if bootstrap.has_pending_sender() {
                 bootstrap.deferred_writes.push(drained);
             } else {
+                for deferred in bootstrap.take_all_deferred() {
+                    let _ = channel.data_bytes(deferred).await;
+                }
                 let _ = channel.data_bytes(drained).await;
+            }
+        } else if !bootstrap.is_waiting_or_streaming() {
+            for deferred in bootstrap.take_all_deferred() {
+                let _ = channel.data_bytes(deferred).await;
             }
         }
 
@@ -713,24 +737,69 @@ struct ShellOpenParams<'a> {
     reply_timeout: Duration,
 }
 
+struct PendingBootstrap {
+    nonce: String,
+    command: String,
+}
+
 #[derive(Default)]
 struct BootstrapSessionState {
+    prompt_detector: Option<RemotePromptDetector>,
+    pending: Option<PendingBootstrap>,
     echo_filter: Option<BootstrapEchoFilter>,
     sender: Option<BootstrapStreamSender>,
+    deferred_startup_writes: Vec<Vec<u8>>,
     deferred_writes: Vec<Vec<u8>>,
 }
 
 impl BootstrapSessionState {
+    fn arm(&mut self, nonce: String, command: String, now: Instant) {
+        self.prompt_detector = Some(RemotePromptDetector::new(now));
+        self.pending = Some(PendingBootstrap { nonce, command });
+    }
+
+    fn has_pending_prompt_bootstrap(&self) -> bool {
+        self.pending.is_some()
+            && self
+                .prompt_detector
+                .as_ref()
+                .is_some_and(RemotePromptDetector::is_waiting)
+    }
+
     fn has_pending_sender(&self) -> bool {
         self.sender
             .as_ref()
             .is_some_and(BootstrapStreamSender::is_pending)
     }
 
+    fn is_waiting_or_streaming(&self) -> bool {
+        self.has_pending_prompt_bootstrap() || self.has_pending_sender()
+    }
+
+    fn next_prompt_wakeup(&self) -> Option<Instant> {
+        self.prompt_detector
+            .as_ref()
+            .and_then(RemotePromptDetector::next_wakeup)
+    }
+
     fn next_sender_wakeup(&self) -> Option<Instant> {
         self.sender
             .as_ref()
             .and_then(BootstrapStreamSender::next_wakeup)
+    }
+
+    fn cancel_pending(&mut self) {
+        if let Some(ref mut det) = self.prompt_detector {
+            det.cancel();
+        }
+        self.prompt_detector = None;
+        self.pending = None;
+    }
+
+    fn take_all_deferred(&mut self) -> Vec<Vec<u8>> {
+        let mut out = std::mem::take(&mut self.deferred_startup_writes);
+        out.extend(std::mem::take(&mut self.deferred_writes));
+        out
     }
 }
 
@@ -967,6 +1036,29 @@ async fn open_interactive_shell(
         return Ok((channel, early_output, bootstrap, pty_allocated));
     }
 
+    // For `InstallRemote` on an interactive PTY session, install the remote script over a
+    // dedicated `exec` channel BEFORE starting the shell so shell output never piles up unread
+    // while installation runs, and detect the remote login shell (`bash`/`zsh`/`fish`/unsupported).
+    let mut installed_shell: Option<Option<RemoteShellKind>> = None;
+    if pty_allocated
+        && profile.remote_shell_integration == RemoteShellIntegrationMode::InstallRemote
+    {
+        let install_timeout = reply_timeout.max(Duration::from_secs(5));
+        match install_remote_shell_integration(handle, install_timeout).await {
+            Ok(detected_shell) => {
+                installed_shell = Some(detected_shell);
+            }
+            Err(detail) => {
+                emit_session_warnings(
+                    session_id,
+                    &profile.host,
+                    vec![SshSessionWarningKind::RemoteShellIntegrationFailed { detail }],
+                    control_tx,
+                );
+            }
+        }
+    }
+
     channel.request_shell(true).await.map_err(|err| {
         TransportError::ConnectionFailed(format!("failed to start remote shell: {err}"))
     })?;
@@ -992,59 +1084,36 @@ async fn open_interactive_shell(
         }
     }
 
-    match profile.remote_shell_integration {
-        RemoteShellIntegrationMode::Off => {}
-        RemoteShellIntegrationMode::InjectMemory => {
-            let nonce = generate_bootstrap_nonce();
-            let cmd = build_in_memory_bootstrap_command(&nonce);
-            let now = Instant::now();
-            let mut sender = BootstrapStreamSender::new(&cmd, now);
-            if let Some(initial) = sender.take_initial_chunk() {
-                if let Err(err) = channel.data_bytes(initial).await {
-                    tracing::warn!(
-                        %session_id,
-                        host = %profile.host,
-                        %err,
-                        "failed to send in-memory remote shell integration bootstrap header"
-                    );
-                } else {
-                    bootstrap.echo_filter = Some(BootstrapEchoFilter::new(
-                        &nonce,
-                        BOOTSTRAP_ECHO_FILTER_TIMEOUT,
-                    ));
-                    if sender.is_pending() {
-                        bootstrap.sender = Some(sender);
-                    }
-                }
+    if pty_allocated {
+        let now = Instant::now();
+        match profile.remote_shell_integration {
+            RemoteShellIntegrationMode::Off => {}
+            RemoteShellIntegrationMode::InjectMemory => {
+                let nonce = generate_bootstrap_nonce();
+                let cmd = build_in_memory_bootstrap_command(&nonce);
+                bootstrap.arm(nonce, cmd, now);
             }
-        }
-        RemoteShellIntegrationMode::InstallRemote => {
-            let install_timeout = reply_timeout.max(Duration::from_secs(5));
-            match install_remote_shell_integration(handle, install_timeout).await {
-                Ok(()) => {
-                    let nonce = generate_bootstrap_nonce();
-                    let cmd = build_remote_source_command(&nonce);
-                    if let Err(err) = channel.data_bytes(cmd.into_bytes()).await {
-                        tracing::warn!(
-                            %session_id,
-                            host = %profile.host,
-                            %err,
-                            "failed to source installed remote shell integration script"
-                        );
-                    } else {
-                        bootstrap.echo_filter = Some(BootstrapEchoFilter::new(
-                            &nonce,
-                            BOOTSTRAP_ECHO_FILTER_TIMEOUT,
-                        ));
+            RemoteShellIntegrationMode::InstallRemote => {
+                if let Some(detected_shell) = installed_shell {
+                    match detected_shell {
+                        Some(RemoteShellKind::Unsupported) => {
+                            tracing::debug!(
+                                %session_id,
+                                host = %profile.host,
+                                "skipping remote shell integration source on unsupported login shell"
+                            );
+                        }
+                        Some(RemoteShellKind::Fish) => {
+                            let nonce = generate_bootstrap_nonce();
+                            let cmd = build_fish_remote_source_command(&nonce);
+                            bootstrap.arm(nonce, cmd, now);
+                        }
+                        _ => {
+                            let nonce = generate_bootstrap_nonce();
+                            let cmd = build_remote_source_command(&nonce);
+                            bootstrap.arm(nonce, cmd, now);
+                        }
                     }
-                }
-                Err(detail) => {
-                    emit_session_warnings(
-                        session_id,
-                        &profile.host,
-                        vec![SshSessionWarningKind::RemoteShellIntegrationFailed { detail }],
-                        control_tx,
-                    );
                 }
             }
         }
@@ -1054,8 +1123,8 @@ async fn open_interactive_shell(
         let trimmed = startup_cmd.trim();
         if !trimmed.is_empty() {
             let payload = format!("{trimmed}\n").into_bytes();
-            if bootstrap.has_pending_sender() {
-                bootstrap.deferred_writes.push(payload);
+            if bootstrap.is_waiting_or_streaming() {
+                bootstrap.deferred_startup_writes.push(payload);
             } else {
                 let _ = channel.data_bytes(payload).await;
             }
@@ -1068,7 +1137,7 @@ async fn open_interactive_shell(
 async fn install_remote_shell_integration(
     handle: &Handle<PawshClientHandler>,
     timeout: Duration,
-) -> Result<(), String> {
+) -> Result<Option<RemoteShellKind>, String> {
     let deadline = tokio::time::Instant::now() + timeout;
     let remaining = || {
         deadline
@@ -1087,6 +1156,7 @@ async fn install_remote_shell_integration(
         .map_err(|_| "timed out starting remote install command".to_string())?
         .map_err(|err| format!("failed to send remote install exec request: {err}"))?;
 
+    let mut stdout_buf = Vec::new();
     let mut stderr_buf = Vec::new();
     let mut exit_status: Option<u32> = None;
 
@@ -1098,6 +1168,12 @@ async fn install_remote_shell_integration(
         match tokio::time::timeout(rem, exec_ch.wait()).await {
             Ok(Some(ChannelMsg::Failure)) => {
                 return Err("SSH server rejected exec request for remote install".to_string());
+            }
+            Ok(Some(ChannelMsg::Data { data })) => {
+                if stdout_buf.len() < 4096 {
+                    let take = (4096 - stdout_buf.len()).min(data.len());
+                    stdout_buf.extend_from_slice(&data[..take]);
+                }
             }
             Ok(Some(ChannelMsg::ExtendedData { data, .. })) => {
                 if stderr_buf.len() < 512 {
@@ -1117,7 +1193,7 @@ async fn install_remote_shell_integration(
     }
 
     match exit_status {
-        Some(0) => Ok(()),
+        Some(0) => Ok(parse_remote_shell_probe_stdout(&stdout_buf)),
         Some(code) => {
             let stderr = String::from_utf8_lossy(&stderr_buf).trim().to_string();
             if stderr.is_empty() {
@@ -1154,6 +1230,7 @@ async fn run_pty_io_loop(
     let mut exit_signal_reason: Option<String> = None;
 
     loop {
+        let prompt_deadline = bootstrap.next_prompt_wakeup();
         let filter_deadline = bootstrap
             .echo_filter
             .as_ref()
@@ -1161,23 +1238,82 @@ async fn run_pty_io_loop(
         let sender_deadline = bootstrap.next_sender_wakeup();
 
         tokio::select! {
+            () = wait_optional_deadline(prompt_deadline), if prompt_deadline.is_some() => {
+                let now = Instant::now();
+                let action = bootstrap
+                    .prompt_detector
+                    .as_mut()
+                    .map_or(PromptReadyAction::Wait, |det| det.poll(now));
+                match action {
+                    PromptReadyAction::InjectNow => {
+                        bootstrap.prompt_detector = None;
+                        if let Some(pending) = bootstrap.pending.take() {
+                            let mut sender = BootstrapStreamSender::new(&pending.command, now);
+                            if let Some(initial) = sender.take_initial_chunk() {
+                                if let Err(err) = write_half.data_bytes(initial).await {
+                                    tracing::debug!(?err, "SSH bootstrap header write failed");
+                                    let reason = format!("write failed: {err}");
+                                    *disconnect_reason.lock() = Some(reason.clone());
+                                    return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                                }
+                                bootstrap.echo_filter = Some(BootstrapEchoFilter::new(
+                                    &pending.nonce,
+                                    BOOTSTRAP_ECHO_FILTER_TIMEOUT,
+                                ));
+                                if sender.is_pending() {
+                                    bootstrap.sender = Some(sender);
+                                } else {
+                                    for deferred in bootstrap.take_all_deferred() {
+                                        if let Err(err) = write_half.data_bytes(deferred).await {
+                                            tracing::debug!(?err, "SSH deferred write after source failed");
+                                            let reason = format!("write failed: {err}");
+                                            *disconnect_reason.lock() = Some(reason.clone());
+                                            return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PromptReadyAction::AlreadyIntegrated | PromptReadyAction::AbortUnsafe => {
+                        tracing::debug!(
+                            %session_id,
+                            ?action,
+                            "skipping remote shell integration bootstrap"
+                        );
+                        bootstrap.cancel_pending();
+                        for deferred in bootstrap.take_all_deferred() {
+                            if let Err(err) = write_half.data_bytes(deferred).await {
+                                tracing::debug!(?err, "SSH deferred write after skip failed");
+                                let reason = format!("write failed: {err}");
+                                *disconnect_reason.lock() = Some(reason.clone());
+                                return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                            }
+                        }
+                    }
+                    PromptReadyAction::Wait => {}
+                }
+            }
             () = wait_optional_deadline(sender_deadline), if sender_deadline.is_some() => {
                 let now = Instant::now();
                 let mut completed = false;
                 if let Some(ref mut sender) = bootstrap.sender {
-                    if let Some(chunk) = sender.next_due_chunk(now)
-                        && let Err(err) = write_half.data_bytes(chunk).await
-                    {
-                        tracing::debug!(?err, "SSH bootstrap chunk write failed");
-                        let reason = format!("write failed: {err}");
-                        *disconnect_reason.lock() = Some(reason.clone());
-                        return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                    if let Some(chunk) = sender.next_due_chunk(now) {
+                        if let Err(err) = write_half.data_bytes(chunk).await {
+                            tracing::debug!(?err, "SSH bootstrap chunk write failed");
+                            let reason = format!("write failed: {err}");
+                            *disconnect_reason.lock() = Some(reason.clone());
+                            return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                        }
+                        if let Some(ref mut filter) = bootstrap.echo_filter {
+                            filter.refresh_deadline(now);
+                        }
                     }
                     completed = !sender.is_pending();
                 }
                 if completed {
                     bootstrap.sender = None;
-                    for deferred in std::mem::take(&mut bootstrap.deferred_writes) {
+                    for deferred in bootstrap.take_all_deferred() {
                         if let Err(err) = write_half.data_bytes(deferred).await {
                             tracing::debug!(?err, "SSH deferred write failed");
                             let reason = format!("write failed: {err}");
@@ -1203,7 +1339,7 @@ async fn run_pty_io_loop(
                     sender.cancel();
                 }
                 bootstrap.sender = None;
-                for deferred in std::mem::take(&mut bootstrap.deferred_writes) {
+                for deferred in bootstrap.take_all_deferred() {
                     if let Err(err) = write_half.data_bytes(deferred).await {
                         tracing::debug!(?err, "SSH deferred write after timeout failed");
                         let reason = format!("write failed: {err}");
@@ -1216,12 +1352,35 @@ async fn run_pty_io_loop(
                 match msg {
                     Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
                         let now = Instant::now();
+                        if let Some(ref mut detector) = bootstrap.prompt_detector {
+                            match detector.observe(&data, now) {
+                                PromptReadyAction::AlreadyIntegrated
+                                | PromptReadyAction::AbortUnsafe => {
+                                    tracing::debug!(
+                                        %session_id,
+                                        "skipping remote shell integration after observing native OSC 133 or unsafe prompt"
+                                    );
+                                    bootstrap.cancel_pending();
+                                    for deferred in bootstrap.take_all_deferred() {
+                                        if let Err(err) = write_half.data_bytes(deferred).await {
+                                            tracing::debug!(?err, "SSH deferred write after observe skip failed");
+                                            let reason = format!("write failed: {err}");
+                                            *disconnect_reason.lock() = Some(reason.clone());
+                                            return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                                        }
+                                    }
+                                }
+                                PromptReadyAction::Wait | PromptReadyAction::InjectNow => {}
+                            }
+                        }
                         let chunk = if let Some(ref mut filter) = bootstrap.echo_filter {
+                            let was_ready = filter.ready_seen();
                             let filtered = filter.filter_chunk(&data, now);
-                            if filter.ready_seen()
-                                && let Some(ref mut sender) = bootstrap.sender
-                            {
-                                sender.mark_ready(now);
+                            if !was_ready && filter.ready_seen() {
+                                filter.refresh_deadline(now);
+                                if let Some(ref mut sender) = bootstrap.sender {
+                                    sender.mark_ready(now);
+                                }
                             }
                             if !filter.is_active() {
                                 bootstrap.echo_filter = None;
@@ -1276,7 +1435,25 @@ async fn run_pty_io_loop(
             cmd = cmd_rx.recv() => {
                 match cmd {
                     Some(TransportCommand::Write(bytes)) => {
-                        if bootstrap.has_pending_sender() {
+                        if bootstrap.has_pending_prompt_bootstrap() {
+                            // User started typing before bootstrap triggered: cancel deferred
+                            // injection cleanly so we never corrupt the user's command line.
+                            bootstrap.cancel_pending();
+                            for deferred in bootstrap.take_all_deferred() {
+                                if let Err(err) = write_half.data_bytes(deferred).await {
+                                    tracing::debug!(?err, "SSH deferred startup write failed");
+                                    let reason = format!("write failed: {err}");
+                                    *disconnect_reason.lock() = Some(reason.clone());
+                                    return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                                }
+                            }
+                            if let Err(err) = write_half.data_bytes(bytes).await {
+                                tracing::debug!(?err, "SSH channel write failed");
+                                let reason = format!("write failed: {err}");
+                                *disconnect_reason.lock() = Some(reason.clone());
+                                return PtyLoopOutcome::Dropped { reason: Some(reason) };
+                            }
+                        } else if bootstrap.has_pending_sender() {
                             bootstrap.deferred_writes.push(bytes);
                         } else if let Err(err) = write_half.data_bytes(bytes).await {
                             tracing::debug!(?err, "SSH channel write failed");

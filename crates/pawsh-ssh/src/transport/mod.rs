@@ -2107,6 +2107,410 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn ssh_remote_shell_integration_handles_slow_debian_motd_fish_appliances_native_osc133_and_non_pty()
+     {
+        use crate::types::{RemoteShellIntegrationMode, RequestTty};
+
+        #[derive(Clone)]
+        struct ScenarioMockServer {
+            received_shell_data: Arc<Mutex<Vec<u8>>>,
+            received_exec_cmds: Arc<Mutex<Vec<String>>>,
+            exec_stdout: String,
+            /// Ordered `(delay_ms, payload)` bursts emitted by `shell_request`.
+            shell_bursts: Vec<(u64, Vec<u8>)>,
+            /// When true, simulates Readline xenl wrap (`S\rS` / `E\rE`) in echoed markers.
+            wrap_echo: bool,
+        }
+
+        struct ScenarioMockConn {
+            cfg: ScenarioMockServer,
+            channels: HashMap<ChannelId, Channel<ServerMsg>>,
+        }
+
+        impl server::Server for ScenarioMockServer {
+            type Handler = ScenarioMockConn;
+
+            fn new_client(&mut self, _peer_addr: Option<SocketAddr>) -> Self::Handler {
+                ScenarioMockConn {
+                    cfg: self.clone(),
+                    channels: HashMap::new(),
+                }
+            }
+        }
+
+        impl server::Handler for ScenarioMockConn {
+            type Error = russh::Error;
+
+            async fn auth_password(
+                &mut self,
+                user: &str,
+                password: &str,
+            ) -> Result<Auth, Self::Error> {
+                if user == "tester" && password == "pw" {
+                    Ok(Auth::Accept)
+                } else {
+                    Ok(Auth::Reject {
+                        proceed_with_methods: None,
+                        partial_success: false,
+                    })
+                }
+            }
+
+            async fn channel_open_session(
+                &mut self,
+                channel: Channel<ServerMsg>,
+                reply: server::ChannelOpenHandle,
+                _session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                self.channels.insert(channel.id(), channel);
+                reply.accept().await;
+                Ok(())
+            }
+
+            async fn env_request(
+                &mut self,
+                channel: ChannelId,
+                _name: &str,
+                _value: &str,
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                Ok(())
+            }
+
+            async fn pty_request(
+                &mut self,
+                channel: ChannelId,
+                _term: &str,
+                _cols: u32,
+                _rows: u32,
+                _pw: u32,
+                _ph: u32,
+                _modes: &[(russh::Pty, u32)],
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                Ok(())
+            }
+
+            async fn shell_request(
+                &mut self,
+                channel: ChannelId,
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                session.channel_success(channel)?;
+                let handle = session.handle();
+                let bursts = self.cfg.shell_bursts.clone();
+                tokio::spawn(async move {
+                    for (delay_ms, payload) in bursts {
+                        if delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        }
+                        let _ = handle.data(channel, payload).await;
+                    }
+                });
+                Ok(())
+            }
+
+            async fn exec_request(
+                &mut self,
+                channel: ChannelId,
+                data: &[u8],
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                self.cfg
+                    .received_exec_cmds
+                    .lock()
+                    .push(String::from_utf8_lossy(data).into_owned());
+                session.channel_success(channel)?;
+                if !self.cfg.exec_stdout.is_empty() {
+                    session.data(channel, self.cfg.exec_stdout.as_bytes().to_vec())?;
+                }
+                session.exit_status_request(channel, 0)?;
+                session.close(channel)?;
+                Ok(())
+            }
+
+            async fn data(
+                &mut self,
+                channel: ChannelId,
+                data: &[u8],
+                session: &mut ServerSession,
+            ) -> Result<(), Self::Error> {
+                self.cfg.received_shell_data.lock().extend_from_slice(data);
+                let text = String::from_utf8_lossy(data);
+                let mut reply = if self.cfg.wrap_echo {
+                    text.replace("PAWSH_S_", "PAWSH_S\rS_")
+                        .replace("PAWSH_E_", "PAWSH_E\rE_")
+                        .into_bytes()
+                } else {
+                    data.to_vec()
+                };
+                if let Some(idx) = text.find("PAWSH_S_")
+                    && text.contains("'PAWSH_R_'")
+                {
+                    let rest = &text[idx + "PAWSH_S_".len()..];
+                    if let Some(semi) = rest.find(';') {
+                        let nonce = &rest[..semi];
+                        reply.extend_from_slice(format!("PAWSH_R_{nonce}\r\n").as_bytes());
+                    }
+                }
+                if text.contains("PAWSH_E_") {
+                    reply.extend_from_slice(
+                        b"\r\x1b[2K\x1b]133;A\x07root@localhost:~# \x1b]133;B\x07",
+                    );
+                }
+                session.data(channel, reply)?;
+                Ok(())
+            }
+        }
+
+        async fn run_scenario(
+            mode: RemoteShellIntegrationMode,
+            request_tty: RequestTty,
+            exec_stdout: &str,
+            shell_bursts: Vec<(u64, Vec<u8>)>,
+            wrap_echo: bool,
+            early_user_write: Option<&[u8]>,
+            wait_ms: u64,
+        ) -> (String, Vec<String>, String) {
+            let server_key =
+                PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap();
+            let server_pub = server_key.public_key().clone();
+            let shell_data = Arc::new(Mutex::new(Vec::new()));
+            let exec_cmds = Arc::new(Mutex::new(Vec::new()));
+            let mock = ScenarioMockServer {
+                received_shell_data: Arc::clone(&shell_data),
+                received_exec_cmds: Arc::clone(&exec_cmds),
+                exec_stdout: exec_stdout.to_string(),
+                shell_bursts,
+                wrap_echo,
+            };
+            let mut methods = MethodSet::empty();
+            methods.push(MethodKind::Password);
+            let mut server_cfg = server::Config::default();
+            server_cfg.keys = vec![server_key];
+            server_cfg.methods = methods;
+            server_cfg.auth_rejection_time = Duration::from_millis(10);
+            let cfg = Arc::new(server_cfg);
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let srv = tokio::spawn(async move {
+                let mut s = mock;
+                let _ = s.run_on_socket(cfg, &listener).await;
+            });
+
+            let dir = unique_temp_dir("remote-si-scenario");
+            let kh = KnownHostsStore::at_path(dir.join("known_hosts"));
+            kh.trust_and_append("127.0.0.1", port, &server_pub).unwrap();
+            let store = Arc::new(InMemoryCredentialStore::new());
+            store
+                .store(
+                    &CredentialKey::password("127.0.0.1", port, "tester"),
+                    &crate::credentials::SecretString::new("pw".to_string()),
+                )
+                .await
+                .unwrap();
+
+            let mut profile = SshProfile::new("scenario", "127.0.0.1", "tester");
+            profile.port = port;
+            profile.auth = SshAuthMethod::Password;
+            profile.remote_shell_integration = mode;
+            profile.request_tty = request_tty;
+
+            let mut transport = SshTransport::with_known_hosts(SessionId::new(), profile, kh)
+                .with_credential_store(store);
+            let mut streams = transport.start(TerminalSize::new(80, 24)).await.unwrap();
+
+            while let Ok(Some(ev)) =
+                tokio::time::timeout(Duration::from_secs(5), streams.control_rx.recv()).await
+            {
+                match ev {
+                    SessionControlEvent::StateChanged(ConnectionState::Connected) => break,
+                    SessionControlEvent::StateChanged(ConnectionState::Failed { error }) => {
+                        panic!("connect failed: {error}");
+                    }
+                    _ => {}
+                }
+            }
+
+            if let Some(bytes) = early_user_write {
+                transport.write(bytes).await.unwrap();
+            }
+
+            let mut output = Vec::new();
+            let deadline = tokio::time::sleep(Duration::from_millis(wait_ms));
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    () = &mut deadline => break,
+                    chunk = streams.output_rx.recv() => {
+                        if let Some(b) = chunk {
+                            output.extend_from_slice(&b);
+                            if early_user_write.is_none()
+                                && output
+                                    .windows(b"\r\x1b[2K\x1b]133;A\x07root@localhost:~# \x1b]133;B\x07".len())
+                                    .any(|w| w == b"\r\x1b[2K\x1b]133;A\x07root@localhost:~# \x1b]133;B\x07")
+                            {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            transport.close().await.unwrap();
+            srv.abort();
+            let _ = fs::remove_dir_all(&dir);
+
+            let sent = String::from_utf8_lossy(&shell_data.lock()).into_owned();
+            let execs = exec_cmds.lock().clone();
+            let out_str = String::from_utf8_lossy(&output).into_owned();
+            (sent, execs, out_str)
+        }
+
+        // 1. Slow Debian RainYun MOTD + `You have new mail.` + `Last login:` + `root@localhost:~# `
+        //    + Readline xenl-wrapped echo (`S\rS` / `E\rE`): preserves all MOTD lines, activates
+        //    OSC 133 cleanly, and leaks zero bootstrap markers!
+        let (sent_debian, execs_debian, out_debian) = run_scenario(
+            RemoteShellIntegrationMode::InjectMemory,
+            RequestTty::Auto,
+            "",
+            vec![
+                (
+                    10,
+                    b"Linux localhost 5.10.0-34-amd64 #1 SMP Debian 5.10.234-1 x86_64\r\nWelcome to RainYun Cloud Services\r\n".to_vec(),
+                ),
+                (
+                    220,
+                    b"You have new mail.\r\nLast login: Mon Dec 28 20:45:09 2026 from 142.249.36.198\r\n".to_vec(),
+                ),
+                (180, b"\x1b[?2004hroot@localhost:~# ".to_vec()),
+            ],
+            true,
+            None,
+            2_500,
+        )
+        .await;
+        assert_eq!(execs_debian, Vec::<String>::new());
+        assert!(sent_debian.starts_with(" : PAWSH_S_"));
+        assert!(sent_debian.contains("# PAWSH_E_"));
+        assert!(out_debian.contains("Welcome to RainYun Cloud Services"));
+        assert!(out_debian.contains("You have new mail."));
+        assert!(out_debian.contains("Last login: Mon Dec 28"));
+        assert!(out_debian.contains("\x1b]133;A\x07root@localhost:~# \x1b]133;B\x07"));
+        assert!(
+            !out_debian.contains("PAWSH_S_")
+                && !out_debian.contains("PAWSH_R_")
+                && !out_debian.contains("PAWSH_E_"),
+            "wrapped echo leaked into output: {out_debian:?}"
+        );
+
+        // 2. InstallRemote on Fish login shell: detects `__PAWSH_SHELL__=/usr/bin/fish` and
+        //    sources `~/.config/pawsh/shell-integration.fish` cleanly!
+        let (sent_fish, execs_fish, out_fish) = run_scenario(
+            RemoteShellIntegrationMode::InstallRemote,
+            RequestTty::Auto,
+            "__PAWSH_SHELL__=/usr/bin/fish\n",
+            vec![(10, b"user@host ~> ".to_vec())],
+            false,
+            None,
+            1_500,
+        )
+        .await;
+        assert_eq!(execs_fish.len(), 1);
+        assert!(sent_fish.starts_with(" true PAWSH_S_"));
+        assert!(sent_fish.contains("shell-integration.fish"));
+        assert!(out_fish.contains("\x1b]133;A\x07root@localhost:~# \x1b]133;B\x07"));
+
+        // 3. InstallRemote on unsupported shell (`tcsh`): installs without error but sends ZERO
+        //    broken POSIX syntax into the PTY!
+        let (sent_tcsh, execs_tcsh, _out_tcsh) = run_scenario(
+            RemoteShellIntegrationMode::InstallRemote,
+            RequestTty::Auto,
+            "__PAWSH_SHELL__=/bin/tcsh\n",
+            vec![(10, b"host% ".to_vec())],
+            false,
+            None,
+            300,
+        )
+        .await;
+        assert_eq!(execs_tcsh.len(), 1);
+        assert_eq!(sent_tcsh, "", "must not inject POSIX script into tcsh");
+
+        // 4. Native OSC 133 already present -> skips injection completely!
+        let (sent_native, _, _) = run_scenario(
+            RemoteShellIntegrationMode::InjectMemory,
+            RequestTty::Auto,
+            "",
+            vec![(10, b"\x1b]133;A\x07user@host:~$ \x1b]133;B\x07".to_vec())],
+            false,
+            None,
+            300,
+        )
+        .await;
+        assert_eq!(
+            sent_native, "",
+            "must skip injection when OSC 133 already active"
+        );
+
+        // 5. Network appliance / password / alt-screen TUI -> sends ZERO bytes!
+        for unsafe_banner in [
+            b"Router(config)# ".as_slice(),
+            b"Password: ".as_slice(),
+            b"\x1b[?1049hTUI Menu".as_slice(),
+        ] {
+            let (sent_unsafe, _, _) = run_scenario(
+                RemoteShellIntegrationMode::InjectMemory,
+                RequestTty::Auto,
+                "",
+                vec![(10, unsafe_banner.to_vec())],
+                false,
+                None,
+                300,
+            )
+            .await;
+            assert_eq!(
+                sent_unsafe,
+                "",
+                "must never inject into unsafe/appliance banner {:?}",
+                String::from_utf8_lossy(unsafe_banner)
+            );
+        }
+
+        // 6. RequestTTY = No (`!pty_allocated`) -> sends ZERO execs and ZERO PTY bytes!
+        let (sent_notty, execs_notty, _) = run_scenario(
+            RemoteShellIntegrationMode::InstallRemote,
+            RequestTty::No,
+            "__PAWSH_SHELL__=/bin/bash\n",
+            vec![(10, b"root@localhost:~# ".to_vec())],
+            false,
+            None,
+            300,
+        )
+        .await;
+        assert_eq!(execs_notty, Vec::<String>::new());
+        assert_eq!(sent_notty, "");
+
+        // 7. User types before prompt settles -> cancels deferred bootstrap cleanly!
+        let (sent_user, _, _) = run_scenario(
+            RemoteShellIntegrationMode::InjectMemory,
+            RequestTty::Auto,
+            "",
+            vec![(100, b"root@localhost:~# ".to_vec())],
+            false,
+            Some(b"ls\n"),
+            300,
+        )
+        .await;
+        assert_eq!(
+            sent_user, "ls\n",
+            "user input before prompt settle must cancel bootstrap without interleaving"
+        );
+    }
+
     #[test]
     fn ssh_transport_propagates_configured_term_and_per_host_override() {
         let mut profile = SshProfile::new("prod", "10.0.0.10", "ops");
