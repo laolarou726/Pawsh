@@ -111,7 +111,7 @@ fn icon_button_split_button_chip_input_and_tab_pill_match_density_control_height
     struct ControlDensityHarness {
         mode: DensityMode,
         ctrl_size: ControlSize,
-        heights: Rc<RefCell<[f32; 7]>>,
+        heights: Rc<RefCell<[f32; 9]>>,
     }
 
     impl Render for ControlDensityHarness {
@@ -197,6 +197,27 @@ fn icon_button_split_button_chip_input_and_tab_pill_match_density_control_height
                         .motion(p)
                         .into_any_element(),
                 ))
+                .child(probe(
+                    7,
+                    NumericStepper::new(
+                        "d-stepper",
+                        "30 s",
+                        IconSource::new("icons/minus.svg"),
+                        IconSource::new("icons/plus.svg"),
+                        &theme,
+                    )
+                    .size(sz)
+                    .motion(p)
+                    .into_any_element(),
+                ))
+                .child(probe(
+                    8,
+                    SwatchPill::new("d-swatch", theme.accent, true, &theme)
+                        .size(sz)
+                        .label("Blue")
+                        .motion(p)
+                        .into_any_element(),
+                ))
         }
     }
 
@@ -209,8 +230,8 @@ fn icon_button_split_button_chip_input_and_tab_pill_match_density_control_height
             ControlSize::Lg,
         ] {
             let expected_h = metrics.control(ctrl_size).height;
-            let heights = Rc::new(RefCell::new([0.0_f32; 7]));
-            let win = cx.open_window(size(px(900.0), px(120.0)), {
+            let heights = Rc::new(RefCell::new([0.0_f32; 9]));
+            let win = cx.open_window(size(px(960.0), px(120.0)), {
                 let heights = Rc::clone(&heights);
                 move |_, _| ControlDensityHarness {
                     mode,
@@ -223,10 +244,15 @@ fn icon_button_split_button_chip_input_and_tab_pill_match_density_control_height
                 .unwrap();
 
             let h = *heights.borrow();
-            for (i, name) in ["Button", "IconButton", "SplitButton", "Chip", "TextInput"]
-                .iter()
-                .enumerate()
-            {
+            for (i, name) in [
+                (0, "Button"),
+                (1, "IconButton"),
+                (2, "SplitButton"),
+                (3, "Chip"),
+                (4, "TextInput"),
+                (7, "NumericStepper"),
+                (8, "SwatchPill"),
+            ] {
                 assert!(
                     (h[i] - expected_h).abs() <= 0.5,
                     "[{mode:?} {ctrl_size:?}] {name} height {} != expected {expected_h}",
@@ -428,4 +454,198 @@ fn modal_settings_rows_and_list_row_compact_cleanly_across_scales(cx: &mut TestA
         "Compact density must still scale orthogonally with UiScale 1.5x ({comp_group_h} -> {comp_15_group_h})"
     );
     assert!(comf_modal_h > 0.0);
+}
+
+#[gpui_kit::test]
+fn setting_row_footer_and_long_cjk_subtitle_wrap_cleanly_without_overflow(cx: &mut TestAppContext) {
+    struct SettingRowLayoutHarness {
+        mode: DensityMode,
+        card_w: f32,
+        group_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        stepper_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        footer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        toggle_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for SettingRowLayoutHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = ComponentTheme::dark_default().with_density(self.mode);
+            let p = MotionPolicy::instant();
+            let group_bounds = Rc::clone(&self.group_bounds);
+            let stepper_bounds = Rc::clone(&self.stepper_bounds);
+            let footer_bounds = Rc::clone(&self.footer_bounds);
+            let toggle_bounds = Rc::clone(&self.toggle_bounds);
+
+            let stepper = div()
+                .relative()
+                .child(
+                    NumericStepper::new(
+                        "audit-stepper",
+                        "30 秒",
+                        IconSource::new("icons/minus.svg"),
+                        IconSource::new("icons/plus.svg"),
+                        &theme,
+                    )
+                    .size(ControlSize::Sm)
+                    .min_value_width(58.0)
+                    .motion(p),
+                )
+                .child(
+                    canvas(move |b, _, _| stepper_bounds.set(Some(b)), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+
+            let presets = div()
+                .relative()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(theme.metrics.form_field_gap))
+                .child(
+                    Chip::new("p1", "10 秒", &theme)
+                        .size(ControlSize::Sm)
+                        .bordered(true)
+                        .motion(p),
+                )
+                .child(
+                    Chip::new("p2", "30 秒", &theme)
+                        .size(ControlSize::Sm)
+                        .bordered(true)
+                        .active(true)
+                        .motion(p),
+                )
+                .child(
+                    Chip::new("p3", "60 秒", &theme)
+                        .size(ControlSize::Sm)
+                        .bordered(true)
+                        .motion(p),
+                )
+                .child(
+                    Chip::new("p4", "120 秒", &theme)
+                        .size(ControlSize::Sm)
+                        .bordered(true)
+                        .motion(p),
+                )
+                .child(
+                    canvas(move |b, _, _| footer_bounds.set(Some(b)), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0(),
+                );
+
+            let group = SettingsGroup::new(&theme)
+                .motion(p)
+                .child(
+                    SettingRow::new("cjk-timeout-row", "请求超时时间", &theme)
+                        .subtitle("单个 SFTP 请求的最长等待时间，超时后立即报错而非无限挂起（5–300 秒）。")
+                        .control(stepper)
+                        .footer(presets)
+                        .motion(p),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(
+                            ToggleRow::new("cjk-toggle-row", "跟随终端当前目录", true, &theme)
+                                .subtitle("自动使绑定的 SFTP 文件浏览器与 SSH 终端当前工作目录保持同步，避免在窄屏下被右侧裁切。")
+                                .motion(p),
+                        )
+                        .child(
+                            canvas(move |b, _, _| toggle_bounds.set(Some(b)), |_, (), _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        ),
+                );
+
+            div().w(px(self.card_w)).p(px(0.0)).child(
+                div().relative().w_full().child(group).child(
+                    canvas(move |b, _, _| group_bounds.set(Some(b)), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0(),
+                ),
+            )
+        }
+    }
+
+    for mode in [DensityMode::Comfortable, DensityMode::Compact] {
+        let m = DensityMetrics::for_mode(mode);
+        let measure = |cx: &mut TestAppContext, card_w: f32| {
+            let group_bounds = Rc::new(Cell::new(None));
+            let stepper_bounds = Rc::new(Cell::new(None));
+            let footer_bounds = Rc::new(Cell::new(None));
+            let toggle_bounds = Rc::new(Cell::new(None));
+            let win = cx.open_window(size(px(card_w.max(640.0)), px(420.0)), {
+                let group_bounds = Rc::clone(&group_bounds);
+                let stepper_bounds = Rc::clone(&stepper_bounds);
+                let footer_bounds = Rc::clone(&footer_bounds);
+                let toggle_bounds = Rc::clone(&toggle_bounds);
+                move |_, _| SettingRowLayoutHarness {
+                    mode,
+                    card_w,
+                    group_bounds,
+                    stepper_bounds,
+                    footer_bounds,
+                    toggle_bounds,
+                }
+            });
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+            (
+                group_bounds.get().expect("group bounds"),
+                stepper_bounds.get().expect("stepper bounds"),
+                footer_bounds.get().expect("footer bounds"),
+                toggle_bounds.get().expect("toggle bounds"),
+            )
+        };
+
+        let (narrow_g, narrow_st, narrow_ft, narrow_tg) = measure(cx, 360.0);
+        let (wide_g, wide_st, wide_ft, wide_tg) = measure(cx, 620.0);
+
+        // Card never overflows assigned width.
+        assert!(f32::from(narrow_g.size.width) <= 360.5);
+        assert!(f32::from(wide_g.size.width) <= 620.5);
+        // Stepper stays completely inside card's right padding boundary.
+        assert!(
+            f32::from(narrow_st.right()) <= f32::from(narrow_g.right()) - m.row_pad_x + 1.5,
+            "[{mode:?} narrow] stepper right {} exceeded card right {}",
+            f32::from(narrow_st.right()),
+            f32::from(narrow_g.right())
+        );
+        assert!(
+            f32::from(wide_st.right()) <= f32::from(wide_g.right()) - m.row_pad_x + 1.5,
+            "[{mode:?} wide] stepper right {} exceeded card right {}",
+            f32::from(wide_st.right()),
+            f32::from(wide_g.right())
+        );
+        // Footer sits cleanly below the header row (separated by at least row_gap_stacked)
+        // and aligns flush with the card's left/right row_pad_x.
+        assert!(
+            f32::from(wide_ft.top()) >= f32::from(wide_st.bottom()) + m.row_gap_stacked - 1.5,
+            "[{mode:?} wide] footer top {} too close to header stepper bottom {}",
+            f32::from(wide_ft.top()),
+            f32::from(wide_st.bottom())
+        );
+        assert!(
+            (f32::from(wide_ft.left()) - (f32::from(wide_g.left()) + m.row_pad_x + 1.0)).abs()
+                <= 1.5,
+            "[{mode:?}] footer left {} misaligned with card row_pad_x",
+            f32::from(wide_ft.left())
+        );
+        // Narrow card wraps CJK subtitles onto more lines than wide card (taller ToggleRow + SettingRow).
+        assert!(
+            f32::from(narrow_tg.size.height) > f32::from(wide_tg.size.height) + 4.0,
+            "[{mode:?}] CJK ToggleRow subtitle did not wrap at 360px: narrow={} wide={}",
+            f32::from(narrow_tg.size.height),
+            f32::from(wide_tg.size.height)
+        );
+        assert!(
+            f32::from(narrow_ft.top()) > f32::from(wide_ft.top()) + 4.0,
+            "[{mode:?}] CJK SettingRow subtitle did not wrap at 360px: narrow_ft_top={} wide_ft_top={}",
+            f32::from(narrow_ft.top()),
+            f32::from(wide_ft.top())
+        );
+    }
 }

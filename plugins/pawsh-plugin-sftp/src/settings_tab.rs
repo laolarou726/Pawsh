@@ -13,7 +13,7 @@ use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_ssh::TransferConflictPolicy;
 use pawsh_ssh::sftp::{MAX_SFTP_REQUEST_TIMEOUT_SECS, MIN_SFTP_REQUEST_TIMEOUT_SECS};
 use pawsh_ui::components::{
-    Button, ButtonVariant, Chip, ControlSize, Divider, NumericStepper, SectionHeader, SettingRow,
+    Button, ButtonVariant, Chip, ControlSize, NumericStepper, SectionHeader, SettingRow,
     SettingsGroup, ToggleRow,
 };
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
@@ -71,12 +71,14 @@ pub fn render_settings_tab(
         .saturating_add(TIMEOUT_STEP_SECS)
         .min(MAX_SFTP_REQUEST_TIMEOUT_SECS);
 
+    let chip_gap = ui_rem(density.scale_custom_gap(6.0, 4.0));
+
     let mut timeout_presets = div()
         .w_full()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(ui_rem(density.form_field_gap));
+        .gap(chip_gap);
     for (idx, preset) in TIMEOUT_PRESETS_SECS.into_iter().enumerate() {
         timeout_presets = timeout_presets.child(
             Chip::new(
@@ -111,32 +113,24 @@ pub fn render_settings_tab(
     .on_decrement(dispatch(sink, SftpUiMsg::SetRequestTimeoutSecs(dec_secs)))
     .on_increment(dispatch(sink, SftpUiMsg::SetRequestTimeoutSecs(inc_secs)));
 
-    let connection_group = SettingsGroup::new(ct)
-        .motion(motion)
-        .child(
-            SettingRow::new(
-                "sftp-settings-timeout-row",
-                view.msg(SftpKey::SettingsTimeoutTitle),
-                ct,
-            )
-            .subtitle(view.msg(SftpKey::SettingsTimeoutSubtitle))
-            .control(timeout_stepper)
-            .motion(motion),
+    let connection_group = SettingsGroup::new(ct).motion(motion).child(
+        SettingRow::new(
+            "sftp-settings-timeout-row",
+            view.msg(SftpKey::SettingsTimeoutTitle),
+            ct,
         )
-        .child(
-            div()
-                .w_full()
-                .px(ui_rem(density.row_pad_x))
-                .pb(ui_rem(density.row_pad_y))
-                .child(timeout_presets),
-        );
+        .subtitle(view.msg(SftpKey::SettingsTimeoutSubtitle))
+        .control(timeout_stepper)
+        .footer(timeout_presets)
+        .motion(motion),
+    );
 
     let mut conflict_chips = div()
         .w_full()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(ui_rem(density.form_field_gap));
+        .gap(chip_gap);
     for (idx, (policy, label_key)) in CONFLICT_POLICIES.into_iter().enumerate() {
         conflict_chips = conflict_chips.child(
             Chip::new(
@@ -167,7 +161,7 @@ pub fn render_settings_tab(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(ui_rem(density.form_field_gap));
+        .gap(chip_gap);
     for (idx, preset) in PARALLEL_PRESETS.into_iter().enumerate() {
         parallel_presets = parallel_presets.child(
             Chip::new(
@@ -218,14 +212,8 @@ pub fn render_settings_tab(
             )
             .subtitle(view.msg(SftpKey::SettingsParallelSubtitle))
             .control(parallel_stepper)
+            .footer(parallel_presets)
             .motion(motion),
-        )
-        .child(
-            div()
-                .w_full()
-                .px(ui_rem(density.row_pad_x))
-                .pb(ui_rem(density.row_pad_y))
-                .child(parallel_presets),
         )
         .child(
             SettingRow::new(
@@ -295,41 +283,39 @@ pub fn render_settings_tab(
             )),
         );
 
-    let section_gap = ui_rem(density.row_gap_h);
-    let group_gap = ui_rem(density.row_gap_stacked);
+    let section_gap = ui_rem(density.scale_custom_gap(14.0, 10.0));
+    let group_gap = ui_rem(density.scale_custom_gap(6.0, 4.0));
+    let reset_btn = Button::new("sftp-settings-reset", view.msg(SftpKey::SettingsReset), ct)
+        .variant(ButtonVariant::Ghost)
+        .size(ControlSize::Xs)
+        .icon(IconName::RotateCcw)
+        .disabled(is_default)
+        .motion(motion)
+        .on_click(dispatch(sink, SftpUiMsg::ResetSettingsDefaults));
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
         .gap(section_gap)
         .child(
-            div().w_full().flex().items_center().justify_end().child(
-                Button::new("sftp-settings-reset", view.msg(SftpKey::SettingsReset), ct)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Xs)
-                    .icon(IconName::RotateCcw)
-                    .disabled(is_default)
-                    .motion(motion)
-                    .on_click(dispatch(sink, SftpUiMsg::ResetSettingsDefaults)),
-            ),
-        )
-        .child(Divider::horizontal(ct))
-        .child(
             div()
                 .w_full()
+                .min_w(ui_rem(0.0))
                 .flex()
                 .flex_col()
                 .gap(group_gap)
-                .child(SectionHeader::new(
-                    view.msg(SftpKey::SettingsSectionConnection),
-                    ct,
-                ))
+                .child(
+                    SectionHeader::new(view.msg(SftpKey::SettingsSectionConnection), ct)
+                        .trailing_element(reset_btn),
+                )
                 .child(connection_group),
         )
         .child(
             div()
                 .w_full()
+                .min_w(ui_rem(0.0))
                 .flex()
                 .flex_col()
                 .gap(group_gap)

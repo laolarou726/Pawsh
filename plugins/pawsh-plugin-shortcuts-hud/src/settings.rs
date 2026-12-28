@@ -4,13 +4,13 @@ use crate::PLUGIN_ID;
 use crate::config::{HOLD_DELAY_PRESETS_MS, HoldTriggerKey};
 use crate::i18n::ShortcutsHudKey;
 use crate::state::{HudMessage, ShortcutsHudShared};
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Button, ButtonVariant, ControlSize, SectionHeader, SegmentedControl, SegmentedItem,
     SegmentedPillStyle, SettingRow, SettingsGroup, ToggleRow,
 };
-use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
 use std::rc::Rc;
 
 fn dispatch_msg(
@@ -50,7 +50,7 @@ pub fn render_settings_tab(
         cfg.trigger_key.to_index(),
         ct,
     )
-    .size(ControlSize::Xs)
+    .size(ControlSize::Sm)
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(child_disabled)
     .motion(motion)
@@ -135,15 +135,15 @@ pub fn render_settings_tab(
         .items_center()
         .justify_between()
         .flex_wrap()
-        .gap(px(8.0))
-        .pt(px(4.0))
+        .gap(ui_rem(8.0))
+        .pt(ui_rem(4.0))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     Button::new(
                         "shortcuts-hud-preview-btn",
@@ -184,32 +184,49 @@ pub fn render_settings_tab(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(14.0))
         .child(
-            SectionHeader::new(view.msg(ShortcutsHudKey::SettingsSectionHold), ct)
-                .icon(IconName::Keyboard),
-        )
-        .child(hold_group)
-        .child(
-            SectionHeader::new(view.msg(ShortcutsHudKey::SettingsSectionDisplay), ct)
-                .icon(IconName::AppWindow),
-        )
-        .child(
-            SettingsGroup::new(ct).motion(motion).child(
-                ToggleRow::new(
-                    "shortcuts-hud-show-unbound",
-                    view.msg(ShortcutsHudKey::SettingsShowUnboundTitle),
-                    cfg.show_unbound_commands,
-                    ct,
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(view.msg(ShortcutsHudKey::SettingsSectionHold), ct)
+                        .icon(IconName::Keyboard),
                 )
-                .motion(motion)
-                .on_toggle(dispatch_msg(
-                    sink,
-                    HudMessage::SetShowUnbound(!cfg.show_unbound_commands),
-                )),
-            ),
+                .child(hold_group),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(view.msg(ShortcutsHudKey::SettingsSectionDisplay), ct)
+                        .icon(IconName::AppWindow),
+                )
+                .child(
+                    SettingsGroup::new(ct).motion(motion).child(
+                        ToggleRow::new(
+                            "shortcuts-hud-show-unbound",
+                            view.msg(ShortcutsHudKey::SettingsShowUnboundTitle),
+                            cfg.show_unbound_commands,
+                            ct,
+                        )
+                        .motion(motion)
+                        .on_toggle(dispatch_msg(
+                            sink,
+                            HudMessage::SetShowUnbound(!cfg.show_unbound_commands),
+                        )),
+                    ),
+                ),
         )
         .child(actions_row)
         .into_any_element()

@@ -15,9 +15,9 @@ use gpui_kit::{
 use pawsh_plugin_api::{GuardSeverity, PluginActions};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, Divider, EmptyState, IconButton,
-    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup, Slider,
-    StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone, labeled_field,
-    labeled_input,
+    SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup,
+    Slider, StatusDot, SwatchPill, Switch, TextEditState, TextInput, ToggleRow, Tone,
+    labeled_field, labeled_input,
 };
 use pawsh_ui::motion::{MotionExt, TransitionPreset};
 use pawsh_ui::ui_rem;
@@ -118,42 +118,36 @@ pub fn render_settings_tab(
         }
     });
 
-    let watermark_slider_section = div()
-        .w_full()
-        .pl(ui_rem(ct.metrics.row_indent_pl))
-        .pr(ui_rem(ct.metrics.row_pad_x))
-        .py(ui_rem(ct.metrics.row_pad_y))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(6.0))
-        .child(
-            SectionHeader::new(view.msg(EnvIsolationKey::SettingsWatermarkOpacity), ct)
-                .trailing(pct_label),
-        )
-        .child(
-            div().w_full().flex().flex_row().items_center().child(
-                Slider::new("env-watermark-opacity-slider", norm, ct, on_pick)
-                    .disabled(watermark_disabled)
-                    .motion(motion),
-            ),
-        )
-        .child(tier_selector);
+    let watermark_slider_section = SettingRow::new(
+        "env-watermark-opacity-row",
+        view.msg(EnvIsolationKey::SettingsWatermarkOpacity),
+        ct,
+    )
+    .badge(pct_label)
+    .indent(true)
+    .stacked(true)
+    .disabled(watermark_disabled)
+    .control(
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(
+                div().w_full().flex().flex_row().items_center().child(
+                    Slider::new("env-watermark-opacity-slider", norm, ct, on_pick)
+                        .disabled(watermark_disabled)
+                        .motion(motion),
+                ),
+            )
+            .child(tier_selector),
+    )
+    .motion(motion);
 
     // Rules header with Add + Reset actions
-    let rules_header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .flex_wrap()
-        .gap(ui_rem(8.0))
-        .child(
-            div().flex_1().min_w(ui_rem(100.0)).child(
-                SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionRules), ct)
-                    .icon(IconName::ShieldAlert),
-            ),
-        )
-        .child(
+    let rules_header = SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionRules), ct)
+        .icon(IconName::ShieldAlert)
+        .trailing_element(
             div()
                 .flex_shrink_0()
                 .flex()
@@ -167,7 +161,7 @@ pub fn render_settings_tab(
                         ct,
                     )
                     .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Sm)
+                    .size(ControlSize::Xs)
                     .icon(IconName::Plus)
                     .motion(motion)
                     .on_click(dispatch_msg(sink, EnvIsolationMessage::AddCustomRule)),
@@ -179,7 +173,7 @@ pub fn render_settings_tab(
                         ct,
                     )
                     .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Sm)
+                    .size(ControlSize::Xs)
                     .icon(IconName::RotateCcw)
                     .motion(motion)
                     .on_click(dispatch_msg(sink, EnvIsolationMessage::ResetPresets)),
@@ -205,11 +199,6 @@ pub fn render_settings_tab(
             rules_list = rules_list.child(render_rule_card(rule, active_editor, view, sink));
         }
     }
-
-    let root = div().w_full().flex().flex_col().gap(ui_rem(10.0)).child(
-        SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionVisuals), ct)
-            .icon(IconName::Palette),
-    );
 
     let visuals_group = SettingsGroup::new(ct)
         .motion(motion)
@@ -363,25 +352,17 @@ pub fn render_settings_tab(
                     );
                 }
             });
-            div()
-                .w_full()
-                .pl(ui_rem(ct.metrics.row_indent_pl))
-                .pr(ui_rem(ct.metrics.row_pad_x))
-                .py(ui_rem(ct.metrics.row_pad_y))
-                .flex()
-                .flex_col()
-                .gap(ui_rem(5.0))
-                .child(SectionHeader::new(
-                    view.msg(EnvIsolationKey::SettingsTerminalBgTintIntensity),
-                    ct,
-                ))
-                .child(tint_seg)
-                .child(
-                    div()
-                        .text_size(ui_rem(10.0))
-                        .text_color(ct.text_muted)
-                        .child(view.msg(EnvIsolationKey::SettingsTerminalBgTintHcNote)),
-                )
+            SettingRow::new(
+                "env-bg-tint-intensity-row",
+                view.msg(EnvIsolationKey::SettingsTerminalBgTintIntensity),
+                ct,
+            )
+            .subtitle(view.msg(EnvIsolationKey::SettingsTerminalBgTintHcNote))
+            .indent(true)
+            .stacked(true)
+            .disabled(tint_disabled)
+            .control(tint_seg)
+            .motion(motion)
         })
         .child(
             ToggleRow::new(
@@ -399,12 +380,36 @@ pub fn render_settings_tab(
             )),
         );
 
-    root.child(visuals_group)
-        .child(Divider::horizontal(ct))
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0))
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(
+                    SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionVisuals), ct)
+                        .icon(IconName::Palette),
+                )
+                .child(visuals_group),
+        )
         .child(render_command_guard_section(state, view, sink))
-        .child(Divider::horizontal(ct))
-        .child(rules_header)
-        .child(rules_list)
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(rules_header)
+                .child(rules_list),
+        )
         .into_any_element()
 }
 
@@ -418,20 +423,9 @@ fn render_command_guard_section(
     let guard_cfg = &state.config.command_guard;
     let guard_disabled = !state.config.enabled || !guard_cfg.enabled;
 
-    let header = div()
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_between()
-        .flex_wrap()
-        .gap(ui_rem(8.0))
-        .child(
-            div().flex_1().min_w(ui_rem(120.0)).child(
-                SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionGuard), ct)
-                    .icon(IconName::ShieldAlert),
-            ),
-        )
-        .child(
+    let header = SectionHeader::new(view.msg(EnvIsolationKey::SettingsSectionGuard), ct)
+        .icon(IconName::ShieldAlert)
+        .trailing_element(
             Button::new(
                 "env-guard-reset-rules",
                 view.msg(EnvIsolationKey::SettingsGuardResetBtn),
@@ -574,9 +568,10 @@ fn render_command_guard_section(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(8.0))
+        .gap(ui_rem(6.0))
         .child(header)
         .child(
             SettingsGroup::new(ct)
@@ -1134,17 +1129,19 @@ fn render_inline_editor(
             ct,
         ))
         .child(
-            ToggleRow::new(
-                SharedString::from(format!("env-edit-guard-{}", rule.id)),
-                view.msg(EnvIsolationKey::SettingsRuleGuardToggle),
-                rule.style.require_broadcast_confirm,
-                ct,
-            )
-            .motion(motion)
-            .on_toggle(dispatch_msg(
-                sink,
-                EnvIsolationMessage::ToggleRuleBroadcastGuard(rule.id.clone()),
-            )),
+            SettingsGroup::new(ct).motion(motion).child(
+                ToggleRow::new(
+                    SharedString::from(format!("env-edit-guard-{}", rule.id)),
+                    view.msg(EnvIsolationKey::SettingsRuleGuardToggle),
+                    rule.style.require_broadcast_confirm,
+                    ct,
+                )
+                .motion(motion)
+                .on_toggle(dispatch_msg(
+                    sink,
+                    EnvIsolationMessage::ToggleRuleBroadcastGuard(rule.id.clone()),
+                )),
+            ),
         )
         .into_any_element()
 }

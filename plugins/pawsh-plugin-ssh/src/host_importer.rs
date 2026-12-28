@@ -1389,7 +1389,9 @@ fn render_preview_section(
     .w_full()
     .max_h(ui_rem(260.0));
 
-    sec = sec.child(host_list);
+    // Wrap `ListSizingBehavior::Infer` + `max_h(...)` VirtualList so Taffy inside the
+    // scrollable import modal never inflates phantom blank space above Duplicate Handling.
+    sec = sec.child(div().w_full().min_w(ui_rem(0.0)).child(host_list));
 
     // Duplicate Handling Policy selector
     let dup_policies = [

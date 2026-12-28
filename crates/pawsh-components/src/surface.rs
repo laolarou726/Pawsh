@@ -588,6 +588,7 @@ pub struct SettingRow {
     indent: bool,
     stacked: bool,
     control: Option<AnyElement>,
+    footer: Option<AnyElement>,
     theme: ComponentTheme,
     motion: Option<MotionPolicy>,
 }
@@ -608,6 +609,7 @@ impl SettingRow {
             indent: false,
             stacked: false,
             control: None,
+            footer: None,
             theme: *theme,
             motion: None,
         }
@@ -645,6 +647,14 @@ impl SettingRow {
 
     pub fn control(mut self, control: impl IntoElement) -> Self {
         self.control = Some(control.into_any_element());
+        self
+    }
+
+    /// Places a full-width secondary element (such as preset chips) directly beneath the main
+    /// row inside the same [`SettingRow`], sharing its padding, vertical spacing, and indent rail
+    /// without inserting an extra [`SettingsGroup`] divider.
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
         self
     }
 
@@ -716,6 +726,7 @@ impl RenderOnce for SettingRow {
         if let Some(sub) = self.subtitle {
             text_col = text_col.child(
                 div()
+                    .w_full()
                     .min_w(ui_rem(0.0))
                     .text_size(ui_rem(11.0))
                     .text_color(subtitle_color)
@@ -752,6 +763,36 @@ impl RenderOnce for SettingRow {
                 .when_some(self.control, |d, ctrl| {
                     d.child(div().w_full().min_w(ui_rem(0.0)).child(ctrl))
                 })
+                .when_some(self.footer, |d, footer| {
+                    d.child(div().w_full().min_w(ui_rem(0.0)).child(footer))
+                })
+        } else if let Some(footer) = self.footer {
+            let header_row = div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(m.row_gap_h))
+                .child(text_col)
+                .when_some(self.control, |d, ctrl| {
+                    d.child(div().flex_shrink_0().flex().items_center().child(ctrl))
+                });
+
+            div()
+                .id(self.id)
+                .relative()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .px(ui_rem(m.row_pad_x))
+                .when(self.indent, |d| d.pl(ui_rem(m.row_indent_pl)))
+                .py(ui_rem(m.row_pad_y))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(m.row_gap_stacked))
+                .when_some(rail, ParentElement::child)
+                .child(header_row)
+                .child(div().w_full().min_w(ui_rem(0.0)).child(footer))
         } else {
             div()
                 .id(self.id)
@@ -1266,6 +1307,8 @@ impl RenderOnce for Banner {
         if let Some(title) = self.title {
             text_col = text_col.child(
                 div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg)
@@ -1274,6 +1317,8 @@ impl RenderOnce for Banner {
         }
         text_col = text_col.child(
             div()
+                .w_full()
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.5))
                 .text_color(if matches!(self.tone, Tone::Neutral) {
                     self.theme.text_muted
@@ -1543,13 +1588,16 @@ impl RenderOnce for SwatchPill {
             rgba(0xFFFFFF44).into()
         };
         let check_fg = contrast_fg_for(color);
-        let height_px = size.height_px();
-        let (dot_px, check_px, px_with_label, px_no_label, font_px, radius_px) = match size {
-            ControlSize::Xs => (13.0, 8.5, 6.0, 4.0, 10.5, theme.radius_xs),
-            ControlSize::Sm => (16.0, 10.0, 7.0, 4.0, 11.5, theme.radius_sm),
-            ControlSize::Md => (18.0, 11.0, 8.0, 5.0, 12.0, theme.radius_sm),
-            ControlSize::Lg => (20.0, 12.0, 10.0, 6.0, 12.5, theme.radius_md),
+        let ctrl = theme.metrics.control(size);
+        let height_px = ctrl.height;
+        let radius_px = ctrl.radius;
+        let (base_dot_px, check_px, px_with_label, px_no_label, font_px) = match size {
+            ControlSize::Xs => (13.0_f32, 8.5, 6.0, 4.0, 10.5),
+            ControlSize::Sm => (16.0_f32, 10.0, 7.0, 4.0, 11.5),
+            ControlSize::Md => (18.0_f32, 11.0, 8.0, 5.0, 12.0),
+            ControlSize::Lg => (20.0_f32, 12.0, 10.0, 6.0, 12.5),
         };
+        let dot_px = base_dot_px.min((height_px - 8.0).max(11.0));
 
         with_motion_value(
             self.id,

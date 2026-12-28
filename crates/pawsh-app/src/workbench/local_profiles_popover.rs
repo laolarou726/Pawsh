@@ -1251,10 +1251,12 @@ pub fn render_local_profiles_popover(
         .child(header)
         .child(working_dir_section)
         .child(Divider::horizontal(comp))
-        .child(list)
+        // Wrap `ListSizingBehavior::Infer` + `max_h(...)` VirtualLists in non-scrolling flex
+        // items so Taffy never inflates phantom blank height inside the Popover column.
+        .child(div().w_full().min_w(ui_rem(0.0)).child(list))
         .child(Divider::horizontal(comp))
         .child(workspaces_header)
-        .child(workspaces_list);
+        .child(div().w_full().min_w(ui_rem(0.0)).child(workspaces_list));
 
     if let Some(ref launch_configs) = launch_configs_opt {
         popover =

@@ -1,5 +1,5 @@
 use crate::i18n::AppSettingsKey;
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
 use pawsh_components::{
     Button, ButtonVariant, Chip, ControlSize, NumericStepper, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, SettingsGroup, TextEditState, TextInput, ToggleRow,
@@ -395,77 +395,48 @@ pub(super) fn render_paste_safety_section(
             }),
         )
         .child(
-            div()
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .pl(ui_rem(comp.metrics.row_indent_pl))
-                .pr(ui_rem(comp.metrics.row_pad_x))
-                .py(ui_rem(comp.metrics.row_pad_y))
-                .flex()
-                .flex_col()
-                .gap(ui_rem(7.0))
-                .child(
-                    div()
-                        .w_full()
-                        .min_w(ui_rem(0.0))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(ui_rem(12.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(ui_rem(0.0))
-                                .text_size(ui_rem(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if threshold_disabled {
-                                    comp.disabled_text()
-                                } else {
-                                    theme.text
-                                })
-                                .child(i18n.msg_shared(AppSettingsKey::PasteSafetyThresholdLabel)),
-                        )
-                        .child(
-                            div().flex_shrink_0().child(
-                                NumericStepper::new(
-                                    "paste-threshold-stepper",
-                                    threshold_display,
-                                    IconName::Minus,
-                                    IconName::Plus,
-                                    comp,
-                                )
-                                .tooltips(
-                                    i18n.msg_shared(AppSettingsKey::TooltipDecrease),
-                                    i18n.msg_shared(AppSettingsKey::TooltipIncrease),
-                                )
-                                .size(ControlSize::Sm)
-                                .min_value_width(58.0)
-                                .disabled(threshold_disabled)
-                                .can_decrement(
-                                    threshold > PasteSafetySettings::MIN_MULTILINE_THRESHOLD,
-                                )
-                                .can_increment(
-                                    threshold < PasteSafetySettings::MAX_MULTILINE_THRESHOLD,
-                                )
-                                .motion(*motion)
-                                .on_decrement(move |window, cx| {
-                                    dispatch_advanced_action(
-                                        TerminalAdvancedAction::SetPasteMultilineThreshold(dec_val),
-                                        window,
-                                        cx,
-                                    );
-                                })
-                                .on_increment(move |window, cx| {
-                                    dispatch_advanced_action(
-                                        TerminalAdvancedAction::SetPasteMultilineThreshold(inc_val),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            ),
-                        ),
+            SettingRow::new(
+                "paste-threshold-row",
+                i18n.msg_shared(AppSettingsKey::PasteSafetyThresholdLabel),
+                comp,
+            )
+            .indent(true)
+            .disabled(threshold_disabled)
+            .control(
+                NumericStepper::new(
+                    "paste-threshold-stepper",
+                    threshold_display,
+                    IconName::Minus,
+                    IconName::Plus,
+                    comp,
                 )
-                .child(preset_chips),
+                .tooltips(
+                    i18n.msg_shared(AppSettingsKey::TooltipDecrease),
+                    i18n.msg_shared(AppSettingsKey::TooltipIncrease),
+                )
+                .size(ControlSize::Sm)
+                .min_value_width(58.0)
+                .disabled(threshold_disabled)
+                .can_decrement(threshold > PasteSafetySettings::MIN_MULTILINE_THRESHOLD)
+                .can_increment(threshold < PasteSafetySettings::MAX_MULTILINE_THRESHOLD)
+                .motion(*motion)
+                .on_decrement(move |window, cx| {
+                    dispatch_advanced_action(
+                        TerminalAdvancedAction::SetPasteMultilineThreshold(dec_val),
+                        window,
+                        cx,
+                    );
+                })
+                .on_increment(move |window, cx| {
+                    dispatch_advanced_action(
+                        TerminalAdvancedAction::SetPasteMultilineThreshold(inc_val),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .footer(preset_chips)
+            .motion(*motion),
         )
         .child(
             ToggleRow::new(

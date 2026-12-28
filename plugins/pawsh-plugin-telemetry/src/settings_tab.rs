@@ -14,8 +14,8 @@ use gpui_kit::{
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Card, ControlSize, Divider, ProgressBar, SectionHeader, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
+    Badge, Banner, Card, ControlSize, ProgressBar, SectionHeader, SegmentedControl, SegmentedItem,
+    SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -170,7 +170,6 @@ pub(crate) fn render_settings_tab_with_live_slot(
         config.show_cpu,
         ct,
     )
-    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -189,7 +188,6 @@ pub(crate) fn render_settings_tab_with_live_slot(
         config.show_mem,
         ct,
     )
-    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -208,7 +206,6 @@ pub(crate) fn render_settings_tab_with_live_slot(
         config.show_net,
         ct,
     )
-    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -227,7 +224,6 @@ pub(crate) fn render_settings_tab_with_live_slot(
         config.show_cpu_model,
         ct,
     )
-    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -246,7 +242,6 @@ pub(crate) fn render_settings_tab_with_live_slot(
         config.show_load_uptime,
         ct,
     )
-    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -265,7 +260,6 @@ pub(crate) fn render_settings_tab_with_live_slot(
         config.remote_enabled,
         ct,
     )
-    .indent(true)
     .disabled(child_disabled)
     .motion(motion)
     .on_toggle(move |window, cx| {
@@ -324,38 +318,46 @@ pub(crate) fn render_settings_tab_with_live_slot(
                 view.msg(TelemetryKey::FieldInterval),
                 ct,
             )
-            .indent(true)
             .disabled(child_disabled)
             .control(interval_row.compact())
             .motion(motion),
         )
         .child(remote_toggle);
 
+    let section = |header: SectionHeader, body: AnyElement| {
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(header)
+            .child(body)
+    };
+
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(10.0))
-        .child(SectionHeader::new(
-            view.msg(TelemetryKey::SectionDisplay),
-            ct,
+        .gap(ui_rem(14.0))
+        .child(section(
+            SectionHeader::new(view.msg(TelemetryKey::SectionDisplay), ct),
+            display_group.into_any_element(),
         ))
-        .child(display_group)
-        .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(
-            view.msg(TelemetryKey::SectionMetrics),
-            ct,
+        .child(section(
+            SectionHeader::new(view.msg(TelemetryKey::SectionMetrics), ct),
+            metrics_group.into_any_element(),
         ))
-        .child(metrics_group)
-        .child(Divider::horizontal(ct))
-        .child(
+        .child(section(
             SectionHeader::new(view.msg(TelemetryKey::SectionSampling), ct)
                 .trailing(format!("{}s", config.refresh_interval_secs)),
-        )
-        .child(sampling_group)
-        .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(view.msg(TelemetryKey::SectionLive), ct))
-        .child(live_section)
+            sampling_group.into_any_element(),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(TelemetryKey::SectionLive), ct),
+            live_section,
+        ))
         .into_any_element()
 }
 

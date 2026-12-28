@@ -307,7 +307,6 @@ pub fn render_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
-    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(child_disabled)
     .motion(motion)
@@ -710,13 +709,24 @@ pub fn render_settings_tab(
             .on_click(dispatch_msg(sink, QuickLaunchMessage::ResetDefaults)),
         );
 
+    let section = |header: SectionHeader, body: AnyElement| {
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(header)
+            .child(body)
+    };
+
     let mut root = div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(10.0))
-        .child(general_header)
-        .child(general_card);
+        .gap(ui_rem(14.0))
+        .child(section(general_header, general_card.into_any_element()));
     if let Some(banner) = flatpak_banner {
         root = root.child(banner);
     }
@@ -730,23 +740,21 @@ pub fn render_settings_tab(
         );
     }
 
-    root.child(
+    root.child(section(
         SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionBehavior), ct)
             .icon(IconName::Sliders),
-    )
-    .child(behavior_card)
-    .child(
+        behavior_card.into_any_element(),
+    ))
+    .child(section(
         SectionHeader::new(view.msg(QuickLaunchKey::SettingsSectionSources), ct)
             .icon(IconName::Layers),
-    )
-    .child(sources_card)
-    .child(Divider::horizontal(ct))
-    .child(launch_configs_header)
-    .child(launch_configs_card)
-    .child(Divider::horizontal(ct))
-    .child(history_header)
-    .child(history_card)
-    .child(Divider::horizontal(ct))
+        sources_card.into_any_element(),
+    ))
+    .child(section(
+        launch_configs_header,
+        launch_configs_card.into_any_element(),
+    ))
+    .child(section(history_header, history_card.into_any_element()))
     .child(footer_row)
     .into_any_element()
 }

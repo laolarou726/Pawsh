@@ -15,8 +15,8 @@ use pawsh_core::{SessionId, format_bytes, format_rate};
 use pawsh_plugin_api::{HostAction, PluginActions};
 use pawsh_ssh::{PortConflictHint, TunnelConfig, TunnelSpec, TunnelState};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, DrawerContainer,
-    DrawerDock, EmptyState, IconButton, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
+    Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, DrawerContainer, DrawerDock,
+    EmptyState, IconButton, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
     SettingsGroup, StatusDot, TextInput, ToggleRow, TooltipView,
 };
 use pawsh_ui::motion::{
@@ -1596,73 +1596,85 @@ pub fn render_settings_tab(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .child(SectionHeader::new(
-            view.msg(SshTunnelsKey::SettingsSectionBehavior),
-            ct,
-        ))
+        .gap(ui_rem(14.0))
         .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(
+                    view.msg(SshTunnelsKey::SettingsSectionBehavior),
+                    ct,
+                ))
                 .child(
-                    ToggleRow::new(
-                        "ssh-tunnels-set-autostart",
-                        view.msg(SshTunnelsKey::SettingsAutoStartTitle),
-                        cfg.auto_start_on_session_connect,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        TunnelsUiMsg::SetAutoStartOnConnect(!cfg.auto_start_on_session_connect),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "ssh-tunnels-set-conflict",
-                        view.msg(SshTunnelsKey::SettingsConflictTitle),
-                        cfg.proactive_conflict_probe,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        TunnelsUiMsg::SetProactiveConflictProbe(!cfg.proactive_conflict_probe),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "ssh-tunnels-set-status-bar",
-                        view.msg(SshTunnelsKey::SettingsStatusBarTitle),
-                        cfg.show_status_segment,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        TunnelsUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
-                    )),
-                )
-                .child(
-                    SettingRow::new(
-                        "ssh-tunnels-set-refresh",
-                        view.msg(SshTunnelsKey::SettingsRefreshTitle),
-                        ct,
-                    )
-                    .control(refresh_seg)
-                    .motion(motion),
+                    SettingsGroup::new(ct)
+                        .motion(motion)
+                        .child(
+                            ToggleRow::new(
+                                "ssh-tunnels-set-autostart",
+                                view.msg(SshTunnelsKey::SettingsAutoStartTitle),
+                                cfg.auto_start_on_session_connect,
+                                ct,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch_msg(
+                                sink,
+                                TunnelsUiMsg::SetAutoStartOnConnect(
+                                    !cfg.auto_start_on_session_connect,
+                                ),
+                            )),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "ssh-tunnels-set-conflict",
+                                view.msg(SshTunnelsKey::SettingsConflictTitle),
+                                cfg.proactive_conflict_probe,
+                                ct,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch_msg(
+                                sink,
+                                TunnelsUiMsg::SetProactiveConflictProbe(
+                                    !cfg.proactive_conflict_probe,
+                                ),
+                            )),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "ssh-tunnels-set-status-bar",
+                                view.msg(SshTunnelsKey::SettingsStatusBarTitle),
+                                cfg.show_status_segment,
+                                ct,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch_msg(
+                                sink,
+                                TunnelsUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
+                            )),
+                        )
+                        .child(
+                            SettingRow::new(
+                                "ssh-tunnels-set-refresh",
+                                view.msg(SshTunnelsKey::SettingsRefreshTitle),
+                                ct,
+                            )
+                            .control(refresh_seg)
+                            .motion(motion),
+                        ),
                 ),
         )
-        .child(Divider::horizontal(ct))
         .child(
             div()
                 .w_full()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     Button::new(
                         "ssh-tunnels-settings-open-page",

@@ -833,16 +833,16 @@ fn render_token_card(
         .child(
             div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .overflow_hidden()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
                         .w(ui_rem(18.0))
-                        .h(px(18.0))
-                        .rounded(px(ct.radius_xs))
+                        .h(ui_rem(18.0))
+                        .rounded(ui_rem(ct.radius_xs))
                         .flex_shrink_0()
                         .bg(rgb_to_hsla(color, 1.0))
                         .border_1()
@@ -855,13 +855,13 @@ fn render_token_card(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .flex()
                         .flex_col()
-                        .gap(px(1.0))
+                        .gap(ui_rem(1.0))
                         .child(
                             div()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .text_size(ui_rem(11.5))
                                 .font_weight(if is_selected {
                                     FontWeight::SEMIBOLD
@@ -921,7 +921,7 @@ fn render_ansi_matrix(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(ThemesKey::ColorsSectionAnsi), ct)
                 .trailing(i18n.msg_shared(ThemesKey::ColorsSectionAnsiHint)),
@@ -941,7 +941,7 @@ fn render_ansi_row(
 ) -> AnyElement {
     let ct = &theme.components;
     let allow_detent = !motion.effective_reduced_motion();
-    let mut row = div().w_full().flex().items_center().gap(px(5.0));
+    let mut row = div().w_full().flex().items_center().gap(ui_rem(5.0));
     for &slot in slots {
         let color = slot.read_from(&theme.palette);
         let idx = match slot {
@@ -975,9 +975,9 @@ fn render_ansi_row(
                     .id(("ansi-cell", idx as usize))
                     .relative()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .h(ui_rem(28.0))
-                    .rounded(px(radius_sm))
+                    .rounded(ui_rem(radius_sm))
                     .bg(bg_col)
                     .border_1()
                     .border_color(border_col)

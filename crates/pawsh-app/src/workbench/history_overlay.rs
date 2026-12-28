@@ -485,7 +485,7 @@ pub fn render_history_search_overlay(
             ..HighlightStyle::default()
         };
 
-        VirtualList::uniform_measured_item(
+        let list = VirtualList::uniform_measured_item(
             "history-results-scroll",
             item_count,
             move |idx, _, _| {
@@ -652,14 +652,21 @@ pub fn render_history_search_overlay(
         .motion(motion)
         .track_scroll(&state.scroll_handle)
         .w_full()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .max_h(px(list_max_h))
         .rounded(ui_rem(ct.radius_sm))
         .border_1()
         .border_color(list_border)
         .bg(ct.surface)
-        .p(ui_rem(4.0))
-        .into_any_element()
+        .p(ui_rem(4.0));
+
+        // Wrap `ListSizingBehavior::Infer` + `max_h(...)` VirtualList so Taffy never
+        // inflates phantom blank height between the history list and detail strip.
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .child(list)
+            .into_any_element()
     };
 
     // 4. Detail preview strip for selected record (full command, cwd, host, shell, exit badge,

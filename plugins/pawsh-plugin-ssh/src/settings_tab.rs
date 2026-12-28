@@ -14,12 +14,12 @@ use crate::latency::{LATENCY_INTERVAL_PRESETS, SshLatencySettings};
 use crate::plugin::{SshConfigSyncSettings, SshConfigSyncStatus, SshCredentialSettings};
 use crate::state::SshUiMessage;
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{DiscoveredAgent, ReconnectPolicy, VaultStatus};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, IconButton, SectionHeader,
+    Badge, Banner, Button, ButtonVariant, Card, ControlSize, IconButton, SectionHeader,
     SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, StatusDot, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
@@ -87,20 +87,20 @@ pub fn render_ssh_settings_tab(
         (view.msg(SshKey::SettingsBadgeDpapiOnly), Tone::Warning)
     };
 
-    let mut status_card_body = div().w_full().flex().flex_col().gap(px(8.0)).child(
+    let mut status_card_body = div().w_full().flex().flex_col().gap(ui_rem(8.0)).child(
         div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(8.0))
-                    .min_w(px(0.0))
+                    .gap(ui_rem(8.0))
+                    .min_w(ui_rem(0.0))
                     .flex_1()
                     .child(render_icon(IconName::Lock, ICON_SECTION, theme.accent).flex_shrink_0())
                     .child(
@@ -120,7 +120,7 @@ pub fn render_ssh_settings_tab(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(Badge::new(badge_text, ct).tone(badge_tone))
                     .child(
                         IconButton::new("ssh-vault-refresh", IconName::RefreshCw, ct)
@@ -161,13 +161,13 @@ pub fn render_ssh_settings_tab(
     let verify_title = view.msg(SshKey::SettingsVerifyOtherTitle);
 
     // Discovered SSH agents card (OpenSSH pipe, 1Password, Pageant, Unix SSH_AUTH_SOCK)
-    let mut agents_body = div().w_full().flex().flex_col().gap(px(8.0)).child(
+    let mut agents_body = div().w_full().flex().flex_col().gap(ui_rem(8.0)).child(
         div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .child(
                 div()
                     .flex_1()
@@ -175,7 +175,7 @@ pub fn render_ssh_settings_tab(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(ui_rem(7.0))
                     .child(render_icon(IconName::Key, ICON_SECTION, theme.accent).flex_shrink_0())
                     .child(
                         div()
@@ -225,9 +225,9 @@ pub fn render_ssh_settings_tab(
             agents_body = agents_body.child(
                 div()
                     .id(("ssh-agent-item", idx))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(ct.radius_sm))
+                    .px(ui_rem(8.0))
+                    .py(ui_rem(6.0))
+                    .rounded(ui_rem(ct.radius_sm))
                     .bg(theme.control_bg)
                     .border_1()
                     .border_color(ct.border_subtle)
@@ -235,23 +235,23 @@ pub fn render_ssh_settings_tab(
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(ui_rem(8.0))
                             .child(StatusDot::from_tone(st_tone, ct).size(6.5))
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w(px(0.0))
+                                    .min_w(ui_rem(0.0))
                                     .flex()
                                     .flex_col()
-                                    .gap(px(1.0))
+                                    .gap(ui_rem(1.0))
                                     .child(
                                         div()
                                             .min_w_0()
@@ -348,22 +348,22 @@ pub fn render_ssh_settings_tab(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(ui_rem(8.0))
                         .child(
                             render_icon(IconName::Server, ICON_SECTION, theme.accent)
                                 .flex_shrink_0(),
@@ -400,7 +400,7 @@ pub fn render_ssh_settings_tab(
             .flex_row()
             .flex_wrap()
             .items_center()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .child(
                 Button::new("ssh-sync-now-btn", view.msg(SshKey::SettingsSyncNow), ct)
                     .variant(ButtonVariant::Secondary)
@@ -439,173 +439,193 @@ pub fn render_ssh_settings_tab(
     );
     let sync_card = Card::new(ct).padding(12.0).motion(motion).child(sync_body);
 
+    let policy_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "ssh-pref-use-system-store",
+                view.msg(SshKey::SettingsUseSystemStoreTitle),
+                settings.use_system_store,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetUseSystemCredentialStore(!settings.use_system_store),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "ssh-pref-save-by-default",
+                view.msg(SshKey::SettingsSaveByDefaultTitle),
+                settings.save_by_default,
+                ct,
+            )
+            .indent(true)
+            .disabled(!settings.use_system_store)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetSaveCredentialsByDefault(!settings.save_by_default),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "ssh-pref-require-os-verification",
+                verify_title,
+                settings.require_os_verification,
+                ct,
+            )
+            .indent(true)
+            .disabled(!settings.use_system_store)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetRequireOsVerification(!settings.require_os_verification),
+            )),
+        );
+
+    let sync_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "ssh-pref-sync-enabled",
+                view.msg(SshKey::SettingsSyncEnableTitle),
+                sync_settings.enabled,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetSshConfigSyncEnabled(!sync_settings.enabled),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "ssh-pref-sync-watch",
+                view.msg(SshKey::SettingsSyncWatchTitle),
+                sync_settings.auto_watch,
+                ct,
+            )
+            .indent(true)
+            .disabled(!sync_settings.enabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetSshConfigAutoWatch(!sync_settings.auto_watch),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "ssh-pref-sync-new-hosts",
+                view.msg(SshKey::SettingsSyncNewHostsTitle),
+                sync_settings.sync_new_hosts,
+                ct,
+            )
+            .indent(true)
+            .disabled(!sync_settings.enabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetSshConfigSyncNewHosts(!sync_settings.sync_new_hosts),
+            )),
+        );
+
+    let reconnect_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "ssh-pref-reconnect-enabled",
+                view.msg(SshKey::SettingsReconnectEnableTitle),
+                reconnect.enabled,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetReconnectEnabled(!reconnect.enabled),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "ssh-pref-reconnect-wake",
+                view.msg(SshKey::SettingsReconnectWakeTitle),
+                reconnect.reconnect_on_wake,
+                ct,
+            )
+            .indent(true)
+            .disabled(!reconnect.enabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetReconnectOnWake(!reconnect.reconnect_on_wake),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "ssh-pref-reconnect-net",
+                view.msg(SshKey::SettingsReconnectNetTitle),
+                reconnect.reconnect_on_network_change,
+                ct,
+            )
+            .indent(true)
+            .disabled(!reconnect.enabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetReconnectOnNetworkChange(!reconnect.reconnect_on_network_change),
+            )),
+        )
+        .child(attempts_row);
+
+    let section = |header: SectionHeader, body: AnyElement| {
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(header)
+            .child(body)
+    };
+
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(12.0))
-        .child(SectionHeader::new(view.msg(SshKey::SettingsSecVault), ct))
-        .child(status_card)
-        .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(view.msg(SshKey::SettingsSecPolicy), ct))
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-use-system-store",
-                        view.msg(SshKey::SettingsUseSystemStoreTitle),
-                        settings.use_system_store,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetUseSystemCredentialStore(!settings.use_system_store),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-save-by-default",
-                        view.msg(SshKey::SettingsSaveByDefaultTitle),
-                        settings.save_by_default,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(!settings.use_system_store)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetSaveCredentialsByDefault(!settings.save_by_default),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-require-os-verification",
-                        verify_title,
-                        settings.require_os_verification,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(!settings.use_system_store)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetRequireOsVerification(!settings.require_os_verification),
-                    )),
-                ),
-        )
-        .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(view.msg(SshKey::SettingsSecSync), ct))
-        .child(sync_card)
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-sync-enabled",
-                        view.msg(SshKey::SettingsSyncEnableTitle),
-                        sync_settings.enabled,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetSshConfigSyncEnabled(!sync_settings.enabled),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-sync-watch",
-                        view.msg(SshKey::SettingsSyncWatchTitle),
-                        sync_settings.auto_watch,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(!sync_settings.enabled)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetSshConfigAutoWatch(!sync_settings.auto_watch),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-sync-new-hosts",
-                        view.msg(SshKey::SettingsSyncNewHostsTitle),
-                        sync_settings.sync_new_hosts,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(!sync_settings.enabled)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetSshConfigSyncNewHosts(!sync_settings.sync_new_hosts),
-                    )),
-                ),
-        )
-        .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(view.msg(SshKey::SettingsSecAgents), ct))
-        .child(agents_card)
-        .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(
-            view.msg(SshKey::SettingsSecReconnect),
-            ct,
+        .gap(ui_rem(14.0))
+        .child(section(
+            SectionHeader::new(view.msg(SshKey::SettingsSecVault), ct),
+            status_card.into_any_element(),
         ))
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-reconnect-enabled",
-                        view.msg(SshKey::SettingsReconnectEnableTitle),
-                        reconnect.enabled,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetReconnectEnabled(!reconnect.enabled),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-reconnect-wake",
-                        view.msg(SshKey::SettingsReconnectWakeTitle),
-                        reconnect.reconnect_on_wake,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(!reconnect.enabled)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetReconnectOnWake(!reconnect.reconnect_on_wake),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "ssh-pref-reconnect-net",
-                        view.msg(SshKey::SettingsReconnectNetTitle),
-                        reconnect.reconnect_on_network_change,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(!reconnect.enabled)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        SshUiMessage::SetReconnectOnNetworkChange(
-                            !reconnect.reconnect_on_network_change,
-                        ),
-                    )),
-                )
-                .child(attempts_row),
-        )
-        .child(Divider::horizontal(ct))
-        .child(SectionHeader::new(view.msg(SshKey::SettingsSecLatency), ct))
-        .child(render_latency_settings_group(latency, view, motion, sink))
+        .child(section(
+            SectionHeader::new(view.msg(SshKey::SettingsSecPolicy), ct),
+            policy_group.into_any_element(),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(SshKey::SettingsSecSync), ct),
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(8.0))
+                .child(sync_card)
+                .child(sync_group)
+                .into_any_element(),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(SshKey::SettingsSecAgents), ct),
+            agents_card.into_any_element(),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(SshKey::SettingsSecReconnect), ct),
+            reconnect_group.into_any_element(),
+        ))
+        .child(section(
+            SectionHeader::new(view.msg(SshKey::SettingsSecLatency), ct),
+            render_latency_settings_group(latency, view, motion, sink).into_any_element(),
+        ))
         .into_any_element()
 }
 
@@ -628,6 +648,7 @@ fn render_latency_settings_group(
     )
     .indent(true)
     .disabled(!latency.enabled)
+    .motion(motion)
     .control(
         SegmentedControl::new(
             "ssh-pref-latency-interval",
@@ -639,6 +660,7 @@ fn render_latency_settings_group(
             ct,
         )
         .size(ControlSize::Xs)
+        .compact()
         .disabled(!latency.enabled)
         .motion(motion)
         .on_change(move |idx, window, cx| {

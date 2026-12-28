@@ -7,11 +7,11 @@ use crate::state::{
     RecorderFeedback, RecorderInputFocus, RecorderInputs, RecorderMessage, RecorderState,
 };
 use crate::template::{TemplateContext, render_filename_template};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
 use jiff::Timestamp;
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{
-    Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider, IconButton,
+    Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, FormField, IconButton,
     SectionHeader, SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, TextInput,
     ToggleRow, Tone,
 };
@@ -103,7 +103,12 @@ pub fn render_settings_tab(
     let export_preview =
         render_filename_template(&cfg.export_filename_template, &sample_ctx, Some("html"));
 
-    let mut root = div().w_full().flex().flex_col().gap(px(14.0));
+    let mut root = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0));
 
     if let Some(fb) = &snap.feedback {
         let (msg, tone) = match fb {
@@ -132,7 +137,7 @@ pub fn render_settings_tab(
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             Button::new("recorder-btn-toggle-rec", rec_btn_label, ct)
                 .variant(if snap.active_session_recording {
@@ -228,118 +233,125 @@ pub fn render_settings_tab(
     };
     let sink_scope = Rc::clone(sink);
 
-    root =
-        root.child(Divider::horizontal(ct))
+    let export_card = Card::new(ct)
+        .gap(10.0)
+        .motion(motion)
+        .child(labeled_input(
+            view.msg(RecorderKey::FieldExportDir),
+            build_text_field(
+                "recorder-input-export-dir",
+                RecorderInputFocus::ExportDir,
+                &snap.inputs,
+                view.msg(RecorderKey::PlaceholderExportDir),
+                ct,
+                motion,
+                sink,
+            ),
+            ct,
+        ))
+        .child(labeled_input(
+            view.msg(RecorderKey::FieldExportTemplate),
+            build_text_field(
+                "recorder-input-export-tpl",
+                RecorderInputFocus::ExportTemplate,
+                &snap.inputs,
+                SharedString::new_static("{host}_{date}_{time}"),
+                ct,
+                motion,
+                sink,
+            ),
+            ct,
+        ))
+        .child(labeled_input(
+            view.msg(RecorderKey::FieldCastTemplate),
+            build_text_field(
+                "recorder-input-cast-tpl",
+                RecorderInputFocus::CastTemplate,
+                &snap.inputs,
+                SharedString::new_static("{host}_{timestamp}.cast"),
+                ct,
+                motion,
+                sink,
+            ),
+            ct,
+        ))
+        .child(labeled_input(
+            view.msg(RecorderKey::FieldLogTemplate),
+            build_text_field(
+                "recorder-input-log-tpl",
+                RecorderInputFocus::LogTemplate,
+                &snap.inputs,
+                SharedString::new_static("{host}_{date}.log"),
+                ct,
+                motion,
+                sink,
+            ),
+            ct,
+        ))
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(2.0))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text_muted)
+                        .child(view.fmt(RecorderKey::hint_template_vars(
+                            "{host}, {user}, {session}, {date}, {time}, {timestamp}",
+                        ))),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.accent)
+                        .child(view.fmt(RecorderKey::hint_template_preview(&export_preview))),
+                ),
+        )
+        .child(
+            FormField::new(view.msg(RecorderKey::FieldDefaultScope), ct).child(
+                SegmentedControl::new(
+                    "recorder-scope-seg",
+                    vec![
+                        SegmentedItem::new(view.msg(RecorderKey::ScopeAll)),
+                        SegmentedItem::new(view.msg(RecorderKey::ScopeViewport)),
+                    ],
+                    scope_idx,
+                    ct,
+                )
+                .size(ControlSize::Sm)
+                .motion(motion)
+                .on_change(move |idx, window, cx| {
+                    let scope = if idx == 0 {
+                        ExportScopeConfig::All
+                    } else {
+                        ExportScopeConfig::Viewport
+                    };
+                    sink_scope(
+                        ACTIONS.message(RecorderMessage::SetDefaultScope(scope)),
+                        window,
+                        cx,
+                    );
+                }),
+            ),
+        );
+
+    root = root.child(
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
             .child(SectionHeader::new(view.msg(RecorderKey::SectionExport), ct))
-            .child(
-                Card::new(ct)
-                    .gap(10.0)
-                    .motion(motion)
-                    .child(labeled_input(
-                        view.msg(RecorderKey::FieldExportDir),
-                        build_text_field(
-                            "recorder-input-export-dir",
-                            RecorderInputFocus::ExportDir,
-                            &snap.inputs,
-                            view.msg(RecorderKey::PlaceholderExportDir),
-                            ct,
-                            motion,
-                            sink,
-                        ),
-                        ct,
-                    ))
-                    .child(labeled_input(
-                        view.msg(RecorderKey::FieldExportTemplate),
-                        build_text_field(
-                            "recorder-input-export-tpl",
-                            RecorderInputFocus::ExportTemplate,
-                            &snap.inputs,
-                            SharedString::new_static("{host}_{date}_{time}"),
-                            ct,
-                            motion,
-                            sink,
-                        ),
-                        ct,
-                    ))
-                    .child(labeled_input(
-                        view.msg(RecorderKey::FieldCastTemplate),
-                        build_text_field(
-                            "recorder-input-cast-tpl",
-                            RecorderInputFocus::CastTemplate,
-                            &snap.inputs,
-                            SharedString::new_static("{host}_{timestamp}.cast"),
-                            ct,
-                            motion,
-                            sink,
-                        ),
-                        ct,
-                    ))
-                    .child(labeled_input(
-                        view.msg(RecorderKey::FieldLogTemplate),
-                        build_text_field(
-                            "recorder-input-log-tpl",
-                            RecorderInputFocus::LogTemplate,
-                            &snap.inputs,
-                            SharedString::new_static("{host}_{date}.log"),
-                            ct,
-                            motion,
-                            sink,
-                        ),
-                        ct,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(ui_rem(11.0))
-                                    .text_color(ct.text_muted)
-                                    .child(view.fmt(RecorderKey::hint_template_vars(
-                                        "{host}, {user}, {session}, {date}, {time}, {timestamp}",
-                                    ))),
-                            )
-                            .child(div().text_size(ui_rem(11.0)).text_color(ct.accent).child(
-                                view.fmt(RecorderKey::hint_template_preview(&export_preview)),
-                            )),
-                    )
-                    .child(
-                        SettingRow::new(
-                            "recorder-scope-row",
-                            view.msg(RecorderKey::FieldDefaultScope),
-                            ct,
-                        )
-                        .stacked(true)
-                        .control(
-                            SegmentedControl::new(
-                                "recorder-scope-seg",
-                                vec![
-                                    SegmentedItem::new(view.msg(RecorderKey::ScopeAll)),
-                                    SegmentedItem::new(view.msg(RecorderKey::ScopeViewport)),
-                                ],
-                                scope_idx,
-                                ct,
-                            )
-                            .size(ControlSize::Sm)
-                            .compact()
-                            .motion(motion)
-                            .on_change(move |idx, window, cx| {
-                                let scope = if idx == 0 {
-                                    ExportScopeConfig::All
-                                } else {
-                                    ExportScopeConfig::Viewport
-                                };
-                                sink_scope(
-                                    ACTIONS.message(RecorderMessage::SetDefaultScope(scope)),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )
-                        .motion(motion),
-                    ),
-            );
+            .child(export_card),
+    );
 
     // Section 2: Real-Time Auto-Logging & Per-Host Policies
     let fmt_idx = match cfg.auto_log_format {
@@ -348,7 +360,7 @@ pub fn render_settings_tab(
     };
     let sink_fmt = Rc::clone(sink);
 
-    let mut policies_list = div().w_full().flex().flex_col().gap(px(6.0));
+    let mut policies_list = div().w_full().flex().flex_col().gap(ui_rem(6.0));
     if cfg.per_host_policies.is_empty() {
         policies_list = policies_list.child(
             div()
@@ -366,18 +378,18 @@ pub fn render_settings_tab(
             policies_list = policies_list.child(
                 div()
                     .w_full()
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(ct.radius_sm))
+                    .px(ui_rem(8.0))
+                    .py(ui_rem(6.0))
+                    .rounded(ui_rem(ct.radius_sm))
                     .bg(ct.control_bg)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(12.0))
                             .font_family("monospace")
                             .text_color(ct.text)
@@ -390,7 +402,7 @@ pub fn render_settings_tab(
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(ui_rem(6.0))
                             .child(
                                 Chip::new(
                                     SharedString::from(format!("recorder-pol-toggle-{idx}")),
@@ -419,114 +431,128 @@ pub fn render_settings_tab(
         }
     }
 
-    root = root
-        .child(SectionHeader::new(
-            view.msg(RecorderKey::SectionAutolog),
-            ct,
-        ))
+    let autolog_group = SettingsGroup::new(ct)
+        .motion(motion)
         .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "recorder-toggle-autolog",
-                        view.msg(RecorderKey::ToggleAutoLogAll),
-                        cfg.auto_log_all,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, RecorderMessage::ToggleAutoLogAll)),
-                )
-                .child(
-                    ToggleRow::new(
-                        "recorder-toggle-timestamps",
-                        view.msg(RecorderKey::ToggleTimestamps),
-                        cfg.auto_log_timestamps,
-                        ct,
-                    )
-                    .subtitle(view.msg(RecorderKey::ToggleTimestampsDesc))
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, RecorderMessage::ToggleAutoLogTimestamps)),
-                )
-                .child(
-                    SettingRow::new(
-                        "recorder-log-format-row",
-                        view.msg(RecorderKey::FieldLogFormat),
-                        ct,
-                    )
-                    .control(
-                        SegmentedControl::new(
-                            "recorder-log-format-seg",
-                            vec![
-                                SegmentedItem::new(view.msg(RecorderKey::FormatPlain)),
-                                SegmentedItem::new(view.msg(RecorderKey::FormatAnsi)),
-                            ],
-                            fmt_idx,
-                            ct,
-                        )
-                        .size(ControlSize::Sm)
-                        .compact()
-                        .motion(motion)
-                        .on_change(move |idx, window, cx| {
-                            let fmt = if idx == 0 {
-                                AutoLogFormat::PlainText
-                            } else {
-                                AutoLogFormat::RawAnsi
-                            };
-                            sink_fmt(
-                                ACTIONS.message(RecorderMessage::SetAutoLogFormat(fmt)),
-                                window,
-                                cx,
-                            );
-                        }),
-                    )
-                    .motion(motion),
-                ),
+            ToggleRow::new(
+                "recorder-toggle-autolog",
+                view.msg(RecorderKey::ToggleAutoLogAll),
+                cfg.auto_log_all,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(dispatch(sink, RecorderMessage::ToggleAutoLogAll)),
         )
         .child(
-            Card::new(ct)
-                .gap(8.0)
-                .motion(motion)
-                .child(
-                    div()
-                        .text_size(ui_rem(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(ct.text)
-                        .child(view.msg(RecorderKey::SectionHostPolicies)),
+            ToggleRow::new(
+                "recorder-toggle-timestamps",
+                view.msg(RecorderKey::ToggleTimestamps),
+                cfg.auto_log_timestamps,
+                ct,
+            )
+            .subtitle(view.msg(RecorderKey::ToggleTimestampsDesc))
+            .motion(motion)
+            .on_toggle(dispatch(sink, RecorderMessage::ToggleAutoLogTimestamps)),
+        )
+        .child(
+            SettingRow::new(
+                "recorder-log-format-row",
+                view.msg(RecorderKey::FieldLogFormat),
+                ct,
+            )
+            .control(
+                SegmentedControl::new(
+                    "recorder-log-format-seg",
+                    vec![
+                        SegmentedItem::new(view.msg(RecorderKey::FormatPlain)),
+                        SegmentedItem::new(view.msg(RecorderKey::FormatAnsi)),
+                    ],
+                    fmt_idx,
+                    ct,
                 )
-                .child(policies_list)
+                .size(ControlSize::Sm)
+                .compact()
+                .motion(motion)
+                .on_change(move |idx, window, cx| {
+                    let fmt = if idx == 0 {
+                        AutoLogFormat::PlainText
+                    } else {
+                        AutoLogFormat::RawAnsi
+                    };
+                    sink_fmt(
+                        ACTIONS.message(RecorderMessage::SetAutoLogFormat(fmt)),
+                        window,
+                        cx,
+                    );
+                }),
+            )
+            .motion(motion),
+        );
+
+    let policies_card = Card::new(ct)
+        .gap(8.0)
+        .motion(motion)
+        .child(
+            div()
+                .text_size(ui_rem(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text)
+                .child(view.msg(RecorderKey::SectionHostPolicies)),
+        )
+        .child(policies_list)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(div().flex_1().min_w(ui_rem(0.0)).child(build_text_field(
+                    "recorder-input-new-host",
+                    RecorderInputFocus::NewHostPattern,
+                    &snap.inputs,
+                    view.msg(RecorderKey::PlaceholderHostPattern),
+                    ct,
+                    motion,
+                    sink,
+                )))
                 .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(div().flex_1().min_w(px(0.0)).child(build_text_field(
-                            "recorder-input-new-host",
-                            RecorderInputFocus::NewHostPattern,
-                            &snap.inputs,
-                            view.msg(RecorderKey::PlaceholderHostPattern),
-                            ct,
-                            motion,
-                            sink,
-                        )))
-                        .child(
-                            Button::new(
-                                "recorder-btn-add-policy",
-                                view.msg(RecorderKey::ActionAddPolicy),
-                                ct,
-                            )
-                            .variant(ButtonVariant::Secondary)
-                            .size(ControlSize::Sm)
-                            .icon(IconName::Plus)
-                            .motion(motion)
-                            .on_click(dispatch(sink, RecorderMessage::AddHostPolicy)),
-                        ),
+                    Button::new(
+                        "recorder-btn-add-policy",
+                        view.msg(RecorderKey::ActionAddPolicy),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Secondary)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Plus)
+                    .motion(motion)
+                    .on_click(dispatch(sink, RecorderMessage::AddHostPolicy)),
                 ),
         );
 
+    root = root.child(
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(SectionHeader::new(
+                view.msg(RecorderKey::SectionAutolog),
+                ct,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(8.0))
+                    .child(autolog_group)
+                    .child(policies_card),
+            ),
+    );
+
     // Section 3: Secret Redaction
-    let mut custom_list = div().w_full().flex().flex_col().gap(px(4.0));
+    let mut custom_list = div().w_full().flex().flex_col().gap(ui_rem(4.0));
     if cfg.custom_redaction_patterns.is_empty() {
         custom_list = custom_list.child(
             div()
@@ -539,18 +565,18 @@ pub fn render_settings_tab(
             custom_list = custom_list.child(
                 div()
                     .w_full()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(ct.radius_sm))
+                    .px(ui_rem(8.0))
+                    .py(ui_rem(5.0))
+                    .rounded(ui_rem(ct.radius_sm))
                     .bg(ct.control_bg)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.5))
                             .font_family("monospace")
                             .text_color(ct.text)
@@ -576,34 +602,37 @@ pub fn render_settings_tab(
         }
     }
 
-    root = root
-        .child(SectionHeader::new(
-            view.msg(RecorderKey::SectionRedaction),
-            ct,
-        ))
+    let dm = ct.metrics;
+    let redaction_group = SettingsGroup::new(ct)
+        .motion(motion)
         .child(
-            Card::new(ct)
-                .gap(8.0)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "recorder-toggle-redact",
-                        view.msg(RecorderKey::ToggleRedactSecrets),
-                        cfg.redact_secrets,
-                        ct,
-                    )
-                    .subtitle(view.msg(RecorderKey::ToggleRedactSecretsDesc))
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, RecorderMessage::ToggleRedactSecrets)),
-                )
+            ToggleRow::new(
+                "recorder-toggle-redact",
+                view.msg(RecorderKey::ToggleRedactSecrets),
+                cfg.redact_secrets,
+                ct,
+            )
+            .subtitle(view.msg(RecorderKey::ToggleRedactSecretsDesc))
+            .motion(motion)
+            .on_toggle(dispatch(sink, RecorderMessage::ToggleRedactSecrets)),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .px(ui_rem(dm.row_pad_x))
+                .py(ui_rem(dm.row_pad_y))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(8.0))
                 .child(custom_list)
                 .child(
                     div()
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
-                        .child(div().flex_1().min_w(px(0.0)).child(build_text_field(
+                        .gap(ui_rem(6.0))
+                        .child(div().flex_1().min_w(ui_rem(0.0)).child(build_text_field(
                             "recorder-input-new-regex",
                             RecorderInputFocus::NewCustomRegex,
                             &snap.inputs,
@@ -627,6 +656,20 @@ pub fn render_settings_tab(
                 ),
         );
 
+    root = root.child(
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(SectionHeader::new(
+                view.msg(RecorderKey::SectionRedaction),
+                ct,
+            ))
+            .child(redaction_group),
+    );
+
     // Section 4: Asciinema v2 Recording options
     let idle_presets: &[(Option<f64>, RecorderKey)] = &[
         (None, RecorderKey::IdleOff),
@@ -634,7 +677,12 @@ pub fn render_settings_tab(
         (Some(2.0), RecorderKey::Idle2s),
         (Some(5.0), RecorderKey::Idle5s),
     ];
-    let mut idle_chips = div().flex().flex_wrap().items_center().gap(px(4.0));
+    let mut idle_chips = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(5.0));
     for (idx, &(val, key)) in idle_presets.iter().enumerate() {
         let active = match (cfg.idle_time_limit_secs, val) {
             (None, None) => true,
@@ -655,32 +703,41 @@ pub fn render_settings_tab(
     }
 
     root = root
-        .child(SectionHeader::new(
-            view.msg(RecorderKey::SectionRecording),
-            ct,
-        ))
         .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(
+                    view.msg(RecorderKey::SectionRecording),
+                    ct,
+                ))
                 .child(
-                    SettingRow::new(
-                        "recorder-idle-limit-row",
-                        view.msg(RecorderKey::FieldIdleLimit),
-                        ct,
-                    )
-                    .control(idle_chips)
-                    .motion(motion),
-                )
-                .child(
-                    ToggleRow::new(
-                        "recorder-toggle-record-input",
-                        view.msg(RecorderKey::ToggleRecordInput),
-                        cfg.record_input,
-                        ct,
-                    )
-                    .subtitle(view.msg(RecorderKey::ToggleRecordInputDesc))
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, RecorderMessage::ToggleRecordInput)),
+                    SettingsGroup::new(ct)
+                        .motion(motion)
+                        .child(
+                            SettingRow::new(
+                                "recorder-idle-limit-row",
+                                view.msg(RecorderKey::FieldIdleLimit),
+                                ct,
+                            )
+                            .stacked(true)
+                            .control(idle_chips)
+                            .motion(motion),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "recorder-toggle-record-input",
+                                view.msg(RecorderKey::ToggleRecordInput),
+                                cfg.record_input,
+                                ct,
+                            )
+                            .subtitle(view.msg(RecorderKey::ToggleRecordInputDesc))
+                            .motion(motion)
+                            .on_toggle(dispatch(sink, RecorderMessage::ToggleRecordInput)),
+                        ),
                 ),
         )
         .child(

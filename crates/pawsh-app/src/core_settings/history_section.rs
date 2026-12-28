@@ -13,7 +13,7 @@ use crate::core_settings::terminal_tab::{
     CoreTerminalUiState, TerminalAdvancedAction, dispatch_advanced_action,
 };
 use crate::i18n::AppSettingsKey;
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_components::{
     Badge, Button, ButtonVariant, Chip, ControlSize, IconButton, SectionHeader, SegmentedControl,
     SegmentedItem, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
@@ -41,7 +41,6 @@ pub(crate) fn render_history_section(
     motion: &MotionPolicy,
 ) -> AnyElement {
     let comp = &theme.components;
-    let dm = &comp.metrics;
     let next_enabled = !history.enabled;
     let next_ghost = !history.ghost_text_enabled;
     let next_space = !history.ignore_space_prefix;
@@ -57,6 +56,7 @@ pub(crate) fn render_history_section(
         comp,
     )
     .size(ControlSize::Sm)
+    .compact()
     .motion(*motion)
     .on_change(move |idx, window, cx| {
         dispatch_advanced_action(
@@ -92,6 +92,7 @@ pub(crate) fn render_history_section(
     )
     .placeholder(placeholder.clone())
     .a11y_label(placeholder)
+    .size(ControlSize::Sm)
     .focused(ui.history_exclude_focused)
     .monospace(true)
     .clear_icon(IconName::Close)
@@ -137,42 +138,29 @@ pub(crate) fn render_history_section(
         );
     });
 
-    let mut exclude_body = div()
+    let mut exclude_controls = div()
         .w_full()
-        .min_w(px(0.0))
-        .px(ui_rem(dm.row_pad_x))
-        .py(ui_rem(dm.row_pad_y))
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
         .gap(ui_rem(6.0))
         .child(
             div()
-                .text_size(ui_rem(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text)
-                .child(i18n.msg_shared(AppSettingsKey::HistoryExcludeTitle)),
-        )
-        .child(
-            div()
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted)
-                .child(i18n.msg_shared(AppSettingsKey::HistoryExcludeSubtitle)),
-        )
-        .child(
-            div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(ui_rem(6.0))
-                .child(div().flex_1().min_w(px(0.0)).child(exclude_input))
+                .child(div().flex_1().min_w(ui_rem(0.0)).child(exclude_input))
                 .child(div().flex_shrink_0().child(add_btn)),
         );
 
     if let Some(ref err) = ui.history_exclude_error {
-        exclude_body = exclude_body.child(
+        exclude_controls = exclude_controls.child(
             div()
+                .w_full()
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.0))
                 .text_color(comp.danger)
                 .child(err.clone()),
@@ -216,8 +204,18 @@ pub(crate) fn render_history_section(
                     ),
             );
         }
-        exclude_body = exclude_body.child(pat_list);
+        exclude_controls = exclude_controls.child(pat_list);
     }
+
+    let exclude_row = SettingRow::new(
+        "history-exclude-row",
+        i18n.msg_shared(AppSettingsKey::HistoryExcludeTitle),
+        comp,
+    )
+    .subtitle(i18n.msg_shared(AppSettingsKey::HistoryExcludeSubtitle))
+    .stacked(true)
+    .control(exclude_controls)
+    .motion(*motion);
 
     let clear_btn = Button::new(
         "history-clear-open-confirm-btn",
@@ -275,7 +273,8 @@ pub(crate) fn render_history_section(
                 comp,
             )
             .subtitle(i18n.msg_shared(AppSettingsKey::HistoryCtrlRModeSubtitle))
-            .control(ctrl_r_seg),
+            .control(ctrl_r_seg)
+            .motion(*motion),
         )
         .child(
             ToggleRow::new(
@@ -301,9 +300,10 @@ pub(crate) fn render_history_section(
                 comp,
             )
             .subtitle(i18n.msg_shared(AppSettingsKey::HistoryMaxEntriesSubtitle))
-            .control(retention_chips),
+            .control(retention_chips)
+            .motion(*motion),
         )
-        .child(exclude_body)
+        .child(exclude_row)
         .child(
             SettingRow::new(
                 "history-clear-row",
@@ -313,7 +313,8 @@ pub(crate) fn render_history_section(
             .subtitle(i18n.fmt_shared(AppSettingsKey::history_clear_subtitle(
                 ui.history_entry_count,
             )))
-            .control(clear_btn),
+            .control(clear_btn)
+            .motion(*motion),
         );
 
     div()

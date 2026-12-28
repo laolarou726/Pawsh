@@ -555,7 +555,7 @@ fn render_wallpaper_blur_control(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for p in PRESETS {
         let active = !disabled && (rounded - p).abs() < 0.5;
         let p_px = round_nonneg_u32(p);
@@ -729,7 +729,7 @@ fn render_terminal_padding_control(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for pad in PRESETS {
         let active = (clamped - pad).abs() < 0.5;
         let pad_px = round_nonneg_u32(pad);
@@ -830,7 +830,7 @@ fn render_blur_radius_control(
         .motion(motion);
 
     let default_blur = SurfaceStyle::acrylic_default().blur_radius;
-    let mut header_right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
+    let mut header_right = div().flex_shrink_0().flex().items_center().gap(ui_rem(6.0));
     if !disabled && (rounded - default_blur).abs() > 0.5 {
         header_right = header_right.child(
             IconButton::new("blur-radius-reset-default", IconName::RotateCcw, ct)
@@ -868,7 +868,7 @@ fn render_blur_radius_control(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for p in PRESETS {
         let active = !disabled && (rounded - p).abs() < 0.5;
         let p_px = round_nonneg_u32(p);
@@ -893,7 +893,7 @@ fn render_blur_radius_control(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionBlurRadius), ct)
                 .trailing_element(header_right),
@@ -903,7 +903,7 @@ fn render_blur_radius_control(
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     IconButton::new("blur-radius-dec", IconName::Minus, ct)
                         .variant(ButtonVariant::Secondary)
@@ -973,7 +973,7 @@ pub fn render_opacity_control(
         .motion(motion);
 
     // Header right: optional theme-default reset button + fixed-width monospace % Badge
-    let mut header_right = div().flex_shrink_0().flex().items_center().gap(px(6.0));
+    let mut header_right = div().flex_shrink_0().flex().items_center().gap(ui_rem(6.0));
     if let Some(def_val) = theme_default
         && !disabled
         && (clamped - def_val).abs() > 0.005
@@ -1021,7 +1021,7 @@ pub fn render_opacity_control(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for &p in presets {
         let p_pct = round_nonneg_u32(p * 100.0);
         let active = !disabled && (clamped - p).abs() < 0.015;
@@ -1047,14 +1047,14 @@ pub fn render_opacity_control(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(SectionHeader::new(title, ct).trailing_element(header_right))
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     IconButton::new(format!("{id_prefix}-dec"), IconName::Minus, ct)
                         .variant(ButtonVariant::Secondary)

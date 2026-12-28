@@ -4,14 +4,14 @@ use crate::PLUGIN_ID;
 use crate::config::MinimapConfig;
 use crate::i18n::MinimapKey;
 use crate::state::MinimapMessage;
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_core::ScrollbarMode;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Button, ButtonVariant, Chip, ControlSize, Divider, NumericStepper, SectionHeader,
-    SegmentedControl, SegmentedItem, SettingsGroup, ToggleRow,
+    Button, ButtonVariant, Chip, ControlSize, NumericStepper, SectionHeader, SegmentedControl,
+    SegmentedItem, SettingRow, SettingsGroup, ToggleRow,
 };
-use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
 use std::rc::Rc;
 
 pub fn render_settings_tab(
@@ -46,7 +46,12 @@ pub fn render_settings_tab(
             });
 
     let width_presets: [f32; 4] = [56.0, 72.0, 88.0, 104.0];
-    let mut width_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
+    let mut width_chips = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(5.0));
     for (idx, w) in width_presets.into_iter().enumerate() {
         let active = (config.width_px - w).abs() < 1.0;
         let s_w = Rc::clone(sink);
@@ -69,10 +74,45 @@ pub fn render_settings_tab(
     let dec_w = (config.width_px - 8.0).max(MinimapConfig::MIN_WIDTH_PX);
     let s_inc = Rc::clone(sink);
     let inc_w = (config.width_px + 8.0).min(MinimapConfig::MAX_WIDTH_PX);
+    let width_stepper = NumericStepper::new(
+        "minimap-width-stepper",
+        format!("{:.0} px", config.width_px),
+        IconName::Minus,
+        IconName::Plus,
+        comp,
+    )
+    .tooltips(
+        view.msg(MinimapKey::SettingsDecrease),
+        view.msg(MinimapKey::SettingsIncrease),
+    )
+    .size(ControlSize::Sm)
+    .min_value_width(52.0)
+    .can_decrement(config.width_px > MinimapConfig::MIN_WIDTH_PX + 0.5)
+    .can_increment(config.width_px < MinimapConfig::MAX_WIDTH_PX - 0.5)
+    .motion(motion)
+    .on_decrement(move |window, cx| {
+        s_dec(
+            HostAction::plugin_message(PLUGIN_ID, MinimapMessage::SetWidth(dec_w)),
+            window,
+            cx,
+        );
+    })
+    .on_increment(move |window, cx| {
+        s_inc(
+            HostAction::plugin_message(PLUGIN_ID, MinimapMessage::SetWidth(inc_w)),
+            window,
+            cx,
+        );
+    });
 
     let opacity_presets: [(f32, &'static str); 4] =
         [(0.50, "50%"), (0.75, "75%"), (0.85, "85%"), (1.00, "100%")];
-    let mut opacity_chips = div().flex().items_center().flex_wrap().gap(px(5.0));
+    let mut opacity_chips = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(5.0));
     for (idx, (val, label)) in opacity_presets.into_iter().enumerate() {
         let active = (config.opacity - val).abs() < 0.04;
         let s_op = Rc::clone(sink);
@@ -99,106 +139,66 @@ pub fn render_settings_tab(
     let next_prompt_markers = !config.show_prompt_markers;
     let s_reset = Rc::clone(sink);
 
+    let reset_btn = Button::new(
+        "minimap-settings-reset",
+        view.msg(MinimapKey::SettingsReset),
+        comp,
+    )
+    .variant(ButtonVariant::Ghost)
+    .size(ControlSize::Xs)
+    .icon(IconName::RotateCcw)
+    .disabled(is_default)
+    .motion(motion)
+    .on_click(move |window, cx| {
+        s_reset(
+            HostAction::plugin_message(PLUGIN_ID, MinimapMessage::ResetDefaults),
+            window,
+            cx,
+        );
+    });
+
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
-        .child(
-            div().w_full().flex().items_center().justify_end().child(
-                Button::new(
-                    "minimap-settings-reset",
-                    view.msg(MinimapKey::SettingsReset),
-                    comp,
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Xs)
-                .icon(IconName::RotateCcw)
-                .disabled(is_default)
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    s_reset(
-                        HostAction::plugin_message(PLUGIN_ID, MinimapMessage::ResetDefaults),
-                        window,
-                        cx,
-                    );
-                }),
-            ),
-        )
-        .child(Divider::horizontal(comp))
+        .gap(ui_rem(14.0))
         .child(
             div()
+                .w_full()
+                .min_w(ui_rem(0.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
-                .child(SectionHeader::new(
-                    view.msg(MinimapKey::SettingsModeSection),
-                    comp,
-                ))
-                .child(mode_segmented),
-        )
-        .child(Divider::horizontal(comp))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(6.0))
                 .child(
-                    SectionHeader::new(view.msg(MinimapKey::SettingsWidth), comp).trailing_element(
-                        NumericStepper::new(
-                            "minimap-width-stepper",
-                            format!("{:.0} px", config.width_px),
-                            IconName::Minus,
-                            IconName::Plus,
-                            comp,
-                        )
-                        .tooltips(
-                            view.msg(MinimapKey::SettingsDecrease),
-                            view.msg(MinimapKey::SettingsIncrease),
-                        )
-                        .size(ControlSize::Sm)
-                        .min_value_width(52.0)
-                        .can_decrement(config.width_px > MinimapConfig::MIN_WIDTH_PX + 0.5)
-                        .can_increment(config.width_px < MinimapConfig::MAX_WIDTH_PX - 0.5)
-                        .motion(motion)
-                        .on_decrement(move |window, cx| {
-                            s_dec(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    MinimapMessage::SetWidth(dec_w),
-                                ),
-                                window,
-                                cx,
-                            );
-                        })
-                        .on_increment(move |window, cx| {
-                            s_inc(
-                                HostAction::plugin_message(
-                                    PLUGIN_ID,
-                                    MinimapMessage::SetWidth(inc_w),
-                                ),
-                                window,
-                                cx,
-                            );
-                        }),
-                    ),
+                    SectionHeader::new(view.msg(MinimapKey::SettingsModeSection), comp)
+                        .trailing_element(reset_btn),
                 )
-                .child(width_chips),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(SectionHeader::new(
-                    view.msg(MinimapKey::SettingsOpacity),
-                    comp,
-                ))
-                .child(opacity_chips),
+                .child(mode_segmented),
         )
         .child(
             SettingsGroup::new(comp)
                 .motion(motion)
+                .child(
+                    SettingRow::new(
+                        "minimap-width-row",
+                        view.msg(MinimapKey::SettingsWidth),
+                        comp,
+                    )
+                    .control(width_stepper)
+                    .footer(width_chips)
+                    .motion(motion),
+                )
+                .child(
+                    SettingRow::new(
+                        "minimap-opacity-row",
+                        view.msg(MinimapKey::SettingsOpacity),
+                        comp,
+                    )
+                    .stacked(true)
+                    .control(opacity_chips)
+                    .motion(motion),
+                )
                 .child(
                     ToggleRow::new(
                         "minimap-toggle-reserve-space",

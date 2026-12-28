@@ -783,60 +783,38 @@ pub(super) fn render_font_size_section(
     let cb_inc = on_action.clone();
     let inc_val = (terminal.font_size + 0.5).min(24.0);
 
-    div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .px(ui_rem(comp.metrics.row_pad_x))
-        .py(ui_rem(comp.metrics.row_pad_y))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(7.0))
-        .child(
-            div()
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(0.0))
-                        .text_size(ui_rem(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(AppSettingsKey::FontSizeSection)),
-                )
-                .child(
-                    div().flex_shrink_0().child(
-                        NumericStepper::new(
-                            "font-size-stepper",
-                            format!("{:.1} px", terminal.font_size),
-                            IconName::Minus,
-                            IconName::Plus,
-                            comp,
-                        )
-                        .tooltips(
-                            i18n.msg_shared(AppSettingsKey::TooltipDecrease),
-                            i18n.msg_shared(AppSettingsKey::TooltipIncrease),
-                        )
-                        .size(ControlSize::Sm)
-                        .min_value_width(52.0)
-                        .can_decrement(terminal.font_size > 10.0)
-                        .can_increment(terminal.font_size < 24.0)
-                        .motion(*motion)
-                        .on_decrement(move |window, cx| {
-                            cb_dec(CoreTerminalAction::SetFontSize(dec_val), window, cx);
-                        })
-                        .on_increment(move |window, cx| {
-                            cb_inc(CoreTerminalAction::SetFontSize(inc_val), window, cx);
-                        }),
-                    ),
-                ),
+    SettingRow::new(
+        "font-size-row",
+        i18n.msg_shared(AppSettingsKey::FontSizeSection),
+        comp,
+    )
+    .control(
+        NumericStepper::new(
+            "font-size-stepper",
+            format!("{:.1} px", terminal.font_size),
+            IconName::Minus,
+            IconName::Plus,
+            comp,
         )
-        .child(chips)
-        .into_any_element()
+        .tooltips(
+            i18n.msg_shared(AppSettingsKey::TooltipDecrease),
+            i18n.msg_shared(AppSettingsKey::TooltipIncrease),
+        )
+        .size(ControlSize::Sm)
+        .min_value_width(52.0)
+        .can_decrement(terminal.font_size > 10.0)
+        .can_increment(terminal.font_size < 24.0)
+        .motion(*motion)
+        .on_decrement(move |window, cx| {
+            cb_dec(CoreTerminalAction::SetFontSize(dec_val), window, cx);
+        })
+        .on_increment(move |window, cx| {
+            cb_inc(CoreTerminalAction::SetFontSize(inc_val), window, cx);
+        }),
+    )
+    .footer(chips)
+    .motion(*motion)
+    .into_any_element()
 }
 
 pub(super) fn render_line_height_section(
@@ -866,60 +844,38 @@ pub(super) fn render_line_height_section(
     let cb_inc = on_action.clone();
     let inc_val = (((terminal.line_height + 0.04).min(1.80)) * 100.0).round() / 100.0;
 
-    div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .px(ui_rem(comp.metrics.row_pad_x))
-        .py(ui_rem(comp.metrics.row_pad_y))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(7.0))
-        .child(
-            div()
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(12.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(0.0))
-                        .text_size(ui_rem(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(i18n.msg_shared(AppSettingsKey::FontLineHeightSection)),
-                )
-                .child(
-                    div().flex_shrink_0().child(
-                        NumericStepper::new(
-                            "line-height-stepper",
-                            format!("{:.2}×", terminal.line_height),
-                            IconName::Minus,
-                            IconName::Plus,
-                            comp,
-                        )
-                        .tooltips(
-                            i18n.msg_shared(AppSettingsKey::TooltipDecrease),
-                            i18n.msg_shared(AppSettingsKey::TooltipIncrease),
-                        )
-                        .size(ControlSize::Sm)
-                        .min_value_width(52.0)
-                        .can_decrement(terminal.line_height > 1.10)
-                        .can_increment(terminal.line_height < 1.80)
-                        .motion(*motion)
-                        .on_decrement(move |window, cx| {
-                            cb_dec(CoreTerminalAction::SetLineHeight(dec_val), window, cx);
-                        })
-                        .on_increment(move |window, cx| {
-                            cb_inc(CoreTerminalAction::SetLineHeight(inc_val), window, cx);
-                        }),
-                    ),
-                ),
+    SettingRow::new(
+        "line-height-row",
+        i18n.msg_shared(AppSettingsKey::FontLineHeightSection),
+        comp,
+    )
+    .control(
+        NumericStepper::new(
+            "line-height-stepper",
+            format!("{:.2}×", terminal.line_height),
+            IconName::Minus,
+            IconName::Plus,
+            comp,
         )
-        .child(chips)
-        .into_any_element()
+        .tooltips(
+            i18n.msg_shared(AppSettingsKey::TooltipDecrease),
+            i18n.msg_shared(AppSettingsKey::TooltipIncrease),
+        )
+        .size(ControlSize::Sm)
+        .min_value_width(52.0)
+        .can_decrement(terminal.line_height > 1.10)
+        .can_increment(terminal.line_height < 1.80)
+        .motion(*motion)
+        .on_decrement(move |window, cx| {
+            cb_dec(CoreTerminalAction::SetLineHeight(dec_val), window, cx);
+        })
+        .on_increment(move |window, cx| {
+            cb_inc(CoreTerminalAction::SetLineHeight(inc_val), window, cx);
+        }),
+    )
+    .footer(chips)
+    .motion(*motion)
+    .into_any_element()
 }
 
 pub(super) fn render_cursor_style_section(

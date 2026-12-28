@@ -844,7 +844,9 @@ pub fn render_move_to_folder_modal(
         .child(path_input)
         .child(preview_row)
         .child(Divider::horizontal(ct))
-        .child(folder_list);
+        // Wrap `ListSizingBehavior::Infer` + `max_h(...)` VirtualList so Taffy inside the
+        // scrollable modal body respects `max_h` without inflating phantom blank height.
+        .child(div().w_full().min_w(ui_rem(0.0)).child(folder_list));
 
     let exiting = view
         .active_overlay

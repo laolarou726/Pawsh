@@ -78,8 +78,7 @@ pub fn render_settings_tab(
         },
         ct,
     )
-    .size(ControlSize::Xs)
-    .compact()
+    .size(ControlSize::Sm)
     .pill_style(SegmentedPillStyle::Elevated)
     .a11y_label(view.msg(HistoryPanelKey::SettingsDefaultScopeTitle))
     .motion(motion)
@@ -107,7 +106,7 @@ pub fn render_settings_tab(
         nearest_row_preset_idx(config.max_visible_rows),
         ct,
     )
-    .size(ControlSize::Xs)
+    .size(ControlSize::Sm)
     .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .a11y_label(view.msg(HistoryPanelKey::SettingsMaxRowsTitle))

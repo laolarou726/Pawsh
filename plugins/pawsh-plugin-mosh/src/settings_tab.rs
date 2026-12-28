@@ -7,7 +7,7 @@ use crate::model::{MoshPluginConfig, MoshPredictMode};
 use crate::ui_plugin::MoshUiMsg;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    div, px,
+    div,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
@@ -67,14 +67,14 @@ pub fn render_mosh_settings_tab(
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
                             .flex_1()
@@ -82,7 +82,7 @@ pub fn render_mosh_settings_tab(
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(ui_rem(8.0))
                             .child(StatusDot::from_tone(tone, ct).size(7.0))
                             .child(
                                 div()
@@ -103,10 +103,10 @@ pub fn render_mosh_settings_tab(
             )
             .child(
                 div()
-                    .min_w_0()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(11.5))
                     .text_color(theme.text_muted)
-                    .truncate()
                     .child(detail),
             )
             .child(
@@ -117,7 +117,7 @@ pub fn render_mosh_settings_tab(
                     .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(ui_rem(8.0))
                     .child(
                         div()
                             .min_w_0()
@@ -132,7 +132,7 @@ pub fn render_mosh_settings_tab(
                             .flex_row()
                             .flex_wrap()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(ui_rem(6.0))
                             .child(
                                 Button::new(
                                     "mosh-settings-redetect",
@@ -256,13 +256,17 @@ pub fn render_mosh_settings_tab(
 
     let wsl_sink = Rc::clone(sink);
 
-    let mut profiles_col = div().w_full().flex().flex_col().gap(px(4.0));
+    let mut profiles_col = div().w_full().flex().flex_col().gap(ui_rem(4.0));
     if config.profiles.is_empty() {
         profiles_col = profiles_col.child(
-            div()
-                .text_size(ui_rem(11.5))
-                .text_color(theme.text_muted)
-                .child(view.msg(MoshKey::ModalNoSaved)),
+            Card::new(ct).padding(10.0).motion(motion).child(
+                div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(11.5))
+                    .text_color(theme.text_muted)
+                    .child(view.msg(MoshKey::ModalNoSaved)),
+            ),
         );
     } else {
         for (idx, profile) in config.profiles.iter().enumerate() {
@@ -299,7 +303,7 @@ pub fn render_mosh_settings_tab(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(ui_rem(4.0))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             Badge::new(view.msg(profile.predict.message_key()), ct)
@@ -357,76 +361,101 @@ pub fn render_mosh_settings_tab(
         }
     }
 
+    let defaults_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            SettingRow::new(
+                "mosh-settings-predict-row",
+                view.msg(MoshKey::SettingsDefaultPredictTitle),
+                ct,
+            )
+            .stacked(true)
+            .control(predict_seg)
+            .motion(motion),
+        )
+        .child(
+            ToggleRow::new(
+                "mosh-settings-wsl-fallback",
+                view.msg(MoshKey::SettingsWslFallbackTitle),
+                config.use_wsl_fallback,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                wsl_sink(
+                    HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ToggleWslFallback),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            SettingRow::new(
+                "mosh-settings-adaptive-row",
+                view.msg(MoshKey::SettingsAdaptiveMsTitle),
+                ct,
+            )
+            .subtitle(view.msg(MoshKey::SettingsAdaptiveMsDesc))
+            .stacked(true)
+            .control(adaptive_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "mosh-settings-underline-row",
+                view.msg(MoshKey::SettingsUnderlineMsTitle),
+                ct,
+            )
+            .subtitle(view.msg(MoshKey::SettingsUnderlineMsDesc))
+            .stacked(true)
+            .control(underline_seg)
+            .motion(motion),
+        );
+
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
-        .child(SectionHeader::new(
-            view.msg(MoshKey::SettingsSecEnvironment),
-            ct,
-        ))
-        .child(env_card)
+        .gap(ui_rem(14.0))
         .child(
-            SectionHeader::new(view.msg(MoshKey::ModalSectionSaved), ct)
-                .trailing(config.profiles.len().to_string()),
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(
+                    view.msg(MoshKey::SettingsSecEnvironment),
+                    ct,
+                ))
+                .child(env_card),
         )
-        .child(profiles_col)
-        .child(SectionHeader::new(
-            view.msg(MoshKey::SettingsSecDefaults),
-            ct,
-        ))
         .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
                 .child(
-                    SettingRow::new(
-                        "mosh-settings-predict-row",
-                        view.msg(MoshKey::SettingsDefaultPredictTitle),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(predict_seg)
-                    .motion(motion),
+                    SectionHeader::new(view.msg(MoshKey::ModalSectionSaved), ct)
+                        .trailing(config.profiles.len().to_string()),
                 )
-                .child(
-                    ToggleRow::new(
-                        "mosh-settings-wsl-fallback",
-                        view.msg(MoshKey::SettingsWslFallbackTitle),
-                        config.use_wsl_fallback,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        wsl_sink(
-                            HostAction::plugin_message(PLUGIN_ID, MoshUiMsg::ToggleWslFallback),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    SettingRow::new(
-                        "mosh-settings-adaptive-row",
-                        view.msg(MoshKey::SettingsAdaptiveMsTitle),
-                        ct,
-                    )
-                    .subtitle(view.msg(MoshKey::SettingsAdaptiveMsDesc))
-                    .stacked(true)
-                    .control(adaptive_seg)
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "mosh-settings-underline-row",
-                        view.msg(MoshKey::SettingsUnderlineMsTitle),
-                        ct,
-                    )
-                    .subtitle(view.msg(MoshKey::SettingsUnderlineMsDesc))
-                    .stacked(true)
-                    .control(underline_seg)
-                    .motion(motion),
-                ),
+                .child(profiles_col),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(
+                    view.msg(MoshKey::SettingsSecDefaults),
+                    ct,
+                ))
+                .child(defaults_group),
         )
         .into_any_element()
 }

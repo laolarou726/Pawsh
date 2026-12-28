@@ -251,114 +251,99 @@ fn render_tester_section(
     let ct = &theme.components;
     let motion = view.effective_motion();
 
-    let mut card =
-        Card::new(ct)
-            .elevation(Elevation::Flat)
-            .padding(10.0)
-            .motion(motion)
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(div().flex_1().min_w(px(0.0)).child(SectionHeader::new(
-                                view.msg(TriggersKey::SectionTester),
-                                ct,
-                            )))
-                            .child(
-                                div().flex_shrink_0().child(
-                                    Button::new(
-                                        "trig-test-run",
-                                        view.msg(TriggersKey::ActionTestRun),
-                                        ct,
-                                    )
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ControlSize::Xs)
-                                    .icon(IconName::Zap)
-                                    .motion(motion)
-                                    .on_click(dispatch(sink, TriggersMessage::RunRuleTester)),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(ui_rem(11.5))
-                                    .text_color(ct.text)
-                                    .child(view.msg(TriggersKey::TesterLineLabel)),
-                            )
-                            .child(
-                                TextInput::new(
-                                    "trig-tester-line",
-                                    guard.tester_line.text().to_string(),
-                                    ct,
-                                )
-                                .selection(
-                                    guard.tester_line.selection_anchor(),
-                                    guard.tester_line.cursor(),
-                                )
-                                .placeholder(view.msg(TriggersKey::TesterLinePlaceholder))
-                                .focused(guard.focused_field == Some(TriggerEditField::TesterLine))
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_focus(dispatch(
-                                    sink,
-                                    TriggersMessage::FocusField(Some(TriggerEditField::TesterLine)),
-                                ))
-                                .on_selection_change(
-                                    dispatch_selection(sink, TriggerEditField::TesterLine),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(ui_rem(11.5))
-                                    .text_color(ct.text)
-                                    .child(view.msg(TriggersKey::TesterHostLabel)),
-                            )
-                            .child(
-                                TextInput::new(
-                                    "trig-tester-host",
-                                    guard.tester_host.text().to_string(),
-                                    ct,
-                                )
-                                .selection(
-                                    guard.tester_host.selection_anchor(),
-                                    guard.tester_host.cursor(),
-                                )
-                                .placeholder(view.msg(TriggersKey::TesterHostPlaceholder))
-                                .focused(guard.focused_field == Some(TriggerEditField::TesterHost))
-                                .size(ControlSize::Sm)
-                                .motion(motion)
-                                .on_focus(dispatch(
-                                    sink,
-                                    TriggersMessage::FocusField(Some(TriggerEditField::TesterHost)),
-                                ))
-                                .on_selection_change(
-                                    dispatch_selection(sink, TriggerEditField::TesterHost),
-                                ),
-                            ),
+    let mut card = Card::new(ct)
+        .elevation(Elevation::Flat)
+        .padding(10.0)
+        .motion(motion)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(ui_rem(8.0))
+                .child(
+                    SectionHeader::new(view.msg(TriggersKey::SectionTester), ct).trailing_element(
+                        Button::new("trig-test-run", view.msg(TriggersKey::ActionTestRun), ct)
+                            .variant(ButtonVariant::Primary)
+                            .size(ControlSize::Xs)
+                            .icon(IconName::Zap)
+                            .motion(motion)
+                            .on_click(dispatch(sink, TriggersMessage::RunRuleTester)),
                     ),
-            );
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(ui_rem(4.0))
+                        .child(
+                            div()
+                                .text_size(ui_rem(11.5))
+                                .text_color(ct.text)
+                                .child(view.msg(TriggersKey::TesterLineLabel)),
+                        )
+                        .child(
+                            TextInput::new(
+                                "trig-tester-line",
+                                guard.tester_line.text().to_string(),
+                                ct,
+                            )
+                            .selection(
+                                guard.tester_line.selection_anchor(),
+                                guard.tester_line.cursor(),
+                            )
+                            .placeholder(view.msg(TriggersKey::TesterLinePlaceholder))
+                            .focused(guard.focused_field == Some(TriggerEditField::TesterLine))
+                            .size(ControlSize::Sm)
+                            .motion(motion)
+                            .on_focus(dispatch(
+                                sink,
+                                TriggersMessage::FocusField(Some(TriggerEditField::TesterLine)),
+                            ))
+                            .on_selection_change(dispatch_selection(
+                                sink,
+                                TriggerEditField::TesterLine,
+                            )),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(ui_rem(11.5))
+                                .text_color(ct.text)
+                                .child(view.msg(TriggersKey::TesterHostLabel)),
+                        )
+                        .child(
+                            TextInput::new(
+                                "trig-tester-host",
+                                guard.tester_host.text().to_string(),
+                                ct,
+                            )
+                            .selection(
+                                guard.tester_host.selection_anchor(),
+                                guard.tester_host.cursor(),
+                            )
+                            .placeholder(view.msg(TriggersKey::TesterHostPlaceholder))
+                            .focused(guard.focused_field == Some(TriggerEditField::TesterHost))
+                            .size(ControlSize::Sm)
+                            .motion(motion)
+                            .on_focus(dispatch(
+                                sink,
+                                TriggersMessage::FocusField(Some(TriggerEditField::TesterHost)),
+                            ))
+                            .on_selection_change(dispatch_selection(
+                                sink,
+                                TriggerEditField::TesterHost,
+                            )),
+                        ),
+                ),
+        );
 
     if guard.tester_ran {
         if guard.tester_results.is_empty() {
@@ -908,17 +893,19 @@ fn render_inline_editor(
 
     form = form
         .child(
-            ToggleRow::new(
-                SharedString::from(format!("trig-ed-ci-{idx}")),
-                view.msg(TriggersKey::FieldCaseInsensitive),
-                rule.case_insensitive,
-                ct,
-            )
-            .motion(motion)
-            .on_toggle(dispatch(
-                sink,
-                TriggersMessage::ToggleRuleCaseInsensitive(rule_id.clone()),
-            )),
+            SettingsGroup::new(ct).motion(motion).child(
+                ToggleRow::new(
+                    SharedString::from(format!("trig-ed-ci-{idx}")),
+                    view.msg(TriggersKey::FieldCaseInsensitive),
+                    rule.case_insensitive,
+                    ct,
+                )
+                .motion(motion)
+                .on_toggle(dispatch(
+                    sink,
+                    TriggersMessage::ToggleRuleCaseInsensitive(rule_id.clone()),
+                )),
+            ),
         )
         .child(scope_ctrl);
 

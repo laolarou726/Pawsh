@@ -14,7 +14,7 @@ use crate::workbench::a11y::{
 };
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, ControlSize, Modal, TextEditState, TextInput, Tone,
@@ -230,12 +230,12 @@ pub fn render_command_guard_modal(
         .flex_row()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(ct.radius_xs))
+                .px(ui_rem(8.0))
+                .py(ui_rem(2.0))
+                .rounded(ui_rem(ct.radius_xs))
                 .bg(env_bg)
                 .border_1()
                 .border_color(env_border)
@@ -275,10 +275,10 @@ pub fn render_command_guard_modal(
     let command_preview = Card::new(ct).padding(10.0).motion(motion).child(
         div()
             .w_full()
-            .min_w(px(0.0))
+            .min_w(ui_rem(0.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(ui_rem(4.0))
             .child(
                 div()
                     .text_size(ui_rem(10.5))
@@ -290,13 +290,13 @@ pub fn render_command_guard_modal(
                 div()
                     .id("cmd-guard-command-scroll")
                     .w_full()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .max_h(ui_rem(160.0))
                     .overflow_y_scroll()
                     .overflow_x_scroll()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(ct.radius_sm))
+                    .px(ui_rem(10.0))
+                    .py(ui_rem(8.0))
+                    .rounded(ui_rem(ct.radius_sm))
                     .bg(theme.term_bg)
                     .border_1()
                     .border_color(ct.danger.alpha(0.55))
@@ -311,15 +311,15 @@ pub fn render_command_guard_modal(
 
     let mut body = div()
         .w_full()
-        .min_w(px(0.0))
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
+        .gap(ui_rem(10.0))
         .child(badges_row)
         .child(
             div()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(12.0))
                 .text_color(ct.text)
                 .child(pending.reason.clone()),
@@ -338,7 +338,7 @@ pub fn render_command_guard_modal(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(ui_rem(4.0))
                 .child(
                     div()
                         .text_size(ui_rem(11.0))
@@ -381,7 +381,7 @@ pub fn render_command_guard_modal(
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div().flex_shrink_0().child(
                 Button::new("cmd-guard-clear-line", clear_label.clone(), ct)
@@ -403,7 +403,7 @@ pub fn render_command_guard_modal(
         .flex_row()
         .flex_wrap()
         .items_center()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div().flex_shrink_0().child(
                 Button::new("cmd-guard-cancel", cancel_label.clone(), ct)

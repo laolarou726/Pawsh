@@ -11,7 +11,7 @@ use crate::rdp::tls::format_fingerprint_display;
 use crate::ui_plugin::RdpUiMsg;
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled,
-    div, px,
+    div,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
@@ -314,13 +314,17 @@ pub fn render_rdp_settings_tab(
     });
 
     // Saved RDP profiles list
-    let mut profiles_col = div().w_full().flex().flex_col().gap(px(4.0));
+    let mut profiles_col = div().w_full().flex().flex_col().gap(ui_rem(4.0));
     if config.profiles.is_empty() {
         profiles_col = profiles_col.child(
-            div()
-                .text_size(ui_rem(11.5))
-                .text_color(theme.text_muted)
-                .child(view.msg(RdpKey::DialogNoSaved)),
+            Card::new(ct).padding(10.0).motion(motion).child(
+                div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(11.5))
+                    .text_color(theme.text_muted)
+                    .child(view.msg(RdpKey::DialogNoSaved)),
+            ),
         );
     } else {
         for (idx, profile) in config.profiles.iter().enumerate() {
@@ -404,13 +408,17 @@ pub fn render_rdp_settings_tab(
     }
 
     // Trusted TOFU certificates list
-    let mut certs_col = div().w_full().flex().flex_col().gap(px(4.0));
+    let mut certs_col = div().w_full().flex().flex_col().gap(ui_rem(4.0));
     if config.known_hosts.is_empty() {
         certs_col = certs_col.child(
-            div()
-                .text_size(ui_rem(11.5))
-                .text_color(theme.text_muted)
-                .child(view.msg(RdpKey::SettingsNoTrustedCerts)),
+            Card::new(ct).padding(10.0).motion(motion).child(
+                div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
+                    .text_size(ui_rem(11.5))
+                    .text_color(theme.text_muted)
+                    .child(view.msg(RdpKey::SettingsNoTrustedCerts)),
+            ),
         );
     } else {
         for (idx, kh) in config.known_hosts.iter().enumerate() {
@@ -470,206 +478,203 @@ pub fn render_rdp_settings_tab(
     let wp_sink = Rc::clone(sink);
     let cmp_sink = Rc::clone(sink);
 
+    let defaults_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            SettingRow::new("rdp-set-sec-row", view.msg(RdpKey::DialogFieldSecurity), ct)
+                .stacked(true)
+                .control(sec_seg)
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "rdp-set-cert-row",
+                view.msg(RdpKey::DialogFieldCertPolicy),
+                ct,
+            )
+            .stacked(true)
+            .control(cert_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "rdp-set-preset-row",
+                view.msg(RdpKey::DialogFieldNetworkPreset),
+                ct,
+            )
+            .stacked(true)
+            .control(preset_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new("rdp-set-gfx-row", view.msg(RdpKey::DialogFieldGraphics), ct)
+                .stacked(true)
+                .control(gfx_seg)
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "rdp-set-comp-row",
+                view.msg(RdpKey::DialogFieldCompression),
+                ct,
+            )
+            .stacked(true)
+            .control(comp_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "rdp-set-bpp-row",
+                view.msg(RdpKey::DialogFieldColorDepth),
+                ct,
+            )
+            .stacked(true)
+            .control(bpp_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "rdp-set-fps-row",
+                view.msg(RdpKey::DialogFieldTargetFps),
+                ct,
+            )
+            .stacked(true)
+            .control(fps_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new("rdp-set-dpi-row", view.msg(RdpKey::DialogFieldDpiScale), ct)
+                .stacked(true)
+                .control(dpi_seg)
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new("rdp-set-audio-row", view.msg(RdpKey::DialogFieldAudio), ct)
+                .stacked(true)
+                .control(audio_seg)
+                .motion(motion),
+        )
+        .child(
+            SettingRow::new("rdp-set-kb-row", view.msg(RdpKey::DialogFieldKeyboard), ct)
+                .stacked(true)
+                .control(kb_seg)
+                .motion(motion),
+        );
+
+    let experience_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "rdp-set-cache",
+                view.msg(RdpKey::DialogToggleBitmapCache),
+                config.default_bitmap_caching,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |w, cx| {
+                cache_sink(
+                    HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::ToggleDefaultBitmapCaching),
+                    w,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "rdp-set-suppress",
+                view.msg(RdpKey::LiveSuppressHidden),
+                config.default_suppress_output_when_hidden,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |w, cx| {
+                hid_sink(
+                    HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::ToggleDefaultSuppressHidden),
+                    w,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "rdp-set-font",
+                view.msg(RdpKey::DialogToggleFontSmoothing),
+                config.default_experience.font_smoothing,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |w, cx| {
+                font_sink(
+                    HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::ToggleDefaultFontSmoothing),
+                    w,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "rdp-set-wp",
+                view.msg(RdpKey::DialogToggleWallpaper),
+                config.default_experience.show_wallpaper,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |w, cx| {
+                wp_sink(
+                    HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::ToggleDefaultWallpaper),
+                    w,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "rdp-set-comp-exp",
+                view.msg(RdpKey::DialogToggleComposition),
+                config.default_experience.desktop_composition,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |w, cx| {
+                cmp_sink(
+                    HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::ToggleDefaultComposition),
+                    w,
+                    cx,
+                );
+            }),
+        );
+
+    let section = |header: SectionHeader, body: AnyElement| {
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(header)
+            .child(body)
+    };
+
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(ui_rem(14.0))
         .child(summary_card)
-        .child(
+        .child(section(
             SectionHeader::new(view.msg(RdpKey::DialogSecSaved), ct)
                 .trailing(config.profiles.len().to_string()),
-        )
-        .child(profiles_col)
-        .child(SectionHeader::new(
-            view.msg(RdpKey::SettingsSecDefaults),
-            ct,
+            profiles_col.into_any_element(),
         ))
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    SettingRow::new("rdp-set-sec-row", view.msg(RdpKey::DialogFieldSecurity), ct)
-                        .stacked(true)
-                        .control(sec_seg)
-                        .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "rdp-set-cert-row",
-                        view.msg(RdpKey::DialogFieldCertPolicy),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(cert_seg)
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "rdp-set-preset-row",
-                        view.msg(RdpKey::DialogFieldNetworkPreset),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(preset_seg)
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new("rdp-set-gfx-row", view.msg(RdpKey::DialogFieldGraphics), ct)
-                        .stacked(true)
-                        .control(gfx_seg)
-                        .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "rdp-set-comp-row",
-                        view.msg(RdpKey::DialogFieldCompression),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(comp_seg)
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "rdp-set-bpp-row",
-                        view.msg(RdpKey::DialogFieldColorDepth),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(bpp_seg)
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "rdp-set-fps-row",
-                        view.msg(RdpKey::DialogFieldTargetFps),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(fps_seg)
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new("rdp-set-dpi-row", view.msg(RdpKey::DialogFieldDpiScale), ct)
-                        .stacked(true)
-                        .control(dpi_seg)
-                        .motion(motion),
-                )
-                .child(
-                    SettingRow::new("rdp-set-audio-row", view.msg(RdpKey::DialogFieldAudio), ct)
-                        .stacked(true)
-                        .control(audio_seg)
-                        .motion(motion),
-                )
-                .child(
-                    SettingRow::new("rdp-set-kb-row", view.msg(RdpKey::DialogFieldKeyboard), ct)
-                        .stacked(true)
-                        .control(kb_seg)
-                        .motion(motion),
-                ),
-        )
-        .child(SectionHeader::new(
-            view.msg(RdpKey::SettingsSecExperience),
-            ct,
+        .child(section(
+            SectionHeader::new(view.msg(RdpKey::SettingsSecDefaults), ct),
+            defaults_group.into_any_element(),
         ))
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "rdp-set-cache",
-                        view.msg(RdpKey::DialogToggleBitmapCache),
-                        config.default_bitmap_caching,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |w, cx| {
-                        cache_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                RdpUiMsg::ToggleDefaultBitmapCaching,
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "rdp-set-suppress",
-                        view.msg(RdpKey::LiveSuppressHidden),
-                        config.default_suppress_output_when_hidden,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |w, cx| {
-                        hid_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                RdpUiMsg::ToggleDefaultSuppressHidden,
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "rdp-set-font",
-                        view.msg(RdpKey::DialogToggleFontSmoothing),
-                        config.default_experience.font_smoothing,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |w, cx| {
-                        font_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                RdpUiMsg::ToggleDefaultFontSmoothing,
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "rdp-set-wp",
-                        view.msg(RdpKey::DialogToggleWallpaper),
-                        config.default_experience.show_wallpaper,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |w, cx| {
-                        wp_sink(
-                            HostAction::plugin_message(PLUGIN_ID, RdpUiMsg::ToggleDefaultWallpaper),
-                            w,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "rdp-set-comp-exp",
-                        view.msg(RdpKey::DialogToggleComposition),
-                        config.default_experience.desktop_composition,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |w, cx| {
-                        cmp_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                RdpUiMsg::ToggleDefaultComposition,
-                            ),
-                            w,
-                            cx,
-                        );
-                    }),
-                ),
-        )
-        .child(certs_header)
-        .child(certs_col)
+        .child(section(
+            SectionHeader::new(view.msg(RdpKey::SettingsSecExperience), ct),
+            experience_group.into_any_element(),
+        ))
+        .child(section(certs_header, certs_col.into_any_element()))
         .into_any_element()
 }

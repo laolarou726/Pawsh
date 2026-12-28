@@ -954,6 +954,8 @@ impl RenderOnce for Toast {
         if let Some(title) = self.title {
             text_col = text_col.child(
                 div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.theme.text)
@@ -962,6 +964,8 @@ impl RenderOnce for Toast {
         }
         text_col = text_col.child(
             div()
+                .w_full()
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.5))
                 .text_color(self.theme.text_muted)
                 .child(self.message),

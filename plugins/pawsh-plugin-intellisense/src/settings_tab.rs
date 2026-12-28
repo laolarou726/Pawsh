@@ -17,8 +17,8 @@ use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, Divider, SectionHeader, SegmentedControl, SegmentedItem,
-    SettingRow, SettingsGroup, TextEditState, TextInput, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, SectionHeader, SegmentedControl, SegmentedItem, SettingRow,
+    SettingsGroup, TextEditState, TextInput, ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{ControlSize, HostActionSink, IconName, WorkspaceRenderView, render_icon};
@@ -210,257 +210,263 @@ pub fn render_intellisense_settings_tab_v2(
     let reload_sink = Rc::clone(sink);
     let clear_sink = Rc::clone(sink);
     let indexed_label = view.fmt(IntellisenseKey::history_count(history_count));
-    let section_gap = ui_rem((m.row_gap_stacked + 6.0).max(10.0));
+    let section_gap = ui_rem(m.scale_custom_gap(14.0, 10.0));
+    let group_gap = ui_rem(m.scale_custom_gap(6.0, 4.0));
+    let section = |header: SectionHeader, body: AnyElement| {
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(group_gap)
+            .child(header)
+            .child(body)
+    };
+
+    let general_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "intellisense-enable-toggle",
+                view.msg(IntellisenseKey::SettingsEnabledLabel),
+                config.enabled,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(on_toggle_enabled),
+        )
+        .child(
+            SettingRow::new(
+                "intellisense-trigger-mode-row",
+                view.msg(IntellisenseKey::SettingsTriggerModeLabel),
+                ct,
+            )
+            .indent(true)
+            .stacked(true)
+            .disabled(child_disabled)
+            .control(trigger_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "intellisense-min-prefix-row",
+                view.msg(IntellisenseKey::SettingsMinPrefixLabel),
+                ct,
+            )
+            .indent(true)
+            .disabled(child_disabled || !config.auto_trigger)
+            .control(min_prefix_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "intellisense-max-items-row",
+                view.msg(IntellisenseKey::SettingsMaxItemsLabel),
+                ct,
+            )
+            .indent(true)
+            .disabled(child_disabled)
+            .control(max_items_row)
+            .motion(motion),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-show-desc-toggle",
+                view.msg(IntellisenseKey::SettingsShowDescriptionsLabel),
+                config.show_descriptions,
+                ct,
+            )
+            .indent(true)
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_desc),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-show-param-hints-toggle",
+                view.msg(IntellisenseKey::SettingsShowParamHintsLabel),
+                config.show_parameter_hints,
+                ct,
+            )
+            .indent(true)
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_param_hints),
+        );
+
+    let sources_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "intellisense-specs-toggle",
+                view.msg(IntellisenseKey::SettingsSpecsLabel),
+                config.enable_specs,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_specs),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-filter-env-toggle",
+                view.msg(IntellisenseKey::SettingsFilterByEnvLabel),
+                config.filter_by_environment,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_env_filter),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-live-context-toggle",
+                view.msg(IntellisenseKey::SettingsLiveContextLabel),
+                config.enable_live_context,
+                ct,
+            )
+            .subtitle(view.msg(IntellisenseKey::SettingsLiveContextDesc))
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_live_ctx),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-history-toggle",
+                view.msg(IntellisenseKey::SettingsHistoryLabel),
+                config.enable_history,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_hist),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-paths-toggle",
+                view.msg(IntellisenseKey::SettingsPathsLabel),
+                config.enable_paths,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_paths),
+        );
+
+    let remote_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "intellisense-remote-paths-toggle",
+                view.msg(IntellisenseKey::SettingsRemotePathsLabel),
+                config.enable_remote_paths,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_remote_paths),
+        )
+        .child(
+            SettingRow::new(
+                "intellisense-remote-ttl-row",
+                view.msg(IntellisenseKey::SettingsRemotePathTtlLabel),
+                ct,
+            )
+            .indent(true)
+            .disabled(child_disabled || !config.enable_remote_paths)
+            .control(remote_ttl_seg)
+            .motion(motion),
+        )
+        .child(
+            ToggleRow::new(
+                "intellisense-remote-history-toggle",
+                view.msg(IntellisenseKey::SettingsRemoteHistoryLabel),
+                config.enable_remote_history,
+                ct,
+            )
+            .subtitle(view.msg(IntellisenseKey::SettingsRemoteHistoryDesc))
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(on_remote_hist),
+        );
+
+    let maintenance_actions = div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(ui_rem(m.input_gap + 2.0))
+        .child(
+            Button::new(
+                "intellisense-reload-history",
+                view.msg(IntellisenseKey::SettingsActionReloadHistory),
+                ct,
+            )
+            .variant(ButtonVariant::Subtle)
+            .size(ControlSize::Sm)
+            .icon(IconName::RefreshCw)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                reload_sink(
+                    HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::ReloadHistory),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            Button::new(
+                "intellisense-clear-history",
+                view.msg(IntellisenseKey::SettingsActionClearHistory),
+                ct,
+            )
+            .variant(ButtonVariant::DangerOutline)
+            .size(ControlSize::Sm)
+            .icon(IconName::Trash)
+            .disabled(history_count == 0)
+            .motion(motion)
+            .on_click(move |window, cx| {
+                clear_sink(
+                    HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::ClearHistory),
+                    window,
+                    cx,
+                );
+            }),
+        );
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
         .gap(section_gap)
-        // Section 1: General Behavior
-        .child(
+        .child(section(
             SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionGeneral), ct)
                 .icon(IconName::Lightbulb),
-        )
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "intellisense-enable-toggle",
-                        view.msg(IntellisenseKey::SettingsEnabledLabel),
-                        config.enabled,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(on_toggle_enabled),
-                )
-                .child(
-                    SettingRow::new(
-                        "intellisense-trigger-mode-row",
-                        view.msg(IntellisenseKey::SettingsTriggerModeLabel),
-                        ct,
-                    )
-                    .indent(true)
-                    .stacked(true)
-                    .disabled(child_disabled)
-                    .control(trigger_seg)
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "intellisense-min-prefix-row",
-                        view.msg(IntellisenseKey::SettingsMinPrefixLabel),
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(child_disabled || !config.auto_trigger)
-                    .control(min_prefix_seg)
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "intellisense-max-items-row",
-                        view.msg(IntellisenseKey::SettingsMaxItemsLabel),
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(child_disabled)
-                    .control(max_items_row)
-                    .motion(motion),
-                )
-                .child(
-                    ToggleRow::new(
-                        "intellisense-show-desc-toggle",
-                        view.msg(IntellisenseKey::SettingsShowDescriptionsLabel),
-                        config.show_descriptions,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_desc),
-                )
-                .child(
-                    ToggleRow::new(
-                        "intellisense-show-param-hints-toggle",
-                        view.msg(IntellisenseKey::SettingsShowParamHintsLabel),
-                        config.show_parameter_hints,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_param_hints),
-                ),
-        )
-        // Section 2: Suggestion Sources & Environment Awareness
-        .child(
+            general_group.into_any_element(),
+        ))
+        .child(section(
             SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionSources), ct)
                 .icon(IconName::Sliders),
-        )
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "intellisense-specs-toggle",
-                        view.msg(IntellisenseKey::SettingsSpecsLabel),
-                        config.enable_specs,
-                        ct,
-                    )
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_specs),
-                )
-                .child(
-                    ToggleRow::new(
-                        "intellisense-filter-env-toggle",
-                        view.msg(IntellisenseKey::SettingsFilterByEnvLabel),
-                        config.filter_by_environment,
-                        ct,
-                    )
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_env_filter),
-                )
-                .child(
-                    ToggleRow::new(
-                        "intellisense-live-context-toggle",
-                        view.msg(IntellisenseKey::SettingsLiveContextLabel),
-                        config.enable_live_context,
-                        ct,
-                    )
-                    .subtitle(view.msg(IntellisenseKey::SettingsLiveContextDesc))
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_live_ctx),
-                )
-                .child(
-                    ToggleRow::new(
-                        "intellisense-history-toggle",
-                        view.msg(IntellisenseKey::SettingsHistoryLabel),
-                        config.enable_history,
-                        ct,
-                    )
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_hist),
-                )
-                .child(
-                    ToggleRow::new(
-                        "intellisense-paths-toggle",
-                        view.msg(IntellisenseKey::SettingsPathsLabel),
-                        config.enable_paths,
-                        ct,
-                    )
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_paths),
-                ),
-        )
-        // Section 3: External Fig/withfig JSON Specs & Community Spec Pack
-        .child(
+            sources_group.into_any_element(),
+        ))
+        .child(section(
             SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionExternalSpecs), ct)
                 .icon(IconName::Package),
-        )
-        .child(external_specs_group)
-        // Section 4: Remote SSH IntelliSense
-        .child(
+            external_specs_group,
+        ))
+        .child(section(
             SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionRemote), ct)
                 .icon(IconName::Server),
-        )
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "intellisense-remote-paths-toggle",
-                        view.msg(IntellisenseKey::SettingsRemotePathsLabel),
-                        config.enable_remote_paths,
-                        ct,
-                    )
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_remote_paths),
-                )
-                .child(
-                    SettingRow::new(
-                        "intellisense-remote-ttl-row",
-                        view.msg(IntellisenseKey::SettingsRemotePathTtlLabel),
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(child_disabled || !config.enable_remote_paths)
-                    .control(remote_ttl_seg)
-                    .motion(motion),
-                )
-                .child(
-                    ToggleRow::new(
-                        "intellisense-remote-history-toggle",
-                        view.msg(IntellisenseKey::SettingsRemoteHistoryLabel),
-                        config.enable_remote_history,
-                        ct,
-                    )
-                    .subtitle(view.msg(IntellisenseKey::SettingsRemoteHistoryDesc))
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(on_remote_hist),
-                ),
-        )
-        .child(Divider::horizontal(ct))
-        // Section 5: History Maintenance
-        .child(
+            remote_group.into_any_element(),
+        ))
+        .child(section(
             SectionHeader::new(view.msg(IntellisenseKey::SettingsSectionMaintenance), ct)
                 .icon(IconName::History)
                 .trailing(indexed_label),
-        )
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(ui_rem(m.input_gap + 2.0))
-                .child(
-                    Button::new(
-                        "intellisense-reload-history",
-                        view.msg(IntellisenseKey::SettingsActionReloadHistory),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::RefreshCw)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        reload_sink(
-                            HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::ReloadHistory),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    Button::new(
-                        "intellisense-clear-history",
-                        view.msg(IntellisenseKey::SettingsActionClearHistory),
-                        ct,
-                    )
-                    .variant(ButtonVariant::DangerOutline)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::Trash)
-                    .disabled(history_count == 0)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        clear_sink(
-                            HostAction::plugin_message(PLUGIN_ID, IntelliSenseMsg::ClearHistory),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
-        )
+            maintenance_actions.into_any_element(),
+        ))
         .into_any_element()
 }
 
@@ -527,14 +533,28 @@ fn render_external_specs_section(
     let reload_specs_sink = Rc::clone(sink);
     let open_dir_sink = Rc::clone(sink);
 
+    let indent_rail = || {
+        div()
+            .absolute()
+            .left(ui_rem(m.row_pad_x))
+            .top(ui_rem(8.0))
+            .bottom(ui_rem(8.0))
+            .w(ui_rem(2.0))
+            .rounded_full()
+            .bg(ct.border_divider)
+    };
+
     let mut folder_block = div()
+        .relative()
         .w_full()
+        .min_w(ui_rem(0.0))
         .pl(ui_rem(m.row_indent_pl))
         .pr(ui_rem(m.row_pad_x))
         .py(ui_rem(m.row_pad_y))
         .flex()
         .flex_col()
         .gap(ui_rem(m.row_gap_stacked))
+        .child(indent_rail())
         .child(status_row)
         .child(
             div()
@@ -868,13 +888,16 @@ fn render_external_specs_section(
     }
 
     let pack_block = div()
+        .relative()
         .w_full()
+        .min_w(ui_rem(0.0))
         .pl(ui_rem(m.row_indent_pl))
         .pr(ui_rem(m.row_pad_x))
         .py(ui_rem(m.row_pad_y))
         .flex()
         .flex_col()
         .gap(ui_rem(m.row_gap_stacked))
+        .child(indent_rail())
         .child(pack_header_row)
         .child(
             div()

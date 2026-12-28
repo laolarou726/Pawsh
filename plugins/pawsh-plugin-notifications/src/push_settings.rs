@@ -10,9 +10,9 @@ use crate::state::{NotificationInputField, NotificationsMessage, NotificationsSt
 use gpui_kit::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Elevation, FormField,
-    SecretInput, SectionHeader, SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingRow,
-    SettingsGroup, TextEditState, TextInput, ToggleRow, Tone,
+    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, FormField, SecretInput, SectionHeader,
+    SegmentedControl, SegmentedItem, SegmentedPillStyle, SettingsGroup, TextEditState, TextInput,
+    ToggleRow, Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
@@ -457,32 +457,52 @@ pub fn render_remote_push_section(
         );
     }
 
-    // 3. Active channel editor card
+    // 3. Active channel editor card (`SettingsGroup` keeps ToggleRows flush with FormFields)
     let chan_name = channel_label(selected, view);
     let chan_enabled = push.is_channel_enabled(selected);
-    let mut chan_card = Card::new(ct)
-        .padding(m.card_pad.min(12.0))
-        .gap(m.form_field_gap.max(6.0))
-        .elevation(Elevation::Flat)
+    let mut chan_card = SettingsGroup::new(ct).motion(motion).child(
+        ToggleRow::new(
+            SharedString::from(format!("notif-push-enable-{}", selected.slug())),
+            view.fmt(NotificationsKey::settings_push_channel_enable(
+                chan_name.as_ref(),
+            )),
+            chan_enabled,
+            ct,
+        )
         .motion(motion)
-        .child(
+        .on_toggle(dispatch_msg(
+            sink,
+            NotificationsMessage::SetPushChannelEnabled {
+                channel: selected,
+                enabled: !chan_enabled,
+            },
+        )),
+    );
+
+    if selected == PushChannelKind::Webhook {
+        chan_card = chan_card.child(
             ToggleRow::new(
-                SharedString::from(format!("notif-push-enable-{}", selected.slug())),
-                view.fmt(NotificationsKey::settings_push_channel_enable(
-                    chan_name.as_ref(),
-                )),
-                chan_enabled,
+                "notif-webhook-bearer",
+                view.msg(NotificationsKey::SettingsPushWebhookBearer),
+                push.webhook.use_bearer_prefix,
                 ct,
             )
             .motion(motion)
             .on_toggle(dispatch_msg(
                 sink,
-                NotificationsMessage::SetPushChannelEnabled {
-                    channel: selected,
-                    enabled: !chan_enabled,
-                },
+                NotificationsMessage::SetWebhookUseBearer(!push.webhook.use_bearer_prefix),
             )),
         );
+    }
+
+    let mut form_body = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .px(ui_rem(m.row_pad_x))
+        .py(ui_rem(m.row_pad_y))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(m.form_field_gap.max(8.0)));
 
     match selected {
         PushChannelKind::Ntfy => {
@@ -501,7 +521,6 @@ pub fn render_remote_push_section(
                 ct,
             )
             .size(ControlSize::Sm)
-            .compact()
             .pill_style(SegmentedPillStyle::Elevated)
             .motion(motion)
             .on_change(move |idx, window, cx| {
@@ -514,7 +533,7 @@ pub fn render_remote_push_section(
                 }
             });
 
-            chan_card = chan_card
+            form_body = form_body
                 .child(build_text_field(
                     "notif-ntfy-server-input",
                     NotificationInputField::NtfyServerUrl,
@@ -534,14 +553,8 @@ pub fn render_remote_push_section(
                     sink,
                 ))
                 .child(
-                    SettingRow::new(
-                        "notif-ntfy-priority-row",
-                        view.msg(NotificationsKey::SettingsPushNtfyPriority),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(prio_ctrl)
-                    .motion(motion),
+                    FormField::new(view.msg(NotificationsKey::SettingsPushNtfyPriority), ct)
+                        .child(prio_ctrl),
                 )
                 .child(build_text_field(
                     "notif-ntfy-tags-input",
@@ -568,7 +581,7 @@ pub fn render_remote_push_section(
                 ));
         }
         PushChannelKind::Webhook => {
-            chan_card = chan_card
+            form_body = form_body
                 .child(build_text_field(
                     "notif-webhook-url-input",
                     NotificationInputField::WebhookUrl,
@@ -587,19 +600,6 @@ pub fn render_remote_push_section(
                     view,
                     sink,
                 ))
-                .child(
-                    ToggleRow::new(
-                        "notif-webhook-bearer",
-                        view.msg(NotificationsKey::SettingsPushWebhookBearer),
-                        push.webhook.use_bearer_prefix,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        NotificationsMessage::SetWebhookUseBearer(!push.webhook.use_bearer_prefix),
-                    )),
-                )
                 .child(build_secret_controls(
                     SecretFieldSpec {
                         id: "notif-webhook-secret-input",
@@ -617,10 +617,11 @@ pub fn render_remote_push_section(
                 ));
         }
         PushChannelKind::Slack => {
-            chan_card = chan_card
+            form_body = form_body
                 .child(
                     div()
                         .w_full()
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .text_color(muted_color)
                         .child(view.msg(NotificationsKey::SettingsPushSlackHint)),
@@ -641,7 +642,7 @@ pub fn render_remote_push_section(
                 ));
         }
         PushChannelKind::Telegram => {
-            chan_card = chan_card
+            form_body = form_body
                 .child(build_text_field(
                     "notif-telegram-chat-id-input",
                     NotificationInputField::TelegramChatId,
@@ -717,14 +718,14 @@ pub fn render_remote_push_section(
         );
     }
 
-    chan_card = chan_card.child(test_row);
+    chan_card = chan_card.child(form_body.child(test_row));
 
     let mut root = div()
         .w_full()
         .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(m.form_field_gap.max(8.0)))
+        .gap(ui_rem(6.0))
         .child(section_header);
 
     if let Some(banner) = &state.push_banner {

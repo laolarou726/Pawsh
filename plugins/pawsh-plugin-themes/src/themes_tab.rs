@@ -8,7 +8,7 @@ use crate::importers::{ContrastWarningKind, ThemeImportFormat};
 use crate::registry::ThemeRegistry;
 use crate::state::{ThemeFilter, ThemesMessage, ThemesSharedState, ThemesUiState};
 use gpui_kit::{
-    AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, Styled, div, px,
+    AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, Styled, div,
 };
 use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone};
 use pawsh_ui::components::{
@@ -49,24 +49,24 @@ pub(crate) fn render_system_accent_card(
     let status_row = if let Some(rgb) = detected_accent {
         div()
             .w_full()
-            .px(px(12.0))
-            .py(px(8.0))
+            .px(ui_rem(ct.metrics.row_pad_x))
+            .py(ui_rem(ct.metrics.row_pad_y))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(ui_rem(6.0))
                     .child(
                         div()
-                            .w(px(12.0))
-                            .h(px(12.0))
+                            .w(ui_rem(12.0))
+                            .h(ui_rem(12.0))
                             .flex_shrink_0()
                             .rounded_full()
                             .bg(rgb_to_hsla(rgb, 1.0))
@@ -76,7 +76,7 @@ pub(crate) fn render_system_accent_card(
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(0.0))
+                            .min_w(ui_rem(0.0))
                             .text_size(ui_rem(11.0))
                             .text_color(theme.text_muted)
                             .whitespace_nowrap()
@@ -94,16 +94,16 @@ pub(crate) fn render_system_accent_card(
     } else {
         div()
             .w_full()
-            .px(px(12.0))
-            .py(px(8.0))
+            .px(ui_rem(ct.metrics.row_pad_x))
+            .py(ui_rem(ct.metrics.row_pad_y))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(StatusDot::from_tone(Tone::Neutral, ct).size(8.0))
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(11.0))
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()
@@ -243,38 +243,46 @@ pub fn render_themes_tab(
         let theme_arc = Arc::clone(view.theme);
         let sink_rc = Rc::clone(sink);
 
-        VirtualList::uniform_measured_item(
-            "themes-tab-gallery-grid",
-            row_count,
-            move |row_idx, _, _| {
-                let start = row_idx * 2;
-                let end = (start + 2).min(filtered_rc.len());
-                let mut row = CardRow::new().gap(8.0);
-                for (col_idx, preset) in filtered_rc[start..end].iter().enumerate() {
-                    let card_idx = start + col_idx;
-                    let is_active = preset.id.as_str() == active_id_rc.as_ref();
-                    row = row.child(render_theme_card(
-                        card_idx,
-                        preset,
-                        is_active,
-                        &i18n_clone,
-                        theme_arc.as_ref(),
-                        motion,
-                        &sink_rc,
-                    ));
-                }
-                if end - start == 1 {
-                    row = row.child(div().w_full());
-                }
-                row.into_any_element()
-            },
-        )
-        .row_gap(px(8.0))
-        .sizing_behavior(ListSizingBehavior::Infer)
-        .motion(motion)
-        .w_full()
-        .max_h(ui_rem(420.0))
-        .into_any_element()
+        // Wrap the `ListSizingBehavior::Infer` + `max_h(...)` VirtualList in a non-scrolling
+        // flex item so Taffy inside the outer Preferences scroll container never inflates
+        // phantom blank height below the capped theme gallery.
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .child(
+                VirtualList::uniform_measured_item(
+                    "themes-tab-gallery-grid",
+                    row_count,
+                    move |row_idx, _, _| {
+                        let start = row_idx * 2;
+                        let end = (start + 2).min(filtered_rc.len());
+                        let mut row = CardRow::new().gap(8.0);
+                        for (col_idx, preset) in filtered_rc[start..end].iter().enumerate() {
+                            let card_idx = start + col_idx;
+                            let is_active = preset.id.as_str() == active_id_rc.as_ref();
+                            row = row.child(render_theme_card(
+                                card_idx,
+                                preset,
+                                is_active,
+                                &i18n_clone,
+                                theme_arc.as_ref(),
+                                motion,
+                                &sink_rc,
+                            ));
+                        }
+                        if end - start == 1 {
+                            row = row.child(div().w_full());
+                        }
+                        row.into_any_element()
+                    },
+                )
+                .row_gap(ui_rem(8.0))
+                .sizing_behavior(ListSizingBehavior::Infer)
+                .motion(motion)
+                .w_full()
+                .max_h(ui_rem(420.0)),
+            )
+            .into_any_element()
     };
 
     // Inline management actions: Duplicate, Reset/Delete, Copy TOML, Copy JSON, Paste (TOML/JSON)
@@ -307,7 +315,7 @@ pub fn render_themes_tab(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             Button::new(
                 "theme-btn-duplicate",
@@ -378,7 +386,7 @@ pub fn render_themes_tab(
             .badge(Badge::new(i18n.msg_shared(ThemesKey::BadgeModified), ct).tone(Tone::Warning));
     }
 
-    let mut root = div().w_full().flex().flex_col().gap(px(12.0));
+    let mut root = div().w_full().flex().flex_col().gap(ui_rem(12.0));
     if let Some(banner) = render_toast_banner(ui.toast_message.as_ref(), i18n, theme, motion, sink)
     {
         root = root.child(banner);
@@ -396,7 +404,7 @@ pub fn render_themes_tab(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(active_header)
                 .child(actions_row),
         )
@@ -419,7 +427,7 @@ fn render_community_import_section(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(5.0));
+        .gap(ui_rem(5.0));
     for (idx, &fmt) in ThemeImportFormat::SELECTABLE.iter().enumerate() {
         let active = ui.import_format == fmt;
         format_chips = format_chips.child(
@@ -459,7 +467,7 @@ fn render_community_import_section(
         .flex()
         .flex_wrap()
         .items_center()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             Button::new(
                 "theme-import-file-btn",
@@ -559,7 +567,7 @@ fn render_community_import_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             SectionHeader::new(i18n.msg_shared(ThemesKey::SectionCommunityImport), ct)
                 .icon(IconName::FileInput),
@@ -614,7 +622,7 @@ fn render_follow_system_section(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(5.0));
+            .gap(ui_rem(5.0));
         for (idx, preset) in light_themes.iter().enumerate() {
             let is_selected = preset.id == shared.light_theme_id;
             light_swatches = light_swatches.child(
@@ -641,7 +649,7 @@ fn render_follow_system_section(
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(5.0));
+            .gap(ui_rem(5.0));
         for (idx, preset) in dark_themes.iter().enumerate() {
             let is_selected = preset.id == shared.dark_theme_id;
             dark_swatches = dark_swatches.child(
@@ -666,17 +674,17 @@ fn render_follow_system_section(
         follow_group = follow_group.child(
             div()
                 .w_full()
-                .px(px(12.0))
-                .py(px(9.0))
+                .px(ui_rem(ct.metrics.row_pad_x))
+                .py(ui_rem(ct.metrics.row_pad_y))
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
+                        .gap(ui_rem(5.0))
                         .child(SectionHeader::new(
                             i18n.msg_shared(ThemesKey::FollowSystemLightTheme),
                             ct,
@@ -689,7 +697,7 @@ fn render_follow_system_section(
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
+                        .gap(ui_rem(5.0))
                         .child(SectionHeader::new(
                             i18n.msg_shared(ThemesKey::FollowSystemDarkTheme),
                             ct,
@@ -705,7 +713,7 @@ fn render_follow_system_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(header)
         .child(follow_group)
         .child(hc_section)
@@ -744,20 +752,20 @@ fn render_auto_high_contrast_card(
 
     let status_row = div()
         .w_full()
-        .px(px(12.0))
-        .py(px(8.0))
+        .px(ui_rem(ct.metrics.row_pad_x))
+        .py(ui_rem(ct.metrics.row_pad_y))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
+        .gap(ui_rem(8.0))
         .child(
             div()
                 .flex_1()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .overflow_hidden()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     StatusDot::from_tone(
                         if hc_state.active {
@@ -772,7 +780,7 @@ fn render_auto_high_contrast_card(
                 .child(
                     div()
                         .flex_1()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .text_size(ui_rem(11.0))
                         .text_color(theme.text_muted)
                         .whitespace_nowrap()
@@ -833,7 +841,7 @@ fn render_auto_high_contrast_card(
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(5.0));
+                .gap(ui_rem(5.0));
             for (idx, preset) in hc_dark.iter().enumerate() {
                 let is_selected = preset.id == shared.high_contrast_dark_theme_id;
                 dark_swatches = dark_swatches.child(
@@ -860,7 +868,7 @@ fn render_auto_high_contrast_card(
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(5.0));
+                .gap(ui_rem(5.0));
             for (idx, preset) in hc_light.iter().enumerate() {
                 let is_selected = preset.id == shared.high_contrast_light_theme_id;
                 light_swatches = light_swatches.child(
@@ -884,18 +892,18 @@ fn render_auto_high_contrast_card(
 
             let mut pair_col = div()
                 .w_full()
-                .px(px(12.0))
-                .py(px(9.0))
+                .px(ui_rem(ct.metrics.row_pad_x))
+                .py(ui_rem(ct.metrics.row_pad_y))
                 .flex()
                 .flex_col()
-                .gap(px(8.0));
+                .gap(ui_rem(8.0));
             if !hc_dark.is_empty() {
                 pair_col = pair_col.child(
                     div()
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
+                        .gap(ui_rem(5.0))
                         .child(SectionHeader::new(
                             i18n.msg_shared(ThemesKey::AutoHighContrastDarkTheme),
                             ct,
@@ -912,7 +920,7 @@ fn render_auto_high_contrast_card(
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap(px(5.0))
+                        .gap(ui_rem(5.0))
                         .child(SectionHeader::new(
                             i18n.msg_shared(ThemesKey::AutoHighContrastLightTheme),
                             ct,
@@ -954,7 +962,7 @@ fn render_theme_card(
     let mut swatch_bar = div()
         .w_full()
         .h(ui_rem(14.0))
-        .rounded(px(ct.radius_xs))
+        .rounded(ui_rem(ct.radius_xs))
         .overflow_hidden()
         .border_1()
         .border_color(ct.border_overlay)
@@ -998,29 +1006,29 @@ fn render_theme_card(
             div()
                 .flex_1()
                 .w_full()
-                .min_w(px(0.0))
+                .min_w(ui_rem(0.0))
                 .flex()
                 .flex_col()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
                         .w_full()
-                        .min_w(px(0.0))
+                        .min_w(ui_rem(0.0))
                         .pr(ui_rem(24.0))
                         .flex()
                         .flex_col()
-                        .gap(px(1.5))
+                        .gap(ui_rem(1.5))
                         .child(
                             div()
                                 .w_full()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
+                                .gap(ui_rem(5.0))
                                 .child(
                                     div()
-                                        .min_w(px(0.0))
+                                        .min_w(ui_rem(0.0))
                                         .text_size(ui_rem(12.5))
                                         .font_weight(if is_active {
                                             FontWeight::SEMIBOLD
@@ -1044,7 +1052,7 @@ fn render_theme_card(
                         )
                         .child(
                             div()
-                                .min_w(px(0.0))
+                                .min_w(ui_rem(0.0))
                                 .text_size(ui_rem(10.5))
                                 .text_color(app_theme.text_muted)
                                 .whitespace_nowrap()

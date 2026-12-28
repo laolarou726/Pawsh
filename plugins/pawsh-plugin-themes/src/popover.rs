@@ -361,7 +361,9 @@ pub fn render_theme_popover_with_scroll(
         .child(system_accent_row)
         .child(auto_hc_row)
         .child(Divider::horizontal(ct))
-        .child(list)
+        // Wrap `ListSizingBehavior::Infer` + `max_h(...)` VirtualList so Taffy inside the
+        // Popover flex column never inflates phantom blank height below the theme list.
+        .child(div().w_full().min_w(ui_rem(0.0)).child(list))
         .child(Divider::horizontal(ct))
         .child(customize_btn);
 

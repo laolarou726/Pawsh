@@ -50,90 +50,104 @@ pub fn render_settings_tab(
     let mut cfg_jump = config;
     cfg_jump.auto_jump_on_type = !config.auto_jump_on_type;
 
+    let reset_btn = Button::new(
+        "search-settings-reset",
+        view.msg(SearchKey::SettingsReset),
+        comp,
+    )
+    .variant(ButtonVariant::Ghost)
+    .size(ControlSize::Xs)
+    .icon(IconName::RotateCcw)
+    .disabled(is_default)
+    .motion(motion)
+    .on_click(dispatch_msg(sink, SearchMessage::ResetDefaults));
+
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
         .gap(ui_rem(14.0))
         .child(
-            div().w_full().flex().items_center().justify_end().child(
-                Button::new(
-                    "search-settings-reset",
-                    view.msg(SearchKey::SettingsReset),
-                    comp,
-                )
-                .variant(ButtonVariant::Ghost)
-                .size(ControlSize::Xs)
-                .icon(IconName::RotateCcw)
-                .disabled(is_default)
-                .motion(motion)
-                .on_click(dispatch_msg(sink, SearchMessage::ResetDefaults)),
-            ),
-        )
-        .child(SectionHeader::new(
-            view.msg(SearchKey::SettingsDefaultsSection),
-            comp,
-        ))
-        .child(
-            SettingsGroup::new(comp)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
                 .child(
-                    ToggleRow::new(
-                        "search-toggle-case-default",
-                        view.msg(SearchKey::SettingsCaseDefault),
-                        config.case_sensitive_default,
-                        comp,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_case))),
+                    SectionHeader::new(view.msg(SearchKey::SettingsDefaultsSection), comp)
+                        .trailing_element(reset_btn),
                 )
                 .child(
-                    ToggleRow::new(
-                        "search-toggle-word-default",
-                        view.msg(SearchKey::SettingsWordDefault),
-                        config.whole_word_default,
-                        comp,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_word))),
-                )
-                .child(
-                    ToggleRow::new(
-                        "search-toggle-regex-default",
-                        view.msg(SearchKey::SettingsRegexDefault),
-                        config.use_regex_default,
-                        comp,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_regex))),
+                    SettingsGroup::new(comp)
+                        .motion(motion)
+                        .child(
+                            ToggleRow::new(
+                                "search-toggle-case-default",
+                                view.msg(SearchKey::SettingsCaseDefault),
+                                config.case_sensitive_default,
+                                comp,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_case))),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "search-toggle-word-default",
+                                view.msg(SearchKey::SettingsWordDefault),
+                                config.whole_word_default,
+                                comp,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_word))),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "search-toggle-regex-default",
+                                view.msg(SearchKey::SettingsRegexDefault),
+                                config.use_regex_default,
+                                comp,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_regex))),
+                        ),
                 ),
         )
-        .child(SectionHeader::new(
-            view.msg(SearchKey::SettingsBehaviorSection),
-            comp,
-        ))
         .child(
-            SettingsGroup::new(comp)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(
+                    view.msg(SearchKey::SettingsBehaviorSection),
+                    comp,
+                ))
                 .child(
-                    ToggleRow::new(
-                        "search-toggle-wrap",
-                        view.msg(SearchKey::SettingsWrapAround),
-                        config.wrap_around,
-                        comp,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_wrap))),
-                )
-                .child(
-                    ToggleRow::new(
-                        "search-toggle-auto-jump",
-                        view.msg(SearchKey::SettingsAutoJump),
-                        config.auto_jump_on_type,
-                        comp,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_jump))),
+                    SettingsGroup::new(comp)
+                        .motion(motion)
+                        .child(
+                            ToggleRow::new(
+                                "search-toggle-wrap",
+                                view.msg(SearchKey::SettingsWrapAround),
+                                config.wrap_around,
+                                comp,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_wrap))),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "search-toggle-auto-jump",
+                                view.msg(SearchKey::SettingsAutoJump),
+                                config.auto_jump_on_type,
+                                comp,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch_msg(sink, SearchMessage::SetConfig(cfg_jump))),
+                        ),
                 ),
         )
         .into_any_element()

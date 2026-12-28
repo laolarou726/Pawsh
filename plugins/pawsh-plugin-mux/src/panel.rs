@@ -277,85 +277,108 @@ pub fn render_mux_settings_tab(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(12.0))
-        .child(SectionHeader::new(view.msg(MuxKey::SettingsSecTmux), ct))
+        .gap(ui_rem(14.0))
         .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(view.msg(MuxKey::SettingsSecTmux), ct))
                 .child(
-                    SettingRow::new(
-                        "mux-tmux-binary-row",
-                        view.msg(MuxKey::SettingsTmuxBinaryTitle),
-                        ct,
-                    )
-                    .control(
-                        Badge::new(config.tmux_binary.clone(), ct)
-                            .tone(Tone::Neutral)
-                            .max_width(220.0),
-                    )
-                    .motion(motion),
-                )
-                .child(
-                    ToggleRow::new(
-                        "mux-sync-layout-toggle",
-                        view.msg(MuxKey::SettingsSyncLayoutTitle),
-                        config.native_layout_sync,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        sync_sink(
-                            ACTIONS.message(MuxUiMsg::ToggleNativeLayoutSync),
-                            window,
-                            cx,
-                        );
-                    }),
+                    SettingsGroup::new(ct)
+                        .motion(motion)
+                        .child(
+                            SettingRow::new(
+                                "mux-tmux-binary-row",
+                                view.msg(MuxKey::SettingsTmuxBinaryTitle),
+                                ct,
+                            )
+                            .control(
+                                Badge::new(config.tmux_binary.clone(), ct)
+                                    .tone(Tone::Neutral)
+                                    .max_width(220.0),
+                            )
+                            .motion(motion),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "mux-sync-layout-toggle",
+                                view.msg(MuxKey::SettingsSyncLayoutTitle),
+                                config.native_layout_sync,
+                                ct,
+                            )
+                            .motion(motion)
+                            .on_toggle(move |window, cx| {
+                                sync_sink(
+                                    ACTIONS.message(MuxUiMsg::ToggleNativeLayoutSync),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                        ),
                 ),
         )
-        .child(SectionHeader::new(view.msg(MuxKey::SettingsSecDaemon), ct))
         .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(view.msg(MuxKey::SettingsSecDaemon), ct))
                 .child(
-                    SettingRow::new(
-                        "mux-scrollback-row",
-                        view.msg(MuxKey::SettingsScrollbackTitle),
-                        ct,
-                    )
-                    .control(
-                        Badge::new(
-                            view.fmt(MuxKey::settings_scrollback_kb(
-                                config.scrollback_bytes / 1024,
-                            )),
-                            ct,
-                        )
-                        .tone(Tone::Accent),
-                    )
-                    .motion(motion),
-                )
-                .child(
-                    SettingRow::new(
-                        "mux-saved-profiles-row",
-                        view.fmt(MuxKey::settings_saved_profiles(config.saved_profiles.len())),
-                        ct,
-                    )
-                    .control(
-                        Button::new(
-                            "mux-settings-open-panel",
-                            view.msg(MuxKey::SettingsOpenPanel),
-                            ct,
-                        )
-                        .variant(ButtonVariant::Subtle)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::LayoutGrid)
+                    SettingsGroup::new(ct)
                         .motion(motion)
-                        .on_click(move |window, cx| {
-                            open_sink(ACTIONS.message(MuxUiMsg::OpenPanel(None)), window, cx);
-                        }),
-                    )
-                    .motion(motion),
+                        .child(
+                            SettingRow::new(
+                                "mux-scrollback-row",
+                                view.msg(MuxKey::SettingsScrollbackTitle),
+                                ct,
+                            )
+                            .control(
+                                Badge::new(
+                                    view.fmt(MuxKey::settings_scrollback_kb(
+                                        config.scrollback_bytes / 1024,
+                                    )),
+                                    ct,
+                                )
+                                .tone(Tone::Accent),
+                            )
+                            .motion(motion),
+                        )
+                        .child(
+                            SettingRow::new(
+                                "mux-saved-profiles-row",
+                                view.fmt(MuxKey::settings_saved_profiles(
+                                    config.saved_profiles.len(),
+                                )),
+                                ct,
+                            )
+                            .control(
+                                Button::new(
+                                    "mux-settings-open-panel",
+                                    view.msg(MuxKey::SettingsOpenPanel),
+                                    ct,
+                                )
+                                .variant(ButtonVariant::Subtle)
+                                .size(ControlSize::Sm)
+                                .icon(IconName::LayoutGrid)
+                                .motion(motion)
+                                .on_click(move |window, cx| {
+                                    open_sink(
+                                        ACTIONS.message(MuxUiMsg::OpenPanel(None)),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .motion(motion),
+                        ),
                 ),
         )
         .into_any_element()

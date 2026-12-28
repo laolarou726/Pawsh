@@ -909,8 +909,10 @@ impl NumericStepper {
 impl RenderOnce for NumericStepper {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let policy = resolve_motion(self.motion, cx);
-        let outer_h = self.size.height_px();
-        let btn_size = (outer_h - 6.0).max(16.0);
+        let ctrl = self.theme.metrics.control(self.size);
+        let outer_h = ctrl.height;
+        let inner_pad = if outer_h <= 20.0 { 1.5 } else { 2.0 };
+        let btn_size = (outer_h - 2.0 * inner_pad - 2.0).max(12.0);
         let icon_size = (self.size.icon_size_px() - 2.0).max(11.0);
 
         let dec_id = element_group_name("stepper-dec", &self.id);
@@ -948,8 +950,8 @@ impl RenderOnce for NumericStepper {
             .id(self.id)
             .h(ui_rem(outer_h))
             .flex_shrink_0()
-            .p(ui_rem(2.0))
-            .rounded(ui_rem(self.size.radius_px()))
+            .p(ui_rem(inner_pad))
+            .rounded(ui_rem(ctrl.radius))
             .bg(self.theme.control_bg)
             .border_1()
             .border_color(self.theme.border_subtle)

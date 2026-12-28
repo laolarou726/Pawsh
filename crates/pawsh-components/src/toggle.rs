@@ -516,6 +516,8 @@ impl RenderOnce for ToggleRow {
         if let Some(sub) = self.subtitle {
             text_col = text_col.child(
                 div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
                     .text_size(ui_rem(11.0))
                     .text_color(subtitle_color)
                     .child(sub),

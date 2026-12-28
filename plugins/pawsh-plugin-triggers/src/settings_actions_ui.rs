@@ -14,8 +14,9 @@ use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString,
 use pawsh_core::RgbColor;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, ControlSize, NumericStepper, SecretInput, SegmentedControl,
-    SegmentedItem, SettingRow, SettingsGroup, SwatchPill, TextInput, ToggleRow, Tone,
+    Badge, Button, ButtonVariant, ControlSize, FormField, NumericStepper, SecretInput,
+    SegmentedControl, SegmentedItem, SettingRow, SettingsGroup, SwatchPill, TextInput, ToggleRow,
+    Tone,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, rgb_to_hsla};
@@ -195,7 +196,7 @@ pub fn render_extended_action_controls(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(labeled_input(
                     format!("trig-ed-wh-url-{idx}"),
                     TriggersKey::FieldWebhookUrl,
@@ -203,13 +204,7 @@ pub fn render_extended_action_controls(
                     TriggerEditField::WebhookUrl,
                 ))
                 .child(
-                    SettingRow::new(
-                        SharedString::from(format!("trig-wh-auth-row-{idx}")),
-                        view.msg(TriggersKey::FieldWebhookAuth),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(
+                    FormField::new(view.msg(TriggersKey::FieldWebhookAuth), ct).child(
                         SegmentedControl::new(
                             SharedString::from(format!("trig-wh-auth-{idx}")),
                             vec![
@@ -221,7 +216,6 @@ pub fn render_extended_action_controls(
                             ct,
                         )
                         .size(ControlSize::Sm)
-                        .compact()
                         .motion(motion)
                         .on_change(move |sel, window, cx| {
                             auth_sink(
@@ -236,8 +230,7 @@ pub fn render_extended_action_controls(
                                 cx,
                             );
                         }),
-                    )
-                    .motion(motion),
+                    ),
                 );
 
             if matches!(auth_mode, WebhookAuthMode::CustomHeader { .. }) {

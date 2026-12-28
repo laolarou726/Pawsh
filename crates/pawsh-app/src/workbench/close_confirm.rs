@@ -6,7 +6,7 @@ use crate::workbench::a11y::{
     A11Y_NODE_CLOSE_CONFIRM_CANCEL, A11Y_NODE_CLOSE_CONFIRM_CONFIRM,
     A11Y_NODE_CLOSE_CONFIRM_REMEMBER,
 };
-use gpui_kit::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui_kit::{AnyElement, App, FontWeight, IntoElement, ParentElement, Styled, Window, div};
 use pawsh_components::{Badge, Button, ButtonVariant, Checkbox, ControlSize, Modal, Tone};
 use pawsh_core::{I18nSnapshot, PaneId, SessionId, TabId};
 use pawsh_motion::{MotionPolicy, PresencePhase};
@@ -92,7 +92,7 @@ pub fn render_close_confirm_modal(
 
     let mut session_list = div()
         .w_full()
-        .rounded(px(comp.radius_md))
+        .rounded(ui_rem(comp.radius_md))
         .bg(theme.control_bg)
         .border_1()
         .border_color(theme.subtle_border)
@@ -102,11 +102,11 @@ pub fn render_close_confirm_modal(
     for (idx, item) in visible.iter().enumerate() {
         let mut row = div()
             .w_full()
-            .px(px(10.0))
-            .py(px(7.0))
+            .px(ui_rem(10.0))
+            .py(ui_rem(7.0))
             .flex()
             .items_center()
-            .gap(px(8.0));
+            .gap(ui_rem(8.0));
         if idx > 0 {
             row = row.border_t_1().border_color(theme.subtle_border);
         }
@@ -122,7 +122,7 @@ pub fn render_close_confirm_modal(
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(0.0))
+                    .min_w(ui_rem(0.0))
                     .whitespace_nowrap()
                     .text_size(ui_rem(12.0))
                     .font_weight(FontWeight::MEDIUM)
@@ -160,8 +160,8 @@ pub fn render_close_confirm_modal(
         session_list = session_list.child(
             div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(6.0))
+                .px(ui_rem(10.0))
+                .py(ui_rem(6.0))
                 .border_t_1()
                 .border_color(theme.subtle_border)
                 .text_size(ui_rem(11.0))
@@ -191,7 +191,7 @@ pub fn render_close_confirm_modal(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(ui_rem(12.0))
         .child(session_list)
         .child(remember_checkbox);
 

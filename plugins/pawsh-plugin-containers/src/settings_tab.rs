@@ -6,7 +6,7 @@ use crate::i18n::ContainersKey;
 use crate::model::{ContainersPluginConfig, DiscoverySource};
 use crate::ui_plugin::ContainersUiMsg;
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -61,7 +61,7 @@ pub fn render_containers_settings_tab(
         ),
     ];
 
-    let mut runtimes_col = div().w_full().flex().flex_col().gap(px(8.0));
+    let mut runtimes_col = div().w_full().flex().flex_col().gap(ui_rem(8.0));
     for (idx, (label, binary, available, error)) in runtime_rows.into_iter().enumerate() {
         let (badge_key, tone) = if !available {
             (ContainersKey::SettingsBadgeMissing, Tone::Neutral)
@@ -77,7 +77,7 @@ pub fn render_containers_settings_tab(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(
                     div()
                         .flex_1()
@@ -85,7 +85,7 @@ pub fn render_containers_settings_tab(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(ui_rem(8.0))
                         .child(StatusDot::from_tone(tone, ct).size(6.5))
                         .child(
                             div()
@@ -121,7 +121,7 @@ pub fn render_containers_settings_tab(
     }
 
     runtimes_col = runtimes_col.child(
-        div().pt(px(4.0)).flex().justify_end().child(
+        div().pt(ui_rem(4.0)).flex().justify_end().child(
             Button::new(
                 "containers-settings-refresh",
                 view.msg(ContainersKey::SettingsRefreshNow),
@@ -242,163 +242,176 @@ pub fn render_containers_settings_tab(
     let remote_disc_sink = Rc::clone(sink);
     let follow_remote_sink = Rc::clone(sink);
 
+    let exec_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            SettingRow::new(
+                "containers-settings-shell-row",
+                view.msg(ContainersKey::SettingsDefaultShellTitle),
+                ct,
+            )
+            .stacked(true)
+            .control(shell_seg)
+            .motion(motion),
+        )
+        .child(
+            SettingRow::new(
+                "containers-settings-tail-row",
+                view.msg(ContainersKey::SettingsLogTailTitle),
+                ct,
+            )
+            .stacked(true)
+            .control(tail_seg)
+            .motion(motion),
+        )
+        .child(
+            ToggleRow::new(
+                "containers-settings-timestamps",
+                view.msg(ContainersKey::SettingsLogTimestampsTitle),
+                config.log_timestamps,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                ts_sink(
+                    HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::ToggleLogTimestamps),
+                    window,
+                    cx,
+                );
+            }),
+        );
+
+    let discovery_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            SettingRow::new(
+                "containers-settings-interval-row",
+                view.msg(ContainersKey::SettingsAutoRefreshTitle),
+                ct,
+            )
+            .stacked(true)
+            .control(refresh_seg)
+            .motion(motion),
+        )
+        .child(
+            ToggleRow::new(
+                "containers-settings-stopped",
+                view.msg(ContainersKey::SettingsShowStoppedTitle),
+                config.show_stopped_containers,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                stopped_sink(
+                    HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::ToggleShowStopped),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "containers-settings-all-ns",
+                view.msg(ContainersKey::SettingsAllNamespacesTitle),
+                config.all_namespaces,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                all_ns_sink(
+                    HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::ToggleAllNamespaces),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "containers-settings-remote-discovery",
+                view.msg(ContainersKey::SettingsRemoteDiscoveryTitle),
+                config.remote_discovery_enabled,
+                ct,
+            )
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                remote_disc_sink(
+                    HostAction::plugin_message(PLUGIN_ID, ContainersUiMsg::ToggleRemoteDiscovery),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .child(
+            ToggleRow::new(
+                "containers-settings-follow-remote",
+                view.msg(ContainersKey::SettingsFollowRemoteTitle),
+                config.follow_active_remote,
+                ct,
+            )
+            .indent(true)
+            .disabled(!config.remote_discovery_enabled)
+            .motion(motion)
+            .on_toggle(move |window, cx| {
+                follow_remote_sink(
+                    HostAction::plugin_message(
+                        PLUGIN_ID,
+                        ContainersUiMsg::ToggleFollowActiveRemote,
+                    ),
+                    window,
+                    cx,
+                );
+            }),
+        );
+
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(14.0))
+        .gap(ui_rem(14.0))
         .child(
-            SectionHeader::new(view.msg(ContainersKey::SettingsSecRuntimes), ct)
-                .trailing(scope_badge),
-        )
-        .child(
-            Card::new(ct)
-                .padding(12.0)
-                .motion(motion)
-                .child(runtimes_col),
-        )
-        .child(SectionHeader::new(
-            view.msg(ContainersKey::SettingsSecExec),
-            ct,
-        ))
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
                 .child(
-                    SettingRow::new(
-                        "containers-settings-shell-row",
-                        view.msg(ContainersKey::SettingsDefaultShellTitle),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(shell_seg)
-                    .motion(motion),
+                    SectionHeader::new(view.msg(ContainersKey::SettingsSecRuntimes), ct)
+                        .trailing(scope_badge),
                 )
                 .child(
-                    SettingRow::new(
-                        "containers-settings-tail-row",
-                        view.msg(ContainersKey::SettingsLogTailTitle),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(tail_seg)
-                    .motion(motion),
-                )
-                .child(
-                    ToggleRow::new(
-                        "containers-settings-timestamps",
-                        view.msg(ContainersKey::SettingsLogTimestampsTitle),
-                        config.log_timestamps,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        ts_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                ContainersUiMsg::ToggleLogTimestamps,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
+                    Card::new(ct)
+                        .padding(12.0)
+                        .motion(motion)
+                        .child(runtimes_col),
                 ),
         )
-        .child(SectionHeader::new(
-            view.msg(ContainersKey::SettingsSecDiscovery),
-            ct,
-        ))
         .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    SettingRow::new(
-                        "containers-settings-interval-row",
-                        view.msg(ContainersKey::SettingsAutoRefreshTitle),
-                        ct,
-                    )
-                    .stacked(true)
-                    .control(refresh_seg)
-                    .motion(motion),
-                )
-                .child(
-                    ToggleRow::new(
-                        "containers-settings-stopped",
-                        view.msg(ContainersKey::SettingsShowStoppedTitle),
-                        config.show_stopped_containers,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        stopped_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                ContainersUiMsg::ToggleShowStopped,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "containers-settings-all-ns",
-                        view.msg(ContainersKey::SettingsAllNamespacesTitle),
-                        config.all_namespaces,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        all_ns_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                ContainersUiMsg::ToggleAllNamespaces,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "containers-settings-remote-discovery",
-                        view.msg(ContainersKey::SettingsRemoteDiscoveryTitle),
-                        config.remote_discovery_enabled,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        remote_disc_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                ContainersUiMsg::ToggleRemoteDiscovery,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-                .child(
-                    ToggleRow::new(
-                        "containers-settings-follow-remote",
-                        view.msg(ContainersKey::SettingsFollowRemoteTitle),
-                        config.follow_active_remote,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(!config.remote_discovery_enabled)
-                    .motion(motion)
-                    .on_toggle(move |window, cx| {
-                        follow_remote_sink(
-                            HostAction::plugin_message(
-                                PLUGIN_ID,
-                                ContainersUiMsg::ToggleFollowActiveRemote,
-                            ),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(
+                    view.msg(ContainersKey::SettingsSecExec),
+                    ct,
+                ))
+                .child(exec_group),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(
+                    view.msg(ContainersKey::SettingsSecDiscovery),
+                    ct,
+                ))
+                .child(discovery_group),
         )
         .into_any_element()
 }

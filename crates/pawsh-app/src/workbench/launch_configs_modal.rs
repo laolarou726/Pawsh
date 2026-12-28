@@ -1004,7 +1004,9 @@ pub fn render_manage_launch_configs_modal(
         Card::new(ct)
             .padding(8.0)
             .motion(motion)
-            .child(list)
+            // Wrap the `ListSizingBehavior::Infer` + `max_h(...)` VirtualList so Taffy
+            // inside the outer scrollable modal never inflates blank height below the cap.
+            .child(div().w_full().min_w(ui_rem(0.0)).child(list))
             .into_any_element()
     };
 

@@ -446,7 +446,6 @@ pub fn render_settings_tab(
         ct,
     )
     .size(ControlSize::Sm)
-    .compact()
     .pill_style(SegmentedPillStyle::Elevated)
     .disabled(child_disabled)
     .motion(motion)
@@ -837,103 +836,107 @@ pub fn render_settings_tab(
             .on_click(dispatch_msg(sink, NotificationsMessage::ResetDefaults)),
         );
 
+    let section = |header: SectionHeader, body: AnyElement| {
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .flex()
+            .flex_col()
+            .gap(ui_rem(6.0))
+            .child(header)
+            .child(body)
+    };
+
+    let general_group = SettingsGroup::new(ct).motion(motion).child(
+        ToggleRow::new(
+            "notif-enabled",
+            view.msg(NotificationsKey::SettingsEnabledTitle),
+            cfg.enabled,
+            ct,
+        )
+        .motion(motion)
+        .on_toggle(dispatch_msg(
+            sink,
+            NotificationsMessage::SetEnabled(!cfg.enabled),
+        )),
+    );
+
+    let content_group = SettingsGroup::new(ct)
+        .motion(motion)
+        .child(
+            ToggleRow::new(
+                "notif-include-cmd",
+                view.msg(NotificationsKey::SettingsIncludeCmdTitle),
+                cfg.include_command_text,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                NotificationsMessage::SetIncludeCommandText(!cfg.include_command_text),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "notif-include-exit",
+                view.msg(NotificationsKey::SettingsIncludeExitTitle),
+                cfg.include_exit_code,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                NotificationsMessage::SetIncludeExitCode(!cfg.include_exit_code),
+            )),
+        )
+        .child(
+            ToggleRow::new(
+                "notif-bell",
+                view.msg(NotificationsKey::SettingsBellTitle),
+                cfg.notify_on_bell,
+                ct,
+            )
+            .disabled(child_disabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                NotificationsMessage::SetNotifyOnBell(!cfg.notify_on_bell),
+            )),
+        );
+
     div()
         .w_full()
         .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(m.form_field_gap.max(8.0)))
-        .child(general_header)
-        .child(
-            SettingsGroup::new(ct).motion(motion).child(
-                ToggleRow::new(
-                    "notif-enabled",
-                    view.msg(NotificationsKey::SettingsEnabledTitle),
-                    cfg.enabled,
-                    ct,
-                )
-                .motion(motion)
-                .on_toggle(dispatch_msg(
-                    sink,
-                    NotificationsMessage::SetEnabled(!cfg.enabled),
-                )),
-            ),
-        )
+        .gap(ui_rem(m.scale_custom_gap(14.0, 10.0)))
+        .child(section(general_header, general_group.into_any_element()))
         .child(osc133_banner)
-        .child(
+        .child(section(
             SectionHeader::new(view.msg(NotificationsKey::SettingsSectionTriggers), ct)
                 .icon(IconName::Sliders),
-        )
-        .child(trigger_card)
-        .child(Divider::horizontal(ct))
+            trigger_card.into_any_element(),
+        ))
         .child(render_alerts_section(state, view, sink))
-        .child(Divider::horizontal(ct))
         .child(render_remote_push_section(state, inputs, view, sink))
-        .child(Divider::horizontal(ct))
-        .child(
+        .child(section(
             SectionHeader::new(view.msg(NotificationsKey::SettingsSectionOsc), ct)
                 .icon(IconName::Zap),
-        )
-        .child(osc_card)
-        .child(
+            osc_card.into_any_element(),
+        ))
+        .child(section(
             SectionHeader::new(view.msg(NotificationsKey::SettingsSectionContent), ct)
                 .icon(IconName::Terminal),
-        )
-        .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
-                .child(
-                    ToggleRow::new(
-                        "notif-include-cmd",
-                        view.msg(NotificationsKey::SettingsIncludeCmdTitle),
-                        cfg.include_command_text,
-                        ct,
-                    )
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        NotificationsMessage::SetIncludeCommandText(!cfg.include_command_text),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "notif-include-exit",
-                        view.msg(NotificationsKey::SettingsIncludeExitTitle),
-                        cfg.include_exit_code,
-                        ct,
-                    )
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        NotificationsMessage::SetIncludeExitCode(!cfg.include_exit_code),
-                    )),
-                )
-                .child(
-                    ToggleRow::new(
-                        "notif-bell",
-                        view.msg(NotificationsKey::SettingsBellTitle),
-                        cfg.notify_on_bell,
-                        ct,
-                    )
-                    .disabled(child_disabled)
-                    .motion(motion)
-                    .on_toggle(dispatch_msg(
-                        sink,
-                        NotificationsMessage::SetNotifyOnBell(!cfg.notify_on_bell),
-                    )),
-                ),
-        )
-        .child(
+            content_group.into_any_element(),
+        ))
+        .child(section(
             SectionHeader::new(view.msg(NotificationsKey::SettingsSectionFilters), ct)
                 .icon(IconName::Filter),
-        )
-        .child(ignored_input)
-        .child(Divider::horizontal(ct))
-        .child(history_header)
-        .child(history_card)
-        .child(Divider::horizontal(ct))
+            ignored_input.into_any_element(),
+        ))
+        .child(section(history_header, history_card.into_any_element()))
         .child(footer_row)
         .into_any_element()
 }

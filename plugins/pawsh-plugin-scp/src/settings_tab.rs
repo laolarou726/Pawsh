@@ -4,7 +4,7 @@
 use crate::PLUGIN_ID;
 use crate::i18n::ScpKey;
 use crate::state::{ScpConfig, ScpTransferRecord, ScpTransferStatus, ScpUiMsg};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, SharedString, Styled, div};
 use pawsh_core::{CoreKey, format_bytes};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
@@ -44,88 +44,65 @@ pub fn render_settings_tab(
 
     let fallback_row: AnyElement = if editing_dir {
         let sel_sink = Rc::clone(sink);
-        div()
-            .w_full()
-            .px(px(12.0))
-            .py(px(10.0))
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_size(ui_rem(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ct.text)
-                            .child(view.msg(ScpKey::SettingsFallbackDirTitle)),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui_rem(10.5))
-                            .text_color(ct.text_muted)
-                            .child(view.msg(ScpKey::SettingsFallbackDirSubtitle)),
+        SettingRow::new(
+            "scp-fallback-row",
+            view.msg(ScpKey::SettingsFallbackDirTitle),
+            ct,
+        )
+        .subtitle(view.msg(ScpKey::SettingsFallbackDirSubtitle))
+        .indent(true)
+        .stacked(true)
+        .control(
+            div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(ui_rem(6.0))
+                .child(
+                    div().flex_1().min_w(ui_rem(160.0)).child(
+                        TextInput::from_state("scp-fallback-input", dir_draft, ct)
+                            .focused(true)
+                            .monospace(true)
+                            .size(ControlSize::Sm)
+                            .leading_icon(IconName::Folder)
+                            .motion(motion)
+                            .on_selection_change(move |anchor, cursor, window, cx| {
+                                sel_sink(
+                                    HostAction::plugin_message(
+                                        PLUGIN_ID,
+                                        ScpUiMsg::SetFallbackDirSelection { anchor, cursor },
+                                    ),
+                                    window,
+                                    cx,
+                                );
+                            }),
                     ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div().flex_1().min_w(ui_rem(160.0)).child(
-                            TextInput::from_state("scp-fallback-input", dir_draft, ct)
-                                .focused(true)
-                                .monospace(true)
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(5.0))
+                        .child(
+                            Button::new("scp-fallback-save", view.msg(CoreKey::CommonSave), ct)
+                                .variant(ButtonVariant::Primary)
                                 .size(ControlSize::Sm)
-                                .leading_icon(IconName::Folder)
                                 .motion(motion)
-                                .on_selection_change(move |anchor, cursor, window, cx| {
-                                    sel_sink(
-                                        HostAction::plugin_message(
-                                            PLUGIN_ID,
-                                            ScpUiMsg::SetFallbackDirSelection { anchor, cursor },
-                                        ),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .child(
-                                Button::new("scp-fallback-save", view.msg(CoreKey::CommonSave), ct)
-                                    .variant(ButtonVariant::Primary)
-                                    .size(ControlSize::Sm)
-                                    .motion(motion)
-                                    .on_click(dispatch(sink, ScpUiMsg::CommitFallbackDir)),
-                            )
-                            .child(
-                                Button::new(
-                                    "scp-fallback-cancel",
-                                    view.msg(CoreKey::CommonCancel),
-                                    ct,
-                                )
+                                .on_click(dispatch(sink, ScpUiMsg::CommitFallbackDir)),
+                        )
+                        .child(
+                            Button::new("scp-fallback-cancel", view.msg(CoreKey::CommonCancel), ct)
                                 .variant(ButtonVariant::Secondary)
                                 .size(ControlSize::Sm)
                                 .motion(motion)
                                 .on_click(dispatch(sink, ScpUiMsg::CancelEditFallbackDir)),
-                            ),
-                    ),
-            )
-            .into_any_element()
+                        ),
+                ),
+        )
+        .motion(motion)
+        .into_any_element()
     } else {
         SettingRow::new(
             "scp-fallback-row",
@@ -142,7 +119,7 @@ pub fn render_settings_tab(
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     Chip::new(
                         "scp-fallback-path-preview",
@@ -211,7 +188,7 @@ pub fn render_settings_tab(
             let mut info_col = div()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(ui_rem(3.0))
                 .min_w_0()
                 .flex_1()
                 .child(
@@ -265,12 +242,12 @@ pub fn render_settings_tab(
 
             let row = div()
                 .w_full()
-                .px(px(10.0))
-                .py(px(7.0))
+                .px(ui_rem(10.0))
+                .py(ui_rem(7.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(info_col)
                 .child(
                     Badge::new(badge_label, ct)
@@ -306,45 +283,61 @@ pub fn render_settings_tab(
 
     div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .child(SectionHeader::new(
-            view.msg(ScpKey::SettingsSectionGeneral),
-            ct,
-        ))
+        .gap(ui_rem(14.0))
         .child(
-            SettingsGroup::new(ct)
-                .motion(motion)
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(SectionHeader::new(
+                    view.msg(ScpKey::SettingsSectionGeneral),
+                    ct,
+                ))
                 .child(
-                    ToggleRow::new(
-                        "scp-enabled",
-                        view.msg(ScpKey::SettingsEnabledTitle),
-                        cfg.enabled,
-                        ct,
-                    )
-                    .motion(motion)
-                    .on_toggle(dispatch(sink, ScpUiMsg::SetEnabled(!cfg.enabled))),
-                )
-                .child(
-                    ToggleRow::new(
-                        "scp-status-bar",
-                        view.msg(ScpKey::SettingsStatusBarTitle),
-                        cfg.show_status_segment,
-                        ct,
-                    )
-                    .indent(true)
-                    .disabled(!enabled)
-                    .motion(motion)
-                    .on_toggle(dispatch(
-                        sink,
-                        ScpUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
-                    )),
-                )
-                .child(fallback_row),
+                    SettingsGroup::new(ct)
+                        .motion(motion)
+                        .child(
+                            ToggleRow::new(
+                                "scp-enabled",
+                                view.msg(ScpKey::SettingsEnabledTitle),
+                                cfg.enabled,
+                                ct,
+                            )
+                            .motion(motion)
+                            .on_toggle(dispatch(sink, ScpUiMsg::SetEnabled(!cfg.enabled))),
+                        )
+                        .child(
+                            ToggleRow::new(
+                                "scp-status-bar",
+                                view.msg(ScpKey::SettingsStatusBarTitle),
+                                cfg.show_status_segment,
+                                ct,
+                            )
+                            .indent(true)
+                            .disabled(!enabled)
+                            .motion(motion)
+                            .on_toggle(dispatch(
+                                sink,
+                                ScpUiMsg::SetShowStatusSegment(!cfg.show_status_segment),
+                            )),
+                        )
+                        .child(fallback_row),
+                ),
         )
-        .child(Divider::horizontal(ct))
-        .child(history_header)
-        .child(history_box)
+        .child(
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .flex_col()
+                .gap(ui_rem(6.0))
+                .child(history_header)
+                .child(history_box),
+        )
         .into_any_element()
 }

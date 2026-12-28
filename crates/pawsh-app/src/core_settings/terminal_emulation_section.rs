@@ -102,45 +102,50 @@ pub fn render_emulation_section(
     };
     let sep_is_default = terminal.word_separators == default_word_separators();
     let mut sep_controls = div()
+        .w_full()
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap(ui_rem(6.0))
         .child(
-            div().w(ui_rem(190.0)).flex_shrink_0().child(
-                TextInput::from_state("word-separators-input", &sep_display, comp)
-                    .placeholder(default_word_separators())
-                    .size(ControlSize::Sm)
-                    .focused(ui.word_separators_focused)
-                    .clear_icon(IconName::Close)
-                    .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
-                    .motion(*motion)
-                    .on_focus(move |window, cx| {
-                        dispatch_advanced(
-                            TerminalAdvancedAction::SetWordSeparatorsInputFocus(true),
-                            window,
-                            cx,
-                        );
-                    })
-                    .on_selection_change(move |anchor, cursor, window, cx| {
-                        dispatch_advanced(
-                            TerminalAdvancedAction::SetWordSeparatorsInputSelection {
-                                anchor,
-                                cursor,
-                            },
-                            window,
-                            cx,
-                        );
-                    })
-                    .on_clear(move |window, cx| {
-                        dispatch_advanced(
-                            TerminalAdvancedAction::ClearWordSeparatorsInput,
-                            window,
-                            cx,
-                        );
-                    }),
-            ),
+            div()
+                .flex_1()
+                .min_w(ui_rem(160.0))
+                .max_w(ui_rem(280.0))
+                .child(
+                    TextInput::from_state("word-separators-input", &sep_display, comp)
+                        .placeholder(default_word_separators())
+                        .size(ControlSize::Sm)
+                        .focused(ui.word_separators_focused)
+                        .clear_icon(IconName::Close)
+                        .clear_tooltip(i18n.msg_shared(AppSettingsKey::TooltipClear))
+                        .motion(*motion)
+                        .on_focus(move |window, cx| {
+                            dispatch_advanced(
+                                TerminalAdvancedAction::SetWordSeparatorsInputFocus(true),
+                                window,
+                                cx,
+                            );
+                        })
+                        .on_selection_change(move |anchor, cursor, window, cx| {
+                            dispatch_advanced(
+                                TerminalAdvancedAction::SetWordSeparatorsInputSelection {
+                                    anchor,
+                                    cursor,
+                                },
+                                window,
+                                cx,
+                            );
+                        })
+                        .on_clear(move |window, cx| {
+                            dispatch_advanced(
+                                TerminalAdvancedAction::ClearWordSeparatorsInput,
+                                window,
+                                cx,
+                            );
+                        }),
+                ),
         );
     if !sep_is_default {
         sep_controls = sep_controls.child(
@@ -150,7 +155,7 @@ pub fn render_emulation_section(
                 comp,
             )
             .variant(ButtonVariant::Subtle)
-            .size(ControlSize::Xs)
+            .size(ControlSize::Sm)
             .motion(*motion)
             .on_click(move |window, cx| {
                 dispatch_advanced(TerminalAdvancedAction::ResetWordSeparators, window, cx);
@@ -300,6 +305,7 @@ pub fn render_emulation_section(
                 comp,
             )
             .subtitle(i18n.msg_shared(AppSettingsKey::WordSeparatorsDesc))
+            .stacked(true)
             .control(sep_controls)
             .motion(*motion),
         )
@@ -320,16 +326,8 @@ pub fn render_emulation_section(
                 comp,
             )
             .subtitle(i18n.msg_shared(AppSettingsKey::MinimumContrastDesc))
-            .stacked(true)
-            .control(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(ui_rem(8.0))
-                    .child(contrast_stepper)
-                    .child(contrast_chips),
-            )
+            .control(contrast_stepper)
+            .footer(contrast_chips)
             .motion(*motion),
         )
         .child(bidi_row);

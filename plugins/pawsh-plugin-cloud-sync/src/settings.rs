@@ -949,6 +949,7 @@ pub fn render_settings_tab(
                 view.msg(CloudSyncKey::FieldAutoSyncInterval),
                 comp,
             )
+            .indent(true)
             .stacked(true)
             .control(preset_chips)
             .motion(motion),
@@ -1087,7 +1088,7 @@ pub fn render_settings_tab(
     let mut vault_section = div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(ui_rem(6.0))
         .child(SectionHeader::new(
             view.msg(CloudSyncKey::SectionVault),
             comp,
@@ -1098,14 +1099,19 @@ pub fn render_settings_tab(
         && cfg.scopes.vault_plugin_scopes
         && !snap.discovered_contributors.is_empty()
     {
-        let mut contrib_row = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
-            div()
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted)
-                .child(view.fmt(CloudSyncKey::vault_contributors_active(
-                    snap.discovered_contributors.len(),
-                ))),
-        );
+        let mut contrib_row = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(ui_rem(6.0))
+            .child(
+                div()
+                    .text_size(ui_rem(11.0))
+                    .text_color(theme.text_muted)
+                    .child(view.fmt(CloudSyncKey::vault_contributors_active(
+                        snap.discovered_contributors.len(),
+                    ))),
+            );
         for (c_idx, desc) in snap.discovered_contributors.iter().enumerate() {
             let enabled = cfg.is_contributor_scope_enabled(&desc.scope_id);
             let scope_id = desc.scope_id.clone();
@@ -1140,7 +1146,7 @@ pub fn render_settings_tab(
     let history_section = div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(SectionHeader::new(
             view.msg(CloudSyncKey::SectionHistory),
             comp,
@@ -1159,7 +1165,7 @@ pub fn render_settings_tab(
                 .flex()
                 .items_center()
                 .flex_wrap()
-                .gap(px(6.0))
+                .gap(ui_rem(6.0))
                 .child(
                     Button::new(
                         "cloud-sync-open-history",
@@ -1227,7 +1233,7 @@ pub fn render_settings_tab(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(SectionHeader::new(
                     view.msg(CloudSyncKey::SectionProvider),
                     comp,
@@ -1352,7 +1358,7 @@ fn render_provider_fields(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(render_secret_field(
                     view.msg(CloudSyncKey::FieldGithubPat),
                     pat_badge,
@@ -1369,8 +1375,8 @@ fn render_provider_fields(
                         .w_full()
                         .flex()
                         .flex_wrap()
-                        .gap(px(8.0))
-                        .child(div().flex_1().min_w(px(160.0)).child(render_text_field(
+                        .gap(ui_rem(8.0))
+                        .child(div().flex_1().min_w(ui_rem(160.0)).child(render_text_field(
                             view.msg(CloudSyncKey::FieldGistId),
                             CloudSyncInputFocus::GistId,
                             view.msg(CloudSyncKey::PlaceholderGistId),
@@ -1379,7 +1385,7 @@ fn render_provider_fields(
                             motion,
                             sink,
                         )))
-                        .child(div().flex_1().min_w(px(150.0)).child(render_text_field(
+                        .child(div().flex_1().min_w(ui_rem(150.0)).child(render_text_field(
                             view.msg(CloudSyncKey::FieldGistFilename),
                             CloudSyncInputFocus::GistFilename,
                             "pawsh-sync-v1.json",
@@ -1423,7 +1429,7 @@ fn render_provider_fields(
             let mut col = div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(render_text_field(
                     view.msg(CloudSyncKey::FieldWebDavUrl),
                     CloudSyncInputFocus::WebDavUrl,
@@ -1517,23 +1523,25 @@ fn render_provider_fields(
             }
 
             col.child(
-                ToggleRow::new(
-                    "cloud-sync-dav-http",
-                    view.msg(CloudSyncKey::ToggleAllowHttp),
-                    cfg.webdav_allow_insecure_http,
-                    comp,
-                )
-                .motion(motion)
-                .on_toggle(move |window, cx| {
-                    s_http(
-                        HostAction::plugin_message(
-                            PLUGIN_ID,
-                            CloudSyncMessage::ToggleWebDavAllowHttp,
-                        ),
-                        window,
-                        cx,
-                    );
-                }),
+                SettingsGroup::new(comp).motion(motion).child(
+                    ToggleRow::new(
+                        "cloud-sync-dav-http",
+                        view.msg(CloudSyncKey::ToggleAllowHttp),
+                        cfg.webdav_allow_insecure_http,
+                        comp,
+                    )
+                    .motion(motion)
+                    .on_toggle(move |window, cx| {
+                        s_http(
+                            HostAction::plugin_message(
+                                PLUGIN_ID,
+                                CloudSyncMessage::ToggleWebDavAllowHttp,
+                            ),
+                            window,
+                            cx,
+                        );
+                    }),
+                ),
             )
             .into_any_element()
         }
@@ -1551,7 +1559,7 @@ fn render_provider_fields(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(8.0))
+                .gap(ui_rem(8.0))
                 .child(render_text_field(
                     view.msg(CloudSyncKey::FieldS3Endpoint),
                     CloudSyncInputFocus::S3Endpoint,
@@ -1677,7 +1685,7 @@ fn render_provider_fields(
         ProviderKind::LocalFolder => div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(ui_rem(8.0))
             .child(render_text_field(
                 view.msg(CloudSyncKey::FieldFolderPath),
                 CloudSyncInputFocus::FolderPath,
@@ -1725,12 +1733,12 @@ fn render_text_field(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(
             div()
                 .w_full()
                 .min_w_0()
-                .min_h(px(18.0))
+                .min_h(ui_rem(18.0))
                 .flex()
                 .items_center()
                 .text_size(ui_rem(11.0))
@@ -1808,11 +1816,11 @@ fn render_secret_field(
     let mut label_row = div()
         .w_full()
         .min_w_0()
-        .min_h(px(18.0))
+        .min_h(ui_rem(18.0))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(ui_rem(6.0))
         .child(
             div()
                 .min_w_0()
@@ -1839,7 +1847,7 @@ fn render_secret_field(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(ui_rem(4.0))
         .child(label_row)
         .child(
             SecretInput::new(

@@ -585,34 +585,38 @@ pub fn render_runbooks_drawer(
         let list_sink = Rc::clone(sink);
 
         list_section = list_section.child(
-            VirtualList::uniform_measured_item(
-                "runbooks-library-list",
-                rows.len(),
-                move |idx, _, _| {
-                    let Some(rb) = rows.get(idx) else {
-                        return div().into_any_element();
-                    };
-                    render_runbook_list_row(
-                        idx,
-                        &rb.id,
-                        &rb.name,
-                        rb.selected,
-                        rb.step_badge.clone(),
-                        rb.source_label.clone(),
-                        edit_tip.clone(),
-                        del_tip.clone(),
-                        theme_arc.as_ref(),
-                        &density_copy,
-                        motion,
-                        &list_sink,
-                    )
-                },
-            )
-            .sizing_behavior(ListSizingBehavior::Infer)
-            .row_gap(ui_rem(4.0))
-            .motion(motion)
-            .w_full()
-            .max_h(ui_rem(220.0)),
+            // Wrap `ListSizingBehavior::Infer` + `max_h(...)` VirtualList so Taffy inside
+            // the outer scrollable drawer never inflates blank space above the detail pane.
+            div().w_full().min_w(ui_rem(0.0)).child(
+                VirtualList::uniform_measured_item(
+                    "runbooks-library-list",
+                    rows.len(),
+                    move |idx, _, _| {
+                        let Some(rb) = rows.get(idx) else {
+                            return div().into_any_element();
+                        };
+                        render_runbook_list_row(
+                            idx,
+                            &rb.id,
+                            &rb.name,
+                            rb.selected,
+                            rb.step_badge.clone(),
+                            rb.source_label.clone(),
+                            edit_tip.clone(),
+                            del_tip.clone(),
+                            theme_arc.as_ref(),
+                            &density_copy,
+                            motion,
+                            &list_sink,
+                        )
+                    },
+                )
+                .sizing_behavior(ListSizingBehavior::Infer)
+                .row_gap(ui_rem(4.0))
+                .motion(motion)
+                .w_full()
+                .max_h(ui_rem(220.0)),
+            ),
         );
     }
 
