@@ -8,6 +8,20 @@
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-28
+
+### 亮点
+
+全面交付第六阶段**平台、生态与工程化升级**，以 100% 纯 Rust 完整构建涵盖 12 个核心 crate 与 36 个可独立热开关内置插件（共 48 个工作区 crate）的 Pawsh 2.0 架构：以纯 Rust **`wasmi` 2.0** 替换自定义 WASM 解释器（指令燃料计量、`StoreLimits` 上限、WIT/ABI v2、绑定清单权限的 Ed25519 签名校验、显式审批且可实时开关的权限模型、`pawsh-plugin-sdk`、`cargo-generate` 模板、3 套示例插件与内置**外部插件浏览器**）；新增**更新后健康检查自动回滚**、**Linux AppImage 与独立 `tar.gz` 自动更新**、最小权限 **Flatpak 沙箱**与跨平台 **Nix Flake**；建立 **`cargo-deny` 供应链治理**、**8 个夜间 `cargo-fuzz` 目标**、**`proptest` 解析器属性测试**、**覆盖率与基准性能回归 CI** 及 9 套弱覆盖密度测试；交付**配置健壮性升级**，提供 Draft 2020-12 JSON Schema（`assets/schema/config.schema.json` 与 `#:schema` 提示）、非阻断未知键警告横幅、带自动原子备份的 `v0 → v1 → v2` 版本迁移及**导出 / 预校验差异预览导入 / 重置设置**；将全部 81 个翻译目录（162 个 `.ftl` 文件、5,372 个词条）迁移至 **Project Fluent（`fluent-bundle`）**，提供编译期键校验（`pawsh-i18n-macros`）、数据驱动 BCP-47 `Locale` 与 CI 检查；新增纯 Rust **AccessKit 0.24** 桥接、后台线程 **Linux AT-SPI2 D-Bus** 信号发射与全主题 WCAG 焦点环/纯键盘导航审计；将全部 12 个超 3,000 行大文件及 `PawshWorkbench` 重构为 1,500 行以内的高内聚子模块与子状态（全工作区 0 非测试 `.unwrap()` 并启用 `clippy::undocumented_unsafe_blocks = "deny"`）；并完善开源社区治理模板、`docs/shell-integration.md`、`docs/translating.md`、`docs/migration-2.0.md` 与文档计数 CI 校验。
+
+### 破坏性变更
+
+完整升级步骤请参阅 **[Pawsh 1.x 升级至 2.0.0 迁移指南](docs/migration-2.0.md)**：
+
+- **外部插件 ABI v2（`pawsh-plugin-runtime`、`pawsh-plugin-sdk`）**：外部 WASM 与 Lua 插件需升级至 `api_version = 2`，并在 `plugin.toml` 中声明所需权限，安装前必须经**权限审批弹窗**显式授权；可选 Ed25519 签名现同时绑定清单权限与入口字节。
+- **Flatpak 沙箱最小权限收紧（`packaging/flatpak`）**：移除宽泛的 `--filesystem=home` 与 `--talk-name=org.freedesktop.Flatpak`，改用 XDG Desktop Portals、限定目录 `xdg-{config,data,cache}/pawsh:create` 与只读 `~/.ssh:ro`。如需访问宿主 Flatpak 或自定义目录，可通过 `flatpak override --user ...` 按需授权（详见 [`docs/packaging.md`](docs/packaging.md)）。
+- **版本化配置（`config_version = 2`）与数据驱动 BCP-47 `Locale`（`pawsh-config`、`pawsh-core`）**：`config.toml` 新增 `config_version = 2` 与顶部 `#:schema` 提示，现有 1.x 配置会在创建原子备份后自动迁移（`v0 → v1 → v2`）；面向 Rust 贡献者，`pawsh_core::i18n::Locale` 已从双变体枚举升级为数据驱动 BCP-47 结构体（完整保留 `Locale::En` 与 `Locale::ZhCn` 关联常量）。
+
 ### 新增
 
 - **2.0 完整文档、社区治理模板、Shell 集成与 2.0 迁移指南及文档计数 CI（`README.md`、`README_CN.md`、`docs/`、`.github/`、`scripts/check-docs-counts.py`）**：全面更新 `README.md`、`README_CN.md` 与 `docs/architecture.md`，补齐第 1–6 阶段全部特性、12 个核心 crate 与 36 个内置插件（共 48 个工作区 crate，含 RDP、VNC、Quick Launch、Runbooks、History）及全新远程桌面展示章节；新增 `scripts/check-docs-counts.py` 校验脚本、单元测试与 `docs-counts` CI 任务以自动对齐 `Cargo.toml` 中的 crate/插件数量与 36/36 覆盖率；新增 `CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、GitHub 表单 Issue 模板与 PR 模板；更新 `docs/plugin-api.md` 中的 2.0 `ServiceRegistry` 契约，并发布 `docs/shell-integration.md` 与 `docs/migration-2.0.md`。
