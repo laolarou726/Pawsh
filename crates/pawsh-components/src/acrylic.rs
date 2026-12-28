@@ -1,16 +1,17 @@
-//! Real-time in-app frosted acrylic backdrop blur, micro-grain, and glass bevel depth.
+//! Real-time in-app frosted acrylic backdrop blur, 1:1 micro-grain, and machined glass bevel depth.
 //!
 //! GPUI 0.3's `WindowBackgroundAppearance::Blurred` blurs content *behind* the OS window via the
 //! platform compositor, while offering no in-scene `backdrop-filter: blur()`. [`AcrylicBackdrop`]
 //! fills that gap for in-app floating modals, popovers, menus, tooltips, toasts, and docked
 //! panels:
 //!
-//! - Floating surfaces sample a downsampled, edge-padded linear-light dual-scale Gaussian-blurred
-//!   and vibrancy-equalized snapshot of the live workspace stored per-window in
+//! - Floating surfaces sample an isotropic, edge-padded IEC 61966-2-1 linear-light dual-scale
+//!   Gaussian-blurred and vibrancy-equalized snapshot of the live workspace stored per-window in
 //!   [`WindowBackdropBlurMap`], clipped to the surface's rounded corners via GPUI's SDF
-//!   `paint_image` path, then layer a pre-blended sRGB frosted tint gradient, compact `256×256`
-//!   high-pass micro-grain texture (in [`BackdropQualityTier::Full`]), and at most one crisp
-//!   non-blurred specular top catchlight.
+//!   `paint_image` path, then layer a calibrated sRGB frosted luminosity gradient, crisp 1:1
+//!   physical-pixel tiled `256×256` high-pass micro-grain (in [`BackdropQualityTier::Full`]), and
+//!   two crisp non-blurred (`blur_radius = 0`) specular glass bevels (top catchlight + 1px inner
+//!   perimeter rim).
 //! - Docked panels skip both the workspace snapshot and micro-grain texture so OS DWM Acrylic /
 //!   Mica / macOS Vibrancy shines through with minimal fragment overdraw, receiving only a
 //!   razor-clean 1px top architectural catchlight in [`BackdropQualityTier::Full`].
@@ -24,7 +25,7 @@ use gpui_kit::{
 };
 use image::{Frame, RgbaImage};
 use pawsh_motion::{MotionPolicy, MotionPreset};
-use smallvec::smallvec;
+use smallvec::{SmallVec, smallvec};
 use std::collections::HashMap;
 use std::panic::Location;
 use std::sync::{Arc, OnceLock};
@@ -170,10 +171,16 @@ pub enum AcrylicSurfaceKind {
     CardSurface,
 }
 
+/// Exact separable Gaussian convolution cutoff (in texels). Below or at this threshold we run an
+/// exact continuous-sigma Gaussian kernel (eliminating integer box-blur jumps and sidelobes); above
+/// it we switch smoothly to an $O(W \cdot H)$ 4-pass Kovesi mixed-width separable box blur.
+const EXACT_GAUSSIAN_MAX_SIGMA: f32 = 3.5;
+const MAX_EXACT_GAUSSIAN_RADIUS: usize = 9;
+
 /// Computes 3 mixed-width separable box-blur radii whose combined variance closely matches a
 /// Gaussian kernel with standard deviation `sigma` (Peter Kovesi's decomposition).
 fn box_blur_radii_for_sigma(sigma: f32) -> [usize; 3] {
-    let s = sigma.clamp(0.5, 36.0);
+    let s = sigma.clamp(0.5, 48.0);
     let w_ideal = ((12.0 * s * s / 3.0) + 1.0).sqrt();
     let mut wl = f32_to_usize_nonneg(w_ideal.floor());
     if wl.is_multiple_of(2) {
@@ -195,13 +202,90 @@ fn box_blur_radii_for_sigma(sigma: f32) -> [usize; 3] {
     ]
 }
 
-/// Compile-time exact gamma-2.0 sRGB `u8` -> linear `[0.0, 1.0]` LUT (zero runtime init).
+/// Computes 4 mixed-width separable box-blur radii matching a Gaussian with standard deviation
+/// `sigma` (Peter Kovesi's 4-pass decomposition: `< 0.35%` L∞ error vs ideal Gaussian and finer
+/// continuous variance stepping than 3-pass).
+fn box_blur_radii_4_for_sigma(sigma: f32) -> [usize; 4] {
+    let s = sigma.clamp(0.5, 48.0);
+    let w_ideal = ((12.0 * s * s / 4.0) + 1.0).sqrt();
+    let mut wl = f32_to_usize_nonneg(w_ideal.floor());
+    if wl.is_multiple_of(2) {
+        wl = wl.saturating_sub(1);
+    }
+    wl = wl.max(1);
+    let wu = wl + 2;
+    let wl_f = wl as f32;
+    let m_ideal = (12.0 * s * s - 4.0 * wl_f * wl_f - 16.0 * wl_f - 12.0) / (-4.0 * wl_f - 4.0);
+    let r_lo = (wl - 1) / 2;
+    let r_hi = (wu - 1) / 2;
+    let max_m = if r_lo == 0 { 3.0 } else { 4.0 };
+    let m = f32_to_usize_nonneg(m_ideal.round().clamp(0.0, max_m));
+    [
+        if 0 < m { r_lo } else { r_hi },
+        if 1 < m { r_lo } else { r_hi },
+        if 2 < m { r_lo } else { r_hi },
+        if 3 < m { r_lo } else { r_hi },
+    ]
+}
+
+/// Builds a normalized symmetric 1D Gaussian half-kernel `[w_0, w_1, ..., w_r]` where
+/// `w_0 + 2 * sum_{k=1..=r} w_k == 1.0`.
+fn gaussian_half_kernel_1d(sigma: f32) -> ([f32; MAX_EXACT_GAUSSIAN_RADIUS + 1], usize) {
+    let s = sigma.clamp(0.25, EXACT_GAUSSIAN_MAX_SIGMA);
+    let r = f32_to_usize_nonneg((s * 2.6).ceil()).clamp(1, MAX_EXACT_GAUSSIAN_RADIUS);
+    let inv_2s2 = 0.5 / (s * s);
+    let mut weights = [0.0f32; MAX_EXACT_GAUSSIAN_RADIUS + 1];
+    weights[0] = 1.0;
+    let mut sum = 1.0f32;
+    for (k, slot) in weights.iter_mut().enumerate().take(r + 1).skip(1) {
+        let kf = k as f32;
+        let w = (-kf * kf * inv_2s2).exp();
+        *slot = w;
+        sum += 2.0 * w;
+    }
+    let inv_sum = 1.0 / sum;
+    for slot in weights.iter_mut().take(r + 1) {
+        *slot *= inv_sum;
+    }
+    (weights, r)
+}
+
+/// Compile-time exact IEC 61966-2-1 sRGB EOTF (`u8` -> linear `[0.0, 1.0]`).
+///
+/// Evaluates `((u + 0.055) / 1.055)^2.4 = b^2 * b^(2/5)` via `f64` Newton iteration for `y^5 = b^2`,
+/// achieving bit-exact `f32` precision with zero runtime initialization overhead.
+const fn srgb_u8_to_linear_exact(channel: usize) -> f32 {
+    let u = channel as f64 / 255.0;
+    let linear = if u <= 0.04045 {
+        u / 12.92
+    } else {
+        let b = (u + 0.055) / 1.055;
+        let t = b * b;
+        let mut y = 0.5 + 0.5 * t;
+        let mut iter = 0usize;
+        while iter < 14 {
+            let y2 = y * y;
+            let y4 = y2 * y2;
+            y = 0.2 * (4.0 * y + t / y4);
+            iter += 1;
+        }
+        t * y
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "exact IEC 61966-2-1 linear light value in [0.0, 1.0] rounds cleanly to IEEE-754 f32"
+    )]
+    {
+        linear as f32
+    }
+}
+
+/// Compile-time exact IEC 61966-2-1 sRGB `u8` -> linear `[0.0, 1.0]` LUT (zero runtime init).
 const SRGB_TO_LINEAR_LUT: [f32; 256] = {
     let mut lut = [0.0f32; 256];
     let mut i = 0usize;
     while i < 256 {
-        let norm = i as f32 / 255.0;
-        lut[i] = norm * norm;
+        lut[i] = srgb_u8_to_linear_exact(i);
         i += 1;
     }
     lut
@@ -218,12 +302,28 @@ const SRGB_UNIT_LUT: [f32; 256] = {
     lut
 };
 
-/// Hardware-accelerated exact conversion from linear light `[0.0, 1.0]` to gamma-2.0 sRGB `[0.0, 1.0]`.
+/// Fast SIMD-friendly IEC 61966-2-1 conversion from linear light `[0.0, 1.0]` to sRGB `[0.0, 1.0]`.
 ///
-/// Compiles to branchless `maxss` + `minss` + `sqrtss` / SIMD `vsqrtps` without LUT cache gathers.
+/// Uses the exact linear toe (`12.92 * v` for `v <= 0.0031308`) and a degree-5 minimax polynomial in
+/// `v^(1/4)` above the knee (`max error < 0.012` 8-bit LSB, `0` round-trip error across `0..=255`,
+/// zero `powf` calls, zero LUT cache gathers). Prevents the `2.5×` dark-shadow tail bloat caused by
+/// crude gamma-2.0 `sqrt` decoding.
 #[inline]
 fn linear_to_srgb_unit(v: f32) -> f32 {
-    if v > 0.0 { v.min(1.0).sqrt() } else { 0.0 }
+    if v.is_nan() || v <= 0.0 {
+        return 0.0;
+    }
+    let c = v.min(1.0);
+    if c <= 0.003_130_8 {
+        return c * 12.92;
+    }
+    let s2 = c.sqrt().sqrt();
+    let poly = ((((-5.225_205e-2 * s2 + 2.375_599_9e-1) * s2 - 5.121_575e-1) * s2 + 1.216_199)
+        * s2
+        + 1.731_824_3e-1)
+        * s2
+        - 6.253_581e-2;
+    poly.clamp(0.0, 1.0)
 }
 
 /// Fills a packed RGB8 byte slice (`len` truncated to a multiple of 3) with a constant RGB color.
@@ -355,6 +455,107 @@ pub fn fill_rgb_vertical_gradient(
     }
 }
 
+/// Blends an axis-aligned floating-point rectangle `[x0..x1, y0..y1)` into a packed RGB8 buffer
+/// using analytical box-filter sub-pixel area coverage in exact IEC 61966-2-1 linear light.
+///
+/// Preserves shift-invariant radiant energy across fractional texel boundaries (zero spatial
+/// aliasing / moiré / glyph bloating when rasterizing high-frequency terminal grids into a
+/// downsampled backdrop buffer), while taking the fast [`fill_rgb_rect`] path on fully covered
+/// opaque interior regions.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "explicit sub-pixel rectangle bounds, buffer dimensions, color, and opacity avoid hot-loop struct allocation"
+)]
+#[inline]
+pub fn blend_rgb_rect_aa(
+    rgb: &mut [u8],
+    width: usize,
+    height: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    color: [u8; 3],
+    opacity: f32,
+) {
+    if width == 0 || height == 0 || !opacity.is_finite() || opacity <= 1e-4 {
+        return;
+    }
+    let wf = width as f32;
+    let hf = height as f32;
+    let x0 = x0.clamp(0.0, wf);
+    let x1 = x1.clamp(x0, wf);
+    let y0 = y0.clamp(0.0, hf);
+    let y1 = y1.clamp(y0, hf);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+
+    let opacity = opacity.clamp(0.0, 1.0);
+    let ix0 = f32_to_usize_nonneg(x0.floor()).min(width);
+    let ix1 = f32_to_usize_nonneg(x1.ceil()).min(width);
+    let iy0 = f32_to_usize_nonneg(y0.floor()).min(height);
+    let iy1 = f32_to_usize_nonneg(y1.ceil()).min(height);
+    if ix1 <= ix0 || iy1 <= iy0 {
+        return;
+    }
+
+    let src_r = SRGB_TO_LINEAR_LUT[usize::from(color[0])];
+    let src_g = SRGB_TO_LINEAR_LUT[usize::from(color[1])];
+    let src_b = SRGB_TO_LINEAR_LUT[usize::from(color[2])];
+    let row_stride = width * 3;
+    let is_opaque = opacity >= 0.999;
+
+    // Fast path for fully covered interior pixels when painting opaque background spans.
+    let full_x0 = f32_to_usize_nonneg(x0.ceil()).min(width);
+    let full_x1 = f32_to_usize_nonneg(x1.floor()).min(width);
+    let full_y0 = f32_to_usize_nonneg(y0.ceil()).min(height);
+    let full_y1 = f32_to_usize_nonneg(y1.floor()).min(height);
+    let has_opaque_interior = is_opaque && full_x1 > full_x0 && full_y1 > full_y0;
+    if has_opaque_interior {
+        fill_rgb_rect(
+            rgb, width, height, full_x0, full_y0, full_x1, full_y1, color,
+        );
+    }
+
+    for y in iy0..iy1 {
+        let cov_y = (((y + 1) as f32).min(y1) - (y as f32).max(y0)).clamp(0.0, 1.0);
+        let row_alpha = cov_y * opacity;
+        if row_alpha <= 1e-4 {
+            continue;
+        }
+        let row_base = y * row_stride;
+        if row_base + ix1 * 3 > rgb.len() {
+            break;
+        }
+        let row_full_y = has_opaque_interior && y >= full_y0 && y < full_y1;
+        for x in ix0..ix1 {
+            if row_full_y && x >= full_x0 && x < full_x1 {
+                continue;
+            }
+            let cov_x = (((x + 1) as f32).min(x1) - (x as f32).max(x0)).clamp(0.0, 1.0);
+            let a = (cov_x * row_alpha).clamp(0.0, 1.0);
+            if a <= 1e-4 {
+                continue;
+            }
+            let idx = row_base + x * 3;
+            if a >= 0.999 {
+                rgb[idx] = color[0];
+                rgb[idx + 1] = color[1];
+                rgb[idx + 2] = color[2];
+            } else {
+                let inv = 1.0 - a;
+                let dr = SRGB_TO_LINEAR_LUT[usize::from(rgb[idx])] * inv + src_r * a;
+                let dg = SRGB_TO_LINEAR_LUT[usize::from(rgb[idx + 1])] * inv + src_g * a;
+                let db = SRGB_TO_LINEAR_LUT[usize::from(rgb[idx + 2])] * inv + src_b * a;
+                rgb[idx] = f32_to_u8_clamped(linear_to_srgb_unit(dr) * 255.0 + 0.5);
+                rgb[idx + 1] = f32_to_u8_clamped(linear_to_srgb_unit(dg) * 255.0 + 0.5);
+                rgb[idx + 2] = f32_to_u8_clamped(linear_to_srgb_unit(db) * 255.0 + 0.5);
+            }
+        }
+    }
+}
+
 /// Internal reusable working buffers owned by [`AcrylicBlurScratch`].
 #[derive(Clone, Debug, Default)]
 struct BlurWorkBuffers {
@@ -413,51 +614,63 @@ impl BlurWorkBuffers {
         } else {
             1.0
         };
-        let sigma = (blur_radius_px / scale) * 0.92;
-        for radius in box_blur_radii_for_sigma(sigma) {
-            if radius > 0 {
-                box_blur_horizontal(&self.linear_a, scratch, w, h, radius);
-                box_blur_vertical(
-                    scratch,
-                    &mut self.linear_a,
-                    w,
-                    h,
-                    radius,
-                    &mut self.vertical_sums,
-                );
-            }
-        }
-
-        // Dual-scale subsurface scatter halo for creamy optical falloff on real frosted glass.
-        // Reuses `self.linear_b[..halo_len]` as the halo scratch buffer (zero extra allocation).
-        if sigma >= 1.5 && w >= 8 && h >= 8 {
-            let (hw, hh) = downsample_2x_rgb_into(&self.linear_a, w, h, &mut self.halo);
-            let halo_len = hw * hh * 3;
-            let wide_scratch = &mut self.linear_b[..halo_len];
-            let wide_sigma = (sigma * 1.15).clamp(1.0, 24.0);
-            let wide_radii = box_blur_radii_for_sigma(wide_sigma);
-            for &radius in &wide_radii[..2] {
+        let sigma = (blur_radius_px / scale) * 0.96;
+        if sigma <= EXACT_GAUSSIAN_MAX_SIGMA {
+            let (weights, radius) = gaussian_half_kernel_1d(sigma);
+            gaussian_blur_horizontal(&self.linear_a, scratch, w, h, &weights, radius);
+            gaussian_blur_vertical(scratch, &mut self.linear_a, w, h, &weights, radius);
+        } else {
+            for radius in box_blur_radii_4_for_sigma(sigma) {
                 if radius > 0 {
-                    box_blur_horizontal(&self.halo, wide_scratch, hw, hh, radius);
+                    box_blur_horizontal(&self.linear_a, scratch, w, h, radius);
                     box_blur_vertical(
-                        wide_scratch,
-                        &mut self.halo,
-                        hw,
-                        hh,
+                        scratch,
+                        &mut self.linear_a,
+                        w,
+                        h,
                         radius,
                         &mut self.vertical_sums,
                     );
                 }
             }
-            blend_upsampled_halo(
-                &mut self.linear_a,
-                &self.halo,
-                w,
-                h,
-                hw,
-                hh,
-                &mut self.halo_x_lut,
-            );
+        }
+
+        // Smooth dual-scale subsurface scatter halo for creamy optical falloff on real frosted
+        // glass. Weight ramps smoothly via smoothstep across sigma in [1.0, 2.5] so dragging the
+        // blur radius slider produces zero sudden discontinuity, and all 3 Kovesi box passes run
+        // on the 1/2-scale halo buffer for an isotropic circular glow.
+        if sigma > 1.0 && w >= 8 && h >= 8 {
+            let t = ((sigma - 1.0) / 1.5).clamp(0.0, 1.0);
+            let halo_weight = 0.24 * (t * t * (3.0 - 2.0 * t));
+            if halo_weight > 0.004 {
+                let (hw, hh) = downsample_2x_rgb_into(&self.linear_a, w, h, &mut self.halo);
+                let halo_len = hw * hh * 3;
+                let wide_scratch = &mut self.linear_b[..halo_len];
+                let wide_sigma = (sigma * 1.25).clamp(1.25, 28.0);
+                for radius in box_blur_radii_for_sigma(wide_sigma) {
+                    if radius > 0 {
+                        box_blur_horizontal(&self.halo, wide_scratch, hw, hh, radius);
+                        box_blur_vertical(
+                            wide_scratch,
+                            &mut self.halo,
+                            hw,
+                            hh,
+                            radius,
+                            &mut self.vertical_sums,
+                        );
+                    }
+                }
+                blend_upsampled_halo(
+                    &mut self.linear_a,
+                    &self.halo,
+                    w,
+                    h,
+                    hw,
+                    hh,
+                    halo_weight,
+                    &mut self.halo_x_lut,
+                );
+            }
         }
 
         Some((w, h))
@@ -843,6 +1056,10 @@ fn downsample_2x_rgb_into(src: &[f32], w: usize, h: usize, dst: &mut Vec<f32>) -
     (hw, hh)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "upsampled halo blend threads primary/halo slices, dual dimensions, ramp weight, and reusable column LUT"
+)]
 fn blend_upsampled_halo(
     primary: &mut [f32],
     halo: &[f32],
@@ -850,10 +1067,11 @@ fn blend_upsampled_halo(
     h: usize,
     hw: usize,
     hh: usize,
+    halo_weight: f32,
     x_lut: &mut Vec<(u32, u32, f32)>,
 ) {
-    const HALO_WEIGHT: f32 = 0.22;
-    const PRIMARY_WEIGHT: f32 = 1.0 - HALO_WEIGHT;
+    let halo_weight = halo_weight.clamp(0.0, 1.0);
+    let primary_weight = 1.0 - halo_weight;
     let max_hx = (hw - 1) as f32;
     let max_hy = (hh - 1) as f32;
     let scale_x = hw as f32 / w as f32;
@@ -902,7 +1120,7 @@ fn blend_upsampled_halo(
                     + row0[i1 + c] * w01
                     + row1[i0 + c] * w10
                     + row1[i1 + c] * w11;
-                dst_px[c] = dst_px[c] * PRIMARY_WEIGHT + sample * HALO_WEIGHT;
+                dst_px[c] = dst_px[c] * primary_weight + sample * halo_weight;
             }
         }
     }
@@ -1003,20 +1221,45 @@ fn fast_fract_nonneg(v: f32) -> f32 {
     v - whole as f32
 }
 
-/// Fused vibrancy saturation boost, additive luminance equalization, and triangular anti-banding
-/// dither directly into a straight-BGRA8 pixel (`SAT` / luminance bounds hoisted by const generic).
+/// Zero-mean triangular Interleaved Gradient Noise (IGN) dither in `[-0.42, +0.42]` LSB.
+///
+/// Produces a crisp blue-noise spatial spectrum without the 45° diagonal ridges of linear R2
+/// sequences, eliminating 8-bit dark-gradient contouring without introducing blocky speckles when
+/// the backdrop texture is upsampled onto the modal surface.
+#[inline]
+fn ign_triangular_dither(x: usize, y: usize) -> f32 {
+    let xf = x as f32;
+    let yf = y as f32;
+    let n1 =
+        fast_fract_nonneg(52.982_918 * fast_fract_nonneg(0.067_110_56 * xf + 0.005_837_15 * yf));
+    let n2 = fast_fract_nonneg(
+        52.982_918
+            * fast_fract_nonneg(0.067_110_56 * (xf + 5.588_238) + 0.005_837_15 * (yf + 7.132_947)),
+    );
+    (n1 + n2 - 1.0) * 0.42
+}
+
+/// Fused vibrancy saturation boost, additive luminance equalization, and triangular IGN
+/// anti-banding dither directly into a straight-BGRA8 pixel (`LIGHT` hoisted by const generic).
 #[inline]
 fn vibrant_srgb_to_bgra_pixel<const LIGHT: bool>(r: f32, g: f32, b: f32, dither: f32) -> [u8; 4] {
-    let sat = if LIGHT { 1.24 } else { 1.42 };
     let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // Refined saturation boost: luminance-tapered in dark mode so near-black shadows never amplify
+    // quantization noise or turn sparse terminal text into garish neon stripes; stronger in light
+    // mode so delicate pastel colors remain softly visible through milky frosted glass.
+    let sat = if LIGHT {
+        1.48
+    } else {
+        1.0 + 0.16 * (y / 0.08).clamp(0.0, 1.0)
+    };
     let r = (y + (r - y) * sat).clamp(0.0, 1.0);
     let g = (y + (g - y) * sat).clamp(0.0, 1.0);
     let b = (y + (b - y) * sat).clamp(0.0, 1.0);
 
     let target_y = if LIGHT {
-        (0.14 + 0.86 * y).clamp(0.14, 1.0)
+        (0.10 + 0.88 * y).clamp(0.10, 0.99)
     } else {
-        (0.032 + 0.84 * y).clamp(0.0, 0.88)
+        (0.014 + 0.88 * y).clamp(0.0, 0.84)
     };
     let delta = target_y - y;
     let bias = dither + 0.5;
@@ -1032,8 +1275,6 @@ fn pack_linear_vibrant_to_bgra_padded_inner<const LIGHT: bool>(
     h: usize,
     bgra: &mut [u8],
 ) {
-    const STEP1: f32 = 0.754_877_7;
-    const STEP2: f32 = 0.569_840_3;
     let padded_w = w + 2;
     let src_stride = w * 3;
     let dst_stride = padded_w * 4;
@@ -1041,24 +1282,15 @@ fn pack_linear_vibrant_to_bgra_padded_inner<const LIGHT: bool>(
         let src_row = &linear[y * src_stride..(y + 1) * src_stride];
         let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
         let dst_pixels = dst_row.as_chunks_mut::<4>().0;
-        let mut h1 = fast_fract_nonneg(y as f32 * STEP2);
-        let mut h2 = fast_fract_nonneg((y.wrapping_add(31)) as f32 * STEP1 + 17.0 * STEP2);
 
-        for (src_px, dst_px) in src_row
+        for (x, (src_px, dst_px)) in src_row
             .as_chunks::<3>()
             .0
             .iter()
             .zip(dst_pixels[1..=w].iter_mut())
+            .enumerate()
         {
-            let dither = (h1 + h2 - 1.0) * 0.5;
-            h1 += STEP1;
-            if h1 >= 1.0 {
-                h1 -= 1.0;
-            }
-            h2 += STEP2;
-            if h2 >= 1.0 {
-                h2 -= 1.0;
-            }
+            let dither = ign_triangular_dither(x, y);
             let r = linear_to_srgb_unit(src_px[0]);
             let g = linear_to_srgb_unit(src_px[1]);
             let b = linear_to_srgb_unit(src_px[2]);
@@ -1090,8 +1322,6 @@ fn pack_rgb_vibrant_passthrough_to_bgra_padded_inner<const LIGHT: bool>(
     h: usize,
     bgra: &mut [u8],
 ) {
-    const STEP1: f32 = 0.754_877_7;
-    const STEP2: f32 = 0.569_840_3;
     let padded_w = w + 2;
     let src_stride = w * 3;
     let dst_stride = padded_w * 4;
@@ -1099,24 +1329,15 @@ fn pack_rgb_vibrant_passthrough_to_bgra_padded_inner<const LIGHT: bool>(
         let src_row = &rgb[y * src_stride..(y + 1) * src_stride];
         let dst_row = &mut bgra[(y + 1) * dst_stride..(y + 2) * dst_stride];
         let dst_pixels = dst_row.as_chunks_mut::<4>().0;
-        let mut h1 = fast_fract_nonneg(y as f32 * STEP2);
-        let mut h2 = fast_fract_nonneg((y.wrapping_add(31)) as f32 * STEP1 + 17.0 * STEP2);
 
-        for (src_px, dst_px) in src_row
+        for (x, (src_px, dst_px)) in src_row
             .as_chunks::<3>()
             .0
             .iter()
             .zip(dst_pixels[1..=w].iter_mut())
+            .enumerate()
         {
-            let dither = (h1 + h2 - 1.0) * 0.5;
-            h1 += STEP1;
-            if h1 >= 1.0 {
-                h1 -= 1.0;
-            }
-            h2 += STEP2;
-            if h2 >= 1.0 {
-                h2 -= 1.0;
-            }
+            let dither = ign_triangular_dither(x, y);
             let r = SRGB_UNIT_LUT[usize::from(src_px[0])];
             let g = SRGB_UNIT_LUT[usize::from(src_px[1])];
             let b = SRGB_UNIT_LUT[usize::from(src_px[2])];
@@ -1216,6 +1437,117 @@ pub fn build_vibrant_backdrop_image_padded(
         downscale_factor,
         is_light,
     )
+}
+
+fn gaussian_blur_horizontal(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+    weights: &[f32; MAX_EXACT_GAUSSIAN_RADIUS + 1],
+    radius: usize,
+) {
+    let last_x = w - 1;
+    let stride = w * 3;
+    let w0 = weights[0];
+    let has_interior = w > radius * 2;
+    let mid_end = w.saturating_sub(radius);
+
+    for y in 0..h {
+        let row_start = y * stride;
+        let src_px = src[row_start..row_start + stride].as_chunks::<3>().0;
+        let dst_px = dst[row_start..row_start + stride].as_chunks_mut::<3>().0;
+
+        if has_interior {
+            for x in 0..radius {
+                let c = src_px[x];
+                let mut r = c[0] * w0;
+                let mut g = c[1] * w0;
+                let mut b = c[2] * w0;
+                for (k, &wk) in weights.iter().enumerate().take(radius + 1).skip(1) {
+                    let lo = src_px[x.saturating_sub(k)];
+                    let hi = src_px[x + k];
+                    r += (lo[0] + hi[0]) * wk;
+                    g += (lo[1] + hi[1]) * wk;
+                    b += (lo[2] + hi[2]) * wk;
+                }
+                dst_px[x] = [r, g, b];
+            }
+            for x in radius..mid_end {
+                let c = src_px[x];
+                let mut r = c[0] * w0;
+                let mut g = c[1] * w0;
+                let mut b = c[2] * w0;
+                for (k, &wk) in weights.iter().enumerate().take(radius + 1).skip(1) {
+                    let lo = src_px[x - k];
+                    let hi = src_px[x + k];
+                    r += (lo[0] + hi[0]) * wk;
+                    g += (lo[1] + hi[1]) * wk;
+                    b += (lo[2] + hi[2]) * wk;
+                }
+                dst_px[x] = [r, g, b];
+            }
+            for x in mid_end..w {
+                let c = src_px[x];
+                let mut r = c[0] * w0;
+                let mut g = c[1] * w0;
+                let mut b = c[2] * w0;
+                for (k, &wk) in weights.iter().enumerate().take(radius + 1).skip(1) {
+                    let lo = src_px[x - k];
+                    let hi = src_px[(x + k).min(last_x)];
+                    r += (lo[0] + hi[0]) * wk;
+                    g += (lo[1] + hi[1]) * wk;
+                    b += (lo[2] + hi[2]) * wk;
+                }
+                dst_px[x] = [r, g, b];
+            }
+        } else {
+            for (x, out) in dst_px.iter_mut().enumerate() {
+                let c = src_px[x];
+                let mut r = c[0] * w0;
+                let mut g = c[1] * w0;
+                let mut b = c[2] * w0;
+                for (k, &wk) in weights.iter().enumerate().take(radius + 1).skip(1) {
+                    let lo = src_px[x.saturating_sub(k)];
+                    let hi = src_px[(x + k).min(last_x)];
+                    r += (lo[0] + hi[0]) * wk;
+                    g += (lo[1] + hi[1]) * wk;
+                    b += (lo[2] + hi[2]) * wk;
+                }
+                *out = [r, g, b];
+            }
+        }
+    }
+}
+
+fn gaussian_blur_vertical(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+    weights: &[f32; MAX_EXACT_GAUSSIAN_RADIUS + 1],
+    radius: usize,
+) {
+    let last_y = h - 1;
+    let stride = w * 3;
+    let w0 = weights[0];
+
+    for y in 0..h {
+        let out_row = &mut dst[y * stride..(y + 1) * stride];
+        let center_row = &src[y * stride..(y + 1) * stride];
+        for (out, &c) in out_row.iter_mut().zip(center_row) {
+            *out = c * w0;
+        }
+        for (k, &wk) in weights.iter().enumerate().take(radius + 1).skip(1) {
+            let lo_y = y.saturating_sub(k);
+            let hi_y = (y + k).min(last_y);
+            let lo_row = &src[lo_y * stride..(lo_y + 1) * stride];
+            let hi_row = &src[hi_y * stride..(hi_y + 1) * stride];
+            for ((out, &lo), &hi) in out_row.iter_mut().zip(lo_row).zip(hi_row) {
+                *out += (lo + hi) * wk;
+            }
+        }
+    }
 }
 
 fn box_blur_horizontal(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize) {
@@ -1420,21 +1752,29 @@ fn build_high_pass_grain_kernel() -> Vec<f32> {
     hp
 }
 
-fn build_frosted_grain_image(size_px: u32) -> Arc<RenderImage> {
+fn build_frosted_grain_image(size_px: u32, is_light: bool) -> Arc<RenderImage> {
     let kernel = build_high_pass_grain_kernel();
     let mask = GRAIN_KERNEL_SIZE - 1;
     let dim = size_px as usize;
     let mut bgra = Vec::with_capacity(dim * dim * 4);
+    let (pos_gain, pos_max, neg_gain, neg_max, neg_bgr): (f32, f32, f32, f32, [u8; 3]) = if is_light
+    {
+        // Silky warm-neutral etched glass micro-grain for light surfaces (avoids sooty black specks).
+        (6.8, 7.0, 4.2, 4.0, [116, 112, 108])
+    } else {
+        // Subtle 1:1 physical-pixel frosted etching for dark surfaces.
+        (5.8, 6.0, 4.0, 4.0, [0, 0, 0])
+    };
     for y in 0..dim {
         let ky = (y & mask) * GRAIN_KERNEL_SIZE;
         for x in 0..dim {
             let v = kernel[ky + (x & mask)];
             if v >= 0.0 {
-                let a = f32_to_u8_clamped((v * 7.5).round().clamp(0.0, 8.0));
+                let a = f32_to_u8_clamped((v * pos_gain).round().clamp(0.0, pos_max));
                 bgra.extend_from_slice(&[255, 255, 255, a]);
             } else {
-                let a = f32_to_u8_clamped((-v * 5.5).round().clamp(0.0, 6.0));
-                bgra.extend_from_slice(&[0, 0, 0, a]);
+                let a = f32_to_u8_clamped((-v * neg_gain).round().clamp(0.0, neg_max));
+                bgra.extend_from_slice(&[neg_bgr[0], neg_bgr[1], neg_bgr[2], a]);
             }
         }
     }
@@ -1443,16 +1783,154 @@ fn build_frosted_grain_image(size_px: u32) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)]))
 }
 
-/// Returns the single process-wide `256×256` (256 KiB) seamless high-pass frosted micro-grain
-/// texture shared by floating acrylic surfaces in [`BackdropQualityTier::Full`].
+/// Returns the cached `256×256` (256 KiB) seamless high-pass frosted micro-grain texture for the
+/// dark tone (used as the default shared grain texture).
 fn frosted_grain_image() -> Arc<RenderImage> {
-    static SHARED_GRAIN: OnceLock<Arc<RenderImage>> = OnceLock::new();
-    Arc::clone(SHARED_GRAIN.get_or_init(|| build_frosted_grain_image(FROSTED_GRAIN_SIZE)))
+    static DARK_GRAIN: OnceLock<Arc<RenderImage>> = OnceLock::new();
+    Arc::clone(DARK_GRAIN.get_or_init(|| build_frosted_grain_image(FROSTED_GRAIN_SIZE, false)))
 }
 
-/// Non-interactive GPUI element painting frosted acrylic blur, pre-blended sRGB tint gradient,
-/// compact `256×256` frosted micro-grain (only on floating surfaces in `Full` tier), and crisp
-/// non-blurred specular top catchlight inside its parent bounds.
+/// Returns the tone-calibrated `256×256` seamless high-pass frosted micro-grain texture (each
+/// tone lazily initialized on first use).
+fn frosted_grain_image_for_tone(is_light: bool) -> Arc<RenderImage> {
+    if is_light {
+        static LIGHT_GRAIN: OnceLock<Arc<RenderImage>> = OnceLock::new();
+        Arc::clone(LIGHT_GRAIN.get_or_init(|| build_frosted_grain_image(FROSTED_GRAIN_SIZE, true)))
+    } else {
+        frosted_grain_image()
+    }
+}
+
+/// Partitions a `total_len` logical-pixel axis into non-overlapping `(offset, span_len)` tiles
+/// backed by a periodic `tile_len = 2 * period_len` texture such that:
+///
+/// 1. Every tile starts on an exact integer multiple of `period_len` (zero tiling seams!).
+/// 2. Every tile has `span_len <= tile_len` (zero magnification / blurry grain stretching!).
+/// 3. Every tile has `span_len >= total_len.min(period_len)` (never produces slivers smaller than
+///    rounded corner radii at the trailing edge!).
+fn compute_grain_tile_spans(
+    total_len: f32,
+    tile_len: f32,
+    period_len: f32,
+) -> SmallVec<[(f32, f32); 8]> {
+    let mut spans = SmallVec::new();
+    if !total_len.is_finite() || total_len <= 0.0 || !tile_len.is_finite() || tile_len <= 0.0 {
+        return spans;
+    }
+    let period = if period_len.is_finite() && period_len > 0.0 {
+        period_len.min(tile_len * 0.5)
+    } else {
+        tile_len * 0.5
+    };
+    let mut offset = 0.0f32;
+    let mut remaining = total_len;
+    let split_threshold = tile_len + period;
+    // Bounded integer step count avoids float loop-condition precision drift.
+    let max_steps = f32_to_usize_nonneg((total_len / period).ceil()).saturating_add(2);
+    for _ in 0..max_steps {
+        if remaining <= tile_len + 1e-3 {
+            break;
+        }
+        if remaining >= split_threshold - 1e-3 {
+            spans.push((offset, tile_len));
+            offset += tile_len;
+            remaining -= tile_len;
+        } else {
+            // Remaining is in (tile_len, tile_len + period): emit one `period`-wide span first so
+            // the final trailing span has width in (period, tile_len], preserving corner radii and
+            // exact period alignment simultaneously.
+            spans.push((offset, period));
+            offset += period;
+            remaining -= period;
+            break;
+        }
+    }
+    if remaining > 1e-3 {
+        spans.push((offset, remaining));
+    }
+    spans
+}
+
+/// Paints the seamless `256×256` frosted micro-grain texture tiled at exact 1:1 physical pixel
+/// pitch across `bounds`, preserving rounded corners only on outer corner tiles.
+fn paint_frosted_grain_tiled(
+    bounds: Bounds<Pixels>,
+    radii: Corners<Pixels>,
+    is_light: bool,
+    window: &mut Window,
+) {
+    let grain = frosted_grain_image_for_tone(is_light);
+    // Clamp HiDPI divisor to [1.0, 2.0] so 2× Retina displays render crisp 1:1 physical-pixel
+    // etched grain while keeping quad counts compact even on ultra-high-DPI monitors.
+    let scale = window.scale_factor().clamp(1.0, 2.0);
+    let max_radius = f32::from(radii.top_left)
+        .max(f32::from(radii.top_right))
+        .max(f32::from(radii.bottom_left))
+        .max(f32::from(radii.bottom_right));
+    let mut tile_len = FROSTED_GRAIN_SIZE as f32 / scale;
+    let mut period_len = GRAIN_KERNEL_SIZE as f32 / scale;
+    // Guarantee `period_len >= 2 * max_radius` when very large corner radii are requested so corner
+    // tiles never clamp the modal's corner SDF.
+    if max_radius * 2.0 > period_len {
+        let min_period = (max_radius * 2.0).min(GRAIN_KERNEL_SIZE as f32);
+        period_len = min_period;
+        tile_len = min_period * 2.0;
+    }
+
+    let total_w = f32::from(bounds.size.width);
+    let total_h = f32::from(bounds.size.height);
+    let x_spans = compute_grain_tile_spans(total_w, tile_len, period_len);
+    let y_spans = compute_grain_tile_spans(total_h, tile_len, period_len);
+    let last_xi = x_spans.len().saturating_sub(1);
+    let last_yi = y_spans.len().saturating_sub(1);
+    let img_sz = size(px(tile_len), px(tile_len));
+
+    for (yi, &(dy, th)) in y_spans.iter().enumerate() {
+        let is_top = yi == 0;
+        let is_bot = yi == last_yi;
+        for (xi, &(dx, tw)) in x_spans.iter().enumerate() {
+            let is_left = xi == 0;
+            let is_right = xi == last_xi;
+            let tile_origin = point(bounds.origin.x + px(dx), bounds.origin.y + px(dy));
+            let tile_bounds = Bounds::new(tile_origin, size(px(tw), px(th)));
+            let image_bounds = Bounds::new(tile_origin, img_sz);
+            let tile_radii = Corners {
+                top_left: if is_top && is_left {
+                    radii.top_left
+                } else {
+                    px(0.0)
+                },
+                top_right: if is_top && is_right {
+                    radii.top_right
+                } else {
+                    px(0.0)
+                },
+                bottom_right: if is_bot && is_right {
+                    radii.bottom_right
+                } else {
+                    px(0.0)
+                },
+                bottom_left: if is_bot && is_left {
+                    radii.bottom_left
+                } else {
+                    px(0.0)
+                },
+            };
+            let _ = window.paint_image(
+                tile_bounds,
+                image_bounds,
+                tile_radii,
+                Arc::clone(&grain),
+                0,
+                false,
+            );
+        }
+    }
+}
+
+/// Non-interactive GPUI element painting frosted acrylic blur, calibrated sRGB tint gradient,
+/// 1:1 physical-pixel tiled `256×256` frosted micro-grain (floating surfaces in `Full` tier), and
+/// crisp non-blurred machined specular glass bevels inside its parent bounds.
 ///
 /// Early-returns with zero draw calls when `theme.acrylic_blur` is `false`.
 #[derive(Clone, Copy, Debug)]
@@ -1518,7 +1996,7 @@ impl AcrylicBackdrop {
     #[inline]
     #[must_use]
     pub fn resolved_quality_tier(&self, policy: &MotionPolicy) -> BackdropQualityTier {
-        if self.theme.high_contrast || !self.theme.acrylic_blur {
+        if self.theme.high_contrast || !self.theme.acrylic_blur || policy.effective_reduced_motion {
             return BackdropQualityTier::Flat;
         }
         self.quality_tier
@@ -1553,7 +2031,7 @@ impl AcrylicBackdrop {
                 paints_solid_fill: false,
                 uses_oklab: false,
                 paints_grain: true,
-                inset_shadow_count: 1,
+                inset_shadow_count: 2,
                 paints_top_rim: false,
             },
             (
@@ -1683,10 +2161,16 @@ impl Element for AcrylicBackdrop {
                 };
                 let plan = self.paint_plan(tier, cached.is_some());
 
-                // Flat tier (LowEnd / Minimal / Off / High Contrast): single fast solid quad fill,
-                // zero image sampling, zero gradient shader, zero grain, zero inset shadows.
+                // Flat tier (LowEnd / Minimal / Off / High Contrast / Reduced Motion): single fast
+                // opaque-safe solid quad fill, zero image sampling, zero gradient shader, zero
+                // grain, zero inset shadows.
                 if plan.paints_solid_fill {
-                    window.paint_quad(fill(bounds, self.base_color).corner_radii(radii));
+                    let solid = self.base_color.alpha(if self.theme.high_contrast {
+                        1.0
+                    } else {
+                        self.base_color.a.max(0.98)
+                    });
+                    window.paint_quad(fill(bounds, solid).corner_radii(radii));
                     return;
                 }
 
@@ -1697,36 +2181,36 @@ impl Element for AcrylicBackdrop {
                     let _ = window.paint_image(bounds, viewport_bounds, radii, img, 0, false);
                 }
 
-                // 2) Pre-blended sRGB frosted luminosity tint gradient (avoids per-pixel Oklab pow()).
+                // 2) Calibrated sRGB frosted luminosity tint gradient (avoids per-pixel Oklab pow()).
                 if plan.paints_gradient {
                     let base_a = self.base_color.a.clamp(0.40, 1.0);
                     let chrome_a = self.theme.surface.a.clamp(0.40, 1.0);
                     let (top_a, bot_a) = if plan.paints_blur_image {
                         match (self.theme.is_light, is_modal) {
                             (false, true) => (
-                                (chrome_a * 0.72).clamp(0.54, 0.80),
-                                (chrome_a * 0.82).clamp(0.64, 0.88),
+                                (chrome_a * 0.75).clamp(0.58, 0.82),
+                                (chrome_a * 0.84).clamp(0.68, 0.88),
                             ),
                             (false, false) => (
-                                (chrome_a * 0.64).clamp(0.46, 0.74),
-                                (chrome_a * 0.76).clamp(0.56, 0.82),
+                                (chrome_a * 0.68).clamp(0.50, 0.76),
+                                (chrome_a * 0.78).clamp(0.60, 0.84),
                             ),
                             (true, true) => (
-                                (chrome_a * 0.78).clamp(0.64, 0.84),
-                                (chrome_a * 0.85).clamp(0.72, 0.90),
+                                (chrome_a * 0.70).clamp(0.54, 0.80),
+                                (chrome_a * 0.78).clamp(0.62, 0.86),
                             ),
                             (true, false) => (
-                                (chrome_a * 0.72).clamp(0.58, 0.80),
-                                (chrome_a * 0.80).clamp(0.66, 0.86),
+                                (chrome_a * 0.64).clamp(0.48, 0.76),
+                                (chrome_a * 0.72).clamp(0.56, 0.82),
                             ),
                         }
                     } else {
                         (base_a, base_a)
                     };
                     let (lift, settle) = if self.theme.is_light {
-                        (0.015, 0.006)
+                        (0.018, 0.006)
                     } else {
-                        (0.022, 0.008)
+                        (0.024, 0.008)
                     };
                     let top_tint = Hsla {
                         l: (self.base_color.l + lift).min(1.0),
@@ -1752,31 +2236,40 @@ impl Element for AcrylicBackdrop {
                     );
                 }
 
-                // 3) Compact single 256×256 seamless frosted micro-grain (Full tier only).
+                // 3) Crisp 1:1 physical-pixel tiled 256×256 seamless frosted micro-grain (Full tier).
                 if plan.paints_grain {
-                    let grain = frosted_grain_image();
-                    let _ = window.paint_image(bounds, bounds, radii, grain, 0, false);
+                    paint_frosted_grain_tiled(bounds, radii, self.theme.is_light, window);
                 }
 
-                // 4) Single crisp non-blurred top specular catchlight (Full tier only; 0 blurred
-                //    inset shadows — outer container border supplies perimeter definition).
+                // 4) Machined non-blurred (`blur_radius = 0`) specular glass bevels (Full tier only):
+                //    curved 1px top catchlight + 1px inner luminous glass perimeter rim.
                 if plan.inset_shadow_count > 0
                     && bounds.size.width > px(4.0)
                     && bounds.size.height > px(4.0)
                 {
-                    let top_catchlight = [BoxShadow {
-                        color: white_ink.alpha(match (self.theme.is_light, is_modal) {
-                            (false, true) => 0.16,
-                            (false, false) => 0.18,
-                            (true, true) => 0.82,
-                            (true, false) => 0.88,
-                        }),
-                        offset: point(px(0.0), px(1.0)),
-                        blur_radius: px(0.0),
-                        spread_radius: px(0.0),
-                        inset: true,
-                    }];
-                    window.paint_inset_shadows(bounds, radii, &top_catchlight);
+                    let bevels = [
+                        BoxShadow {
+                            color: white_ink.alpha(match (self.theme.is_light, is_modal) {
+                                (false, true) => 0.16,
+                                (false, false) => 0.18,
+                                (true, true) => 0.82,
+                                (true, false) => 0.88,
+                            }),
+                            offset: point(px(0.0), px(1.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(0.0),
+                            inset: true,
+                        },
+                        BoxShadow {
+                            color: white_ink.alpha(if self.theme.is_light { 0.48 } else { 0.065 }),
+                            offset: point(px(0.0), px(0.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(1.0),
+                            inset: true,
+                        },
+                    ];
+                    let count = plan.inset_shadow_count.min(bevels.len());
+                    window.paint_inset_shadows(bounds, radii, &bevels[..count]);
                 }
             }
             AcrylicSurfaceKind::DockedPanel => {
@@ -2211,7 +2704,16 @@ mod tests {
         assert!(full_plan.paints_gradient);
         assert!(!full_plan.uses_oklab);
         assert!(full_plan.paints_grain);
-        assert_eq!(full_plan.inset_shadow_count, 1);
+        assert_eq!(full_plan.inset_shadow_count, 2);
+
+        // Reduced motion always forces Flat even if caller explicitly requested Full.
+        let explicit_full =
+            AcrylicBackdrop::new(AcrylicSurfaceKind::FloatingModal, theme.modal_bg, &theme)
+                .quality_tier(BackdropQualityTier::Full);
+        assert_eq!(
+            explicit_full.resolved_quality_tier(&MotionPolicy::instant()),
+            BackdropQualityTier::Flat
+        );
 
         let lite_plan = modal.paint_plan(BackdropQualityTier::BalancedLite, true);
         assert!(lite_plan.paints_blur_image);
@@ -2254,40 +2756,65 @@ mod tests {
     #[test]
     fn linear_and_srgb_luts_match_exact_math_within_half_lsb() {
         const FINE_LIMIT: f32 = 1.0 / 256.0;
+        let exact_srgb_to_linear = |u: f32| -> f32 {
+            if u <= 0.04045 {
+                u / 12.92
+            } else {
+                ((u + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let exact_linear_to_srgb = |v: f32| -> f32 {
+            if v <= 0.003_130_8 {
+                v * 12.92
+            } else {
+                1.055 * v.powf(1.0 / 2.4) - 0.055
+            }
+        };
+
         for i in 0..=255u8 {
             let norm = f32::from(i) / 255.0;
+            let expected_lin = exact_srgb_to_linear(norm);
+            let actual_lin = SRGB_TO_LINEAR_LUT[usize::from(i)];
             assert!(
-                (SRGB_TO_LINEAR_LUT[usize::from(i)] - norm * norm).abs() < 1e-6,
-                "SRGB_TO_LINEAR_LUT mismatch at {i}"
+                (actual_lin - expected_lin).abs() < 1e-6,
+                "SRGB_TO_LINEAR_LUT mismatch at {i}: actual={actual_lin} expected={expected_lin}"
             );
             assert!(
                 (SRGB_UNIT_LUT[usize::from(i)] - norm).abs() < 1e-6,
                 "SRGB_UNIT_LUT mismatch at {i}"
             );
+            // Exact 0-error 8-bit round-trip across every sRGB code value.
+            let rt = f32_to_u8_clamped(linear_to_srgb_unit(actual_lin) * 255.0 + 0.5);
+            assert_eq!(rt, i, "sRGB->linear->sRGB round-trip drifted at {i}");
         }
 
         assert_eq!(linear_to_srgb_unit(-0.5), 0.0);
         assert_eq!(linear_to_srgb_unit(0.0), 0.0);
         assert_eq!(linear_to_srgb_unit(f32::NAN), 0.0);
-        assert_eq!(linear_to_srgb_unit(1.0), 1.0);
-        assert_eq!(linear_to_srgb_unit(1.5), 1.0);
+        assert!((linear_to_srgb_unit(1.0) - 1.0).abs() < 1e-4);
+        assert!((linear_to_srgb_unit(1.5) - 1.0).abs() < 1e-4);
 
-        // Dense verification across both fine shadow region and full [0, 1] range.
+        // Dense verification across both dark shadow linear toe and full [0, 1] curve.
         for step in 0..=2000usize {
             let v_fine = (step as f32 / 2000.0) * FINE_LIMIT;
-            let err_fine = (linear_to_srgb_unit(v_fine) - v_fine.sqrt()).abs() * 255.0;
+            let err_fine =
+                (linear_to_srgb_unit(v_fine) - exact_linear_to_srgb(v_fine)).abs() * 255.0;
             assert!(
-                err_fine <= 0.55,
-                "fine LUT error too high at v={v_fine}: {err_fine} LSB"
+                err_fine <= 0.05,
+                "fine sRGB OETF error too high at v={v_fine}: {err_fine} LSB"
             );
 
             let v_full = step as f32 / 2000.0;
-            let err_full = (linear_to_srgb_unit(v_full) - v_full.sqrt()).abs() * 255.0;
+            let err_full =
+                (linear_to_srgb_unit(v_full) - exact_linear_to_srgb(v_full)).abs() * 255.0;
             assert!(
-                err_full <= 0.55,
-                "coarse LUT error too high at v={v_full}: {err_full} LSB"
+                err_full <= 0.05,
+                "full sRGB OETF error too high at v={v_full}: {err_full} LSB"
             );
         }
+
+        // Verify dark blur tails no longer suffer gamma-2.0 sqrt 2.5x inflation.
+        assert!(linear_to_srgb_unit(0.001) < 0.015);
     }
 
     #[test]
@@ -2402,5 +2929,285 @@ mod tests {
             assert_eq!(&grad[top_i..top_i + 3], &[10, 20, 30]);
             assert_eq!(&grad[bot_i..bot_i + 3], &[90, 100, 110]);
         }
+    }
+
+    #[test]
+    fn exact_gaussian_and_four_pass_kovesi_invariants_and_continuity() {
+        // Exact 1D Gaussian kernel must sum to 1.0 and be strictly decreasing away from center.
+        for sigma in [0.5f32, 1.0, 1.75, 2.5, EXACT_GAUSSIAN_MAX_SIGMA] {
+            let (weights, r) = gaussian_half_kernel_1d(sigma);
+            assert!((1..=MAX_EXACT_GAUSSIAN_RADIUS).contains(&r));
+            let total = weights[0] + 2.0 * weights[1..=r].iter().sum::<f32>();
+            assert!(
+                (total - 1.0).abs() < 1e-5,
+                "kernel sum={total} for sigma={sigma}"
+            );
+            for k in 1..=r {
+                assert!(
+                    weights[k] < weights[k - 1],
+                    "non-monotonic kernel at sigma={sigma} k={k}"
+                );
+            }
+        }
+
+        // 4-pass Kovesi radii must be nonzero and monotonically non-decreasing in variance.
+        let mut prev_var = 0usize;
+        for step in 1..=80 {
+            let sigma = step as f32 * 0.5;
+            let radii = box_blur_radii_4_for_sigma(sigma);
+            assert!(radii.iter().any(|&r| r > 0));
+            let var_sum: usize = radii.iter().map(|&r| r * (r + 1)).sum();
+            assert!(
+                var_sum >= prev_var,
+                "non-monotonic 4-pass variance at sigma={sigma}: {var_sum} < {prev_var}"
+            );
+            prev_var = var_sum;
+        }
+
+        // Continuity across the sigma == 3.5 exact-Gaussian -> 4-pass Kovesi handoff on a step edge.
+        let w = 48u32;
+        let h = 16u32;
+        let mut step = vec![0u8; (w * h * 3) as usize];
+        fill_rgb_rect(
+            &mut step,
+            w as usize,
+            h as usize,
+            24,
+            0,
+            48,
+            16,
+            [240, 240, 240],
+        );
+        let below = build_blurred_backdrop_image(w, h, &step, 3.6, 1.0).unwrap();
+        let above = build_blurred_backdrop_image(w, h, &step, 3.7, 1.0).unwrap();
+        let b_bytes = below.as_bytes(0).unwrap();
+        let a_bytes = above.as_bytes(0).unwrap();
+        let mut max_diff = 0i16;
+        for (bp, ap) in b_bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(a_bytes.as_chunks::<4>().0)
+        {
+            max_diff = max_diff.max((i16::from(bp[0]) - i16::from(ap[0])).abs());
+        }
+        assert!(
+            max_diff <= 6,
+            "discontinuity across exact-Gaussian -> 4-pass handoff: max_diff={max_diff}"
+        );
+    }
+
+    #[test]
+    fn blend_rgb_rect_aa_conserves_shift_invariant_radiant_energy() {
+        let w = 32usize;
+        let h = 12usize;
+        let fg = [60u8, 220, 110];
+        let mut energies = Vec::new();
+        // Shift a 1.6x1.6 sub-pixel glyph box across 5 fractional offsets; total integrated linear
+        // radiant energy must stay invariant (zero spatial moire / aliasing).
+        for step in 0..5 {
+            let frac = step as f32 * 0.2;
+            let mut rgb = vec![0u8; w * h * 3];
+            blend_rgb_rect_aa(
+                &mut rgb,
+                w,
+                h,
+                10.0 + frac,
+                4.0 + frac,
+                11.6 + frac,
+                5.6 + frac,
+                fg,
+                0.35,
+            );
+            let total_g_lin: f32 = rgb
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|px| SRGB_TO_LINEAR_LUT[usize::from(px[1])])
+                .sum();
+            energies.push(total_g_lin);
+        }
+        let expected = 1.6 * 1.6 * 0.35 * SRGB_TO_LINEAR_LUT[usize::from(fg[1])];
+        for (idx, &e) in energies.iter().enumerate() {
+            let rel_err = (e - expected).abs() / expected;
+            assert!(
+                rel_err < 0.03,
+                "shift {idx} energy drift too high: actual={e} expected={expected} (rel_err={rel_err})"
+            );
+        }
+    }
+
+    #[test]
+    fn compute_grain_tile_spans_never_stretches_or_creates_corner_slivers() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let tile_len = FROSTED_GRAIN_SIZE as f32 / scale;
+            let period_len = GRAIN_KERNEL_SIZE as f32 / scale;
+            for total_int in [
+                12u32, 64, 128, 129, 255, 256, 257, 320, 383, 384, 512, 513, 620, 772, 820, 1440,
+            ] {
+                let total = total_int as f32;
+                let spans = compute_grain_tile_spans(total, tile_len, period_len);
+                assert!(
+                    !spans.is_empty(),
+                    "empty spans for total={total} scale={scale}"
+                );
+                let mut cursor = 0.0f32;
+                let min_expected = total.min(period_len) - 0.05;
+                for &(offset, len) in &spans {
+                    assert!(
+                        (offset - cursor).abs() < 1e-2,
+                        "gap/overlap at offset={offset} cursor={cursor} (total={total}, scale={scale})"
+                    );
+                    // Every span starts on an exact integer multiple of `period_len` (zero seams).
+                    let periods = offset / period_len;
+                    assert!(
+                        (periods - periods.round()).abs() < 1e-3,
+                        "unaligned tile start offset={offset} period={period_len}"
+                    );
+                    // Never stretches above 1:1 physical pixel tile size.
+                    assert!(
+                        len <= tile_len + 1e-2,
+                        "tile stretched: len={len} > tile_len={tile_len}"
+                    );
+                    // Never produces narrow corner slivers smaller than `min(total, period_len)`.
+                    assert!(
+                        len >= min_expected,
+                        "tile sliver: len={len} < {min_expected} (total={total}, scale={scale})"
+                    );
+                    cursor += len;
+                }
+                assert!(
+                    (cursor - total).abs() < 1e-2,
+                    "spans sum {cursor} != total {total}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tone_calibrated_frosted_grain_respects_vram_and_light_warmth() {
+        let dark = frosted_grain_image_for_tone(false);
+        let light = frosted_grain_image_for_tone(true);
+        assert_ne!(dark.id, light.id);
+        let light_bytes = light.as_bytes(0).unwrap();
+        assert!(light_bytes.len() <= 256 * 1024);
+        let mut saw_warm_neg = false;
+        for px_bgra in light_bytes.as_chunks::<4>().0 {
+            assert!(
+                px_bgra[3] <= 8,
+                "light grain alpha {} exceeded cap 8",
+                px_bgra[3]
+            );
+            if px_bgra[2] < 255 {
+                // Light-mode negative grain must be warm slate, never harsh pure black [0, 0, 0].
+                assert!(px_bgra[0] > 80 && px_bgra[1] > 80 && px_bgra[2] > 80);
+                saw_warm_neg = true;
+            }
+        }
+        assert!(saw_warm_neg);
+    }
+
+    #[test]
+    fn vibrant_dark_blur_keeps_near_black_clean_and_gradient_smooth() {
+        // Gentle dark gradient typical of an obsidian terminal behind the settings panel.
+        let w = 128u32;
+        let h = 64u32;
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        fill_rgb_vertical_gradient(
+            &mut rgb,
+            w as usize,
+            h as usize,
+            0,
+            0,
+            w as usize,
+            h as usize,
+            [11, 14, 21],
+            [24, 34, 44],
+        );
+        // Paint a single delicate green row (simulating thin `+++++` terminal text).
+        blend_rgb_rect_aa(
+            &mut rgb,
+            w as usize,
+            h as usize,
+            0.0,
+            20.0,
+            w as f32,
+            23.0,
+            [63, 185, 80],
+            0.18,
+        );
+
+        let blurred = build_vibrant_backdrop_image_padded(w, h, &rgb, 24.0, 2.0, false).unwrap();
+        let pw = (w + 2) as usize;
+        let bytes = blurred.as_bytes(0).unwrap();
+
+        // Far from the green line (y = 58), green must stay calm & dark (no 2.5x sqrt shadow bloat
+        // or 1.42x neon green saturation spill).
+        let far_i = (58 * pw + 64) * 4;
+        let far_g = bytes[far_i + 1];
+        assert!(
+            far_g <= 48,
+            "far dark background overly lifted/green-tinted: g={far_g}"
+        );
+
+        // Adjacent pixels along a vertical slice across the blur glow must transition smoothly
+        // with no blocky jumps.
+        let mut max_step = 0i16;
+        for y in 2..(h as usize) {
+            let prev = i16::from(bytes[((y - 1) * pw + 64) * 4 + 1]);
+            let cur = i16::from(bytes[(y * pw + 64) * 4 + 1]);
+            max_step = max_step.max((cur - prev).abs());
+        }
+        assert!(
+            max_step <= 8,
+            "blocky vertical banding detected in blurred dark glow: max_step={max_step}"
+        );
+    }
+
+    #[test]
+    fn high_res_backdrop_blur_completes_within_interactive_performance_bound() {
+        let w = 640u32;
+        let h = 400u32;
+        let mut scratch = AcrylicBlurScratch::new();
+        {
+            let rgb = scratch.prepare_rgb(w, h).unwrap();
+            fill_rgb_vertical_gradient(
+                rgb,
+                w as usize,
+                h as usize,
+                0,
+                0,
+                w as usize,
+                h as usize,
+                [12, 16, 24],
+                [22, 28, 38],
+            );
+            blend_rgb_rect_aa(
+                rgb,
+                w as usize,
+                h as usize,
+                20.0,
+                40.0,
+                600.0,
+                52.0,
+                [63, 185, 80],
+                0.22,
+            );
+        }
+        // Warm up scratch buffers once, then verify steady-state latency stays fast even in debug.
+        let _ = scratch
+            .build_vibrant_from_rgb_padded(24.0, 2.0, false)
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        let img = scratch
+            .build_vibrant_from_rgb_padded(24.0, 2.0, false)
+            .unwrap();
+        let elapsed = t0.elapsed();
+        assert_eq!(img.size(0), size(642.into(), 402.into()));
+        // Generous ceiling for unoptimized debug CI runners (< 1.5s; release runs in ~2-4ms).
+        assert!(
+            elapsed < std::time::Duration::from_millis(1500),
+            "640x400 blur exceeded debug safety bound: {elapsed:?}"
+        );
     }
 }

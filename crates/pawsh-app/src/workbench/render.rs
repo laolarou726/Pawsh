@@ -361,6 +361,7 @@ impl Render for PawshWorkbench {
             0.0
         };
         let mut prebuilt_leaves: HashMap<PaneId, AnyElement> = HashMap::new();
+        let mut has_desktop_settings_drawer = false;
         if let Some(active_tab) = self.state.active_tab_ref()
             && active_tab.plugin_view.is_none()
         {
@@ -372,6 +373,7 @@ impl Render for PawshWorkbench {
                         prebuilt_leaves.insert(pane_id, desktop_entity.clone().into_any_element());
                         continue;
                     }
+                    has_desktop_settings_drawer = true;
                     let (target, conn_state, live, caps, telemetry, fb_dims, tb_collapsed) = {
                         let d = desktop_entity.read(cx);
                         (
@@ -718,7 +720,8 @@ impl Render for PawshWorkbench {
             || update_snap
                 .should_show_toast(&self.state.config.update)
                 .is_some()
-            || has_visible_pane_context_menu;
+            || has_visible_pane_context_menu
+            || has_desktop_settings_drawer;
         let backdrop_tier = pawsh_ui::BackdropQualityTier::from_policy(
             &self.chrome.motion,
             self.chrome.theme.palette.high_contrast,
