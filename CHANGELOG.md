@@ -8,6 +8,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-29
+
+### Highlights
+
+A rich quality-of-life, terminal, remote SSH/SFTP, AI, and UI polish release for Pawsh 2.0: adds optional left-gutter per-line output timestamps (`[HH:MM:SS]`) for both local and remote sessions alongside repaired OSC 133 session timestamps; expands built-in output highlighting with IPv4/IPv6, MAC, URL, Unix/PowerShell permission, and multi-format date rules (with `builtin_version = 2` migration and false-positive fixes); introduces configurable AI Agent max timeout (`5–600 s`) and eliminates the ~605 px blank block in AI Settings; adds Windows multi-drive switching, a virtual **This PC (Drives)** root, and bound-tab path input fixes in SFTP; captures remote SSH command history live without requiring OSC 133; hardens remote SSH Command Block auto-configuration across slow banners, `bash`/`zsh`/`fish`, root prompts, and appliances; delivers consistent smooth scrolling across `VirtualList`, `DynamicList`, Settings, and 21 raw scroll containers; adds a tab-title latency visibility toggle under **SSH → Live Latency**; and polishes CJK/EN text wrapping, alignment, density, and spacing across Core Settings and 25 built-in plugins.
+
+### Added
+
+- **Left-Gutter Per-Line Output Timestamps (`pawsh-term`, `pawsh-config`, `pawsh-app`)**: Added optional `[HH:MM:SS]` local wall-clock timestamps rendered in a clean left gutter beside primary-screen terminal output for both local and remote sessions (automatically suppressed in alternate-screen TUI applications and excluded from text selection/copy), configurable via **Preferences → Terminal → Show Output Timestamps** (`terminal.show_line_timestamps`) and toggleable live via the Command Palette (**Toggle Line Output Timestamps**).
+- **Expanded Built-In Output Coloring Rules (`pawsh.highlighter`)**: Added embedded semantic highlighting rules for IPv4/IPv6 addresses, MAC addresses, URLs, Unix (`drwxr-xr-x`) and PowerShell (`-a----`) file permissions, and ISO-8601, numeric, compact `yyyyMMdd`, and month-name date/time formats, with new **Dates & Times** and **File Permissions** presets and automatic `builtin_version = 2` config migration that seamlessly merges new rules into existing user configs.
+- **Configurable AI Agent Max Timeout (`pawsh.ai`)**: Added **Max Agent Timeout (Seconds)** (`5–600 s`, default `60 s`, with quick presets and `±5 s` controls) in **Preferences → AI** plus a clickable `Timeout {secs}s` status chip in the AI Agent drawer, bounding each planning turn and approved execution step while respecting per-server MCP tool timeouts.
+- **Tab Title Latency Visibility Toggle (`pawsh.ssh`)**: Added **Show Latency in Tab Title** under **Preferences → SSH → Live Latency**, allowing users to show or hide RTT latency readouts in SSH tab titles independently of the status bar and SSH sidebar.
+
+### Changed
+
+- **Consistent Smooth Scrolling Across All Lists & Containers (`pawsh-components`, `pawsh-ui`, `pawsh-app`, `pawsh.cloud_sync`, `pawsh.rdp`, `pawsh.recorder`, `pawsh.snippets`, `pawsh.vnc`)**: Unified `MotionPolicy`-aware smooth wheel scrolling across `VirtualList`, `DynamicList`, Preferences views (**Plugins**, **External Plugin Browser**, **Keybindings**, **Search**, and **Appearance / Theme Picker**), and 21 raw scroll containers throughout the workbench and plugins.
+- **UI Layout, Wrapping, Alignment & Density Polish (`pawsh-app`, `pawsh-components`, 25 built-in plugins)**: Audited and refined Core Settings, modals, and 25 built-in plugins—fixing CJK/EN text wrapping and clipping, standardizing card alignment, padding/margins, virtual list spacing, and density scaling (including the SFTP **Request Timeout** / `请求超时时间` card), backed by automated layout regression tests (`ui_layout_audit_settings_polish`).
+
+### Fixed
+
+- **Broken OSC 133 Session Timestamps (`pawsh-term`, `pawsh.command_blocks`)**: Fixed PowerShell OSC 133 command execution markers (`133;C`) via a lazy `PSReadLine` `Enter` hook when `PSReadLine` loads after profile init, added an `A -> B -> D` fallback for shells that omit `133;C`, and preserved command-block timestamps across terminal reflow.
+- **Highlighter False Positives (`pawsh.highlighter`)**: Tightened token boundaries to prevent PowerShell permission strings (`-a----`) from falsely triggering Git diff rules and kernel/version tokens (`5.10.234-1`) from matching IPv4 or date rules.
+- **Blank Block in AI Settings (`pawsh.ai`, `pawsh-app`)**: Eliminated the ~605 px empty blank block beneath **Token Pricing** (`令牌定价`) and sibling `VirtualList` cards in **Preferences → AI** (and fixed vertical sizing in AI Chat/Agent views) by measuring embedded virtual list containers to their actual content height.
+- **SFTP Windows Multi-Drive Selection & Bound-Tab Path Input (`pawsh.sftp`, `pawsh-app`)**: Fixed keyboard input being swallowed in the local path bar when SFTP is bound to an SSH tab; added a clickable Windows drive switcher bar, a virtual **This PC (Drives)** root above `C:\`, and full Windows drive path normalization (`D:`, `D:\`, drive-relative paths) across browsing, comparison, and transfers.
+- **Live Remote SSH Command History Updates (`pawsh-term`, `pawsh-core`, `pawsh-app`, `pawsh.history`)**: Fixed remote SSH command history not updating in real time without OSC 133 by adding echo-verified prompt command capture in `TermProxy`, refreshing the History side panel immediately on command submission, and deduplicating cross-shell `.bash_history` entries.
+- **Remote SSH Command Block Auto-Configure Hardening (`pawsh-ssh`, `pawsh-term`, `pawsh.command_blocks`, `pawsh.ssh`)**: Hardened remote SSH shell integration (`In-Memory` and `Install Remote`) with patience for slow MOTD/banners, support for root (`#`), UTF-8, and `fish` prompts, safety guards for network appliances, full-screen TUIs, and interactive password prompts, Readline wrap and syntax-highlighting echo filtering, and fixes for Bash `PROMPT_COMMAND`, `DEBUG` trap, `set -e`/`set -u`, and Debian root history interactions.
+
 ## [2.0.2] - 2026-12-28
 
 ### Highlights
