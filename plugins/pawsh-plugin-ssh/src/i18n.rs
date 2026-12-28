@@ -31,6 +31,8 @@ define_catalog! {
         SettingsReconnectUnlimited => "settings.reconnect_unlimited",
         SettingsSecLatency => "settings.sec_latency",
         SettingsLatencyEnableTitle => "settings.latency_enable_title",
+        SettingsLatencyTabTitle => "settings.latency_tab_title",
+        SettingsLatencyTabDesc => "settings.latency_tab_desc",
         SettingsLatencyIntervalTitle => "settings.latency_interval_title",
         LatencyBadgeTimeout => "latency.badge_timeout",
         LatencyTooltipStats => "latency.tooltip_stats" (fn latency_tooltip_stats(last, avg, min, max)),
@@ -478,6 +480,23 @@ mod tests {
     fn en_and_zh_cn_translation_bundles_have_exact_key_parity() {
         assert_catalog_valid!(SshKey);
         assert_catalog_valid!(SshCmdKey);
+
+        let reg = I18nRegistry::new();
+        reg.register_bundles(&pawsh_core::PluginId::from(crate::PLUGIN_ID), BUNDLES);
+        let en = reg.snapshot();
+        assert_eq!(
+            en.msg(SshKey::SettingsLatencyTabTitle),
+            "Show Latency in Tab Title"
+        );
+        assert!(!en.msg(SshKey::SettingsLatencyTabDesc).is_empty());
+
+        reg.set_locale(Locale::ZhCn);
+        let zh = reg.snapshot();
+        assert_eq!(
+            zh.msg(SshKey::SettingsLatencyTabTitle),
+            "在标签页标题中显示延迟"
+        );
+        assert!(!zh.msg(SshKey::SettingsLatencyTabDesc).is_empty());
     }
 
     #[test]

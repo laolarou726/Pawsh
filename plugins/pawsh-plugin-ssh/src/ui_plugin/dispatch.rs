@@ -985,6 +985,14 @@ impl SshUiPlugin {
                 ensure_ssh_latency_monitor_task(&self.shared);
                 vec![self.persist_config_action(), HostAction::NotifyPluginUi]
             }
+            SshUiMessage::SetLatencyShowInTabTitle(show) => {
+                {
+                    let mut st = self.shared.write();
+                    st.latency_settings.show_in_tab_title = show;
+                    st.bump_ui_revision();
+                }
+                vec![self.persist_config_action(), HostAction::NotifyPluginUi]
+            }
             SshUiMessage::SetLatencyIntervalSecs(secs) => {
                 {
                     let mut st = self.shared.write();

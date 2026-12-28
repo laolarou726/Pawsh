@@ -1257,6 +1257,268 @@ fn latency_settings_toggle_and_session_lifecycle_cleanup() {
 }
 
 #[test]
+fn latency_show_in_tab_title_controls_only_tab_badge_and_preserves_status_and_legacy() {
+    use gpui_kit::{px, size};
+    use pawsh_core::{
+        I18nRegistry, Locale, PluginId, SurfaceStyle, TabId, TerminalSize, ThemePalette, ThemeTone,
+        WindowId,
+    };
+    use pawsh_plugin_api::{CommandRegistry, ServiceRegistry, StatusAlign};
+    use pawsh_ui::motion::MotionPolicy;
+    use pawsh_ui::{
+        ResolvedTheme, SessionSummary, TabSummary, TerminalSettings, WorkspaceRenderView,
+        host_action_sink,
+    };
+
+    let (plugin, mut ui) = crate::create_plugin_pair();
+    let shared = Arc::clone(plugin.shared_state());
+    shared.write().active = true;
+
+    let reg = I18nRegistry::new();
+    reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
+    let i18n = reg.snapshot();
+    let theme = Arc::new(ResolvedTheme::resolve(
+        &ThemePalette::core_default(),
+        &SurfaceStyle::core_opaque(),
+    ));
+    let motion = MotionPolicy::instant();
+    let terminal_settings = TerminalSettings::default();
+    let commands = CommandRegistry::new();
+    let services = ServiceRegistry::new();
+    let sink = host_action_sink(|_, _, _| {});
+
+    let modern_profile = SshProfile::new("prod-web", "10.0.0.10", "ubuntu");
+    let mut legacy_profile = SshProfile::new("cisco-core", "192.168.10.1", "admin");
+    legacy_profile.legacy_compatibility = true;
+
+    let modern_sid = SessionId::new();
+    let legacy_sid = SessionId::new();
+    let modern_target = modern_profile.to_session_target();
+    let legacy_target = legacy_profile.to_session_target();
+
+    let _ = ui.process_host_event(&HostEvent::SessionOpened {
+        session_id: modern_sid,
+        target: modern_target.clone(),
+    });
+    let _ = ui.process_host_event(&HostEvent::SessionOpened {
+        session_id: legacy_sid,
+        target: legacy_target,
+    });
+
+    // Seed live RTT samples for both sessions.
+    {
+        let mut st = shared.write();
+        st.latency_tracker.record_success(
+            modern_sid,
+            modern_profile.id.clone(),
+            Duration::from_millis(224),
+        );
+        st.latency_tracker
+            .record_success(legacy_sid, legacy_profile.id, Duration::from_millis(42));
+    }
+
+    let modern_tab = TabSummary {
+        id: TabId::new(),
+        title: "prod-web".into(),
+        transport_id: "ssh".into(),
+        icon_path: None,
+        color_tag: None,
+        connection_state: ConnectionState::Connected,
+        pane_count: 1,
+        is_active: true,
+        focused_session_id: Some(modern_sid),
+        has_custom_title: false,
+        is_plugin_view: false,
+        running_command: None,
+    };
+    let legacy_tab = TabSummary {
+        id: TabId::new(),
+        title: "cisco-core".into(),
+        transport_id: "ssh".into(),
+        icon_path: None,
+        color_tag: None,
+        connection_state: ConnectionState::Connected,
+        pane_count: 1,
+        is_active: false,
+        focused_session_id: Some(legacy_sid),
+        has_custom_title: false,
+        is_plugin_view: false,
+        running_command: None,
+    };
+    let active_modern = SessionSummary {
+        id: modern_sid,
+        target: modern_target,
+        title: "prod-web".into(),
+        detail_text: None,
+        connection_state: ConnectionState::Connected,
+        size: TerminalSize::new(80, 24),
+    };
+    let tabs = [modern_tab.clone(), legacy_tab.clone()];
+
+    let view = WorkspaceRenderView {
+        window_id: WindowId::new(),
+        theme: &theme,
+        motion: &motion,
+        i18n: &i18n,
+        system_tone: ThemeTone::Dark,
+        system_accent: None,
+        terminal_settings: &terminal_settings,
+        active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+        chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+        tabs: &tabs,
+        active_tab: modern_tab.id,
+        active_pane: None,
+        active_session: Some(&active_modern),
+        active_cursor: None,
+        active_env_style: None,
+        all_sessions: &[],
+        zoomed_pane: None,
+        font_zoom_percent: None,
+        window_focused: true,
+        viewport_size: size(px(1200.0), px(800.0)),
+        active_overlay: None,
+        active_popover: None,
+        settings_open: false,
+        active_settings_tab: None,
+        reduce_motion: false,
+        commands: &commands,
+        quick_connect: &[],
+        plugin_descriptors: &[],
+        services: &services,
+    };
+
+    // 1. Default (`enabled = true`, `show_in_tab_title = true`): tab badge & status bar render.
+    assert!(shared.read().latency_settings.show_in_tab_title);
+    assert!(
+        ui.render_tab_badge(&modern_tab, &view).is_some(),
+        "tab latency readout must render by default"
+    );
+    assert!(
+        !ui.render_status_segments(StatusAlign::Left, &view, &sink)
+            .is_empty(),
+        "status bar latency readout must render by default"
+    );
+
+    // 2. Toggle `SetLatencyShowInTabTitle(false)`: persists config, notifies UI, keeps samples,
+    //    hides tab latency, preserves status bar latency, sidebar snapshot, and LEGACY tab badge.
+    let rev_before = shared.read().ui_revision.load(Ordering::Acquire);
+    let actions = ui.handle_ssh_message(SshUiMessage::SetLatencyShowInTabTitle(false));
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, HostAction::SavePluginConfig { .. })),
+        "toggling show_in_tab_title must persist plugin config"
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, HostAction::NotifyPluginUi)),
+        "toggling show_in_tab_title must repaint workbench UI immediately"
+    );
+    assert!(
+        shared.read().ui_revision.load(Ordering::Acquire) > rev_before,
+        "toggling show_in_tab_title must bump ui_revision"
+    );
+    assert!(!shared.read().latency_settings.show_in_tab_title);
+    assert!(
+        shared.read().latency_settings.enabled,
+        "disabling tab latency must keep master latency monitoring enabled"
+    );
+    assert_eq!(
+        shared
+            .read()
+            .latency_tracker
+            .get(modern_sid)
+            .map(|s| s.last_rtt_ms),
+        Some(224),
+        "disabling tab latency must preserve live RTT samples for sidebar and status bar"
+    );
+    assert!(
+        ui.render_tab_badge(&modern_tab, &view).is_none(),
+        "tab title latency readout must hide immediately when show_in_tab_title is false"
+    );
+    assert!(
+        ui.render_tab_badge(&legacy_tab, &view).is_some(),
+        "non-latency tab badges (LEGACY) must still render when tab latency is hidden"
+    );
+    assert!(
+        !ui.render_status_segments(StatusAlign::Left, &view, &sink)
+            .is_empty(),
+        "status bar latency readout must remain visible when only tab title latency is hidden"
+    );
+    let sidebar_snap = shared.read().latency_tracker.snapshot();
+    assert_eq!(
+        sidebar_snap
+            .for_profile(&modern_profile.id)
+            .map(|s| s.last_rtt_ms),
+        Some(224),
+        "host sidebar latency snapshot must remain intact"
+    );
+
+    // 3. Master toggle off/on preserves `show_in_tab_title = false` independently.
+    let _ = ui.handle_ssh_message(SshUiMessage::SetLatencyEnabled(false));
+    assert!(!shared.read().latency_settings.enabled);
+    assert!(!shared.read().latency_settings.show_in_tab_title);
+    assert!(ui.render_tab_badge(&modern_tab, &view).is_none());
+    assert!(
+        ui.render_status_segments(StatusAlign::Left, &view, &sink)
+            .is_empty()
+    );
+    let _ = ui.handle_ssh_message(SshUiMessage::SetLatencyEnabled(true));
+    assert!(!shared.read().latency_settings.show_in_tab_title);
+    shared.write().latency_tracker.record_success(
+        modern_sid,
+        modern_profile.id,
+        Duration::from_millis(224),
+    );
+    assert!(
+        ui.render_tab_badge(&modern_tab, &view).is_none(),
+        "re-enabling master latency must keep tab title hidden while show_in_tab_title is false"
+    );
+    assert!(
+        !ui.render_status_segments(StatusAlign::Left, &view, &sink)
+            .is_empty(),
+        "re-enabling master latency must restore status bar latency"
+    );
+
+    // 4. Re-enabling `SetLatencyShowInTabTitle(true)` immediately restores tab latency readout.
+    let _ = ui.handle_ssh_message(SshUiMessage::SetLatencyShowInTabTitle(true));
+    assert!(
+        ui.render_tab_badge(&modern_tab, &view).is_some(),
+        "tab title latency readout must reappear immediately when re-enabled"
+    );
+
+    // 5. Settings UI renders cleanly and global Settings search indexes the new control.
+    assert!(ui.render_settings_tab(TAB_SSH, &view, &sink).is_some());
+    let search_items = ui.settings_search_items(&view);
+    let tab_latency_item = search_items
+        .iter()
+        .find(|item| item.title == SshKey::SettingsLatencyTabTitle.key())
+        .expect("settings search must index SettingsLatencyTabTitle");
+    assert_eq!(
+        tab_latency_item.section.as_deref(),
+        Some(SshKey::SettingsSecLatency.key())
+    );
+    assert_eq!(
+        tab_latency_item.description.as_deref(),
+        Some(SshKey::SettingsLatencyTabDesc.key())
+    );
+    assert!(tab_latency_item.keywords.iter().any(|k| k == "delay"));
+    assert!(tab_latency_item.keywords.iter().any(|k| k == "tab title"));
+
+    // Verify EN + zh-CN resolution of the indexed search entry.
+    assert_eq!(
+        reg.msg(SshKey::SettingsLatencyTabTitle),
+        "Show Latency in Tab Title"
+    );
+    reg.set_locale(Locale::ZhCn);
+    assert_eq!(
+        reg.msg(SshKey::SettingsLatencyTabTitle),
+        "在标签页标题中显示延迟"
+    );
+}
+
+#[test]
 fn deactivate_closes_move_to_folder_modal_even_when_input_unfocused() {
     let (plugin, mut ui) = crate::create_plugin_pair();
     let shared = Arc::clone(plugin.shared_state());

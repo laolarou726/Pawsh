@@ -57,12 +57,21 @@ pub const MAX_LATENCY_TIMEOUT_MS: u64 = 15_000;
 /// Segmented preset intervals surfaced in SSH Preferences (`5s`, `10s`, `30s`, `60s`).
 pub const LATENCY_INTERVAL_PRESETS: [u64; 4] = [5, 10, 30, 60];
 
+/// Default visibility of the live latency readout inside SSH tab titles.
+#[inline]
+const fn default_show_in_tab_title() -> bool {
+    true
+}
+
 /// Persisted SSH live latency monitor settings under `[plugins.settings."pawsh.ssh".latency]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SshLatencySettings {
     /// Enable periodic `session.ping()` RTT badge across tabs, status bar, and SSH sidebar.
     pub enabled: bool,
+    /// Show live latency readout inside SSH tab titles (`true` by default).
+    #[serde(default = "default_show_in_tab_title")]
+    pub show_in_tab_title: bool,
     /// Probe interval in seconds (`2..=120`, default `10`).
     pub interval_secs: u64,
     /// Bounded timeout for each `ping()` probe in milliseconds (`500..=15000`, default `4000`).
@@ -73,6 +82,7 @@ impl Default for SshLatencySettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            show_in_tab_title: default_show_in_tab_title(),
             interval_secs: DEFAULT_LATENCY_INTERVAL_SECS,
             timeout_ms: DEFAULT_LATENCY_TIMEOUT_MS,
         }
@@ -861,16 +871,70 @@ mod tests {
     fn settings_clamp_bounds_and_roundtrip_toml() {
         let mut settings = SshLatencySettings {
             enabled: true,
+            show_in_tab_title: false,
             interval_secs: 0,
             timeout_ms: 99_999,
         };
         settings.normalize();
         assert_eq!(settings.interval_secs, MIN_LATENCY_INTERVAL_SECS);
         assert_eq!(settings.timeout_ms, MAX_LATENCY_TIMEOUT_MS);
+        assert!(!settings.show_in_tab_title);
 
         let val = toml::Value::try_from(settings).unwrap();
         let parsed: SshLatencySettings = val.try_into().unwrap();
         assert_eq!(parsed, settings);
+    }
+
+    #[test]
+    fn settings_default_and_legacy_toml_backward_compatibility() {
+        let def = SshLatencySettings::default();
+        assert!(def.enabled);
+        assert!(def.show_in_tab_title);
+        assert_eq!(def.interval_secs, DEFAULT_LATENCY_INTERVAL_SECS);
+        assert_eq!(def.timeout_ms, DEFAULT_LATENCY_TIMEOUT_MS);
+
+        // Legacy TOML without `show_in_tab_title` must default it to `true`.
+        let legacy: SshLatencySettings = toml::from_str(
+            r"
+            enabled = true
+            interval_secs = 30
+            timeout_ms = 2500
+            ",
+        )
+        .expect("parse legacy SshLatencySettings TOML");
+        assert!(legacy.enabled);
+        assert!(legacy.show_in_tab_title);
+        assert_eq!(legacy.interval_secs, 30);
+        assert_eq!(legacy.timeout_ms, 2500);
+
+        // Full plugin config without `show_in_tab_title` also preserves backward compatibility.
+        let legacy_plugin_val: toml::Value = toml::from_str(
+            r"
+            [latency]
+            enabled = true
+            interval_secs = 15
+            ",
+        )
+        .expect("parse legacy SshPluginConfig TOML");
+        let parsed_plugin =
+            crate::plugin::SshPluginConfig::from_toml_value(Some(&legacy_plugin_val));
+        assert!(parsed_plugin.latency.enabled);
+        assert!(parsed_plugin.latency.show_in_tab_title);
+        assert_eq!(parsed_plugin.latency.interval_secs, 15);
+
+        // Explicit `show_in_tab_title = false` parses and roundtrips accurately.
+        let disabled_tab_val: toml::Value = toml::from_str(
+            r"
+            [latency]
+            enabled = true
+            show_in_tab_title = false
+            ",
+        )
+        .expect("parse show_in_tab_title = false TOML");
+        let parsed_disabled =
+            crate::plugin::SshPluginConfig::from_toml_value(Some(&disabled_tab_val));
+        assert!(parsed_disabled.latency.enabled);
+        assert!(!parsed_disabled.latency.show_in_tab_title);
     }
 
     #[test]
@@ -938,6 +1002,7 @@ mod tests {
             st.session_registry = Arc::new(pawsh_ssh::SshSessionRegistry::new());
             st.latency_settings = SshLatencySettings {
                 enabled: true,
+                show_in_tab_title: true,
                 interval_secs: 2,
                 timeout_ms: 500,
             };
@@ -974,6 +1039,7 @@ mod tests {
             st.session_registry = Arc::new(pawsh_ssh::SshSessionRegistry::new());
             st.latency_settings = SshLatencySettings {
                 enabled: true,
+                show_in_tab_title: true,
                 interval_secs: MAX_LATENCY_INTERVAL_SECS,
                 timeout_ms: 500,
             };

@@ -670,5 +670,21 @@ fn render_latency_settings_group(
                 SshUiMessage::SetLatencyEnabled(!latency.enabled),
             )),
         )
+        .child(
+            ToggleRow::new(
+                "ssh-pref-latency-show-in-tab-title",
+                view.msg(SshKey::SettingsLatencyTabTitle),
+                latency.show_in_tab_title,
+                ct,
+            )
+            .subtitle(view.msg(SshKey::SettingsLatencyTabDesc))
+            .indent(true)
+            .disabled(!latency.enabled)
+            .motion(motion)
+            .on_toggle(dispatch_msg(
+                sink,
+                SshUiMessage::SetLatencyShowInTabTitle(!latency.show_in_tab_title),
+            )),
+        )
         .child(interval_row)
 }

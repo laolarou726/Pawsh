@@ -294,6 +294,7 @@ pub enum SshUiMessage {
     DismissImportBanner,
     // P4.6 Live SSH Latency & Nested Host Folders
     SetLatencyEnabled(bool),
+    SetLatencyShowInTabTitle(bool),
     SetLatencyIntervalSecs(u64),
     ProbeLatencyNow,
     ToggleFolderCollapsed(String),

@@ -131,8 +131,7 @@ impl SshUiPlugin {
         let latency_badge = (tab.connection_state == ConnectionState::Connected)
             .then(|| {
                 let st = self.shared.read();
-                st.latency_settings
-                    .enabled
+                (st.latency_settings.enabled && st.latency_settings.show_in_tab_title)
                     .then(|| st.latency_tracker.get(session_id).cloned())
                     .flatten()
             })
