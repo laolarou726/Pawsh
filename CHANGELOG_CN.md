@@ -8,10 +8,6 @@
 
 ## [Unreleased]
 
-### 修复
-
-- **SSH 隧道快捷模板发布顺序与异步竞态加固（`pawsh.ssh_tunnels`）**：在写入 `pending_clipboard` 与触发 `ui_notify` 之前先提交聚合统计与就绪提示横幅（并补齐关闭后 epoch 保护），消除多线程下剪贴板/界面观察者在提示或活跃计数落盘前提前看到已绑定端点的竞态；修复 `TunnelsSharedState` 回退 Tokio 运行时在异步上下文中释放时的 panic；同时将快捷模板异步测试中的固定短轮询替换为基于 `ui_notify` 的确定性等待，并新增发布顺序回归测试。
-
 ## [2.0.1] - 2026-12-28
 
 ### 亮点
@@ -33,6 +29,7 @@ Pawsh 2.0 的首个综合打磨、渲染质量、长列表性能与安全补丁�
 - **OSC 133 命令块定位与浮层同步修复（`pawsh-term`、`pawsh-app`、`pawsh.command_blocks`）**：通过在 `TermProxy` 中于 VT 清屏事件发生的精确时刻同步修订命令块并维护严格单调顺序，彻底修复 Windows PowerShell/ConPTY 执行 `cls`/`Clear-Host`（`ClearMode::Below`）、`ClearMode::Above`、`Ctrl+L`（`ClearMode::All`）、`CSI 3 J`（`ClearMode::Saved`）、`DECCOLM` 与终端重置后活动提示符下方残留幽灵绿条的问题；新增缩放时纵向 + 横向逻辑行（`WRAPLINE`）精确重排坐标映射与备用屏退出对齐；在 DEC 2026（`BSU`..`ESU`）同步输出期间遇到 OSC 133 或内联图形时精确刷新并恢复剩余超时窗口；为 PowerShell 包装脚本增加 `133;D` 保护避免空回车/`Ctrl+C` 误发完成标记；补齐缩放、字体缩放（`font_dirty` 即时重算行高）、显隐切换与亚行像素滚动时的浮层同步，并过滤越界提示符刻度与非有限浮层数值。
 - **滚动条缩略图空白断层、混叠与同步停滞修复（`pawsh-term`、`pawsh-app`、`pawsh.minimap`）**：修复增量更新错误复用旧屏幕未填满空行导致缩略图出现大段空白的根因（严格以 `prev_abs_screen_top`、`layout_epoch` 与 `abs_line_zero` 对齐校验复用，并在 `RIS`/`CSI 2 J`/`CSI 3 J` 时递增 `layout_epoch`）；引入相位稳定不重叠采样窗口与窄窗格（`cols < 64`）全宽填充分箱，消除跨行空行混叠与横向缺口；在后台 Worker 镜像 `prompt_marks_rev` 防止陈旧发布；新增突发输出 120ms 节流尾沿刷新定时器与切回标准滚动条时的状态清理；修复已淘汰/越界标记误画在顶部、滑块与点击映射偏差及空回滚拖拽卡死问题。
 - **应用内毛玻璃背景模糊画质与磨砂质感升级（`pawsh-components`、`pawsh-app`）**：将固定 `4×` / `320×200` 低分采样升级为保持宽高比且感知 HiDPI 的各向同性缓冲（`Full` 档最高 `768×480`，`BalancedLite` 档最高 `122,880` 像素），并纳入缩放因子与亚像素滚动哈希；新增线性光解析抗锯齿字符/矩形预滤波并校准字形密度权重，彻底消除偏好设置背后出现摩尔纹条纹与霓虹色块；模糊管线升级为精确 IEC 61966-2-1 sRGB 查找表、连续精确可分离高斯（`sigma <= 3.5`）+ 4 遍 Kovesi 盒式模糊 + 平滑 3 遍散射光晕、亮度衰减饱和度增强与交错梯度噪声（IGN）抖动；微颗粒纹理改为 1:1 物理像素无缝平铺并恢复高光玻璃倒角，同时在开启减弱动态效果时严格降级为 `Flat`。
+- **SSH 隧道快捷模板发布顺序与异步竞态加固（`pawsh.ssh_tunnels`）**：在写入 `pending_clipboard` 与触发 `ui_notify` 之前先提交聚合统计与就绪提示横幅（并补齐关闭后 epoch 保护），消除多线程下剪贴板/界面观察者在提示或活跃计数落盘前提前看到已绑定端点的竞态；修复 `TunnelsSharedState` 回退 Tokio 运行时在异步上下文中释放时的 panic；同时将快捷模板异步测试中的固定短轮询替换为基于 `ui_notify` 的确定性等待，并新增发布顺序回归测试。
 - **云同步与 Windows 运行时稳定性修复（`pawsh.cloud_sync`、`pawsh-app`、`pawsh-term`）**：消除云同步中的 `Notify` 唤醒丢失竞态，并加固 Windows 运行时命令重试与 ConPTY 边界场景。
 
 ## [2.0.0] - 2026-12-28
