@@ -1,14 +1,17 @@
 //! Preferences -> AI Assistant -> Agent Mode & MCP Servers settings UI (`pawsh.ai`).
 //!
 //! Renders:
-//! - Agent Mode `max_agent_steps` stepper (`1..=30`, default `10`)
+//! - Agent Mode `max_agent_steps` stepper (`1..=30`, default `10`) and `max_agent_timeout_secs`
+//!   stepper + presets (`5..=600s`, default `60s`)
 //! - MCP Server add/edit form (stdio & Streamable HTTP, OS Keychain-only auth token)
 //! - Configured MCP server cards with Enable/Disable, Edit, Remove, "Test / Refresh Tools",
 //!   error banners, and discovered tools list with per-tool `Ask` / `Deny` policy controls.
 
 use crate::PLUGIN_ID;
 use crate::agent::AiAgentKey;
-use crate::config::{MAX_AGENT_STEPS, MIN_AGENT_STEPS};
+use crate::config::{
+    MAX_AGENT_STEPS, MAX_AGENT_TIMEOUT_SECS, MIN_AGENT_STEPS, MIN_AGENT_TIMEOUT_SECS,
+};
 use crate::mcp::{MIN_MCP_TIMEOUT_SECS, McpServerConfig, McpToolPolicy, McpTransportKind};
 use crate::settings_tab::AiSettingsSnapshot;
 use crate::state::{AiInputFocus, AiMessage};
@@ -18,8 +21,9 @@ use gpui_kit::{
 };
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, ComponentTheme, ControlSize, Divider,
-    IconButton, NumericStepper, SecretInput, SegmentedControl, SegmentedItem, TextInput, Tone,
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ComponentTheme, ControlSize,
+    Divider, IconButton, NumericStepper, SecretInput, SegmentedControl, SegmentedItem, TextInput,
+    Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
@@ -40,7 +44,11 @@ fn dispatch(
     }
 }
 
-/// Renders the **Agent Mode** card (`max_agent_steps` stepper `1..=30`).
+/// Quick-select presets (in seconds) for the AI Agent max timeout control.
+const AGENT_TIMEOUT_PRESETS_SECS: [u64; 6] = [15, 30, 60, 120, 300, 600];
+
+/// Renders the **Agent Mode** card (`max_agent_steps` stepper `1..=30` and
+/// `max_agent_timeout_secs` stepper + quick presets `5..=600s`).
 pub fn render_agent_settings_card(
     snap: &AiSettingsSnapshot,
     view: &WorkspaceRenderView<'_>,
@@ -50,6 +58,52 @@ pub fn render_agent_settings_card(
     sink: &HostActionSink,
 ) -> AnyElement {
     let max_steps = snap.config.max_agent_steps;
+    let max_timeout = snap.config.effective_max_agent_timeout_secs();
+
+    let mut timeout_row = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(m.input_gap))
+        .child(
+            NumericStepper::new(
+                "ai-agent-max-timeout-stepper",
+                format!("{max_timeout}s"),
+                IconName::Minus,
+                IconName::Plus,
+                ct,
+            )
+            .size(ControlSize::Sm)
+            .min_value_width(48.0)
+            .can_decrement(max_timeout > MIN_AGENT_TIMEOUT_SECS)
+            .can_increment(max_timeout < MAX_AGENT_TIMEOUT_SECS)
+            .tooltips(
+                view.msg(AiAgentKey::TooltipMaxAgentTimeoutDec),
+                view.msg(AiAgentKey::TooltipMaxAgentTimeoutInc),
+            )
+            .motion(motion)
+            .on_decrement(dispatch(sink, AiMessage::StepMaxAgentTimeout(-5)))
+            .on_increment(dispatch(sink, AiMessage::StepMaxAgentTimeout(5))),
+        );
+
+    for preset in AGENT_TIMEOUT_PRESETS_SECS {
+        timeout_row = timeout_row.child(
+            Chip::new(
+                SharedString::from(format!("ai-agent-timeout-preset-{preset}")),
+                format!("{preset}s"),
+                ct,
+            )
+            .active(max_timeout == preset)
+            .bordered(true)
+            .size(ControlSize::Xs)
+            .tooltip(view.fmt(AiAgentKey::tooltip_max_agent_timeout_preset(preset)))
+            .motion(motion)
+            .on_click(dispatch(sink, AiMessage::SetMaxAgentTimeout(preset))),
+        );
+    }
+
     Card::new(ct)
         .gap(m.card_pad.min(12.0))
         .motion(motion)
@@ -74,6 +128,12 @@ pub fn render_agent_settings_card(
                         .on_increment(dispatch(sink, AiMessage::StepMaxAgentSteps(1))),
                     ),
                 ),
+        )
+        .child(Divider::horizontal(ct))
+        .child(
+            FormField::new(view.msg(AiAgentKey::FieldMaxAgentTimeout), ct)
+                .description(view.msg(AiAgentKey::DescMaxAgentTimeout))
+                .child(timeout_row),
         )
         .into_any_element()
 }

@@ -724,3 +724,415 @@ async fn run_command_does_not_hang_when_background_child_inherits_stdout_stderr(
         t0.elapsed()
     );
 }
+
+#[test]
+fn agent_max_timeout_messages_live_config_updates_and_search_items() {
+    use crate::agent::AiAgentKey;
+    use crate::commands::build_settings_search_items;
+    use crate::config::{
+        DEFAULT_MAX_AGENT_TIMEOUT_SECS, MAX_AGENT_TIMEOUT_SECS, MIN_AGENT_TIMEOUT_SECS,
+    };
+    use crate::overlay::AiOverlaySnapshot;
+    use pawsh_plugin_api::HostAction;
+
+    let dir = temp_test_dir("timeout-ui");
+    let (coord, mut domain, ui_plugin) = make_agent_harness(AiConfig::default(), dir.clone());
+    assert_eq!(
+        coord.config.read().max_agent_timeout_secs,
+        DEFAULT_MAX_AGENT_TIMEOUT_SECS
+    );
+
+    // 1. Stepping +5 / -5 updates config and persists via SavePluginConfig
+    let actions = ui_plugin.process_message(AiMessage::StepMaxAgentTimeout(5));
+    assert_eq!(
+        coord.config.read().max_agent_timeout_secs,
+        DEFAULT_MAX_AGENT_TIMEOUT_SECS + 5
+    );
+    let saved_toml = actions
+        .iter()
+        .find_map(|a| match a {
+            HostAction::SavePluginConfig { config, .. } => Some(config),
+            _ => None,
+        })
+        .expect("must emit SavePluginConfig");
+    assert_eq!(
+        AiConfig::from_toml(Some(saved_toml)).max_agent_timeout_secs,
+        DEFAULT_MAX_AGENT_TIMEOUT_SECS + 5
+    );
+
+    // 2. Clamping at min/max bounds via StepMaxAgentTimeout and SetMaxAgentTimeout
+    let _ = ui_plugin.process_message(AiMessage::StepMaxAgentTimeout(-10_000));
+    assert_eq!(
+        coord.config.read().max_agent_timeout_secs,
+        MIN_AGENT_TIMEOUT_SECS
+    );
+    let _ = ui_plugin.process_message(AiMessage::StepMaxAgentTimeout(10_000));
+    assert_eq!(
+        coord.config.read().max_agent_timeout_secs,
+        MAX_AGENT_TIMEOUT_SECS
+    );
+    let _ = ui_plugin.process_message(AiMessage::SetMaxAgentTimeout(300));
+    assert_eq!(coord.config.read().max_agent_timeout_secs, 300);
+    let _ = ui_plugin.process_message(AiMessage::SetMaxAgentTimeout(0));
+    assert_eq!(
+        coord.config.read().max_agent_timeout_secs,
+        MIN_AGENT_TIMEOUT_SECS
+    );
+    let _ = ui_plugin.process_message(AiMessage::SetMaxAgentTimeout(9_999));
+    assert_eq!(
+        coord.config.read().max_agent_timeout_secs,
+        MAX_AGENT_TIMEOUT_SECS
+    );
+
+    // 3. Snapshot reflects live value
+    let snap = AiOverlaySnapshot::capture(&coord.config.read(), &coord.ui.read());
+    assert_eq!(snap.agent.max_timeout_secs, MAX_AGENT_TIMEOUT_SECS);
+
+    // 4. Live config hot-reload via PawshPlugin::on_config_changed takes effect & clamps
+    let updated: toml::Value = toml::from_str("max_agent_timeout_secs = 120").expect("toml");
+    domain.on_config_changed(&updated);
+    assert_eq!(coord.config.read().max_agent_timeout_secs, 120);
+    assert_eq!(
+        coord.config.read().max_agent_timeout(),
+        Duration::from_secs(120)
+    );
+
+    let out_of_range: toml::Value = toml::from_str("max_agent_timeout_secs = 1").expect("toml");
+    domain.on_config_changed(&out_of_range);
+    assert_eq!(
+        coord.config.read().max_agent_timeout_secs,
+        MIN_AGENT_TIMEOUT_SECS
+    );
+
+    // 5. ResetDefaults restores DEFAULT_MAX_AGENT_TIMEOUT_SECS
+    let _ = ui_plugin.process_message(AiMessage::ResetDefaults);
+    assert_eq!(
+        coord.config.read().max_agent_timeout_secs,
+        DEFAULT_MAX_AGENT_TIMEOUT_SECS
+    );
+
+    // 6. Global Settings search includes the new timeout setting
+    let search_items = build_settings_search_items(Some(&coord.config.read()));
+    assert!(
+        search_items
+            .iter()
+            .any(|item| item.title == AiAgentKey::FieldMaxAgentTimeout.key()),
+        "Settings search must index FieldMaxAgentTimeout"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn mcp_tool_executor_enforces_agent_max_timeout_ceiling_and_disconnects_stalled_server() {
+    use crate::agent::executor::{McpToolExecParams, execute_mcp_tool_bounded_with_timeout};
+    use crate::mcp::McpClientManager;
+    use std::time::Instant;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mcp");
+    let addr = listener.local_addr().expect("mcp addr");
+    let srv_task = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let mut raw = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let hdr_end = loop {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break raw.len();
+                }
+                raw.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let hdrs = String::from_utf8_lossy(&raw[..hdr_end]).to_string();
+            let cl = hdrs
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while raw.len() < hdr_end + cl {
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&tmp[..n]);
+            }
+            let body = &raw[hdr_end..(hdr_end + cl).min(raw.len())];
+            let msg: serde_json::Value = match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            let id = msg.get("id").cloned();
+            match method {
+                "initialize" => {
+                    let b = json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2025-03-26",
+                            "serverInfo": {"name": "slow-mcp", "version": "1.0"}
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        b.len(),
+                        b
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+                "notifications/initialized" => {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                }
+                "tools/call" => {
+                    // Stall far longer than agent's 200ms timeout cap (while server.timeout_secs = 30)
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let manager = McpClientManager::new();
+    let mut server = McpServerConfig::new_http("slow-mcp", format!("http://{addr}/mcp"));
+    server.timeout_secs = 30;
+    let cancel = StreamCancelToken::new();
+    let redactor = SecretRedactor::new(true, &[]);
+
+    let t0 = Instant::now();
+    let outcome = execute_mcp_tool_bounded_with_timeout(
+        McpToolExecParams {
+            manager: &manager,
+            server: &server,
+            allow_insecure_http: true,
+            auth_secret: None,
+            tool: "slow_query",
+            arguments: json!({}),
+        },
+        Duration::from_millis(200),
+        &cancel,
+        &redactor,
+    )
+    .await;
+
+    assert!(!outcome.succeeded);
+    assert!(outcome.timed_out);
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("slow_query") && e.contains("timed out")),
+        "unexpected MCP timeout error: {:?}",
+        outcome.error
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "MCP tool must obey agent max_timeout cap rather than waiting 30s, elapsed={:?}",
+        t0.elapsed()
+    );
+    assert_eq!(manager.active_connection_count(), 0);
+
+    srv_task.abort();
+}
+
+#[tokio::test]
+async fn agent_planning_turn_uses_live_max_agent_timeout_from_config() {
+    use std::time::Instant;
+
+    let dir = temp_test_dir("plan-timeout");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind llm");
+    let addr = listener.local_addr().expect("llm addr");
+    let _srv = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            // Hold connection open without sending headers so the agent turn timeout triggers.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
+
+    let mut cfg = AiConfig {
+        provider: AiProviderKind::OpenAiCompatible,
+        // Keep regular HTTP timeout high so only `max_agent_timeout_secs` can trigger at 5s.
+        timeout_secs: 180,
+        max_agent_timeout_secs: 120,
+        ..AiConfig::default()
+    };
+    cfg.profile_mut(AiProviderKind::OpenAiCompatible).base_url = format!("http://{addr}/v1");
+
+    let (coord, mut domain, ui_plugin) = make_agent_harness(cfg.clone(), dir.clone());
+    *coord.runtime.write() = Some(tokio::runtime::Handle::current());
+
+    // Live-update `max_agent_timeout_secs` to 5s via on_config_changed before starting run.
+    let mut updated = cfg;
+    updated.max_agent_timeout_secs = 5;
+    domain.on_config_changed(&updated.to_toml());
+    assert_eq!(coord.config.read().max_agent_timeout_secs, 5);
+
+    coord
+        .ui
+        .write()
+        .inputs
+        .agent_goal
+        .set_text("Wait for slow planner".to_string());
+    let started = Instant::now();
+    let _ = ui_plugin.process_message(AiMessage::StartAgentRun);
+
+    for _ in 0..400 {
+        if matches!(
+            coord.ui.read().agent.status,
+            AgentRunStatus::StoppedOnFailure { .. }
+        ) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(
+            coord.ui.read().agent.status,
+            AgentRunStatus::StoppedOnFailure { ref reason } if reason.contains("timed out")
+        ),
+        "expected timeout failure, got {:?}",
+        coord.ui.read().agent.status
+    );
+    assert!(
+        elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(9),
+        "planning turn must time out at configured ~5s max_agent_timeout_secs, elapsed={elapsed:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn agent_run_command_step_uses_live_max_agent_timeout_and_records_timed_out() {
+    use std::time::Instant;
+
+    let dir = temp_test_dir("step-timeout");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind llm");
+    let addr = listener.local_addr().expect("llm addr");
+    let _srv = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let slow_cmd = if cfg!(windows) {
+                "ping -n 15 127.0.0.1"
+            } else {
+                "sleep 15"
+            };
+            let reply = json!({
+                "action": "run_command",
+                "command": slow_cmd,
+                "rationale": "Test configured agent step timeout"
+            })
+            .to_string();
+            let payload = json!({
+                "choices": [{
+                    "delta": { "content": reply },
+                    "finish_reason": "stop"
+                }]
+            })
+            .to_string();
+            let sse = format!("data: {payload}\n\ndata: [DONE]\n\n");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.flush().await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    let mut cfg = AiConfig {
+        provider: AiProviderKind::OpenAiCompatible,
+        // Keep regular timeout high so only `max_agent_timeout_secs` triggers at 5s.
+        timeout_secs: 180,
+        max_agent_timeout_secs: 120,
+        ..AiConfig::default()
+    };
+    cfg.profile_mut(AiProviderKind::OpenAiCompatible).base_url = format!("http://{addr}/v1");
+
+    let (coord, _domain, ui_plugin) = make_agent_harness(cfg, dir.clone());
+    *coord.runtime.write() = Some(tokio::runtime::Handle::current());
+    coord.ui.write().active_context.is_local = true;
+
+    coord
+        .ui
+        .write()
+        .inputs
+        .agent_goal
+        .set_text("Run slow command".to_string());
+    let _ = ui_plugin.process_message(AiMessage::StartAgentRun);
+
+    for _ in 0..100 {
+        if coord.ui.read().agent.status == AgentRunStatus::AwaitingApproval {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        coord.ui.read().agent.status,
+        AgentRunStatus::AwaitingApproval
+    );
+
+    // Adjust timeout LIVE mid-run (before clicking Approve) via Settings UI message!
+    let _ = ui_plugin.process_message(AiMessage::SetMaxAgentTimeout(5));
+    assert_eq!(coord.config.read().max_agent_timeout_secs, 5);
+
+    let started = Instant::now();
+    let _ = ui_plugin.process_message(AiMessage::ApproveAgentStep);
+
+    for _ in 0..400 {
+        if matches!(
+            coord.ui.read().agent.status,
+            AgentRunStatus::StoppedOnFailure { .. }
+        ) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(
+            coord.ui.read().agent.status,
+            AgentRunStatus::StoppedOnFailure { ref reason }
+                if reason.contains("command timed out after 5s")
+        ),
+        "expected 5s command timeout, got {:?}",
+        coord.ui.read().agent.status
+    );
+    assert!(
+        elapsed >= Duration::from_secs(4) && elapsed < Duration::from_secs(9),
+        "approved command step must time out at live-updated 5s timeout, elapsed={elapsed:?}"
+    );
+    let last_step = coord
+        .ui
+        .read()
+        .agent
+        .steps
+        .last()
+        .cloned()
+        .expect("recorded timed out step");
+    assert_eq!(last_step.decision, AgentUserDecision::TimedOut);
+    assert!(last_step.outcome.is_some_and(|o| o.timed_out));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

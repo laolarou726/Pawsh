@@ -7,15 +7,14 @@ use crate::agent::audit::{
     append_audit_entry, clear_audit_log, open_audit_log_in_os, read_recent_audit_entries,
 };
 use crate::agent::executor::{
-    McpToolExecParams, execute_mcp_tool_bounded, execute_read_file_bounded,
+    McpToolExecParams, execute_mcp_tool_bounded_with_timeout, execute_read_file_bounded,
     execute_run_command_bounded, resolve_and_validate_read_file_path,
 };
 use crate::agent::i18n::AiAgentKey;
 use crate::agent::state_machine::{
     AgentApprovalError, AgentApprovalInput, AgentProposedAction, AgentRunState, AgentRunStatus,
-    AgentStepOutcome, AgentStepRecord, DEFAULT_STEP_TIMEOUT_SECS, PreparedAgentStep,
-    build_agent_system_prompt, parse_agent_model_response, prepare_mcp_tool_step,
-    prepare_run_command_step,
+    AgentStepOutcome, AgentStepRecord, PreparedAgentStep, build_agent_system_prompt,
+    parse_agent_model_response, prepare_mcp_tool_step, prepare_run_command_step,
 };
 use crate::i18n::AiKey;
 use crate::safety::{
@@ -28,7 +27,7 @@ use pawsh_plugin_api::HostAction;
 use pawsh_ui::TextEditState;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 impl AiCoordinator {
     /// Cancels any currently running approved Agent step execution immediately.
@@ -298,12 +297,17 @@ impl AiCoordinator {
                     } => {
                         let cwd_clone = cwd.clone();
                         let path_clone = path.clone();
-                        let stat_res = tokio::task::spawn_blocking(move || {
+                        let stat_timeout = this.config.read().max_agent_timeout();
+                        let stat_fut = tokio::task::spawn_blocking(move || {
                             resolve_and_validate_read_file_path(&path_clone, cwd_clone.as_deref())
-                        })
-                        .await;
+                        });
+                        let stat_res = tokio::select! {
+                            biased;
+                            () = cancel_task.cancelled() => return,
+                            res = tokio::time::timeout(stat_timeout, stat_fut) => res,
+                        };
                         match stat_res {
-                            Ok(Ok((resolved_path, size_bytes))) => {
+                            Ok(Ok(Ok((resolved_path, size_bytes)))) => {
                                 Ok(Ok(PreparedAgentStep::ReadFile {
                                     requested_path: path,
                                     resolved_path,
@@ -312,8 +316,12 @@ impl AiCoordinator {
                                     file_size_bytes: Some(size_bytes),
                                 }))
                             }
-                            Ok(Err(err)) => Err(err.to_string()),
-                            Err(err) => Err(format!("file validation task failed: {err}")),
+                            Ok(Ok(Err(err))) => Err(err.to_string()),
+                            Ok(Err(err)) => Err(format!("file validation task failed: {err}")),
+                            Err(_) => Err(format!(
+                                "file validation timed out after {}s",
+                                stat_timeout.as_secs()
+                            )),
                         }
                     }
                     AgentProposedAction::McpTool {
@@ -433,18 +441,13 @@ impl AiCoordinator {
 
         let mut slot = self.active_agent_step.lock();
         let join = rt.spawn(async move {
+            let step_timeout = cfg_snap.max_agent_timeout();
             let outcome = match step {
                 PreparedAgentStep::RunCommand { command, cwd, .. } => {
-                    let timeout = Duration::from_secs(
-                        cfg_snap
-                            .timeout_secs
-                            .clamp(5, 180)
-                            .min(DEFAULT_STEP_TIMEOUT_SECS * 2),
-                    );
                     match execute_run_command_bounded(
                         &command,
                         cwd.as_deref(),
-                        timeout,
+                        step_timeout,
                         &cancel_task,
                         &redactor,
                     )
@@ -468,30 +471,50 @@ impl AiCoordinator {
                     max_lines,
                     ..
                 } => {
+                    let started = Instant::now();
                     let redactor_clone = cfg_snap.build_redactor();
-                    let read_res = tokio::task::spawn_blocking(move || {
+                    let read_fut = tokio::task::spawn_blocking(move || {
                         execute_read_file_bounded(&resolved_path, max_lines, &redactor_clone)
-                    })
-                    .await;
+                    });
+                    let read_res = tokio::select! {
+                        biased;
+                        () = cancel_task.cancelled() => return,
+                        res = tokio::time::timeout(step_timeout, read_fut) => res,
+                    };
                     match read_res {
-                        Ok(Ok(out)) => out,
-                        Ok(Err(err)) => AgentStepOutcome {
+                        Ok(Ok(Ok(out))) => out,
+                        Ok(Ok(Err(err))) => AgentStepOutcome {
                             succeeded: false,
                             exit_code: None,
                             redacted_output: String::new(),
                             redacted_secrets_count: 0,
                             error: Some(err.to_string()),
                             timed_out: false,
-                            duration_ms: 0,
+                            duration_ms: u64::try_from(started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
                         },
-                        Err(err) => AgentStepOutcome {
+                        Ok(Err(err)) => AgentStepOutcome {
                             succeeded: false,
                             exit_code: None,
                             redacted_output: String::new(),
                             redacted_secrets_count: 0,
                             error: Some(format!("file read task failed: {err}")),
                             timed_out: false,
-                            duration_ms: 0,
+                            duration_ms: u64::try_from(started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
+                        },
+                        Err(_) => AgentStepOutcome {
+                            succeeded: false,
+                            exit_code: None,
+                            redacted_output: String::new(),
+                            redacted_secrets_count: 0,
+                            error: Some(format!(
+                                "file read timed out after {}s",
+                                step_timeout.as_secs()
+                            )),
+                            timed_out: true,
+                            duration_ms: u64::try_from(started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
                         },
                     }
                 }
@@ -509,7 +532,7 @@ impl AiCoordinator {
                     {
                         match this.service.get_mcp_auth_secret(&server.id).await {
                             Ok(auth_secret) => {
-                                execute_mcp_tool_bounded(
+                                execute_mcp_tool_bounded_with_timeout(
                                     McpToolExecParams {
                                         manager: &this.mcp_manager,
                                         server: &server,
@@ -518,6 +541,7 @@ impl AiCoordinator {
                                         tool: &tool,
                                         arguments,
                                     },
+                                    step_timeout,
                                     &cancel_task,
                                     &redactor,
                                 )

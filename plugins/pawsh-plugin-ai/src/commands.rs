@@ -217,6 +217,17 @@ pub fn build_settings_search_items(cfg: Option<&AiConfig>) -> Vec<SettingsSearch
             .with_section(AiAgentKey::SectionAgent.key())
             .with_description(AiAgentKey::DescMaxAgentSteps.key())
             .with_keywords(["agent", "steps", "approval", "audit"]),
+        SettingsSearchItem::new(TAB_AI, AiAgentKey::FieldMaxAgentTimeout.key())
+            .with_section(AiAgentKey::SectionAgent.key())
+            .with_description(AiAgentKey::DescMaxAgentTimeout.key())
+            .with_keywords([
+                "agent",
+                "timeout",
+                "max_timeout",
+                "seconds",
+                "duration",
+                "limit",
+            ]),
         SettingsSearchItem::new(TAB_AI, AiAgentKey::SectionMcp.key())
             .with_description(AiAgentKey::McpOverview.key())
             .with_keywords(["mcp", "stdio", "http", "tools", "json-rpc"]),

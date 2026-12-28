@@ -19,8 +19,9 @@ pub use audit::{
     read_recent_audit_entries, rotated_audit_log_path,
 };
 pub use executor::{
-    AgentExecError, McpToolExecParams, execute_mcp_tool_bounded, execute_read_file_bounded,
-    execute_run_command_bounded, resolve_and_validate_read_file_path,
+    AgentExecError, McpToolExecParams, execute_mcp_tool_bounded,
+    execute_mcp_tool_bounded_with_timeout, execute_read_file_bounded, execute_run_command_bounded,
+    resolve_and_validate_read_file_path,
 };
 pub use i18n::AiAgentKey;
 pub use state_machine::{

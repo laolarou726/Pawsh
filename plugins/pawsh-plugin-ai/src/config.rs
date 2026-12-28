@@ -42,9 +42,19 @@ pub const DEFAULT_MAX_AGENT_STEPS: usize = 10;
 pub const MIN_AGENT_STEPS: usize = 1;
 /// Maximum configurable agent step cap.
 pub const MAX_AGENT_STEPS: usize = 30;
+/// Default maximum timeout in seconds per AI Agent planning turn or approved step (`5..=600`).
+pub const DEFAULT_MAX_AGENT_TIMEOUT_SECS: u64 = 60;
+/// Minimum configurable AI Agent max timeout in seconds.
+pub const MIN_AGENT_TIMEOUT_SECS: u64 = 5;
+/// Maximum configurable AI Agent max timeout in seconds (10 minutes).
+pub const MAX_AGENT_TIMEOUT_SECS: u64 = 600;
 
 const fn default_max_agent_steps() -> usize {
     DEFAULT_MAX_AGENT_STEPS
+}
+
+const fn default_max_agent_timeout_secs() -> u64 {
+    DEFAULT_MAX_AGENT_TIMEOUT_SECS
 }
 
 const fn default_max_tokens() -> u32 {
@@ -262,6 +272,9 @@ pub struct AiConfig {
     /// Maximum steps permitted per AI Agent Mode run (`1..=30`, default `10`).
     #[serde(default = "default_max_agent_steps")]
     pub max_agent_steps: usize,
+    /// Maximum timeout in seconds per AI Agent planning turn or approved step (`5..=600`, default `60`).
+    #[serde(default = "default_max_agent_timeout_secs")]
+    pub max_agent_timeout_secs: u64,
     /// Configured MCP servers (stdio or Streamable HTTP; zero secrets stored here!).
     #[serde(default)]
     pub mcp_servers: Vec<McpServerConfig>,
@@ -290,6 +303,7 @@ impl Default for AiConfig {
             redaction_allowlist: Vec::new(),
             model_prices: BTreeMap::new(),
             max_agent_steps: DEFAULT_MAX_AGENT_STEPS,
+            max_agent_timeout_secs: DEFAULT_MAX_AGENT_TIMEOUT_SECS,
             mcp_servers: Vec::new(),
         }
     }
@@ -323,6 +337,9 @@ impl AiConfig {
         sanitize_pattern_list(&mut self.redaction_allowlist);
         sanitize_price_table(&mut self.model_prices);
         self.max_agent_steps = self.max_agent_steps.clamp(MIN_AGENT_STEPS, MAX_AGENT_STEPS);
+        self.max_agent_timeout_secs = self
+            .max_agent_timeout_secs
+            .clamp(MIN_AGENT_TIMEOUT_SECS, MAX_AGENT_TIMEOUT_SECS);
         self.mcp_servers.truncate(MAX_MCP_SERVERS);
         for server in &mut self.mcp_servers {
             server.sanitize();
@@ -340,6 +357,19 @@ impl AiConfig {
             &self.redaction_denylist,
             &self.redaction_allowlist,
         )
+    }
+
+    /// Returns the sanitized AI Agent max timeout in seconds (`MIN_AGENT_TIMEOUT_SECS..=MAX_AGENT_TIMEOUT_SECS`).
+    #[inline]
+    pub fn effective_max_agent_timeout_secs(&self) -> u64 {
+        self.max_agent_timeout_secs
+            .clamp(MIN_AGENT_TIMEOUT_SECS, MAX_AGENT_TIMEOUT_SECS)
+    }
+
+    /// Returns the sanitized AI Agent max timeout as a [`std::time::Duration`].
+    #[inline]
+    pub fn max_agent_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.effective_max_agent_timeout_secs())
     }
 
     /// Returns the active provider's non-secret profile (`base_url` and `model`).
@@ -718,5 +748,108 @@ mod tests {
         let roundtrip = AiConfig::from_toml(Some(&cfg.to_toml()));
         assert_eq!(roundtrip.redaction_denylist, cfg.redaction_denylist);
         assert_eq!(roundtrip.redaction_allowlist, cfg.redaction_allowlist);
+    }
+
+    #[test]
+    fn max_agent_timeout_defaults_backward_compat_roundtrip_and_clamps() {
+        // 1. Default value
+        let def = AiConfig::default();
+        assert_eq!(def.max_agent_timeout_secs, DEFAULT_MAX_AGENT_TIMEOUT_SECS);
+        assert_eq!(
+            def.effective_max_agent_timeout_secs(),
+            DEFAULT_MAX_AGENT_TIMEOUT_SECS
+        );
+        assert_eq!(
+            def.max_agent_timeout(),
+            std::time::Duration::from_secs(DEFAULT_MAX_AGENT_TIMEOUT_SECS)
+        );
+
+        // 2. Backward compatibility: legacy TOML and JSON omitting max_agent_timeout_secs
+        let legacy_toml: toml::Value = toml::from_str(
+            r#"
+            provider = "open_ai"
+            timeout_secs = 30
+            max_agent_steps = 8
+            "#,
+        )
+        .expect("parse legacy toml");
+        let direct_toml: AiConfig = legacy_toml
+            .clone()
+            .try_into()
+            .expect("legacy toml must deserialize directly without fallback");
+        assert_eq!(direct_toml.timeout_secs, 30);
+        assert_eq!(direct_toml.max_agent_steps, 8);
+        assert_eq!(
+            direct_toml.max_agent_timeout_secs,
+            DEFAULT_MAX_AGENT_TIMEOUT_SECS
+        );
+        let parsed_toml = AiConfig::from_toml(Some(&legacy_toml));
+        assert_eq!(parsed_toml.provider, AiProviderKind::OpenAi);
+        assert_eq!(parsed_toml.timeout_secs, 30);
+        assert_eq!(parsed_toml.max_agent_steps, 8);
+        assert_eq!(
+            parsed_toml.max_agent_timeout_secs,
+            DEFAULT_MAX_AGENT_TIMEOUT_SECS
+        );
+
+        let parsed_json: AiConfig =
+            serde_json::from_str(r#"{"provider":"ollama","timeout_secs":25}"#)
+                .expect("parse legacy json");
+        assert_eq!(parsed_json.provider, AiProviderKind::Ollama);
+        assert_eq!(parsed_json.timeout_secs, 25);
+        assert_eq!(
+            parsed_json.max_agent_timeout_secs,
+            DEFAULT_MAX_AGENT_TIMEOUT_SECS
+        );
+
+        // 3. Explicit value roundtrip
+        let custom = AiConfig {
+            max_agent_timeout_secs: 180,
+            ..AiConfig::default()
+        };
+        let rt = AiConfig::from_toml(Some(&custom.to_toml()));
+        assert_eq!(rt.max_agent_timeout_secs, 180);
+        assert_eq!(rt.max_agent_timeout(), std::time::Duration::from_secs(180));
+
+        // 4. Below-min clamping (both direct helper and sanitize/from_toml)
+        let mut too_low = AiConfig {
+            max_agent_timeout_secs: 0,
+            ..AiConfig::default()
+        };
+        assert_eq!(
+            too_low.effective_max_agent_timeout_secs(),
+            MIN_AGENT_TIMEOUT_SECS
+        );
+        too_low.sanitize();
+        assert_eq!(too_low.max_agent_timeout_secs, MIN_AGENT_TIMEOUT_SECS);
+
+        let low_toml: toml::Value = toml::from_str("max_agent_timeout_secs = 2").expect("low toml");
+        assert_eq!(
+            AiConfig::from_toml(Some(&low_toml)).max_agent_timeout_secs,
+            MIN_AGENT_TIMEOUT_SECS
+        );
+
+        // 5. Above-max clamping (both direct helper and sanitize/from_toml)
+        let mut too_high = AiConfig {
+            max_agent_timeout_secs: u64::MAX,
+            ..AiConfig::default()
+        };
+        assert_eq!(
+            too_high.effective_max_agent_timeout_secs(),
+            MAX_AGENT_TIMEOUT_SECS
+        );
+        assert_eq!(
+            too_high.max_agent_timeout(),
+            std::time::Duration::from_secs(MAX_AGENT_TIMEOUT_SECS)
+        );
+        too_high.sanitize();
+        assert_eq!(too_high.max_agent_timeout_secs, MAX_AGENT_TIMEOUT_SECS);
+
+        let high_toml: toml::Value =
+            toml::from_str("max_agent_timeout_secs = 9999").expect("high toml");
+        assert_eq!(
+            AiConfig::from_toml(Some(&high_toml)).max_agent_timeout_secs,
+            MAX_AGENT_TIMEOUT_SECS
+        );
     }
 }

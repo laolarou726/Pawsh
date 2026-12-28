@@ -20,8 +20,8 @@ use crate::providers::{
 };
 use crate::safety::AiCommandProposal;
 use crate::streaming::{
-    StreamCancelToken, StreamCompletion, StreamEvent, execute_chat_stream,
-    execute_multi_turn_chat_stream,
+    StreamCancelToken, StreamCompletion, StreamEvent, StreamExecOptions, execute_chat_stream,
+    execute_multi_turn_chat_stream, execute_multi_turn_chat_stream_with_options,
 };
 use parking_lot::RwLock;
 use pawsh_core::{RedactionCategory, RedactionResult};
@@ -932,20 +932,23 @@ impl AiAssistantService {
         let api_key = self.load_active_key(&cfg).await?;
         let provider = cfg.provider.slug();
         let model = cfg.active_profile().model;
+        let max_agent_timeout_secs = cfg.effective_max_agent_timeout_secs();
         let started = std::time::Instant::now();
         tracing::info!(
             operation = "agent_turn",
             provider,
             model = %model,
             turns = messages.len(),
+            max_agent_timeout_secs,
             "AI agent turn started"
         );
-        let completion = execute_multi_turn_chat_stream(
+        let completion = execute_multi_turn_chat_stream_with_options(
             &cfg,
             api_key.as_ref(),
             system_prompt,
             messages,
             cancel,
+            StreamExecOptions::for_agent(&cfg),
             on_event,
         )
         .await

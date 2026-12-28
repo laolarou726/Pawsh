@@ -47,6 +47,7 @@ pub struct AiAgentSnapshot {
     pub typed_confirm_focused: bool,
     pub run: AgentRunState,
     pub stream: AiStreamViewState,
+    pub max_timeout_secs: u64,
     pub enabled_mcp_servers: usize,
     pub available_mcp_tools: usize,
     pub audit_entries: Vec<AgentAuditEntry>,
@@ -184,6 +185,18 @@ pub fn render_agent_section(
                     )
                     .tone(Tone::Neutral)
                     .size(ControlSize::Xs),
+                )
+                .child(
+                    Chip::new(
+                        "ai-agent-timeout-chip",
+                        view.fmt(AiAgentKey::agent_timeout_badge(snap.max_timeout_secs)),
+                        ct,
+                    )
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .tooltip(view.msg(AiAgentKey::AgentTimeoutChipTooltip))
+                    .motion(motion)
+                    .on_click(dispatch(sink, AiMessage::OpenSettings)),
                 )
                 .child(
                     Chip::new("ai-agent-mcp-chip", mcp_label, ct)

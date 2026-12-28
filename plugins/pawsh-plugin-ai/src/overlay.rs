@@ -177,6 +177,7 @@ impl AiOverlaySnapshot {
             typed_confirm_focused: ui.inputs.focused == Some(AiInputFocus::AgentTypedConfirm),
             run: ui.agent.clone(),
             stream: ui.stream.clone(),
+            max_timeout_secs: config.effective_max_agent_timeout_secs(),
             enabled_mcp_servers,
             available_mcp_tools,
             audit_entries: ui.audit_entries.clone(),

@@ -59,10 +59,11 @@ pub use agent::{
     DEFAULT_READ_FILE_MAX_LINES, DEFAULT_RECENT_AUDIT_LIMIT, DEFAULT_STEP_TIMEOUT_SECS,
     MAX_COMMAND_OUTPUT_BYTES, MAX_READ_FILE_BYTES, MAX_READ_FILE_LINES, McpToolExecParams,
     PreparedAgentStep, agent_audit_log_path, append_audit_entry, build_agent_system_prompt,
-    clear_audit_log, execute_mcp_tool_bounded, execute_read_file_bounded,
-    execute_run_command_bounded, open_audit_log_in_os, parse_agent_model_response,
-    prepare_mcp_tool_step, prepare_run_command_step, read_recent_audit_entries,
-    resolve_and_validate_read_file_path, rotated_audit_log_path, validate_step_approval,
+    clear_audit_log, execute_mcp_tool_bounded, execute_mcp_tool_bounded_with_timeout,
+    execute_read_file_bounded, execute_run_command_bounded, open_audit_log_in_os,
+    parse_agent_model_response, prepare_mcp_tool_step, prepare_run_command_step,
+    read_recent_audit_entries, resolve_and_validate_read_file_path, rotated_audit_log_path,
+    validate_step_approval,
 };
 pub use chat::{
     CHAT_HISTORY_RELATIVE_PATH, CHAT_VAULT_KEY_DOMAIN, ChatConversation, ChatPersistenceError,
@@ -71,9 +72,10 @@ pub use chat::{
 };
 pub use config::{
     ANTHROPIC_MAX_TEMPERATURE, AiConfig, AiProviderKind, DEFAULT_MAX_AGENT_STEPS,
-    DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, EnvironmentTier, MAX_AGENT_STEPS,
-    MAX_MAX_TOKENS, MAX_RETRIES_CAP, MAX_TEMPERATURE, MIN_AGENT_STEPS, MIN_MAX_TOKENS,
-    MIN_TEMPERATURE, ProviderProfileConfig, ShellKind, TargetOs,
+    DEFAULT_MAX_AGENT_TIMEOUT_SECS, DEFAULT_MAX_RETRIES, DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE,
+    EnvironmentTier, MAX_AGENT_STEPS, MAX_AGENT_TIMEOUT_SECS, MAX_MAX_TOKENS, MAX_RETRIES_CAP,
+    MAX_TEMPERATURE, MIN_AGENT_STEPS, MIN_AGENT_TIMEOUT_SECS, MIN_MAX_TOKENS, MIN_TEMPERATURE,
+    ProviderProfileConfig, ShellKind, TargetOs,
 };
 pub use context_chips::{
     AssembledContext, CommandBlockRecord, ContextChipKind, ContextChipSelection, ContextSnapshot,
@@ -694,6 +696,31 @@ impl AiUiPlugin {
                             .saturating_add(delta.unsigned_abs() as usize)
                     };
                     cfg.max_agent_steps = next.clamp(MIN_AGENT_STEPS, MAX_AGENT_STEPS);
+                    cfg.to_toml()
+                };
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
+            }
+            AiMessage::StepMaxAgentTimeout(delta) => {
+                let toml_cfg = {
+                    let mut cfg = self.coordinator.config.write();
+                    let next = if delta < 0 {
+                        cfg.max_agent_timeout_secs
+                            .saturating_sub(u64::from(delta.unsigned_abs()))
+                    } else {
+                        cfg.max_agent_timeout_secs
+                            .saturating_add(u64::from(delta.unsigned_abs()))
+                    };
+                    cfg.max_agent_timeout_secs =
+                        next.clamp(MIN_AGENT_TIMEOUT_SECS, MAX_AGENT_TIMEOUT_SECS);
+                    cfg.to_toml()
+                };
+                HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)
+            }
+            AiMessage::SetMaxAgentTimeout(secs) => {
+                let toml_cfg = {
+                    let mut cfg = self.coordinator.config.write();
+                    cfg.max_agent_timeout_secs =
+                        secs.clamp(MIN_AGENT_TIMEOUT_SECS, MAX_AGENT_TIMEOUT_SECS);
                     cfg.to_toml()
                 };
                 HostAction::save_plugin_config_and_notify(PLUGIN_ID, toml_cfg)

@@ -78,6 +78,19 @@ impl StreamTimeouts {
             chunk_idle: Duration::from_secs(idle_secs),
         }
     }
+
+    /// Computes streaming timeouts for an AI Agent planning turn from `config.max_agent_timeout_secs`.
+    ///
+    /// Both the overall turn deadline and the per-header / per-chunk wait honor the configured
+    /// agent max timeout so slow reasoning or local models are not prematurely cut off at 30s
+    /// while guaranteeing every planning turn terminates within `max_agent_timeout_secs`.
+    pub fn for_agent(config: &AiConfig) -> Self {
+        let overall = config.max_agent_timeout();
+        Self {
+            overall,
+            chunk_idle: overall,
+        }
+    }
 }
 
 /// Incremental visible text or reasoning delta emitted during an AI streaming response.
@@ -326,6 +339,16 @@ impl StreamExecOptions {
         Self {
             limits: StreamLimits::default(),
             timeouts: StreamTimeouts::from_config(config),
+            retry: RetryPolicy::from_config(config),
+        }
+    }
+
+    /// Builds streaming execution options for an AI Agent planning turn using
+    /// [`StreamTimeouts::for_agent`].
+    pub fn for_agent(config: &AiConfig) -> Self {
+        Self {
+            limits: StreamLimits::default(),
+            timeouts: StreamTimeouts::for_agent(config),
             retry: RetryPolicy::from_config(config),
         }
     }
@@ -1310,5 +1333,52 @@ mod tests {
         assert_eq!(r.usage.and_then(|u| u.total), Some(13));
 
         server.await.expect("server join");
+    }
+
+    #[test]
+    fn agent_stream_timeouts_honor_clamped_max_agent_timeout_independently_of_request_timeout() {
+        use crate::config::{
+            DEFAULT_MAX_AGENT_TIMEOUT_SECS, MAX_AGENT_TIMEOUT_SECS, MIN_AGENT_TIMEOUT_SECS,
+        };
+
+        let def_cfg = AiConfig::default();
+        let def_t = StreamTimeouts::for_agent(&def_cfg);
+        assert_eq!(
+            def_t.overall,
+            Duration::from_secs(DEFAULT_MAX_AGENT_TIMEOUT_SECS)
+        );
+        assert_eq!(
+            def_t.chunk_idle,
+            Duration::from_secs(DEFAULT_MAX_AGENT_TIMEOUT_SECS)
+        );
+
+        // Agent timeout is independent of regular request `timeout_secs` and allows > 180s
+        let long_agent_cfg = AiConfig {
+            timeout_secs: 10,
+            max_agent_timeout_secs: 240,
+            ..AiConfig::default()
+        };
+        let opts = StreamExecOptions::for_agent(&long_agent_cfg);
+        assert_eq!(opts.timeouts.overall, Duration::from_secs(240));
+        assert_eq!(opts.timeouts.chunk_idle, Duration::from_secs(240));
+
+        // Out-of-bounds values clamp cleanly
+        let low_cfg = AiConfig {
+            max_agent_timeout_secs: 0,
+            ..AiConfig::default()
+        };
+        assert_eq!(
+            StreamTimeouts::for_agent(&low_cfg).overall,
+            Duration::from_secs(MIN_AGENT_TIMEOUT_SECS)
+        );
+
+        let high_cfg = AiConfig {
+            max_agent_timeout_secs: 9_999,
+            ..AiConfig::default()
+        };
+        assert_eq!(
+            StreamTimeouts::for_agent(&high_cfg).overall,
+            Duration::from_secs(MAX_AGENT_TIMEOUT_SECS)
+        );
     }
 }

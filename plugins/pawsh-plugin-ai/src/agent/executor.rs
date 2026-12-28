@@ -4,7 +4,8 @@
 use crate::agent::state_machine::{
     AgentStepOutcome, MAX_COMMAND_OUTPUT_BYTES, MAX_READ_FILE_BYTES, MAX_READ_FILE_LINES,
 };
-use crate::mcp::{McpClientManager, McpServerConfig};
+use crate::mcp::protocol::MAX_MCP_TIMEOUT_SECS;
+use crate::mcp::{MIN_MCP_TIMEOUT_SECS, McpClientManager, McpServerConfig};
 use crate::streaming::StreamCancelToken;
 use pawsh_core::SecretRedactor;
 use regex::Regex;
@@ -491,31 +492,105 @@ pub struct McpToolExecParams<'a> {
 
 /// Executes an explicitly user-approved MCP tool call via [`McpClientManager`], scrubbing the
 /// tool output through P1.5 [`SecretRedactor`] BEFORE returning it to the LLM.
+///
+/// Uses the server's configured per-request timeout; callers inside Agent Mode should prefer
+/// [`execute_mcp_tool_bounded_with_timeout`] to enforce the agent max timeout ceiling as well.
 pub async fn execute_mcp_tool_bounded(
     params: McpToolExecParams<'_>,
     cancel: &StreamCancelToken,
     redactor: &SecretRedactor,
 ) -> AgentStepOutcome {
+    let max_timeout = Duration::from_secs(
+        params
+            .server
+            .timeout_secs
+            .clamp(MIN_MCP_TIMEOUT_SECS, MAX_MCP_TIMEOUT_SECS),
+    );
+    execute_mcp_tool_bounded_with_timeout(params, max_timeout, cancel, redactor).await
+}
+
+/// Executes an explicitly user-approved MCP tool call via [`McpClientManager`] bounded above by
+/// `max_timeout`, scrubbing the tool output through P1.5 [`SecretRedactor`] BEFORE returning it.
+///
+/// If `max_timeout` expires before the MCP server responds, the in-flight call is dropped, the
+/// server's pooled connection is disconnected cleanly to avoid out-of-sync JSON-RPC frames, and
+/// a `timed_out: true` [`AgentStepOutcome`] is returned.
+pub async fn execute_mcp_tool_bounded_with_timeout(
+    params: McpToolExecParams<'_>,
+    max_timeout: Duration,
+    cancel: &StreamCancelToken,
+    redactor: &SecretRedactor,
+) -> AgentStepOutcome {
     let started = Instant::now();
-    match params
-        .manager
-        .call_tool(
-            params.server,
-            params.allow_insecure_http,
-            params.auth_secret,
-            params.tool,
-            params.arguments,
-            cancel,
-        )
-        .await
-    {
+    if cancel.is_cancelled() {
+        return AgentStepOutcome {
+            succeeded: false,
+            exit_code: None,
+            redacted_output: String::new(),
+            redacted_secrets_count: 0,
+            error: Some("step execution cancelled".to_string()),
+            timed_out: false,
+            duration_ms: 0,
+        };
+    }
+
+    let server_id = params.server.id.clone();
+    let tool_name = params.tool;
+    let manager = params.manager;
+    let call_outcome = tokio::select! {
+        biased;
+        () = cancel.cancelled() => {
+            return AgentStepOutcome {
+                succeeded: false,
+                exit_code: None,
+                redacted_output: String::new(),
+                redacted_secrets_count: 0,
+                error: Some("step execution cancelled".to_string()),
+                timed_out: false,
+                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            };
+        }
+        res = tokio::time::timeout(
+            max_timeout,
+            manager.call_tool(
+                params.server,
+                params.allow_insecure_http,
+                params.auth_secret,
+                tool_name,
+                params.arguments,
+                cancel,
+            ),
+        ) => res,
+    };
+
+    let Ok(tool_res) = call_outcome else {
+        manager.disconnect_server_sync(&server_id);
+        let timeout_label = if max_timeout.as_secs() > 0 {
+            format!("{}s", max_timeout.as_secs())
+        } else {
+            format!("{}ms", max_timeout.as_millis())
+        };
+        return AgentStepOutcome {
+            succeeded: false,
+            exit_code: None,
+            redacted_output: String::new(),
+            redacted_secrets_count: 0,
+            error: Some(format!(
+                "MCP tool '{tool_name}' timed out after {timeout_label}"
+            )),
+            timed_out: true,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        };
+    };
+
+    match tool_res {
         Ok(result) => {
             let raw = Zeroizing::new(result.content_text);
             let redacted = redactor.redact_detailed(&raw);
             let succeeded = !result.is_error;
             let error = result.is_error.then(|| {
                 if redacted.text.trim().is_empty() {
-                    format!("MCP tool '{}' returned an error", params.tool)
+                    format!("MCP tool '{tool_name}' returned an error")
                 } else {
                     redacted.text.chars().take(240).collect()
                 }
@@ -532,6 +607,9 @@ pub async fn execute_mcp_tool_bounded(
         }
         Err(err) => {
             let timed_out = matches!(err, crate::mcp::McpError::Timeout(_));
+            if timed_out {
+                manager.disconnect_server_sync(&server_id);
+            }
             let safe_err = redactor.redact(&err.to_string());
             AgentStepOutcome {
                 succeeded: false,

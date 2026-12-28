@@ -205,6 +205,8 @@ pub enum AiMessage {
     CopyChatCodeBlock(String),
     // Approval-gated Agent Mode, Audit Log, and MCP Server Preferences
     StepMaxAgentSteps(i32),
+    StepMaxAgentTimeout(i32),
+    SetMaxAgentTimeout(u64),
     StartAgentRun,
     ApproveAgentStep,
     RejectAgentStep,
