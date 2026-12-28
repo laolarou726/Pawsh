@@ -2422,24 +2422,21 @@ mod tests {
                 tokio::select! {
                     () = &mut deadline => break,
                     maybe_bytes = streams.output_rx.recv(), if !output_done => {
-                        match maybe_bytes {
-                            Some(bytes) => {
-                                raw_collected.extend_from_slice(&bytes);
-                                engine.process_bytes(&bytes);
-                                // Answer ConPTY's initial DSR (`\x1b[6n`) / DA queries just like SessionWorker.
-                                for reply in engine.take_pty_writes() {
-                                    let _ = transport.write(&reply).await;
-                                }
-                                let text = engine.export_plain_text(crate::ExportScope::All);
-                                if text.contains("PAWSH_CWD_END") {
-                                    break;
-                                }
+                        if let Some(bytes) = maybe_bytes {
+                            raw_collected.extend_from_slice(&bytes);
+                            engine.process_bytes(&bytes);
+                            // Answer ConPTY's initial DSR (`\x1b[6n`) / DA queries just like SessionWorker.
+                            for reply in engine.take_pty_writes() {
+                                let _ = transport.write(&reply).await;
                             }
-                            None => {
-                                output_done = true;
-                                if child_exited {
-                                    break;
-                                }
+                            let text = engine.export_plain_text(crate::ExportScope::All);
+                            if text.contains("PAWSH_CWD_END") {
+                                break;
+                            }
+                        } else {
+                            output_done = true;
+                            if child_exited {
+                                break;
                             }
                         }
                     }
