@@ -1,16 +1,15 @@
 //! Saved/imported SSH host profile rows and empty/zero-match states.
 
-use super::SidebarPeerVisibility;
+use super::SshSidebarRenderCtx;
 use super::collect_direct_connect_entries;
 use super::header::render_quiet_meta_label;
 use crate::folders::SshHostDragPayload;
 use crate::folders::SshHostDragPreview;
 use crate::folders::normalize_optional_folder_path;
 use crate::i18n::SshKey;
-use crate::latency::LatencyBadgeVariant;
 use crate::latency::SessionLatencySample;
-use crate::latency::render_latency_badge;
-use crate::session_banner::render_legacy_compat_badge;
+use crate::latency::render_sidebar_latency_badge;
+use crate::session_banner::render_legacy_compat_badge_with_i18n;
 use crate::state::SshUiMessage;
 use crate::state::profile_sidebar_subtitle;
 use crate::ui_plugin::ACTIONS;
@@ -32,6 +31,7 @@ use pawsh_ssh::EnvironmentPreset;
 use pawsh_ssh::SshEnvironmentTag;
 use pawsh_ssh::SshProfile;
 use pawsh_ui::HostActionSink;
+use pawsh_ui::I18nUiExt;
 use pawsh_ui::IconName;
 use pawsh_ui::ResolvedTheme;
 use pawsh_ui::WorkspaceRenderView;
@@ -56,7 +56,7 @@ use std::sync::Arc;
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "saved/imported profile row renderer accepts profile, source/sync flags, hover group, view, theme, motion, and sink"
+    reason = "saved/imported profile row renderer accepts profile, source/sync flags, hover group, indent depth, folder state, latency sample, and render context"
 )]
 pub(super) fn render_profile_row(
     profile: &Arc<SshProfile>,
@@ -66,11 +66,12 @@ pub(super) fn render_profile_row(
     indent_depth: usize,
     in_folder_tree: bool,
     latency: Option<&SessionLatencySample>,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
+    ctx: &SshSidebarRenderCtx,
 ) -> AnyElement {
+    let theme = ctx.theme.as_ref();
+    let i18n = ctx.i18n.as_ref();
+    let motion = ctx.motion;
+    let sink = &ctx.sink;
     let ct = &theme.components;
     let key = profile.id.as_u64();
     let row_ns = if is_imported {
@@ -118,7 +119,7 @@ pub(super) fn render_profile_row(
         has_trailing = true;
         let fav_hover_bg = theme.control_hover_bg;
         let fav_active_bg = theme.control_active_bg;
-        let fav_tip = view.msg(SshKey::TooltipFavoriteRemove);
+        let fav_tip = I18nUiExt::msg(i18n, SshKey::TooltipFavoriteRemove);
         let comp_copy = *ct;
         let warn_fg = theme.warning;
         trailing = trailing.child(with_hover_motion(
@@ -159,7 +160,7 @@ pub(super) fn render_profile_row(
 
     if profile.legacy_compatibility {
         has_trailing = true;
-        trailing = trailing.child(render_legacy_compat_badge(view));
+        trailing = trailing.child(render_legacy_compat_badge_with_i18n(theme, i18n));
     }
 
     if let Some(env) = profile.environment.as_ref().filter(|e| e.enabled) {
@@ -184,13 +185,11 @@ pub(super) fn render_profile_row(
 
     if let Some(sample) = latency {
         has_trailing = true;
-        trailing = trailing.child(render_latency_badge(
+        trailing = trailing.child(render_sidebar_latency_badge(
             ("ssh-prof-rtt", key),
             sample,
-            LatencyBadgeVariant::Sidebar,
-            view,
-            motion,
-            None,
+            theme,
+            i18n,
         ));
     }
 
@@ -207,11 +206,14 @@ pub(super) fn render_profile_row(
         trailing = trailing.child(render_quiet_meta_label(group.clone(), false, ct));
     }
 
-    let edit_tip = if is_imported {
-        view.msg(SshKey::TooltipCloneHost)
-    } else {
-        view.msg(SshKey::TooltipEditHost)
-    };
+    let edit_tip = I18nUiExt::msg(
+        i18n,
+        if is_imported {
+            SshKey::TooltipCloneHost
+        } else {
+            SshKey::TooltipEditHost
+        },
+    );
 
     let mut action_pill = div()
         .px(ui_rem(2.0))
@@ -236,7 +238,7 @@ pub(super) fn render_profile_row(
                     .variant(ButtonVariant::Ghost)
                     .box_size(20.0)
                     .icon_size(12.0)
-                    .tooltip(view.msg(SshKey::TooltipOpenTotp))
+                    .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipOpenTotp))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         totp_sink(
@@ -247,11 +249,14 @@ pub(super) fn render_profile_row(
                     }),
             );
         }
-        let fav_tip = if profile.favorite {
-            view.msg(SshKey::TooltipFavoriteRemove)
-        } else {
-            view.msg(SshKey::TooltipFavoriteAdd)
-        };
+        let fav_tip = I18nUiExt::msg(
+            i18n,
+            if profile.favorite {
+                SshKey::TooltipFavoriteRemove
+            } else {
+                SshKey::TooltipFavoriteAdd
+            },
+        );
         let move_sink = Rc::clone(sink);
         let p_move = Arc::clone(profile);
         action_pill = action_pill
@@ -279,7 +284,7 @@ pub(super) fn render_profile_row(
                     .variant(ButtonVariant::Ghost)
                     .box_size(21.0)
                     .icon_size(13.0)
-                    .tooltip(view.msg(SshKey::TooltipMoveToFolder))
+                    .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipMoveToFolder))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -293,14 +298,13 @@ pub(super) fn render_profile_row(
             );
     }
 
-    let peers = SidebarPeerVisibility::from_view(view);
-    if peers.show_split {
+    if ctx.peers.show_split {
         action_pill = action_pill.child(
             IconButton::new((split_ns, key), IconName::SplitHorizontal, ct)
                 .variant(ButtonVariant::Ghost)
                 .box_size(21.0)
                 .icon_size(13.0)
-                .tooltip(view.msg(SshKey::TooltipConnectSplit))
+                .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipConnectSplit))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -342,7 +346,7 @@ pub(super) fn render_profile_row(
                 .danger_hover(true)
                 .box_size(21.0)
                 .icon_size(13.0)
-                .tooltip(view.msg(SshKey::TooltipDeleteHost))
+                .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipDeleteHost))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();

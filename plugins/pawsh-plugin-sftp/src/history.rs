@@ -6,15 +6,16 @@ use crate::i18n::SftpKey;
 use crate::state::{SftpInstanceKey, SftpUiMsg};
 use crate::transfers::{TransferDirection, format_mtime};
 use gpui_kit::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement, SharedString,
+    Styled, div, px,
 };
 use parking_lot::{Mutex, RwLock};
 use pawsh_core::{format_bytes, format_duration_ms};
-use pawsh_ui::components::{Badge, EmptyState, IconButton};
-use pawsh_ui::motion::SmoothScrollExt;
+use pawsh_ui::components::{Badge, EmptyState, IconButton, VirtualList};
 use pawsh_ui::ui_rem;
-use pawsh_ui::{ControlSize, HostActionSink, IconName, Tone, WorkspaceRenderView, render_icon};
+use pawsh_ui::{
+    ControlSize, HostActionSink, I18nUiExt, IconName, Tone, WorkspaceRenderView, render_icon,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -322,24 +323,36 @@ pub fn render_transfer_history_list(
     let motion = view.effective_motion();
     let prefix = if compact { "drw" } else { "full" };
 
-    let mut list = div()
-        .id(SharedString::from(format!("sftp-{prefix}-history-scroll")))
-        .w_full()
-        .min_h_0()
-        .max_h(px(160.0))
-        .overflow_y_scroll()
-        .bg(theme.control_bg)
-        .flex()
-        .flex_col();
-
     if entries.is_empty() {
-        list = list.child(
-            EmptyState::new(view.msg(SftpKey::HistoryEmpty), ct)
-                .icon(IconName::History)
-                .motion(motion),
-        );
-    } else {
-        for item in entries.iter().take(40) {
+        return div()
+            .id(SharedString::from(format!("sftp-{prefix}-history-scroll")))
+            .w_full()
+            .min_h_0()
+            .max_h(px(160.0))
+            .bg(theme.control_bg)
+            .child(
+                EmptyState::new(view.msg(SftpKey::HistoryEmpty), ct)
+                    .icon(IconName::History)
+                    .motion(motion),
+            )
+            .into_any_element();
+    }
+
+    let entries_rc: Rc<[TransferHistoryEntry]> = Rc::from(entries);
+    let count = entries_rc.len();
+    let theme_arc = Arc::clone(view.theme);
+    let i18n_clone = view.i18n.as_ref().clone();
+    let sink_rc = Rc::clone(sink);
+
+    VirtualList::uniform_measured_item(
+        SharedString::from(format!("sftp-{prefix}-history-scroll")),
+        count,
+        move |idx, _, _| {
+            let Some(item) = entries_rc.get(idx) else {
+                return div().into_any_element();
+            };
+            let theme = theme_arc.as_ref();
+            let ct = &theme.components;
             let dir_icon = match item.direction {
                 TransferDirection::Upload => IconName::Upload,
                 TransferDirection::Download => IconName::Download,
@@ -348,21 +361,23 @@ pub fn render_transfer_history_list(
                 TransferHistoryStatus::Completed => (
                     theme.success,
                     Tone::Success,
-                    view.msg(SftpKey::QueueCompleted),
+                    i18n_clone.msg_shared(SftpKey::QueueCompleted),
                 ),
                 TransferHistoryStatus::Skipped => (
                     theme.text_muted,
                     Tone::Neutral,
-                    view.msg(SftpKey::QueueSkipped),
+                    i18n_clone.msg_shared(SftpKey::QueueSkipped),
                 ),
                 TransferHistoryStatus::Cancelled => (
                     theme.warning,
                     Tone::Warning,
-                    view.msg(SftpKey::QueueCancelled),
+                    i18n_clone.msg_shared(SftpKey::QueueCancelled),
                 ),
-                TransferHistoryStatus::Failed => {
-                    (theme.danger, Tone::Danger, view.msg(SftpKey::QueueFailed))
-                }
+                TransferHistoryStatus::Failed => (
+                    theme.danger,
+                    Tone::Danger,
+                    i18n_clone.msg_shared(SftpKey::QueueFailed),
+                ),
             };
 
             let meta_line = if let Some(ref err) = item.error {
@@ -394,9 +409,12 @@ pub fn render_transfer_history_list(
             if item.resumed {
                 let offset_str = format_bytes(item.resumed_from_offset);
                 badges = badges.child(
-                    Badge::new(view.fmt(SftpKey::queue_resumed_from(&offset_str)), ct)
-                        .tone(Tone::Accent)
-                        .size(ControlSize::Xs),
+                    Badge::new(
+                        i18n_clone.fmt_shared(SftpKey::queue_resumed_from(&offset_str)),
+                        ct,
+                    )
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Xs),
                 );
             }
             if connected {
@@ -408,10 +426,10 @@ pub fn render_transfer_history_list(
                     )
                     .box_size(18.0)
                     .icon_size(11.0)
-                    .tooltip(view.msg(SftpKey::HistoryRetry))
+                    .tooltip(i18n_clone.msg_shared(SftpKey::HistoryRetry))
                     .motion(motion)
                     .on_click(dispatch(
-                        sink,
+                        &sink_rc,
                         SftpUiMsg::RetryTransferHistory {
                             key: active_key,
                             entry_id: item.id,
@@ -420,7 +438,7 @@ pub fn render_transfer_history_list(
                 );
             }
 
-            let row = div()
+            div()
                 .w_full()
                 .px(px(10.0))
                 .py(px(5.0))
@@ -464,13 +482,17 @@ pub fn render_transfer_history_list(
                                 .child(SharedString::from(meta_line)),
                         ),
                 )
-                .child(badges);
-
-            list = list.child(row);
-        }
-    }
-
-    list.smooth_scroll().into_any_element()
+                .child(badges)
+                .into_any_element()
+        },
+    )
+    .sizing_behavior(ListSizingBehavior::Infer)
+    .motion(motion)
+    .w_full()
+    .min_h_0()
+    .max_h(px(160.0))
+    .bg(theme.control_bg)
+    .into_any_element()
 }
 
 #[cfg(test)]

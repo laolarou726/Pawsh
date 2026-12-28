@@ -429,20 +429,25 @@ pub struct SftpInstanceSnapshot {
 }
 
 impl SftpInstanceSnapshot {
-    /// Returns filtered and sorted remote entries respecting `show_hidden`, `search_query`,
-    /// `sort_column`, and `sort_ascending` (directories always grouped first).
-    pub fn visible_remote_entries(&self) -> Vec<&SftpDirEntry> {
+    /// Returns filtered and sorted indices into `self.remote_entries` respecting `show_hidden`,
+    /// `search_query`, `sort_column`, and `sort_ascending` (directories always grouped first).
+    pub fn visible_remote_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
-        let mut list: Vec<&SftpDirEntry> = self
+        let mut indices: Vec<usize> = self
             .remote_entries
             .iter()
-            .filter(|e| self.show_hidden || !e.name.starts_with('.'))
-            .filter(|e| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
+            .enumerate()
+            .filter(|(_, e)| self.show_hidden || !e.name.starts_with('.'))
+            .filter(|(_, e)| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
+            .map(|(i, _)| i)
             .collect();
 
         let col = self.sort_column;
         let asc = self.sort_ascending;
-        list.sort_by(|a, b| {
+        let entries = &self.remote_entries;
+        indices.sort_by(|&ai, &bi| {
+            let a = &entries[ai];
+            let b = &entries[bi];
             let a_dir = a.metadata.kind == SftpFileKind::Directory;
             let b_dir = b.metadata.kind == SftpFileKind::Directory;
             let dir_ord = b_dir.cmp(&a_dir);
@@ -461,23 +466,37 @@ impl SftpInstanceSnapshot {
             };
             if asc { ord } else { ord.reverse() }
         });
-        list
+        indices
     }
 
-    /// Returns filtered and sorted local entries respecting `show_hidden`, `search_query`,
+    /// Returns filtered and sorted remote entries respecting `show_hidden`, `search_query`,
     /// `sort_column`, and `sort_ascending` (directories always grouped first).
-    pub fn visible_local_entries(&self) -> Vec<&LocalEntry> {
+    pub fn visible_remote_entries(&self) -> Vec<&SftpDirEntry> {
+        self.visible_remote_indices()
+            .into_iter()
+            .map(|i| &self.remote_entries[i])
+            .collect()
+    }
+
+    /// Returns filtered and sorted indices into `self.local_entries` respecting `show_hidden`,
+    /// `search_query`, `sort_column`, and `sort_ascending` (directories always grouped first).
+    pub fn visible_local_indices(&self) -> Vec<usize> {
         let q = self.search_query.trim().to_ascii_lowercase();
-        let mut list: Vec<&LocalEntry> = self
+        let mut indices: Vec<usize> = self
             .local_entries
             .iter()
-            .filter(|e| self.show_hidden || !e.name.starts_with('.'))
-            .filter(|e| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
+            .enumerate()
+            .filter(|(_, e)| self.show_hidden || !e.name.starts_with('.'))
+            .filter(|(_, e)| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
+            .map(|(i, _)| i)
             .collect();
 
         let col = self.sort_column;
         let asc = self.sort_ascending;
-        list.sort_by(|a, b| {
+        let entries = &self.local_entries;
+        indices.sort_by(|&ai, &bi| {
+            let a = &entries[ai];
+            let b = &entries[bi];
             let dir_ord = b.is_dir.cmp(&a.is_dir);
             if dir_ord != std::cmp::Ordering::Equal {
                 return dir_ord;
@@ -493,7 +512,16 @@ impl SftpInstanceSnapshot {
             };
             if asc { ord } else { ord.reverse() }
         });
-        list
+        indices
+    }
+
+    /// Returns filtered and sorted local entries respecting `show_hidden`, `search_query`,
+    /// `sort_column`, and `sort_ascending` (directories always grouped first).
+    pub fn visible_local_entries(&self) -> Vec<&LocalEntry> {
+        self.visible_local_indices()
+            .into_iter()
+            .map(|i| &self.local_entries[i])
+            .collect()
     }
 
     pub fn selected_remote_entry(&self) -> Option<&SftpDirEntry> {
@@ -575,7 +603,7 @@ pub(crate) struct SftpSessionPane {
     pub(super) search_cancel: Option<TransferCancelToken>,
     pub(crate) compare_cancel: Option<TransferCancelToken>,
     pub(super) remote_edits: Vec<ActiveRemoteEditRuntime>,
-    pub(super) local_loaded_once: bool,
+    pub(crate) local_loaded_once: bool,
     /// Suppresses automatic re-attachment for this SSH session after an explicit Disconnect
     /// or an attach failure, until the user manually reconnects or switches to another session.
     pub(super) auto_attach_suppressed_for: Option<SessionId>,

@@ -11,16 +11,15 @@ use crate::i18n::{ContainersKey, localize, localize_fmt};
 use crate::model::{ContainersPluginConfig, DiscoverySource};
 use crate::ui_plugin::{ACTIONS, ContainersUiMsg};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    div,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::RemoteCommandRunner;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Modal, SearchInput, TextEditState,
-    Tone,
+    Tone, VirtualList,
 };
-use pawsh_ui::motion::SmoothScrollExt as _;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView, ui_rem};
 use serde_json::Value;
 use std::rc::Rc;
@@ -35,9 +34,8 @@ const MAX_INSPECT_STDERR_BYTES: usize = 16 * 1024;
 /// Bounded timeout for `inspect` / `kubectl get pod -o json` subprocess and remote commands.
 pub const INSPECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Maximum lines mounted simultaneously inside the scrollable GPUI inspect viewport to keep
-/// layout and painting fast even on huge manifests.
-pub const MAX_RENDERED_LINES: usize = 400;
+/// Maximum lines indexed inside the virtualized GPUI inspect viewport.
+pub const MAX_RENDERED_LINES: usize = 50_000;
 
 const MARKER_INSPECT_BEGIN: &str = "===PAWSH_CTR_INSP_BEGIN===";
 const MARKER_INSPECT_META: &str = "===PAWSH_CTR_INSP_META===";
@@ -940,70 +938,97 @@ pub fn render_inspect_modal(
             "monospace"
         });
 
-        let mut code_body = div()
-            .id("containers-inspect-json-scroll")
+        if filtered.is_empty() {
+            let code_body = div()
+                .id("containers-inspect-json-scroll")
+                .w_full()
+                .h(ui_rem(320.0))
+                .p(ui_rem(dm.card_pad))
+                .rounded(ui_rem(ct.radius_sm))
+                .bg(view.theme.control_bg)
+                .border_1()
+                .border_color(ct.border_subtle)
+                .font_family(mono_family)
+                .child(
+                    div()
+                        .py(ui_rem(16.0))
+                        .text_size(ui_rem(11.5))
+                        .text_color(muted_ink)
+                        .child(view.msg(ContainersKey::InspectNoMatches)),
+                );
+            modal = modal.child(code_body);
+        } else {
+            let shown = filtered.len().min(MAX_RENDERED_LINES);
+            let truncated = filtered.len() > shown;
+            let lines_rc: Rc<[(usize, SharedString)]> = filtered
+                .iter()
+                .take(shown)
+                .map(|&(line_no, text)| (line_no, SharedString::from(text.to_string())))
+                .collect::<Vec<_>>()
+                .into();
+            let capped_msg = truncated
+                .then(|| view.fmt(ContainersKey::inspect_render_capped(shown, filtered.len())));
+            let total_rows = shown + usize::from(truncated);
+            let text_fg = ct.text;
+
+            let code_body = VirtualList::uniform_item(
+                "containers-inspect-json-scroll",
+                total_rows,
+                ui_rem(16.0),
+                move |idx, _, _| {
+                    if let Some((line_no, text)) = lines_rc.get(idx) {
+                        div()
+                            .w_full()
+                            .h_full()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(ui_rem(10.0))
+                            .font_family(mono_family.clone())
+                            .text_size(ui_rem(11.0))
+                            .child(
+                                div()
+                                    .w(ui_rem(36.0))
+                                    .flex_shrink_0()
+                                    .text_color(muted_ink)
+                                    .child(format!("{line_no:>4}")),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(ui_rem(0.0))
+                                    .text_color(text_fg)
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(text.clone()),
+                            )
+                            .into_any_element()
+                    } else if let Some(ref msg) = capped_msg {
+                        div()
+                            .w_full()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .text_size(ui_rem(11.0))
+                            .text_color(muted_ink)
+                            .child(msg.clone())
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }
+                },
+            )
+            .row_gap(ui_rem(1.5))
+            .motion(motion)
             .w_full()
             .h(ui_rem(320.0))
-            .overflow_y_scroll()
             .p(ui_rem(dm.card_pad))
             .rounded(ui_rem(ct.radius_sm))
             .bg(view.theme.control_bg)
             .border_1()
-            .border_color(ct.border_subtle)
-            .font_family(mono_family)
-            .flex()
-            .flex_col()
-            .gap(ui_rem(1.5));
-
-        if filtered.is_empty() {
-            code_body = code_body.child(
-                div()
-                    .py(ui_rem(16.0))
-                    .text_size(ui_rem(11.5))
-                    .text_color(muted_ink)
-                    .child(view.msg(ContainersKey::InspectNoMatches)),
-            );
-        } else {
-            let shown = filtered.len().min(MAX_RENDERED_LINES);
-            for (line_no, text) in filtered.iter().take(shown) {
-                code_body = code_body.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_start()
-                        .gap(ui_rem(10.0))
-                        .text_size(ui_rem(11.0))
-                        .child(
-                            div()
-                                .w(ui_rem(36.0))
-                                .flex_shrink_0()
-                                .text_color(muted_ink)
-                                .child(format!("{line_no:>4}")),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(ui_rem(0.0))
-                                .text_color(ct.text)
-                                .child((*text).to_string()),
-                        ),
-                );
-            }
-            if filtered.len() > shown {
-                code_body = code_body.child(
-                    div()
-                        .pt(ui_rem(8.0))
-                        .text_size(ui_rem(11.0))
-                        .text_color(muted_ink)
-                        .child(
-                            view.fmt(ContainersKey::inspect_render_capped(shown, filtered.len())),
-                        ),
-                );
-            }
+            .border_color(ct.border_subtle);
+            modal = modal.child(code_body);
         }
-
-        modal = modal.child(code_body.smooth_scroll());
     }
 
     modal.into_any_element()

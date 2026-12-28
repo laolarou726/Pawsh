@@ -6,16 +6,18 @@ use crate::i18n::SshKey;
 use crate::state::{SshInputFocus, SshUiMessage, SshUiState};
 use crate::ui_plugin::ACTIONS;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ListSizingBehavior,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{ProfileId, SshProfile};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ControlSize, Divider, Icon, ListRow, Modal, TextInput, Tone,
+    VirtualList,
 };
-use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
+use pawsh_ui::motion::{MotionPolicy, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView, render_icon};
 use std::cmp::Ordering;
@@ -369,74 +371,94 @@ pub struct FolderTreeRenderCtx<'a, S = std::collections::hash_map::RandomState> 
     pub sink: &'a HostActionSink,
 }
 
-/// Renders the expandable/collapsible nested folder tree (with drag-and-drop drop targets on
-/// every folder header and on the root ungrouped container).
-pub fn render_saved_hosts_folder_tree<F, S: std::hash::BuildHasher>(
-    tree: &SavedHostsFolderTree,
-    ctx: &FolderTreeRenderCtx<'_, S>,
-    render_host_row: &mut F,
-) -> Vec<AnyElement>
-where
-    F: FnMut(usize, usize, usize) -> Option<AnyElement>,
-{
-    let mut elements = Vec::new();
-    for node in &tree.folders {
-        render_folder_node(node, ctx, render_host_row, &mut elements);
-    }
-
-    if !tree.root_entries.is_empty() {
-        let drop_sink = Rc::clone(ctx.sink);
-        let accent = ctx.theme.accent;
-        let accent_bg = ctx.theme.components.accent_subtle;
-        let mut root_group = div()
-            .id("ssh-saved-hosts-root-drop")
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(ui_rem(1.5))
-            .rounded(ui_rem(ctx.theme.components.radius_sm))
-            .drag_over::<SshHostDragPayload>(move |style, _, _, _| {
-                style.bg(accent_bg).border_1().border_color(accent)
-            })
-            .on_drop::<SshHostDragPayload>(move |payload: &SshHostDragPayload, window, cx| {
-                if payload.current_folder.is_some() {
-                    drop_sink(
-                        ACTIONS.message(SshUiMessage::MoveProfileToFolder {
-                            profile_id: payload.profile_id.clone(),
-                            folder: None,
-                        }),
-                        window,
-                        cx,
-                    );
-                }
-            });
-
-        for &(cache_pos, profile_idx) in &tree.root_entries {
-            if let Some(el) = render_host_row(cache_pos, profile_idx, 0) {
-                root_group = root_group.child(el);
-            }
-        }
-        elements.push(root_group.into_any_element());
-    }
-
-    elements
+/// Flattened visible entry in a [`SavedHostsFolderTree`] used by virtualized sidebar lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FlattenedFolderEntry {
+    FolderHeader {
+        full_path: String,
+        name: String,
+        depth: usize,
+        total_host_count: usize,
+        is_collapsed: bool,
+    },
+    Host {
+        cache_pos: usize,
+        profile_idx: usize,
+        depth: usize,
+        in_root: bool,
+    },
 }
 
-fn render_folder_node<F, S: std::hash::BuildHasher>(
-    node: &FolderTreeNode,
-    ctx: &FolderTreeRenderCtx<'_, S>,
-    render_host_row: &mut F,
-    out: &mut Vec<AnyElement>,
-) where
-    F: FnMut(usize, usize, usize) -> Option<AnyElement>,
-{
-    let theme = ctx.theme;
-    let motion = ctx.motion;
-    let sink = ctx.sink;
+/// Flattens visible folder headers and host entries from `tree` in exact visual traversal order
+/// without allocating any GPUI elements (so off-screen hosts stay O(0) during virtualization).
+pub fn flatten_folder_tree<S: std::hash::BuildHasher>(
+    tree: &SavedHostsFolderTree,
+    collapsed_folders: &HashSet<String, S>,
+    force_expand_all: bool,
+) -> Vec<FlattenedFolderEntry> {
+    fn walk<S: std::hash::BuildHasher>(
+        node: &FolderTreeNode,
+        collapsed_folders: &HashSet<String, S>,
+        force_expand_all: bool,
+        out: &mut Vec<FlattenedFolderEntry>,
+    ) {
+        let is_collapsed = !force_expand_all && collapsed_folders.contains(&node.full_path);
+        out.push(FlattenedFolderEntry::FolderHeader {
+            full_path: node.full_path.clone(),
+            name: node.name.clone(),
+            depth: node.depth,
+            total_host_count: node.total_host_count,
+            is_collapsed,
+        });
+        if !is_collapsed {
+            for child in &node.subfolders {
+                walk(child, collapsed_folders, force_expand_all, out);
+            }
+            let child_depth = node.depth + 1;
+            for &(cache_pos, profile_idx) in &node.profile_entries {
+                out.push(FlattenedFolderEntry::Host {
+                    cache_pos,
+                    profile_idx,
+                    depth: child_depth,
+                    in_root: false,
+                });
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for node in &tree.folders {
+        walk(node, collapsed_folders, force_expand_all, &mut out);
+    }
+    for &(cache_pos, profile_idx) in &tree.root_entries {
+        out.push(FlattenedFolderEntry::Host {
+            cache_pos,
+            profile_idx,
+            depth: 0,
+            in_root: true,
+        });
+    }
+    out
+}
+
+/// Renders a single folder header row with collapse toggle and [`SshHostDragPayload`] drop target.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "folder header renderer accepts path, display name, depth, count, collapsed state, theme, motion, and sink"
+)]
+pub fn render_folder_header_row(
+    full_path: &str,
+    name: &str,
+    depth: usize,
+    total_host_count: usize,
+    is_collapsed: bool,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
     let ct = &theme.components;
-    let is_collapsed = !ctx.force_expand_all && ctx.collapsed_folders.contains(&node.full_path);
-    let key = hash_folder_key(&node.full_path);
-    let indent_px = (node.depth.min(5) as f32) * 12.0;
+    let key = hash_folder_key(full_path);
+    let indent_px = (depth.min(5) as f32) * 12.0;
     let chevron_deg = if is_collapsed { 0.0 } else { 90.0 };
     let folder_icon = if is_collapsed {
         IconName::Folder
@@ -444,12 +466,12 @@ fn render_folder_node<F, S: std::hash::BuildHasher>(
         IconName::FolderOpen
     };
 
-    let toggle_path = node.full_path.clone();
-    let drop_path = node.full_path.clone();
+    let toggle_path = full_path.to_string();
+    let drop_path = full_path.to_string();
     let toggle_sink = Rc::clone(sink);
     let drop_sink = Rc::clone(sink);
-    let name = SharedString::from(node.name.clone());
-    let count_label = node.total_host_count.to_string();
+    let name = SharedString::from(name.to_string());
+    let count_label = total_host_count.to_string();
     let hover_bg = ct.control_hover;
     let text_color = ct.text;
     let muted_color = ct.text_muted;
@@ -458,7 +480,7 @@ fn render_folder_node<F, S: std::hash::BuildHasher>(
     let radius_sm = ct.radius_sm;
     let hc = ct.high_contrast;
 
-    let header = with_hover_motion(
+    with_hover_motion(
         ("ssh-folder-hdr-hover", key),
         true,
         &motion,
@@ -536,9 +558,82 @@ fn render_folder_node<F, S: std::hash::BuildHasher>(
                         .child(count_label),
                 )
         },
-    );
+    )
+    .into_any_element()
+}
 
-    out.push(header.into_any_element());
+/// Renders the expandable/collapsible nested folder tree (with drag-and-drop drop targets on
+/// every folder header and on the root ungrouped container).
+pub fn render_saved_hosts_folder_tree<F, S: std::hash::BuildHasher>(
+    tree: &SavedHostsFolderTree,
+    ctx: &FolderTreeRenderCtx<'_, S>,
+    render_host_row: &mut F,
+) -> Vec<AnyElement>
+where
+    F: FnMut(usize, usize, usize) -> Option<AnyElement>,
+{
+    let mut elements = Vec::new();
+    for node in &tree.folders {
+        render_folder_node(node, ctx, render_host_row, &mut elements);
+    }
+
+    if !tree.root_entries.is_empty() {
+        let drop_sink = Rc::clone(ctx.sink);
+        let accent = ctx.theme.accent;
+        let accent_bg = ctx.theme.components.accent_subtle;
+        let mut root_group = div()
+            .id("ssh-saved-hosts-root-drop")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(ui_rem(1.5))
+            .rounded(ui_rem(ctx.theme.components.radius_sm))
+            .drag_over::<SshHostDragPayload>(move |style, _, _, _| {
+                style.bg(accent_bg).border_1().border_color(accent)
+            })
+            .on_drop::<SshHostDragPayload>(move |payload: &SshHostDragPayload, window, cx| {
+                if payload.current_folder.is_some() {
+                    drop_sink(
+                        ACTIONS.message(SshUiMessage::MoveProfileToFolder {
+                            profile_id: payload.profile_id.clone(),
+                            folder: None,
+                        }),
+                        window,
+                        cx,
+                    );
+                }
+            });
+
+        for &(cache_pos, profile_idx) in &tree.root_entries {
+            if let Some(el) = render_host_row(cache_pos, profile_idx, 0) {
+                root_group = root_group.child(el);
+            }
+        }
+        elements.push(root_group.into_any_element());
+    }
+
+    elements
+}
+
+fn render_folder_node<F, S: std::hash::BuildHasher>(
+    node: &FolderTreeNode,
+    ctx: &FolderTreeRenderCtx<'_, S>,
+    render_host_row: &mut F,
+    out: &mut Vec<AnyElement>,
+) where
+    F: FnMut(usize, usize, usize) -> Option<AnyElement>,
+{
+    let is_collapsed = !ctx.force_expand_all && ctx.collapsed_folders.contains(&node.full_path);
+    out.push(render_folder_header_row(
+        &node.full_path,
+        &node.name,
+        node.depth,
+        node.total_host_count,
+        is_collapsed,
+        ctx.theme,
+        ctx.motion,
+        ctx.sink,
+    ));
 
     if !is_collapsed {
         for child in &node.subfolders {
@@ -620,47 +715,45 @@ pub fn render_move_to_folder_modal(
             .tone(Tone::Accent),
         );
 
-    let mut folder_list = div()
-        .id("ssh-move-folder-suggestions")
-        .w_full()
-        .max_h(ui_rem(220.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(2.0));
+    let total_options = 1 + existing_folders.len();
+    let existing_folders_rc = Rc::new(existing_folders);
+    let root_label = view.msg(SshKey::MoveFolderRootOption);
+    let selected_index = state.selected_index;
+    let normalized_preview_rc = Rc::new(normalized_preview);
+    let comp_copy = *ct;
+    let list_sink = Rc::clone(sink);
 
-    // Option 0: Root (No folder)
-    let root_selected = state.selected_index == Some(0)
-        || (state.selected_index.is_none() && normalized_preview.is_none());
-    let root_sink = Rc::clone(sink);
-    folder_list = folder_list.child(
-        ListRow::new(
-            "ssh-move-folder-opt-root",
-            view.msg(SshKey::MoveFolderRootOption),
-            ct,
-        )
-        .icon(IconName::Server)
-        .selected(root_selected)
-        .compact(true)
-        .motion(motion)
-        .on_click(move |window, cx| {
-            root_sink(
-                ACTIONS.message(SshUiMessage::SelectMoveToFolderTarget(None)),
-                window,
-                cx,
-            );
-        }),
-    );
-
-    for (idx, folder) in existing_folders.iter().enumerate() {
-        let opt_idx = idx + 1;
-        let is_selected = state.selected_index == Some(opt_idx)
-            || (state.selected_index.is_none()
-                && normalized_preview.as_deref() == Some(folder.as_str()));
-        let pick_sink = Rc::clone(sink);
-        let folder_val = folder.clone();
-        folder_list = folder_list.child(
-            ListRow::new(("ssh-move-folder-opt", opt_idx), folder.clone(), ct)
+    let folder_list = VirtualList::uniform_measured_item(
+        "ssh-move-folder-suggestions",
+        total_options,
+        move |opt_idx, _, _| {
+            if opt_idx == 0 {
+                let root_selected = selected_index == Some(0)
+                    || (selected_index.is_none() && normalized_preview_rc.is_none());
+                let root_sink = Rc::clone(&list_sink);
+                return ListRow::new("ssh-move-folder-opt-root", root_label.clone(), &comp_copy)
+                    .icon(IconName::Server)
+                    .selected(root_selected)
+                    .compact(true)
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        root_sink(
+                            ACTIONS.message(SshUiMessage::SelectMoveToFolderTarget(None)),
+                            window,
+                            cx,
+                        );
+                    })
+                    .into_any_element();
+            }
+            let Some(folder) = existing_folders_rc.get(opt_idx - 1) else {
+                return div().into_any_element();
+            };
+            let is_selected = selected_index == Some(opt_idx)
+                || (selected_index.is_none()
+                    && normalized_preview_rc.as_deref() == Some(folder.as_str()));
+            let pick_sink = Rc::clone(&list_sink);
+            let folder_val = folder.clone();
+            ListRow::new(("ssh-move-folder-opt", opt_idx), folder.clone(), &comp_copy)
                 .icon(IconName::Folder)
                 .selected(is_selected)
                 .compact(true)
@@ -673,9 +766,15 @@ pub fn render_move_to_folder_modal(
                         window,
                         cx,
                     );
-                }),
-        );
-    }
+                })
+                .into_any_element()
+        },
+    )
+    .sizing_behavior(ListSizingBehavior::Infer)
+    .row_gap(ui_rem(2.0))
+    .motion(motion)
+    .w_full()
+    .max_h(ui_rem(220.0));
 
     let cancel_sink = Rc::clone(sink);
     let confirm_sink = Rc::clone(sink);
@@ -745,7 +844,7 @@ pub fn render_move_to_folder_modal(
         .child(path_input)
         .child(preview_row)
         .child(Divider::horizontal(ct))
-        .child(folder_list.smooth_scroll());
+        .child(folder_list);
 
     let exiting = view
         .active_overlay

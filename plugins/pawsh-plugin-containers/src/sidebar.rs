@@ -7,28 +7,30 @@ use crate::model::{
     ContainerInfo, ContainerRuntime, ContainerSessionMode, ContainerState, ContainerTargetSpec,
     ContainersPluginConfig, DiscoverySource, KubePodInfo, KubePodPhase, RemoteSessionRef,
 };
-use crate::port_forward::{
-    PortForwardEntry, parse_published_ports, render_active_port_forwards_panel,
-};
+use crate::port_forward::{PortForwardEntry, parse_published_ports};
+use crate::port_forward_modal::render_active_port_forwards_panel_with_i18n;
 use crate::ui_plugin::{ACTIONS, ContainersRuntimeFilter, ContainersUiMsg, ContainersUiState};
 use gpui_kit::{
     AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, div, px,
+    SharedString, Styled, div, px,
 };
-use pawsh_core::{CoreKey, SessionId, SplitDirection};
+use pawsh_core::{CoreKey, I18nSnapshot, SessionId, SplitDirection};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, EmptyState, IconButton, SearchInput,
-    SectionHeader, StatusDot, Tone,
+    Badge, Banner, Button, ButtonVariant, Chip, ControlSize, DynamicList, EmptyState, IconButton,
+    SearchInput, SectionHeader, StatusDot, Tone,
 };
-use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::i18n::I18nUiExt;
+use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme, WorkspaceRenderView,
     render_icon,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// Read-only management & port-forward state rendered inside the Containers sidebar.
 pub struct SidebarActionContext<'a> {
@@ -37,16 +39,68 @@ pub struct SidebarActionContext<'a> {
     pub port_forwards: &'a [PortForwardEntry],
 }
 
-fn has_open_session_in_window<S: std::hash::BuildHasher>(
-    spec: &ContainerTargetSpec,
-    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
-    view: &WorkspaceRenderView<'_>,
-) -> bool {
-    view.all_sessions.iter().any(|sess| {
-        open_sessions
-            .get(&sess.session_id)
-            .is_some_and(|existing| existing.matches_session(spec))
-    })
+struct ContainersSidebarCtx {
+    theme: Arc<ResolvedTheme>,
+    i18n: Arc<I18nSnapshot>,
+    config: ContainersPluginConfig,
+    active_source: DiscoverySource,
+    active_open_targets: Vec<ContainerTargetSpec>,
+    in_flight_actions: HashSet<String>,
+    port_forwards: Vec<PortForwardEntry>,
+    split_enabled: bool,
+    sidebar_row_py: f32,
+    card_pad: f32,
+    motion: MotionPolicy,
+    sink: HostActionSink,
+}
+
+impl ContainersSidebarCtx {
+    fn has_open_session(&self, spec: &ContainerTargetSpec) -> bool {
+        self.active_open_targets
+            .iter()
+            .any(|existing| existing.matches_session(spec))
+    }
+}
+
+enum ContainersSidebarItem {
+    FeedbackBanner(ActionFeedback),
+    PortForwardsPanel,
+    RemoteErrorBanner(String),
+    InitialRefreshing,
+    NoneAvailableEmpty {
+        title: SharedString,
+        desc: SharedString,
+        is_remote: bool,
+    },
+    SectionHeader {
+        title: SharedString,
+        count: usize,
+        top_gap: bool,
+    },
+    MutedNotice(SharedString),
+    WarningBanner {
+        id: SharedString,
+        msg: SharedString,
+    },
+    ComposeGroupLabel(SharedString),
+    ContainerCard {
+        container: ContainerInfo,
+        row_idx: usize,
+    },
+    KubeContextChips {
+        contexts: Vec<String>,
+        active_ctx: String,
+    },
+    KubeNamespaceChips {
+        namespaces: Vec<String>,
+        selected_ns: Option<String>,
+        all_namespaces: bool,
+    },
+    KubePodCard {
+        pod: KubePodInfo,
+        pod_idx: usize,
+    },
+    NoMatches(SharedString),
 }
 
 /// Renders the collapsible Containers sidebar panel.
@@ -216,62 +270,38 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
 
     controls_bar = controls_bar.child(filter_chips);
 
-    // Scrollable body
-    let mut scroll = div()
-        .id("containers-sidebar-scroll")
-        .flex_1()
-        .min_h(px(0.0))
-        .w_full()
-        .overflow_y_scroll()
-        .py(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(12.0));
+    // Pre-resolve open container session targets in the current window once (O(S) instead of O(C * S)).
+    let active_open_targets: Vec<ContainerTargetSpec> = view
+        .all_sessions
+        .iter()
+        .filter_map(|sess| open_sessions.get(&sess.session_id).cloned())
+        .collect();
+
+    // Flatten scrollable body into virtualized `DynamicList` items so off-screen container/pod
+    // cards never allocate GPUI elements, parse ports, or run text layout during scroll.
+    let mut items: Vec<ContainersSidebarItem> = Vec::new();
+    let mut layout_hasher = std::collections::hash_map::DefaultHasher::new();
+    density.sidebar_row_py.to_bits().hash(&mut layout_hasher);
 
     if let Some(feedback) = action_ctx.feedback {
-        let dismiss_sink = Rc::clone(sink);
-        scroll = scroll.child(
-            div().px(px(8.0)).child(
-                Banner::new("containers-action-feedback", feedback.message.clone(), ct)
-                    .tone(feedback.tone.into_ui_tone())
-                    .dismiss(IconName::Close, move |w, cx| {
-                        dismiss_sink(ACTIONS.message(ContainersUiMsg::DismissFeedback), w, cx);
-                    })
-                    .dismiss_tooltip(view.msg(CoreKey::CommonClose))
-                    .motion(motion),
-            ),
-        );
+        0u8.hash(&mut layout_hasher);
+        items.push(ContainersSidebarItem::FeedbackBanner(feedback.clone()));
     }
 
     if !action_ctx.port_forwards.is_empty() {
-        scroll = scroll.child(render_active_port_forwards_panel(
-            action_ctx.port_forwards,
-            view,
-            theme,
-            motion,
-            sink,
-        ));
+        (1u8, action_ctx.port_forwards.len()).hash(&mut layout_hasher);
+        items.push(ContainersSidebarItem::PortForwardsPanel);
     }
 
     if let Some(err) = snapshot.remote_error.as_deref() {
-        scroll = scroll.child(
-            div().px(px(8.0)).child(
-                Banner::new("containers-remote-error", err.to_string(), ct)
-                    .tone(Tone::Warning)
-                    .motion(motion),
-            ),
-        );
+        2u8.hash(&mut layout_hasher);
+        items.push(ContainersSidebarItem::RemoteErrorBanner(err.to_string()));
     }
 
     let is_initial_load = snapshot.last_refreshed_epoch_secs.is_none();
     if snapshot.refreshing && is_initial_load {
-        scroll = scroll.child(
-            div()
-                .px(px(10.0))
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted)
-                .child(view.msg(ContainersKey::SidebarRefreshing)),
-        );
+        3u8.hash(&mut layout_hasher);
+        items.push(ContainersSidebarItem::InitialRefreshing);
     }
 
     let none_available = !snapshot.docker_available
@@ -280,7 +310,6 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
         && !snapshot.kubectl_available;
 
     if none_available && snapshot.last_refreshed_epoch_secs.is_some() {
-        let retry_sink = Rc::clone(sink);
         let (empty_title, empty_desc) = if let Some(remote) = remote_ref {
             (
                 view.msg(ContainersKey::SidebarRemoteEmptyTitle),
@@ -292,24 +321,12 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
                 view.msg(ContainersKey::SidebarEmptyDesc),
             )
         };
-        scroll = scroll.child(
-            div().px(px(10.0)).py(px(12.0)).child(
-                EmptyState::new(empty_title, ct)
-                    .description(empty_desc)
-                    .icon(if remote_ref.is_some() {
-                        IconName::Server
-                    } else {
-                        IconName::Container
-                    })
-                    .motion(motion)
-                    .action(
-                        view.msg(ContainersKey::SettingsRefreshNow),
-                        move |window, cx| {
-                            retry_sink(ACTIONS.message(ContainersUiMsg::RefreshNow), window, cx);
-                        },
-                    ),
-            ),
-        );
+        4u8.hash(&mut layout_hasher);
+        items.push(ContainersSidebarItem::NoneAvailableEmpty {
+            title: empty_title,
+            desc: empty_desc,
+            is_remote: remote_ref.is_some(),
+        });
     } else {
         let show_docker = matches!(
             ui_state.runtime_filter,
@@ -329,6 +346,7 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
         );
 
         let mut matched_any = false;
+        let mut has_prev_section = !items.is_empty();
 
         if show_docker
             && (snapshot.docker_available
@@ -342,20 +360,18 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
             if !filtered.is_empty() {
                 matched_any = true;
             }
-            scroll = scroll.child(render_runtime_section(
+            push_runtime_section_items(
+                &mut items,
+                &mut layout_hasher,
                 ContainerRuntime::Docker,
                 snapshot.docker_available,
                 snapshot.docker_error.as_deref(),
                 &filtered,
-                config,
-                active_source,
-                open_sessions,
-                action_ctx.in_flight_actions,
+                remote_ref.is_some(),
+                has_prev_section,
                 view,
-                theme,
-                motion,
-                sink,
-            ));
+            );
+            has_prev_section = true;
         }
 
         if show_podman
@@ -370,20 +386,18 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
             if !filtered.is_empty() {
                 matched_any = true;
             }
-            scroll = scroll.child(render_runtime_section(
+            push_runtime_section_items(
+                &mut items,
+                &mut layout_hasher,
                 ContainerRuntime::Podman,
                 snapshot.podman_available,
                 snapshot.podman_error.as_deref(),
                 &filtered,
-                config,
-                active_source,
-                open_sessions,
-                action_ctx.in_flight_actions,
+                remote_ref.is_some(),
+                has_prev_section,
                 view,
-                theme,
-                motion,
-                sink,
-            ));
+            );
+            has_prev_section = true;
         }
 
         if show_nerdctl
@@ -398,20 +412,18 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
             if !filtered.is_empty() {
                 matched_any = true;
             }
-            scroll = scroll.child(render_runtime_section(
+            push_runtime_section_items(
+                &mut items,
+                &mut layout_hasher,
                 ContainerRuntime::Nerdctl,
                 snapshot.nerdctl_available,
                 snapshot.nerdctl_error.as_deref(),
                 &filtered,
-                config,
-                active_source,
-                open_sessions,
-                action_ctx.in_flight_actions,
+                remote_ref.is_some(),
+                has_prev_section,
                 view,
-                theme,
-                motion,
-                sink,
-            ));
+            );
+            has_prev_section = true;
         }
 
         if show_k8s
@@ -422,33 +434,55 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
             if !filtered_pods.is_empty() {
                 matched_any = true;
             }
-            scroll = scroll.child(render_kubernetes_section(
+            push_kubernetes_section_items(
+                &mut items,
+                &mut layout_hasher,
                 snapshot,
                 &filtered_pods,
-                config,
-                active_source,
+                remote_ref.is_some(),
                 kube_selection,
-                open_sessions,
-                action_ctx,
+                has_prev_section,
                 view,
-                theme,
-                motion,
-                sink,
-            ));
+            );
         }
 
         if !query.is_empty() && !matched_any {
             let msg = view.fmt(ContainersKey::sidebar_no_matches(query));
-            scroll = scroll.child(
-                div()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .text_size(ui_rem(11.5))
-                    .text_color(theme.text_muted)
-                    .child(msg),
-            );
+            9u8.hash(&mut layout_hasher);
+            items.push(ContainersSidebarItem::NoMatches(msg));
         }
     }
+
+    let layout_key = layout_hasher.finish();
+    let item_count = items.len();
+    let items_rc = Rc::new(items);
+    let render_ctx = Rc::new(ContainersSidebarCtx {
+        theme: Arc::clone(view.theme),
+        i18n: Arc::clone(view.i18n),
+        config: config.clone(),
+        active_source: active_source.clone(),
+        active_open_targets,
+        in_flight_actions: action_ctx.in_flight_actions.clone(),
+        port_forwards: action_ctx.port_forwards.to_vec(),
+        split_enabled: view.is_plugin_active("pawsh.split_panes"),
+        sidebar_row_py: density.sidebar_row_py,
+        card_pad: density.card_pad,
+        motion,
+        sink: Rc::clone(sink),
+    });
+
+    let scroll = DynamicList::new("containers-sidebar-scroll", item_count, move |idx, _, _| {
+        let Some(item) = items_rc.get(idx) else {
+            return div().into_any_element();
+        };
+        render_containers_sidebar_item(item, &render_ctx)
+    })
+    .estimated_item_height(ui_rem(86.0))
+    .layout_key(layout_key)
+    .flex_1()
+    .min_h(px(0.0))
+    .w_full()
+    .py(px(8.0));
 
     div()
         .id("containers-sidebar-root")
@@ -457,7 +491,7 @@ pub fn render_containers_sidebar<S: std::hash::BuildHasher>(
         .flex_col()
         .child(header)
         .child(controls_bar)
-        .child(scroll.smooth_scroll())
+        .child(scroll)
 }
 
 fn render_source_switcher(
@@ -648,40 +682,33 @@ fn filter_pods<'a>(pods: &'a [KubePodInfo], query_lower: &str) -> Vec<&'a KubePo
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "runtime section renderer accepts runtime metadata, error state, containers, config, active source, open sessions, in-flight actions, view, theme, motion, and sink"
+    reason = "runtime section flattener takes output item vec, hasher, runtime metadata, error state, containers, remote flag, gap flag, and view"
 )]
-fn render_runtime_section<S: std::hash::BuildHasher>(
+fn push_runtime_section_items(
+    out: &mut Vec<ContainersSidebarItem>,
+    hasher: &mut std::collections::hash_map::DefaultHasher,
     runtime: ContainerRuntime,
     available: bool,
     error: Option<&str>,
     containers: &[&ContainerInfo],
-    config: &ContainersPluginConfig,
-    active_source: &DiscoverySource,
-    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
-    in_flight_actions: &HashSet<String>,
+    is_remote: bool,
+    top_gap: bool,
     view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
-) -> AnyElement {
-    let ct = &theme.components;
-    let remote_ref = active_source.remote_ref();
+) {
     let header_key = match runtime {
         ContainerRuntime::Docker => ContainersKey::SidebarSectionDocker,
         ContainerRuntime::Podman => ContainersKey::SidebarSectionPodman,
         ContainerRuntime::Nerdctl => ContainersKey::SidebarSectionNerdctl,
     };
-
-    let mut sec = div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(div().px(px(10.0)).child(
-            SectionHeader::new(view.msg(header_key), ct).trailing(containers.len().to_string()),
-        ));
+    (5u8, runtime as usize, available, containers.len()).hash(hasher);
+    out.push(ContainersSidebarItem::SectionHeader {
+        title: view.msg(header_key),
+        count: containers.len(),
+        top_gap,
+    });
 
     if !available {
-        let msg = if remote_ref.is_some() {
+        let msg = if is_remote {
             view.fmt(ContainersKey::sidebar_remote_not_installed(
                 runtime.default_binary(),
             ))
@@ -690,14 +717,8 @@ fn render_runtime_section<S: std::hash::BuildHasher>(
                 runtime.default_binary(),
             ))
         };
-        sec = sec.child(
-            div()
-                .px(px(12.0))
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted)
-                .child(msg),
-        );
-        return sec.into_any_element();
+        out.push(ContainersSidebarItem::MutedNotice(msg));
+        return;
     }
 
     if let Some(err) = error {
@@ -705,25 +726,18 @@ fn render_runtime_section<S: std::hash::BuildHasher>(
             runtime.display_name(),
             err,
         ));
-        sec = sec.child(
-            div().px(px(8.0)).child(
-                Banner::new(("containers-err", runtime as usize), msg, ct)
-                    .tone(Tone::Warning)
-                    .motion(motion),
-            ),
-        );
-        return sec.into_any_element();
+        out.push(ContainersSidebarItem::WarningBanner {
+            id: SharedString::from(format!("containers-err-{}", runtime as usize)),
+            msg,
+        });
+        return;
     }
 
     if containers.is_empty() {
-        sec = sec.child(
-            div()
-                .px(px(12.0))
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted)
-                .child(view.msg(ContainersKey::SidebarNoContainers)),
-        );
-        return sec.into_any_element();
+        out.push(ContainersSidebarItem::MutedNotice(
+            view.msg(ContainersKey::SidebarNoContainers),
+        ));
+        return;
     }
 
     // Group containers by Compose project (None -> standalone)
@@ -743,61 +757,399 @@ fn render_runtime_section<S: std::hash::BuildHasher>(
                 Some(proj) => view.fmt(ContainersKey::sidebar_compose_group(proj)),
                 None => view.msg(ContainersKey::SidebarUngrouped),
             };
-            sec = sec.child(
-                div()
-                    .px(px(12.0))
-                    .pt(px(2.0))
-                    .text_size(ui_rem(10.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_muted)
-                    .truncate()
-                    .child(group_label),
-            );
+            (6u8, project).hash(hasher);
+            out.push(ContainersSidebarItem::ComposeGroupLabel(group_label));
         }
 
         for container in items {
-            sec = sec.child(render_container_row(
-                container,
+            (
+                7u8,
+                container.state.is_running(),
+                !container.ports.is_empty(),
+                !container.status.is_empty(),
+            )
+                .hash(hasher);
+            out.push(ContainersSidebarItem::ContainerCard {
+                container: (*container).clone(),
                 row_idx,
-                config,
-                active_source,
-                open_sessions,
-                in_flight_actions,
-                view,
-                theme,
-                motion,
-                sink,
-            ));
+            });
             row_idx += 1;
         }
     }
-
-    sec.into_any_element()
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "container row renderer accepts container info, index, config, active source, open sessions, in-flight actions, view, theme, motion, and sink"
+    reason = "Kubernetes section flattener takes output item vec, hasher, snapshot, pods, remote flag, selection, gap flag, and view"
 )]
-fn render_container_row<S: std::hash::BuildHasher>(
+fn push_kubernetes_section_items(
+    out: &mut Vec<ContainersSidebarItem>,
+    hasher: &mut std::collections::hash_map::DefaultHasher,
+    snapshot: &DiscoverySnapshot,
+    pods: &[&KubePodInfo],
+    is_remote: bool,
+    kube_selection: &(Option<String>, Option<String>, bool),
+    top_gap: bool,
+    view: &WorkspaceRenderView<'_>,
+) {
+    (
+        8u8,
+        snapshot.kubectl_available,
+        snapshot.kube_contexts.len(),
+        snapshot.kube_namespaces.len(),
+        pods.len(),
+    )
+        .hash(hasher);
+    out.push(ContainersSidebarItem::SectionHeader {
+        title: view.msg(ContainersKey::SidebarSectionK8s),
+        count: pods.len(),
+        top_gap,
+    });
+
+    if !snapshot.kubectl_available {
+        let msg = if is_remote {
+            view.fmt(ContainersKey::sidebar_remote_not_installed("kubectl"))
+        } else {
+            view.fmt(ContainersKey::sidebar_not_installed("kubectl"))
+        };
+        out.push(ContainersSidebarItem::MutedNotice(msg));
+        return;
+    }
+
+    if snapshot.kube_contexts.is_empty() {
+        if let Some(err) = snapshot.kubectl_error.as_deref() {
+            let msg = view.fmt(ContainersKey::sidebar_daemon_offline("kubectl", err));
+            out.push(ContainersSidebarItem::WarningBanner {
+                id: SharedString::new_static("k8s-ctx-error"),
+                msg,
+            });
+        } else {
+            out.push(ContainersSidebarItem::MutedNotice(
+                view.msg(ContainersKey::SidebarNoContexts),
+            ));
+        }
+        return;
+    }
+
+    out.push(ContainersSidebarItem::KubeContextChips {
+        contexts: snapshot
+            .kube_contexts
+            .iter()
+            .map(|c| c.name.clone())
+            .collect(),
+        active_ctx: snapshot.current_context.clone().unwrap_or_default(),
+    });
+
+    let (_, selected_ns, all_namespaces) = kube_selection;
+    out.push(ContainersSidebarItem::KubeNamespaceChips {
+        namespaces: snapshot.kube_namespaces.clone(),
+        selected_ns: selected_ns.clone(),
+        all_namespaces: *all_namespaces,
+    });
+
+    if let Some(err) = snapshot.kubectl_error.as_deref() {
+        let msg = view.fmt(ContainersKey::sidebar_daemon_offline("kubectl", err));
+        out.push(ContainersSidebarItem::WarningBanner {
+            id: SharedString::new_static("k8s-pods-error"),
+            msg,
+        });
+    }
+
+    if pods.is_empty() {
+        out.push(ContainersSidebarItem::MutedNotice(
+            view.msg(ContainersKey::SidebarNoPods),
+        ));
+        return;
+    }
+
+    for (idx, pod) in pods.iter().enumerate() {
+        (10u8, pod.containers.len()).hash(hasher);
+        out.push(ContainersSidebarItem::KubePodCard {
+            pod: (*pod).clone(),
+            pod_idx: idx,
+        });
+    }
+}
+
+fn render_containers_sidebar_item(
+    item: &ContainersSidebarItem,
+    ctx: &ContainersSidebarCtx,
+) -> AnyElement {
+    let theme = ctx.theme.as_ref();
+    let ct = &theme.components;
+    let i18n = ctx.i18n.as_ref();
+    let motion = ctx.motion;
+    let sink = &ctx.sink;
+
+    match item {
+        ContainersSidebarItem::FeedbackBanner(feedback) => {
+            let dismiss_sink = Rc::clone(sink);
+            div()
+                .w_full()
+                .px(px(8.0))
+                .pb(px(12.0))
+                .child(
+                    Banner::new("containers-action-feedback", feedback.message.clone(), ct)
+                        .tone(feedback.tone.into_ui_tone())
+                        .dismiss(IconName::Close, move |w, cx| {
+                            dismiss_sink(ACTIONS.message(ContainersUiMsg::DismissFeedback), w, cx);
+                        })
+                        .dismiss_tooltip(I18nUiExt::msg(i18n, CoreKey::CommonClose))
+                        .motion(motion),
+                )
+                .into_any_element()
+        }
+        ContainersSidebarItem::PortForwardsPanel => div()
+            .w_full()
+            .pb(px(12.0))
+            .child(render_active_port_forwards_panel_with_i18n(
+                &ctx.port_forwards,
+                i18n,
+                ctx.card_pad,
+                theme,
+                motion,
+                sink,
+            ))
+            .into_any_element(),
+        ContainersSidebarItem::RemoteErrorBanner(err) => div()
+            .w_full()
+            .px(px(8.0))
+            .pb(px(12.0))
+            .child(
+                Banner::new("containers-remote-error", err.clone(), ct)
+                    .tone(Tone::Warning)
+                    .motion(motion),
+            )
+            .into_any_element(),
+        ContainersSidebarItem::InitialRefreshing => div()
+            .w_full()
+            .px(px(10.0))
+            .pb(px(12.0))
+            .text_size(ui_rem(11.0))
+            .text_color(theme.text_muted)
+            .child(I18nUiExt::msg(i18n, ContainersKey::SidebarRefreshing))
+            .into_any_element(),
+        ContainersSidebarItem::NoneAvailableEmpty {
+            title,
+            desc,
+            is_remote,
+        } => {
+            let retry_sink = Rc::clone(sink);
+            div()
+                .w_full()
+                .px(px(10.0))
+                .py(px(12.0))
+                .child(
+                    EmptyState::new(title.clone(), ct)
+                        .description(desc.clone())
+                        .icon(if *is_remote {
+                            IconName::Server
+                        } else {
+                            IconName::Container
+                        })
+                        .motion(motion)
+                        .action(
+                            I18nUiExt::msg(i18n, ContainersKey::SettingsRefreshNow),
+                            move |window, cx| {
+                                retry_sink(
+                                    ACTIONS.message(ContainersUiMsg::RefreshNow),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ),
+                )
+                .into_any_element()
+        }
+        ContainersSidebarItem::SectionHeader {
+            title,
+            count,
+            top_gap,
+        } => {
+            let mut wrap = div().w_full().px(px(10.0)).pb(px(4.0));
+            if *top_gap {
+                wrap = wrap.pt(px(8.0));
+            }
+            wrap.child(SectionHeader::new(title.clone(), ct).trailing(count.to_string()))
+                .into_any_element()
+        }
+        ContainersSidebarItem::MutedNotice(msg) => div()
+            .w_full()
+            .px(px(12.0))
+            .pb(px(4.0))
+            .text_size(ui_rem(11.0))
+            .text_color(theme.text_muted)
+            .child(msg.clone())
+            .into_any_element(),
+        ContainersSidebarItem::WarningBanner { id, msg } => div()
+            .w_full()
+            .px(px(8.0))
+            .pb(px(6.0))
+            .child(
+                Banner::new(id.clone(), msg.clone(), ct)
+                    .tone(Tone::Warning)
+                    .motion(motion),
+            )
+            .into_any_element(),
+        ContainersSidebarItem::ComposeGroupLabel(label) => div()
+            .w_full()
+            .px(px(12.0))
+            .pt(px(2.0))
+            .pb(px(4.0))
+            .text_size(ui_rem(10.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_muted)
+            .truncate()
+            .child(label.clone())
+            .into_any_element(),
+        ContainersSidebarItem::ContainerCard { container, row_idx } => div()
+            .w_full()
+            .pb(px(4.0))
+            .child(render_container_row(container, *row_idx, ctx))
+            .into_any_element(),
+        ContainersSidebarItem::KubeContextChips {
+            contexts,
+            active_ctx,
+        } => {
+            let mut ctx_row = div()
+                .w_full()
+                .px(px(8.0))
+                .pb(px(6.0))
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0));
+            for (idx, ctx_name) in contexts.iter().enumerate() {
+                let is_selected = ctx_name == active_ctx;
+                let target_name = ctx_name.clone();
+                let ctx_sink = Rc::clone(sink);
+                ctx_row = ctx_row.child(
+                    Chip::new(("k8s-ctx-chip", idx), ctx_name.clone(), ct)
+                        .size(ControlSize::Xs)
+                        .max_width(180.0)
+                        .active(is_selected)
+                        .tone(if is_selected {
+                            Tone::Accent
+                        } else {
+                            Tone::Neutral
+                        })
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            ctx_sink(
+                                ACTIONS.message(ContainersUiMsg::SelectKubeContext(
+                                    target_name.clone(),
+                                )),
+                                window,
+                                cx,
+                            );
+                        }),
+                );
+            }
+            ctx_row.into_any_element()
+        }
+        ContainersSidebarItem::KubeNamespaceChips {
+            namespaces,
+            selected_ns,
+            all_namespaces,
+        } => {
+            let mut ns_row = div()
+                .w_full()
+                .px(px(8.0))
+                .pb(px(6.0))
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0));
+            let all_ns_sink = Rc::clone(sink);
+            ns_row = ns_row.child(
+                Chip::new(
+                    "k8s-ns-all",
+                    I18nUiExt::msg(i18n, ContainersKey::SidebarAllNamespaces),
+                    ct,
+                )
+                .size(ControlSize::Xs)
+                .active(*all_namespaces)
+                .tone(if *all_namespaces {
+                    Tone::Accent
+                } else {
+                    Tone::Neutral
+                })
+                .motion(motion)
+                .on_click(move |window, cx| {
+                    all_ns_sink(
+                        ACTIONS.message(ContainersUiMsg::ToggleAllNamespaces),
+                        window,
+                        cx,
+                    );
+                }),
+            );
+            for (idx, ns) in namespaces.iter().enumerate() {
+                let selected = !*all_namespaces && selected_ns.as_deref() == Some(ns.as_str());
+                let ns_clone = ns.clone();
+                let ns_sink = Rc::clone(sink);
+                ns_row = ns_row.child(
+                    Chip::new(("k8s-ns-chip", idx), ns.clone(), ct)
+                        .size(ControlSize::Xs)
+                        .max_width(180.0)
+                        .active(selected)
+                        .tone(if selected {
+                            Tone::Accent
+                        } else {
+                            Tone::Neutral
+                        })
+                        .motion(motion)
+                        .on_click(move |window, cx| {
+                            ns_sink(
+                                ACTIONS.message(ContainersUiMsg::SelectKubeNamespace(Some(
+                                    ns_clone.clone(),
+                                ))),
+                                window,
+                                cx,
+                            );
+                        }),
+                );
+            }
+            ns_row.into_any_element()
+        }
+        ContainersSidebarItem::KubePodCard { pod, pod_idx } => div()
+            .w_full()
+            .pb(px(6.0))
+            .child(render_pod_card(pod, *pod_idx, ctx))
+            .into_any_element(),
+        ContainersSidebarItem::NoMatches(msg) => div()
+            .w_full()
+            .px(px(12.0))
+            .py(px(8.0))
+            .text_size(ui_rem(11.5))
+            .text_color(theme.text_muted)
+            .child(msg.clone())
+            .into_any_element(),
+    }
+}
+
+fn render_container_row(
     container: &ContainerInfo,
     row_idx: usize,
-    config: &ContainersPluginConfig,
-    active_source: &DiscoverySource,
-    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
-    in_flight_actions: &HashSet<String>,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
+    ctx: &ContainersSidebarCtx,
 ) -> AnyElement {
+    let theme = ctx.theme.as_ref();
     let ct = &theme.components;
+    let i18n = ctx.i18n.as_ref();
+    let config = &ctx.config;
+    let active_source = &ctx.active_source;
+    let motion = ctx.motion;
+    let sink = &ctx.sink;
+
     let tone = container_state_tone(container.state);
-    let state_label = view.msg(container.state.message_key());
+    let state_label = I18nUiExt::msg(i18n, container.state.message_key());
     let elem_id = (container.runtime as usize) * 10_000 + row_idx;
     let remote_ref = active_source.remote_ref();
     let target = ManagedTarget::from_container(container);
-    let is_busy = in_flight_actions.contains(&target.unique_key(active_source));
+    let is_busy = ctx
+        .in_flight_actions
+        .contains(&target.unique_key(active_source));
     let published_ports = parse_published_ports(&container.ports);
 
     let exec_spec =
@@ -805,8 +1157,8 @@ fn render_container_row<S: std::hash::BuildHasher>(
     let split_target = exec_spec.to_session_target();
     let logs_spec =
         container.to_target_spec_for_source(ContainerSessionMode::Logs, config, remote_ref);
-    let exec_open = has_open_session_in_window(&exec_spec, open_sessions, view);
-    let logs_open = has_open_session_in_window(&logs_spec, open_sessions, view);
+    let exec_open = ctx.has_open_session(&exec_spec);
+    let logs_open = ctx.has_open_session(&logs_spec);
 
     let exec_sink = Rc::clone(sink);
     let split_sink = Rc::clone(sink);
@@ -824,24 +1176,27 @@ fn render_container_row<S: std::hash::BuildHasher>(
 
     let mut primary_btns = div().flex().flex_row().items_center().gap(px(4.0));
 
-    let split_enabled = view.is_plugin_active("pawsh.split_panes");
+    let split_enabled = ctx.split_enabled;
 
     if container.state.is_running() {
         primary_btns = primary_btns.child(
             Button::new(
                 ("ctr-exec", elem_id),
-                view.msg(ContainersKey::SidebarActionExec),
+                I18nUiExt::msg(i18n, ContainersKey::SidebarActionExec),
                 ct,
             )
             .variant(ButtonVariant::Subtle)
             .size(ControlSize::Xs)
             .icon(IconName::Terminal)
             .selected(exec_open)
-            .tooltip(view.msg(if exec_open {
-                ContainersKey::TooltipSwitchExecShell
-            } else {
-                ContainersKey::TooltipExecShell
-            }))
+            .tooltip(I18nUiExt::msg(
+                i18n,
+                if exec_open {
+                    ContainersKey::TooltipSwitchExecShell
+                } else {
+                    ContainersKey::TooltipExecShell
+                },
+            ))
             .motion(motion)
             .on_click(move |window, cx| {
                 cx.stop_propagation();
@@ -858,7 +1213,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                     .variant(ButtonVariant::Ghost)
                     .box_size(20.0)
                     .icon_size(12.0)
-                    .tooltip(view.msg(ContainersKey::TooltipExecSplit))
+                    .tooltip(I18nUiExt::msg(i18n, ContainersKey::TooltipExecSplit))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -878,17 +1233,20 @@ fn render_container_row<S: std::hash::BuildHasher>(
     primary_btns = primary_btns.child(
         Button::new(
             ("ctr-logs", elem_id),
-            view.msg(ContainersKey::SidebarActionLogs),
+            I18nUiExt::msg(i18n, ContainersKey::SidebarActionLogs),
             ct,
         )
         .variant(ButtonVariant::Ghost)
         .size(ControlSize::Xs)
         .selected(logs_open)
-        .tooltip(view.msg(if logs_open {
-            ContainersKey::TooltipSwitchLogs
-        } else {
-            ContainersKey::TooltipStreamLogs
-        }))
+        .tooltip(I18nUiExt::msg(
+            i18n,
+            if logs_open {
+                ContainersKey::TooltipSwitchLogs
+            } else {
+                ContainersKey::TooltipStreamLogs
+            },
+        ))
         .motion(motion)
         .on_click(move |window, cx| {
             cx.stop_propagation();
@@ -917,7 +1275,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                     .box_size(20.0)
                     .icon_size(12.0)
                     .disabled(is_busy)
-                    .tooltip(view.msg(ContainersKey::ActionStop))
+                    .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStop))
                     .motion(motion)
                     .on_click(move |w, cx| {
                         cx.stop_propagation();
@@ -938,7 +1296,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                     .box_size(20.0)
                     .icon_size(12.0)
                     .disabled(is_busy)
-                    .tooltip(view.msg(ContainersKey::ActionRestart))
+                    .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionRestart))
                     .motion(motion)
                     .on_click(move |w, cx| {
                         cx.stop_propagation();
@@ -963,7 +1321,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                 .box_size(20.0)
                 .icon_size(12.0)
                 .disabled(is_busy)
-                .tooltip(view.msg(ContainersKey::ActionStart))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStart))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -996,7 +1354,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                 .variant(ButtonVariant::Ghost)
                 .box_size(20.0)
                 .icon_size(12.0)
-                .tooltip(view.msg(ContainersKey::ActionStats))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStats))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -1015,7 +1373,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                 .variant(ButtonVariant::Ghost)
                 .box_size(20.0)
                 .icon_size(12.0)
-                .tooltip(view.msg(ContainersKey::ActionInspect))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionInspect))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -1040,7 +1398,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                 .variant(ButtonVariant::Ghost)
                 .box_size(20.0)
                 .icon_size(12.0)
-                .tooltip(view.msg(ContainersKey::ActionPorts))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionPorts))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -1063,7 +1421,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
             .box_size(20.0)
             .icon_size(12.0)
             .disabled(is_busy)
-            .tooltip(view.msg(ContainersKey::ActionRemove))
+            .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionRemove))
             .motion(motion)
             .on_click(move |w, cx| {
                 cx.stop_propagation();
@@ -1090,7 +1448,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
         .id(("container-card", elem_id))
         .mx(ui_rem(8.0))
         .px(ui_rem(8.0))
-        .py(ui_rem(view.density().sidebar_row_py))
+        .py(ui_rem(ctx.sidebar_row_py))
         .rounded(ui_rem(ct.radius_sm))
         .bg(theme.control_bg)
         .border_1()
@@ -1185,7 +1543,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                 .variant(ButtonVariant::Ghost)
                 .box_size(18.0)
                 .icon_size(11.0)
-                .tooltip(view.msg(ContainersKey::ActionCopyUrl))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionCopyUrl))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -1205,7 +1563,7 @@ fn render_container_row<S: std::hash::BuildHasher>(
                     .variant(ButtonVariant::Ghost)
                     .box_size(18.0)
                     .icon_size(11.0)
-                    .tooltip(view.msg(ContainersKey::ActionOpenBrowser))
+                    .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionOpenBrowser))
                     .motion(motion)
                     .on_click(move |w, cx| {
                         cx.stop_propagation();
@@ -1233,230 +1591,28 @@ fn render_container_row<S: std::hash::BuildHasher>(
     card.child(actions).into_any_element()
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Kubernetes section renderer accepts snapshot, pods, config, active source, selection, open sessions, action context, view, theme, motion, and sink"
-)]
-fn render_kubernetes_section<S: std::hash::BuildHasher>(
-    snapshot: &DiscoverySnapshot,
-    pods: &[&KubePodInfo],
-    config: &ContainersPluginConfig,
-    active_source: &DiscoverySource,
-    kube_selection: &(Option<String>, Option<String>, bool),
-    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
-    action_ctx: &SidebarActionContext<'_>,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
-) -> AnyElement {
+fn render_pod_card(pod: &KubePodInfo, pod_idx: usize, ctx: &ContainersSidebarCtx) -> AnyElement {
+    let theme = ctx.theme.as_ref();
     let ct = &theme.components;
-    let remote_ref = active_source.remote_ref();
-    let mut sec = div().flex().flex_col().gap(px(6.0)).child(
-        div().px(px(10.0)).child(
-            SectionHeader::new(view.msg(ContainersKey::SidebarSectionK8s), ct)
-                .trailing(pods.len().to_string()),
-        ),
-    );
+    let i18n = ctx.i18n.as_ref();
+    let config = &ctx.config;
+    let active_source = &ctx.active_source;
+    let motion = ctx.motion;
+    let sink = &ctx.sink;
 
-    if !snapshot.kubectl_available {
-        let msg = if remote_ref.is_some() {
-            view.fmt(ContainersKey::sidebar_remote_not_installed("kubectl"))
-        } else {
-            view.fmt(ContainersKey::sidebar_not_installed("kubectl"))
-        };
-        sec = sec.child(
-            div()
-                .px(px(12.0))
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted)
-                .child(msg),
-        );
-        return sec.into_any_element();
-    }
-
-    if snapshot.kube_contexts.is_empty() {
-        if let Some(err) = snapshot.kubectl_error.as_deref() {
-            let msg = view.fmt(ContainersKey::sidebar_daemon_offline("kubectl", err));
-            sec = sec.child(
-                div().px(px(8.0)).child(
-                    Banner::new("k8s-ctx-error", msg, ct)
-                        .tone(Tone::Warning)
-                        .motion(motion),
-                ),
-            );
-        } else {
-            sec = sec.child(
-                div()
-                    .px(px(12.0))
-                    .text_size(ui_rem(11.0))
-                    .text_color(theme.text_muted)
-                    .child(view.msg(ContainersKey::SidebarNoContexts)),
-            );
-        }
-        return sec.into_any_element();
-    }
-
-    // Context switcher chips
-    let active_ctx = snapshot.current_context.as_deref().unwrap_or("");
-    let mut ctx_row = div()
-        .px(px(8.0))
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(4.0));
-    for (idx, ctx_item) in snapshot.kube_contexts.iter().enumerate() {
-        let is_selected = ctx_item.name == active_ctx;
-        let ctx_name = ctx_item.name.clone();
-        let ctx_sink = Rc::clone(sink);
-        ctx_row = ctx_row.child(
-            Chip::new(("k8s-ctx-chip", idx), ctx_item.name.clone(), ct)
-                .size(ControlSize::Xs)
-                .max_width(180.0)
-                .active(is_selected)
-                .tone(if is_selected {
-                    Tone::Accent
-                } else {
-                    Tone::Neutral
-                })
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    ctx_sink(
-                        ACTIONS.message(ContainersUiMsg::SelectKubeContext(ctx_name.clone())),
-                        window,
-                        cx,
-                    );
-                }),
-        );
-    }
-    sec = sec.child(ctx_row);
-
-    // Namespace filter chips (All NS + discovered namespaces)
-    let (_, selected_ns, all_namespaces) = kube_selection;
-    let mut ns_row = div()
-        .px(px(8.0))
-        .flex()
-        .flex_row()
-        .flex_wrap()
-        .items_center()
-        .gap(px(4.0));
-    let all_ns_sink = Rc::clone(sink);
-    ns_row = ns_row.child(
-        Chip::new(
-            "k8s-ns-all",
-            view.msg(ContainersKey::SidebarAllNamespaces),
-            ct,
-        )
-        .size(ControlSize::Xs)
-        .active(*all_namespaces)
-        .tone(if *all_namespaces {
-            Tone::Accent
-        } else {
-            Tone::Neutral
-        })
-        .motion(motion)
-        .on_click(move |window, cx| {
-            all_ns_sink(
-                ACTIONS.message(ContainersUiMsg::ToggleAllNamespaces),
-                window,
-                cx,
-            );
-        }),
-    );
-    for (idx, ns) in snapshot.kube_namespaces.iter().enumerate() {
-        let selected = !*all_namespaces && selected_ns.as_deref() == Some(ns.as_str());
-        let ns_clone = ns.clone();
-        let ns_sink = Rc::clone(sink);
-        ns_row = ns_row.child(
-            Chip::new(("k8s-ns-chip", idx), ns.clone(), ct)
-                .size(ControlSize::Xs)
-                .max_width(180.0)
-                .active(selected)
-                .tone(if selected {
-                    Tone::Accent
-                } else {
-                    Tone::Neutral
-                })
-                .motion(motion)
-                .on_click(move |window, cx| {
-                    ns_sink(
-                        ACTIONS
-                            .message(ContainersUiMsg::SelectKubeNamespace(Some(ns_clone.clone()))),
-                        window,
-                        cx,
-                    );
-                }),
-        );
-    }
-    sec = sec.child(ns_row);
-
-    if let Some(err) = snapshot.kubectl_error.as_deref() {
-        let msg = view.fmt(ContainersKey::sidebar_daemon_offline("kubectl", err));
-        sec = sec.child(
-            div().px(px(8.0)).child(
-                Banner::new("k8s-pods-error", msg, ct)
-                    .tone(Tone::Warning)
-                    .motion(motion),
-            ),
-        );
-    }
-
-    if pods.is_empty() {
-        sec = sec.child(
-            div()
-                .px(px(12.0))
-                .text_size(ui_rem(11.0))
-                .text_color(theme.text_muted)
-                .child(view.msg(ContainersKey::SidebarNoPods)),
-        );
-        return sec.into_any_element();
-    }
-
-    for (idx, pod) in pods.iter().enumerate() {
-        sec = sec.child(render_pod_card(
-            pod,
-            idx,
-            config,
-            active_source,
-            open_sessions,
-            action_ctx,
-            view,
-            theme,
-            motion,
-            sink,
-        ));
-    }
-
-    sec.into_any_element()
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "pod card renderer accepts pod info, index, config, active source, open sessions, action context, view, theme, motion, and sink"
-)]
-fn render_pod_card<S: std::hash::BuildHasher>(
-    pod: &KubePodInfo,
-    pod_idx: usize,
-    config: &ContainersPluginConfig,
-    active_source: &DiscoverySource,
-    open_sessions: &HashMap<SessionId, ContainerTargetSpec, S>,
-    action_ctx: &SidebarActionContext<'_>,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
-) -> AnyElement {
-    let ct = &theme.components;
     let tone = pod_phase_tone(pod.phase);
-    let badge_text = format!("{} {}", view.msg(pod.phase.message_key()), pod.ready);
+    let badge_text = format!(
+        "{} {}",
+        I18nUiExt::msg(i18n, pod.phase.message_key()),
+        pod.ready
+    );
     let remote_ref = active_source.remote_ref();
     let target = ManagedTarget::from_pod(pod);
-    let is_busy = action_ctx
+    let is_busy = ctx
         .in_flight_actions
         .contains(&target.unique_key(active_source));
     let pod_ctx = (!pod.context.trim().is_empty()).then_some(pod.context.as_str());
-    let active_pf_count = action_ctx
+    let active_pf_count = ctx
         .port_forwards
         .iter()
         .filter(|pf| {
@@ -1492,7 +1648,7 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                 .box_size(20.0)
                 .icon_size(12.0)
                 .active(active_pf_count > 0)
-                .tooltip(view.msg(ContainersKey::ActionPortForward))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionPortForward))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -1512,7 +1668,7 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                 .variant(ButtonVariant::Ghost)
                 .box_size(20.0)
                 .icon_size(12.0)
-                .tooltip(view.msg(ContainersKey::ActionStats))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStats))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -1531,7 +1687,7 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                 .variant(ButtonVariant::Ghost)
                 .box_size(20.0)
                 .icon_size(12.0)
-                .tooltip(view.msg(ContainersKey::ActionInspect))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionInspect))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -1551,7 +1707,7 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                 .box_size(20.0)
                 .icon_size(12.0)
                 .disabled(is_busy)
-                .tooltip(view.msg(ContainersKey::ActionDeletePod))
+                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionDeletePod))
                 .motion(motion)
                 .on_click(move |w, cx| {
                     cx.stop_propagation();
@@ -1586,7 +1742,7 @@ fn render_pod_card<S: std::hash::BuildHasher>(
         .id(("k8s-pod-card", pod_idx))
         .mx(ui_rem(8.0))
         .px(ui_rem(8.0))
-        .py(ui_rem(view.density().sidebar_row_py))
+        .py(ui_rem(ctx.sidebar_row_py))
         .rounded(ui_rem(ct.radius_sm))
         .bg(theme.control_bg)
         .border_1()
@@ -1645,8 +1801,8 @@ fn render_pod_card<S: std::hash::BuildHasher>(
         );
         let logs_spec =
             pod.to_target_spec_for_source(single_c, ContainerSessionMode::Logs, config, remote_ref);
-        let exec_open = has_open_session_in_window(&exec_spec, open_sessions, view);
-        let logs_open = has_open_session_in_window(&logs_spec, open_sessions, view);
+        let exec_open = ctx.has_open_session(&exec_spec);
+        let logs_open = ctx.has_open_session(&logs_spec);
         let exec_sink = Rc::clone(sink);
         let logs_sink = Rc::clone(sink);
         card = card.child(
@@ -1667,18 +1823,21 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                         .child(
                             Button::new(
                                 ("pod-exec", pod_idx),
-                                view.msg(ContainersKey::SidebarActionExec),
+                                I18nUiExt::msg(i18n, ContainersKey::SidebarActionExec),
                                 ct,
                             )
                             .variant(ButtonVariant::Subtle)
                             .size(ControlSize::Xs)
                             .icon(IconName::Terminal)
                             .selected(exec_open)
-                            .tooltip(view.msg(if exec_open {
-                                ContainersKey::TooltipSwitchExecShell
-                            } else {
-                                ContainersKey::TooltipExecShell
-                            }))
+                            .tooltip(I18nUiExt::msg(
+                                i18n,
+                                if exec_open {
+                                    ContainersKey::TooltipSwitchExecShell
+                                } else {
+                                    ContainersKey::TooltipExecShell
+                                },
+                            ))
                             .motion(motion)
                             .on_click(move |window, cx| {
                                 exec_sink(
@@ -1693,17 +1852,20 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                         .child(
                             Button::new(
                                 ("pod-logs", pod_idx),
-                                view.msg(ContainersKey::SidebarActionLogs),
+                                I18nUiExt::msg(i18n, ContainersKey::SidebarActionLogs),
                                 ct,
                             )
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Xs)
                             .selected(logs_open)
-                            .tooltip(view.msg(if logs_open {
-                                ContainersKey::TooltipSwitchLogs
-                            } else {
-                                ContainersKey::TooltipStreamLogs
-                            }))
+                            .tooltip(I18nUiExt::msg(
+                                i18n,
+                                if logs_open {
+                                    ContainersKey::TooltipSwitchLogs
+                                } else {
+                                    ContainersKey::TooltipStreamLogs
+                                },
+                            ))
                             .motion(motion)
                             .on_click(move |window, cx| {
                                 logs_sink(
@@ -1742,8 +1904,8 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                 config,
                 remote_ref,
             );
-            let exec_open = has_open_session_in_window(&exec_spec, open_sessions, view);
-            let logs_open = has_open_session_in_window(&logs_spec, open_sessions, view);
+            let exec_open = ctx.has_open_session(&exec_spec);
+            let logs_open = ctx.has_open_session(&logs_spec);
             let exec_sink = Rc::clone(sink);
             let logs_sink = Rc::clone(sink);
             let elem_key = pod_idx * 32 + c_idx;
@@ -1774,17 +1936,20 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                             .child(
                                 Button::new(
                                     ("pod-c-exec", elem_key),
-                                    view.msg(ContainersKey::SidebarActionExec),
+                                    I18nUiExt::msg(i18n, ContainersKey::SidebarActionExec),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Subtle)
                                 .size(ControlSize::Xs)
                                 .selected(exec_open)
-                                .tooltip(view.msg(if exec_open {
-                                    ContainersKey::TooltipSwitchExecShell
-                                } else {
-                                    ContainersKey::TooltipExecShell
-                                }))
+                                .tooltip(I18nUiExt::msg(
+                                    i18n,
+                                    if exec_open {
+                                        ContainersKey::TooltipSwitchExecShell
+                                    } else {
+                                        ContainersKey::TooltipExecShell
+                                    },
+                                ))
                                 .motion(motion)
                                 .on_click(move |window, cx| {
                                     exec_sink(
@@ -1799,17 +1964,20 @@ fn render_pod_card<S: std::hash::BuildHasher>(
                             .child(
                                 Button::new(
                                     ("pod-c-logs", elem_key),
-                                    view.msg(ContainersKey::SidebarActionLogs),
+                                    I18nUiExt::msg(i18n, ContainersKey::SidebarActionLogs),
                                     ct,
                                 )
                                 .variant(ButtonVariant::Ghost)
                                 .size(ControlSize::Xs)
                                 .selected(logs_open)
-                                .tooltip(view.msg(if logs_open {
-                                    ContainersKey::TooltipSwitchLogs
-                                } else {
-                                    ContainersKey::TooltipStreamLogs
-                                }))
+                                .tooltip(I18nUiExt::msg(
+                                    i18n,
+                                    if logs_open {
+                                        ContainersKey::TooltipSwitchLogs
+                                    } else {
+                                        ContainersKey::TooltipStreamLogs
+                                    },
+                                ))
                                 .motion(motion)
                                 .on_click(move |window, cx| {
                                     logs_sink(

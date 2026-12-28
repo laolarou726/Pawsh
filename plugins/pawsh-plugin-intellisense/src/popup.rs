@@ -13,15 +13,15 @@ use crate::types::{
 };
 use crate::{IntelliSenseMsg, PLUGIN_ID};
 use gpui_kit::{
-    AnimationExt, AnyElement, Bounds, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, div,
-    point, px, size, transparent_black,
+    AnimationExt, AnyElement, Bounds, FontWeight, InteractiveElement, IntoElement,
+    ListSizingBehavior, MouseButton, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, div, point, px, size, transparent_black,
 };
 use pawsh_core::Locale;
 use pawsh_plugin_api::PluginActions;
-use pawsh_ui::components::Badge;
+use pawsh_ui::components::{Badge, VirtualList, VirtualScrollHandle};
 use pawsh_ui::motion::{
-    MotionPolicy, PopoverEdge, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
+    MotionPolicy, PopoverEdge, PrepaintMotionElement, lerp_hsla, with_hover_motion,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
@@ -29,6 +29,7 @@ use pawsh_ui::{
     ResolvedTheme, Tone, UiScale, ViewportScaleMetrics, WhenExt, WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
@@ -749,7 +750,7 @@ pub fn render_pane_completion_popup_v2(
     show_descriptions: bool,
     show_parameter_hints: bool,
     enter_accepts: bool,
-    scroll_handle: &ScrollHandle,
+    scroll_handle: &VirtualScrollHandle,
     ctx: &PaneOverlayContext<'_>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -815,7 +816,7 @@ pub fn render_completion_popup_v2(
     result: &CompletionResult,
     anchor: PopupAnchor,
     options: PopupRenderOptions,
-    scroll_handle: &ScrollHandle,
+    scroll_handle: &VirtualScrollHandle,
     theme: &ResolvedTheme,
     motion: &MotionPolicy,
     on_click: &PopupClickCallback,
@@ -877,32 +878,45 @@ pub fn render_completion_popup_v2(
         0
     };
 
-    let mut rows = div()
-        .id(("intellisense-rows-v2", options.pane_id))
-        .w_full()
-        .max_h(px(max_list_h))
-        .min_h(px(0.0))
-        .overflow_y_scroll()
-        .p(ui_rem(4.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(ROW_GAP));
+    let items_rc: Rc<[CompletionItemV2]> = Rc::from(&result.items[start_offset..]);
+    let item_count = items_rc.len();
+    let theme_arc = Arc::new(theme.clone());
+    let motion_copy = *motion;
+    let click_cb = Rc::clone(on_click);
 
-    for (idx, item) in result.items.iter().enumerate().skip(start_offset) {
-        let is_selected = idx == selected_idx;
-        rows = rows.child(render_completion_row_v2(
-            idx,
-            item,
-            is_selected,
-            show_desc_col,
-            desc_max_w,
-            detail_max_w,
-            locale,
-            theme,
-            motion,
-            Rc::clone(on_click),
-        ));
-    }
+    let rows = VirtualList::uniform_item(
+        ("intellisense-rows-v2", options.pane_id),
+        item_count,
+        ui_rem(ROW_HEIGHT),
+        move |rel_idx, _, _| {
+            let Some(item) = items_rc.get(rel_idx) else {
+                return div().into_any_element();
+            };
+            let idx = start_offset + rel_idx;
+            let is_selected = idx == selected_idx;
+            render_completion_row_v2(
+                idx,
+                item,
+                is_selected,
+                show_desc_col,
+                desc_max_w,
+                detail_max_w,
+                locale,
+                theme_arc.as_ref(),
+                &motion_copy,
+                Rc::clone(&click_cb),
+            )
+            .into_any_element()
+        },
+    )
+    .row_gap(ui_rem(ROW_GAP))
+    .sizing_behavior(ListSizingBehavior::Infer)
+    .motion(*motion)
+    .track_scroll(scroll_handle)
+    .w_full()
+    .max_h(px(max_list_h))
+    .min_h(px(0.0))
+    .p(ui_rem(4.0));
 
     let mut surface = build_popover_shell(
         ("intellisense-popup-surface-v2", options.pane_id),
@@ -920,7 +934,7 @@ pub fn render_completion_popup_v2(
         ));
     }
 
-    surface = surface.child(rows.smooth_scroll_with(scroll_handle));
+    surface = surface.child(rows);
 
     if let Some(sel) = selected_item.filter(|it| item_has_docs_strip(it, options.show_descriptions))
     {

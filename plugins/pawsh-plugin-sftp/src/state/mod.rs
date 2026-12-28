@@ -523,6 +523,15 @@ impl SftpSharedState {
     }
 
     pub fn snapshot_instance(self: &Arc<Self>, key: SftpInstanceKey) -> SftpInstanceSnapshot {
+        self.snapshot_instance_with_revision(key).1
+    }
+
+    /// Captures `(revision, snapshot)` under the `instances` read lock so a cached snapshot can
+    /// never be stamped with a post-mutation revision from a concurrent background task.
+    pub fn snapshot_instance_with_revision(
+        self: &Arc<Self>,
+        key: SftpInstanceKey,
+    ) -> (u64, SftpInstanceSnapshot) {
         let should_load_local = {
             let mut guard = self.instances.write();
             let cfg = self.config.read().clone();
@@ -540,10 +549,13 @@ impl SftpSharedState {
         if should_load_local {
             self.spawn_refresh_local(key);
         }
-        self.instances.read().get(&key).map_or_else(
+        let guard = self.instances.read();
+        let rev = self.revision();
+        let snap = guard.get(&key).map_or_else(
             || SftpSessionPane::new(key, &self.config.read()).snap,
             |p| p.snap.clone(),
-        )
+        );
+        (rev, snap)
     }
 
     // -----------------------------------------------------------------------

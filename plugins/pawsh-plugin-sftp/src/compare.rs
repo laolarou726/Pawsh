@@ -9,21 +9,23 @@ use crate::state::{
 };
 use crate::transfer_ops::format_sftp_error;
 use gpui_kit::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, IntoElement, ListSizingBehavior, ParentElement, SharedString, Styled, div, px,
 };
-use pawsh_core::{CoreKey, format_bytes};
+use pawsh_core::{CoreKey, I18nSnapshot, format_bytes};
 use pawsh_ssh::{
     CompareEntry, CompareMethod, CompareStatus, DEFAULT_MTIME_TOLERANCE_SECS, FolderCompareOptions,
     FolderCompareReport, PlannedSyncAction, SftpDirEntry, SftpError, SftpFileKind, SftpMetadata,
     SyncDirection, TransferCancelToken, compare_folders, join_remote_path,
 };
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, EmptyState, Modal,
+    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, EmptyState, Modal, VirtualList,
 };
-use pawsh_ui::motion::SmoothScrollExt;
+use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
-use pawsh_ui::{ControlSize, HostActionSink, IconName, Tone, WorkspaceRenderView, render_icon};
+use pawsh_ui::{
+    ControlSize, HostActionSink, I18nUiExt, IconName, ResolvedTheme, Tone, WorkspaceRenderView,
+    render_icon,
+};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -580,7 +582,13 @@ pub fn render_compare_modal(
             );
         body_col = body_col.child(summary_row);
 
-        let file_rows: Vec<&CompareEntry> = report.entries.iter().filter(|e| !e.is_dir).collect();
+        let file_rows: Rc<[CompareEntry]> = report
+            .entries
+            .iter()
+            .filter(|e| !e.is_dir)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
         if file_rows.is_empty() {
             body_col = body_col.child(
                 EmptyState::new(view.msg(SftpKey::CompareEmpty), ct)
@@ -588,22 +596,39 @@ pub fn render_compare_modal(
                     .motion(motion),
             );
         } else {
-            let mut table = div()
-                .id(SharedString::from(format!("sftp-{slug}-cmp-table")))
-                .w_full()
-                .max_h(ui_rem(320.0))
-                .overflow_y_scroll()
-                .rounded(px(ct.radius_sm))
-                .border_1()
-                .border_color(theme.divider_hairline)
-                .bg(theme.control_bg)
-                .flex()
-                .flex_col()
-                .smooth_scroll();
+            let row_count = file_rows.len();
+            let slug_rc: Rc<str> = Rc::from(slug.as_str());
+            let theme_arc = Arc::clone(view.theme);
+            let i18n_clone = view.i18n.as_ref().clone();
+            let sink_rc = Rc::clone(sink);
 
-            for (idx, entry) in file_rows.into_iter().take(250).enumerate() {
-                table = table.child(render_compare_row(key, &slug, idx, entry, view, sink));
-            }
+            let table = VirtualList::uniform_measured_item(
+                SharedString::from(format!("sftp-{slug}-cmp-table")),
+                row_count,
+                move |idx, _, _| {
+                    let Some(entry) = file_rows.get(idx) else {
+                        return div().into_any_element();
+                    };
+                    render_compare_row(
+                        key,
+                        &slug_rc,
+                        idx,
+                        entry,
+                        theme_arc.as_ref(),
+                        &i18n_clone,
+                        motion,
+                        &sink_rc,
+                    )
+                },
+            )
+            .sizing_behavior(ListSizingBehavior::Infer)
+            .motion(motion)
+            .w_full()
+            .max_h(ui_rem(320.0))
+            .rounded(px(ct.radius_sm))
+            .border_1()
+            .border_color(theme.divider_hairline)
+            .bg(theme.control_bg);
             body_col = body_col.child(table);
         }
     }
@@ -668,17 +693,21 @@ pub fn render_compare_modal(
         .into_any_element()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compare row renderer threads instance key, slug, index, entry, theme, i18n, motion, and sink"
+)]
 fn render_compare_row(
     key: SftpInstanceKey,
     slug: &str,
     idx: usize,
     entry: &CompareEntry,
-    view: &WorkspaceRenderView<'_>,
+    theme: &ResolvedTheme,
+    i18n: &I18nSnapshot,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = view.effective_motion();
     let rel = entry.relative_path.clone();
 
     let (status_key, status_tone) = match entry.status {
@@ -722,7 +751,7 @@ fn render_compare_row(
                 .child(SharedString::from(size_summary)),
         )
         .child(
-            Badge::new(view.msg(status_key), ct)
+            Badge::new(i18n.msg_shared(status_key), ct)
                 .tone(status_tone)
                 .size(ControlSize::Xs),
         );
@@ -732,7 +761,7 @@ fn render_compare_row(
             right = right.child(
                 Button::new(
                     format!("sftp-{slug}-cmp-res-up-{idx}"),
-                    view.msg(SftpKey::CompareActionUpload),
+                    i18n.msg_shared(SftpKey::CompareActionUpload),
                     ct,
                 )
                 .variant(ButtonVariant::Subtle)
@@ -752,7 +781,7 @@ fn render_compare_row(
             right = right.child(
                 Button::new(
                     format!("sftp-{slug}-cmp-res-dl-{idx}"),
-                    view.msg(SftpKey::CompareActionDownload),
+                    i18n.msg_shared(SftpKey::CompareActionDownload),
                     ct,
                 )
                 .variant(ButtonVariant::Secondary)
@@ -771,7 +800,7 @@ fn render_compare_row(
         right = right.child(
             Button::new(
                 format!("sftp-{slug}-cmp-res-skip-{idx}"),
-                view.msg(SftpKey::CompareActionSkip),
+                i18n.msg_shared(SftpKey::CompareActionSkip),
                 ct,
             )
             .variant(ButtonVariant::Ghost)
@@ -788,7 +817,7 @@ fn render_compare_row(
         );
     } else {
         right = right.child(
-            Badge::new(view.msg(action_key), ct)
+            Badge::new(i18n.msg_shared(action_key), ct)
                 .tone(action_tone)
                 .size(ControlSize::Xs),
         );
@@ -818,7 +847,6 @@ fn render_compare_row(
         .border_b_1()
         .border_color(theme.divider_hairline)
         .flex()
-        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(ui_rem(6.0))

@@ -11,17 +11,15 @@ use crate::i18n::ShortcutsHudKey;
 use crate::state::{HudMessage, HudMode, ShortcutsHudShared};
 use crate::{OVERLAY_HUD, PLUGIN_ID};
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, div, point, px,
+    AnimationExt, AnyElement, Div, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, div, point, px,
 };
 use pawsh_plugin_api::{KeybindingsSnapshotProvider, PluginActions};
 use pawsh_ui::components::{
-    Badge, Button, ButtonVariant, ComponentTheme, ControlSize, EmptyState, IconButton, SearchInput,
-    Tone, TooltipView,
+    Badge, Button, ButtonVariant, ComponentTheme, ControlSize, DynamicList, EmptyState, IconButton,
+    SearchInput, Tone, TooltipView,
 };
-use pawsh_ui::motion::{
-    MotionPolicy, PrepaintMotionElement, SmoothScrollExt, lerp_hsla, with_hover_motion,
-};
+use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, WhenExt,
@@ -309,8 +307,8 @@ pub fn render_shortcuts_hud_overlay(
             .child(search)
     });
 
-    // Scrollable category cards body
-    let body_content = if groups.is_empty() {
+    // Scrollable category cards body (virtualized via DynamicList for 150-300+ commands)
+    let body: AnyElement = if groups.is_empty() {
         let mut empty = EmptyState::new(view.msg(ShortcutsHudKey::HudEmptyTitle), ct)
             .icon(IconName::Search)
             .motion(motion);
@@ -320,82 +318,220 @@ pub fn render_shortcuts_hud_overlay(
                 dispatch_msg(sink, HudMessage::ClearFilter),
             );
         }
-        div().w_full().py(ui_rem(28.0)).child(empty)
-    } else if two_columns {
-        let (left_groups, right_groups) = balance_two_columns(groups);
-        let mut left_col = div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(ui_rem(10.0));
-        let mut row_seq = 0usize;
-        for (cat, entries) in left_groups {
-            left_col = left_col.child(render_category_card(
-                cat,
-                &entries,
-                is_pinned,
-                &mut row_seq,
-                view,
-                ct,
-                motion,
-                sink,
-            ));
-        }
-        let mut right_col = div()
-            .flex_1()
-            .min_w(px(0.0))
-            .flex()
-            .flex_col()
-            .gap(ui_rem(10.0));
-        for (cat, entries) in right_groups {
-            right_col = right_col.child(render_category_card(
-                cat,
-                &entries,
-                is_pinned,
-                &mut row_seq,
-                view,
-                ct,
-                motion,
-                sink,
-            ));
-        }
         div()
+            .id("shortcuts-hud-body")
             .w_full()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap(ui_rem(12.0))
-            .child(left_col)
-            .child(right_col)
+            .min_h(px(0.0))
+            .max_h(body_max_h)
+            .px(ui_rem(16.0))
+            .py(ui_rem(12.0))
+            .child(div().w_full().py(ui_rem(28.0)).child(empty))
+            .into_any_element()
     } else {
-        let mut col = div().w_full().flex().flex_col().gap(ui_rem(10.0));
-        let mut row_seq = 0usize;
-        for (cat, entries) in groups {
-            col = col.child(render_category_card(
-                cat,
-                &entries,
-                is_pinned,
-                &mut row_seq,
-                view,
-                ct,
-                motion,
-                sink,
-            ));
+        enum HudCell {
+            CategoryHeader {
+                icon: IconName,
+                title: SharedString,
+                count: usize,
+                is_empty: bool,
+            },
+            ShortcutItem {
+                seq: usize,
+                entry: ShortcutEntry,
+                is_last: bool,
+            },
         }
-        col
-    };
 
-    let body = div()
-        .id("shortcuts-hud-body")
+        let flatten_groups =
+            |group_list: Vec<ShortcutGroup>, row_seq: &mut usize| -> Vec<HudCell> {
+                let mut cells = Vec::new();
+                for (cat, entries) in group_list {
+                    let count = entries.len();
+                    cells.push(HudCell::CategoryHeader {
+                        icon: cat.icon(),
+                        title: view.msg(cat.key()),
+                        count,
+                        is_empty: count == 0,
+                    });
+                    for (i, entry) in entries.into_iter().enumerate() {
+                        let seq = *row_seq;
+                        *row_seq += 1;
+                        cells.push(HudCell::ShortcutItem {
+                            seq,
+                            entry,
+                            is_last: i + 1 == count,
+                        });
+                    }
+                }
+                cells
+            };
+
+        let mut row_seq = 0usize;
+        let (left_cells, right_cells): (Rc<Vec<HudCell>>, Option<Rc<Vec<HudCell>>>) = if two_columns
+        {
+            let (left_groups, right_groups) = balance_two_columns(groups);
+            let l = flatten_groups(left_groups, &mut row_seq);
+            let r = flatten_groups(right_groups, &mut row_seq);
+            (Rc::new(l), Some(Rc::new(r)))
+        } else {
+            (Rc::new(flatten_groups(groups, &mut row_seq)), None)
+        };
+        let row_count = right_cells
+            .as_ref()
+            .map_or(left_cells.len(), |r| left_cells.len().max(r.len()));
+
+        let mut query_hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in query.as_bytes() {
+            query_hash ^= u64::from(*b);
+            query_hash = query_hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        query_hash ^= u64::from(two_columns);
+        query_hash ^= u64::from(is_pinned) << 1;
+
+        let labels = ShortcutRowLabels {
+            conflict_badge: view.msg(ShortcutsHudKey::HudConflictRowBadge),
+            custom_badge: view.msg(ShortcutsHudKey::HudCustomRowBadge),
+            unbound_dash: view.msg(ShortcutsHudKey::HudUnboundDash),
+        };
+        let comp_copy = *ct;
+        let list_sink = Rc::clone(sink);
+
+        let render_cell =
+            move |cell: &HudCell, labels: &ShortcutRowLabels, sink: &HostActionSink| match cell {
+                HudCell::CategoryHeader {
+                    icon,
+                    title,
+                    count,
+                    is_empty,
+                } => {
+                    let mut card_top = div()
+                        .w_full()
+                        .bg(comp_copy.control_bg)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(comp_copy.border_subtle)
+                        .rounded_t(ui_rem(comp_copy.radius_md))
+                        .px(ui_rem(10.0))
+                        .pt(ui_rem(9.0))
+                        .pb(ui_rem(4.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .pb(ui_rem(6.0))
+                                .border_b_1()
+                                .border_color(comp_copy.border_subtle)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(ui_rem(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(ui_rem(6.0))
+                                        .child(render_icon(*icon, 13.0, comp_copy.accent))
+                                        .child(
+                                            div()
+                                                .text_size(ui_rem(11.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(comp_copy.text)
+                                                .child(title.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(ui_rem(10.5))
+                                        .text_color(comp_copy.text_muted)
+                                        .child(count.to_string()),
+                                ),
+                        );
+                    if *is_empty {
+                        card_top = card_top
+                            .border_b_1()
+                            .rounded_b(ui_rem(comp_copy.radius_md))
+                            .pb(ui_rem(9.0))
+                            .mb(ui_rem(10.0));
+                    }
+                    card_top.into_any_element()
+                }
+                HudCell::ShortcutItem {
+                    seq,
+                    entry,
+                    is_last,
+                } => {
+                    let mut slice = div()
+                        .w_full()
+                        .bg(comp_copy.control_bg)
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(comp_copy.border_subtle)
+                        .px(ui_rem(10.0))
+                        .py(ui_rem(1.0))
+                        .child(render_shortcut_row(
+                            *seq, entry, is_pinned, labels, &comp_copy, motion, sink,
+                        ));
+                    if *is_last {
+                        slice = slice
+                            .border_b_1()
+                            .rounded_b(ui_rem(comp_copy.radius_md))
+                            .pb(ui_rem(9.0))
+                            .mb(ui_rem(10.0));
+                    }
+                    slice.into_any_element()
+                }
+            };
+
+        DynamicList::new("shortcuts-hud-body", row_count, move |row_ix, _, _| {
+            if let Some(ref r_cells) = right_cells {
+                let left_el = left_cells.get(row_ix).map_or_else(
+                    || div().flex_1().min_w(px(0.0)).into_any_element(),
+                    |c| {
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(render_cell(c, &labels, &list_sink))
+                            .into_any_element()
+                    },
+                );
+                let right_el = r_cells.get(row_ix).map_or_else(
+                    || div().flex_1().min_w(px(0.0)).into_any_element(),
+                    |c| {
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(render_cell(c, &labels, &list_sink))
+                            .into_any_element()
+                    },
+                );
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap(ui_rem(12.0))
+                    .child(left_el)
+                    .child(right_el)
+                    .into_any_element()
+            } else {
+                left_cells.get(row_ix).map_or_else(
+                    || div().into_any_element(),
+                    |c| render_cell(c, &labels, &list_sink),
+                )
+            }
+        })
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .estimated_item_height(ui_rem(32.0))
+        .reset_key(query_hash)
         .w_full()
         .min_h(px(0.0))
         .max_h(body_max_h)
-        .overflow_y_scroll()
         .px(ui_rem(16.0))
         .py(ui_rem(12.0))
-        .child(body_content)
-        .smooth_scroll();
+        .into_any_element()
+    };
 
     let exiting = view
         .active_overlay
@@ -532,83 +668,17 @@ fn balance_two_columns(groups: Vec<ShortcutGroup>) -> (Vec<ShortcutGroup>, Vec<S
     (left, right)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "category card renderer takes category, entries, pin state, sequence counter, view, theme, motion, and action sink"
-)]
-fn render_category_card(
-    category: ShortcutCategory,
-    entries: &[ShortcutEntry],
-    is_pinned: bool,
-    row_seq: &mut usize,
-    view: &WorkspaceRenderView<'_>,
-    ct: &ComponentTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
-) -> Div {
-    let header = div()
-        .w_full()
-        .pb(ui_rem(6.0))
-        .mb(ui_rem(4.0))
-        .border_b_1()
-        .border_color(ct.border_subtle)
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(ui_rem(6.0))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(ui_rem(6.0))
-                .child(render_icon(category.icon(), 13.0, ct.accent))
-                .child(
-                    div()
-                        .text_size(ui_rem(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(ct.text)
-                        .child(view.msg(category.key())),
-                ),
-        )
-        .child(
-            div()
-                .text_size(ui_rem(10.5))
-                .text_color(ct.text_muted)
-                .child(entries.len().to_string()),
-        );
-
-    let mut card = div()
-        .w_full()
-        .flex_shrink_0()
-        .rounded(ui_rem(ct.radius_md))
-        .bg(ct.control_bg)
-        .border_1()
-        .border_color(ct.border_subtle)
-        .px(ui_rem(10.0))
-        .py(ui_rem(9.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(2.0))
-        .child(header);
-
-    for entry in entries {
-        let idx = *row_seq;
-        *row_seq += 1;
-        card = card.child(render_shortcut_row(
-            idx, entry, is_pinned, view, ct, motion, sink,
-        ));
-    }
-
-    card
+struct ShortcutRowLabels {
+    conflict_badge: SharedString,
+    custom_badge: SharedString,
+    unbound_dash: SharedString,
 }
 
 fn render_shortcut_row(
     idx: usize,
     entry: &ShortcutEntry,
     is_pinned: bool,
-    view: &WorkspaceRenderView<'_>,
+    labels: &ShortcutRowLabels,
     ct: &ComponentTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -622,13 +692,13 @@ fn render_shortcut_row(
 
     if entry.has_conflict {
         keys_group = keys_group.child(
-            Badge::new(view.msg(ShortcutsHudKey::HudConflictRowBadge), ct)
+            Badge::new(labels.conflict_badge.clone(), ct)
                 .tone(Tone::Warning)
                 .size(ControlSize::Xs),
         );
     } else if entry.is_customized {
         keys_group = keys_group.child(
-            Badge::new(view.msg(ShortcutsHudKey::HudCustomRowBadge), ct)
+            Badge::new(labels.custom_badge.clone(), ct)
                 .tone(Tone::Accent)
                 .size(ControlSize::Xs),
         );
@@ -642,7 +712,7 @@ fn render_shortcut_row(
                 .rounded(ui_rem(4.0))
                 .text_size(ui_rem(10.0))
                 .text_color(ct.text_muted)
-                .child(view.msg(ShortcutsHudKey::HudUnboundDash)),
+                .child(labels.unbound_dash.clone()),
         );
     } else {
         for key in &entry.keycaps {

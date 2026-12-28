@@ -14,8 +14,8 @@ use crate::{
     CMD_TOGGLE_PALETTE, MAX_PINNED_COMMANDS, OVERLAY_ID, PLUGIN_ID, PaletteMsg, is_command_pinnable,
 };
 use gpui_kit::{
-    AnimationExt, AnyElement, Div, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, div, point, px,
+    AnimationExt, AnyElement, Div, InteractiveElement, IntoElement, ListSizingBehavior,
+    MouseButton, ParentElement, ScrollStrategy, SharedString, Styled, div, point, px,
 };
 use pawsh_core::I18nSnapshot;
 use pawsh_plugin_api::{
@@ -23,15 +23,17 @@ use pawsh_plugin_api::{
 };
 use pawsh_ui::components::{
     Badge, ButtonVariant, ControlSize, Divider, EmptyState, Icon, IconButton, IconSource, ListRow,
-    SearchInput, SectionHeader, TextEditState, Tone,
+    SearchInput, SectionHeader, TextEditState, Tone, VirtualList, VirtualScrollHandle,
 };
-use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement, SmoothScrollExt};
+use pawsh_ui::motion::{MotionPolicy, PrepaintMotionElement};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     AcrylicBackdrop, AcrylicSurfaceKind, HostActionSink, I18nUiExt, ICON_SM, ICON_TOOLBAR,
     IconName, LocalizedTextExt, ResolvedTheme, WhenExt, WorkspaceRenderView, resolve_color_tag,
 };
 use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
@@ -212,13 +214,71 @@ pub fn render_command_palette_modal(
     )
 }
 
+/// Flattened virtual-list row entry inside the Command Palette results viewport.
+#[derive(Clone, Debug)]
+pub(crate) enum PaletteVirtualRow {
+    Header {
+        section: PaletteSection,
+        is_first: bool,
+    },
+    Item(usize),
+}
+
+/// Pre-computed flattened palette items and per-row heights shared across scroll frames
+/// in O(1) via `Rc` so scrolling performs zero fuzzy scoring or sorting.
+#[derive(Clone, Debug)]
+pub(crate) struct PaletteVirtualLayout {
+    pub(crate) items: Rc<[PaletteItem]>,
+    pub(crate) rows: Rc<[PaletteVirtualRow]>,
+    pub(crate) row_heights: Rc<[f32]>,
+    pub(crate) item_to_row: Rc<[usize]>,
+}
+
+impl PaletteVirtualLayout {
+    pub(crate) fn from_items(items: Vec<PaletteItem>) -> Self {
+        let mut rows = Vec::with_capacity(items.len() + 4);
+        let mut heights = Vec::with_capacity(items.len() + 4);
+        let mut item_to_row = Vec::with_capacity(items.len());
+        let mut last_section: Option<PaletteSection> = None;
+
+        for (idx, item) in items.iter().enumerate() {
+            let section = item.section();
+            if last_section != Some(section) {
+                last_section = Some(section);
+                let is_first = idx == 0;
+                rows.push(PaletteVirtualRow::Header { section, is_first });
+                heights.push(if is_first { 25.0 } else { 31.0 });
+            }
+            item_to_row.push(rows.len());
+            rows.push(PaletteVirtualRow::Item(idx));
+            let row_h = match item {
+                PaletteItem::QuickConnect(entry)
+                    if !entry.subtitle.is_empty() && entry.subtitle != entry.title =>
+                {
+                    44.0
+                }
+                PaletteItem::Snippet(_) => 44.0,
+                _ => 32.0,
+            };
+            heights.push(row_h);
+        }
+
+        Self {
+            items: Rc::from(items),
+            rows: Rc::from(rows),
+            row_heights: Rc::from(heights),
+            item_to_row: Rc::from(item_to_row),
+        }
+    }
+}
+
 /// Renders the full-window scrim and motion-aware responsive Command Palette modal with
 /// keyboard selection scroll tracking.
 pub fn render_command_palette_modal_with_scroll(
     query_state: &TextEditState,
     selected: usize,
     input_focused: bool,
-    scroll: Option<(&ScrollHandle, &Cell<bool>)>,
+    scroll: Option<(&VirtualScrollHandle, &Cell<bool>)>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -240,7 +300,43 @@ pub fn render_command_palette_modal_with_pinned(
     selected: usize,
     input_focused: bool,
     pinned_commands: &[String],
-    scroll: Option<(&ScrollHandle, &Cell<bool>)>,
+    scroll: Option<(&VirtualScrollHandle, &Cell<bool>)>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let trimmed = query_state.text().trim();
+    let snippet_provider = resolve_snippet_provider(view.services);
+    let items = build_palette_items_with_snippets(
+        trimmed,
+        view.commands,
+        view.quick_connect,
+        snippet_provider.as_deref(),
+        Some(view.i18n.as_ref()),
+    );
+    let layout = PaletteVirtualLayout::from_items(items);
+    render_command_palette_modal_cached(
+        query_state,
+        &layout,
+        selected,
+        input_focused,
+        pinned_commands,
+        scroll,
+        view,
+        sink,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "cached command palette modal renderer accepts query, precomputed layout, selection, pinned list, scroll handle, view, and sink"
+)]
+pub(crate) fn render_command_palette_modal_cached(
+    query_state: &TextEditState,
+    layout: &PaletteVirtualLayout,
+    selected: usize,
+    input_focused: bool,
+    pinned_commands: &[String],
+    scroll: Option<(&VirtualScrollHandle, &Cell<bool>)>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -252,14 +348,7 @@ pub fn render_command_palette_modal_with_pinned(
     let trimmed = query.trim();
     let has_providers = !view.quick_connect.is_empty();
     let split_enabled = view.is_plugin_active("pawsh.split_panes");
-    let snippet_provider = resolve_snippet_provider(view.services);
-    let items = build_palette_items_with_snippets(
-        trimmed,
-        view.commands,
-        view.quick_connect,
-        snippet_provider.as_deref(),
-        Some(i18n),
-    );
+    let items: &[PaletteItem] = &layout.items;
     let selected_idx = if items.is_empty() {
         0
     } else {
@@ -347,72 +436,87 @@ pub fn render_command_palette_modal_with_pinned(
         .border_color(components.border_divider)
         .child(search_input);
 
-    // Scrollable results list grouped by section
-    let mut results = div()
-        .id("command-palette-results")
-        .min_h(px(0.0))
-        .max_h(results_max_h)
-        .w_full()
-        .overflow_y_scroll()
-        .py(ui_rem(6.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(2.0));
-
-    let mut selected_child_ix = None;
-    if items.is_empty() {
-        results = results.child(render_empty_state(
-            empty_title,
-            empty_hint,
-            (!trimmed.is_empty()).then_some(clear_label),
-            theme,
-            policy,
-            sink,
-        ));
-    } else {
-        let mut last_section: Option<PaletteSection> = None;
-        let mut child_ix = 0usize;
-        for (idx, item) in items.iter().enumerate() {
-            let section = item.section();
-            if last_section != Some(section) {
-                last_section = Some(section);
-                results = results.child(render_section_header(
-                    i18n.msg_shared(section.key()),
-                    idx == 0,
-                    theme,
-                ));
-                child_ix += 1;
-            }
-            if idx == selected_idx {
-                selected_child_ix = Some(child_ix);
-            }
-            results = results.child(render_palette_item(
-                idx,
-                item,
-                idx == selected_idx,
-                split_enabled,
-                pinned_commands,
-                i18n,
-                theme,
-                policy,
-                sink,
-            ));
-            child_ix += 1;
-        }
-    }
-
+    // Virtualized scrollable results list grouped by section
+    let selected_row_ix = layout.item_to_row.get(selected_idx).copied();
     if let Some((handle, pending)) = scroll
         && pending.replace(false)
     {
         if selected_idx == 0 {
-            handle.set_offset(point(px(0.0), px(0.0)));
-            if selected_child_ix.is_some() {
-                handle.scroll_to_item(0);
-            }
-        } else if let Some(ci) = selected_child_ix {
-            handle.scroll_to_item(ci);
+            handle.scroll_to_top();
+        } else if let Some(ri) = selected_row_ix {
+            handle.scroll_to_item(ri, ScrollStrategy::Nearest);
         }
     }
+
+    let results: AnyElement = if items.is_empty() {
+        div()
+            .id("command-palette-results")
+            .min_h(px(0.0))
+            .max_h(results_max_h)
+            .w_full()
+            .py(ui_rem(6.0))
+            .flex()
+            .flex_col()
+            .child(render_empty_state(
+                empty_title,
+                empty_hint,
+                (!trimmed.is_empty()).then_some(clear_label),
+                theme,
+                policy,
+                sink,
+            ))
+            .into_any_element()
+    } else {
+        let rows_rc = Rc::clone(&layout.rows);
+        let items_rc = Rc::clone(&layout.items);
+        let pinned_rc: Rc<[String]> = Rc::from(pinned_commands);
+        let i18n_clone = i18n.clone();
+        let theme_arc = Arc::clone(view.theme);
+        let sink_rc = Rc::clone(sink);
+
+        VirtualList::variable_item(
+            "command-palette-results",
+            Rc::clone(&layout.row_heights),
+            move |row_idx, _, _| {
+                let Some(entry) = rows_rc.get(row_idx) else {
+                    return div().into_any_element();
+                };
+                match entry {
+                    PaletteVirtualRow::Header { section, is_first } => render_section_header(
+                        i18n_clone.msg_shared(section.key()),
+                        *is_first,
+                        theme_arc.as_ref(),
+                    )
+                    .into_any_element(),
+                    PaletteVirtualRow::Item(idx) => {
+                        let Some(item) = items_rc.get(*idx) else {
+                            return div().into_any_element();
+                        };
+                        render_palette_item(
+                            *idx,
+                            item,
+                            *idx == selected_idx,
+                            split_enabled,
+                            &pinned_rc,
+                            &i18n_clone,
+                            theme_arc.as_ref(),
+                            policy,
+                            &sink_rc,
+                        )
+                    }
+                }
+            },
+        )
+        .row_gap(ui_rem(2.0))
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .motion(policy)
+        .track_scroll_opt(scroll.map(|(h, _)| h))
+        .min_h(px(0.0))
+        .max_h(results_max_h)
+        .w_full()
+        .py(ui_rem(6.0))
+        .into_any_element()
+    };
 
     let footer_left = if has_providers {
         if split_enabled {
@@ -512,7 +616,7 @@ pub fn render_command_palette_modal_with_pinned(
             )
         })
         .child(input_row)
-        .child(results.smooth_scroll_opt(scroll.map(|(h, _)| h)))
+        .child(results)
         .child(footer);
 
     // Zero-reflow top-anchored drop (`dy: -10px -> 0`) + independent scrim opacity fade.

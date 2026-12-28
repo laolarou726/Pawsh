@@ -7,12 +7,14 @@ use crate::i18n::ThemesKey;
 use crate::importers::{ContrastWarningKind, ThemeImportFormat};
 use crate::registry::ThemeRegistry;
 use crate::state::{ThemeFilter, ThemesMessage, ThemesSharedState, ThemesUiState};
-use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui_kit::{
+    AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, Styled, div, px,
+};
 use pawsh_core::{CoreKey, I18nSnapshot, RgbColor, ThemePalette, ThemeTone};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, CardRow, Chip, Divider, EmptyState, SectionHeader,
     SegmentedControl, SegmentedItem, SegmentedPillStyle, SelectableCard, SettingsGroup, StatusDot,
-    SwatchPill, TextInput, ToggleRow,
+    SwatchPill, TextInput, ToggleRow, VirtualList,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
@@ -20,6 +22,7 @@ use pawsh_ui::{
     WorkspaceRenderView, rgb_to_hsla, swatch_dot_border,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn dispatch_msg(
     sink: &HostActionSink,
@@ -215,12 +218,13 @@ pub fn render_themes_tab(
     .pill_style(SegmentedPillStyle::Elevated)
     .motion(motion);
 
-    // 2-column theme selector grid (equal-height CardRow + SelectableCard with 7-swatch strip)
-    let mut grid = div().w_full().flex().flex_col().gap(px(8.0));
-    if filtered.is_empty() {
+    // Virtualized 2-column theme selector grid (equal-height CardRow + SelectableCard with 7-swatch strip)
+    let grid: AnyElement = if filtered.is_empty() {
         let empty_dup_id = active_theme_id.to_string();
-        grid = grid.child(
-            Card::new(ct).padding(4.0).motion(motion).child(
+        Card::new(ct)
+            .padding(4.0)
+            .motion(motion)
+            .child(
                 EmptyState::new(i18n.msg_shared(ThemesKey::EmptyCustomTitle), ct)
                     .icon(IconName::Palette)
                     .action(
@@ -228,24 +232,50 @@ pub fn render_themes_tab(
                         dispatch_msg(sink, ThemesMessage::DuplicateTheme(empty_dup_id)),
                     )
                     .motion(motion),
-            ),
-        );
+            )
+            .into_any_element()
     } else {
-        for (row_idx, pair) in filtered.chunks(2).enumerate() {
-            let mut row = CardRow::new().gap(8.0);
-            for (col_idx, preset) in pair.iter().enumerate() {
-                let card_idx = row_idx * 2 + col_idx;
-                let is_active = preset.id == active_theme_id;
-                row = row.child(render_theme_card(
-                    card_idx, preset, is_active, i18n, theme, motion, sink,
-                ));
-            }
-            if pair.len() == 1 {
-                row = row.child(div().w_full());
-            }
-            grid = grid.child(row);
-        }
-    }
+        let filtered_rc: Rc<[ThemePalette]> =
+            filtered.into_iter().cloned().collect::<Vec<_>>().into();
+        let row_count = filtered_rc.len().div_ceil(2);
+        let active_id_rc: Rc<str> = Rc::from(active_theme_id);
+        let i18n_clone = i18n.clone();
+        let theme_arc = Arc::clone(view.theme);
+        let sink_rc = Rc::clone(sink);
+
+        VirtualList::uniform_measured_item(
+            "themes-tab-gallery-grid",
+            row_count,
+            move |row_idx, _, _| {
+                let start = row_idx * 2;
+                let end = (start + 2).min(filtered_rc.len());
+                let mut row = CardRow::new().gap(8.0);
+                for (col_idx, preset) in filtered_rc[start..end].iter().enumerate() {
+                    let card_idx = start + col_idx;
+                    let is_active = preset.id.as_str() == active_id_rc.as_ref();
+                    row = row.child(render_theme_card(
+                        card_idx,
+                        preset,
+                        is_active,
+                        &i18n_clone,
+                        theme_arc.as_ref(),
+                        motion,
+                        &sink_rc,
+                    ));
+                }
+                if end - start == 1 {
+                    row = row.child(div().w_full());
+                }
+                row.into_any_element()
+            },
+        )
+        .row_gap(px(8.0))
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .motion(motion)
+        .w_full()
+        .max_h(ui_rem(420.0))
+        .into_any_element()
+    };
 
     // Inline management actions: Duplicate, Reset/Delete, Copy TOML, Copy JSON, Paste (TOML/JSON)
     let active_id_dup = active_theme_id.to_string();

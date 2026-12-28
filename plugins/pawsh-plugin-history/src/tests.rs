@@ -817,6 +817,26 @@ fn search_focus_releases_on_pane_tab_change_insert_run_and_enter_keys(
             !ui.wants_input(&view_for!(host.services())),
             "Alt+Enter key must release History search focus after running command"
         );
+
+        // 7. Scroll-frame results cache reuses identical Rc without re-querying/cloning,
+        //    and invalidates cleanly when search query or HistoryService revision changes.
+        let coord = Arc::new(HistoryPanelCoordinator::new());
+        let direct_ui = HistorySidePanelUiPlugin::new(Arc::clone(&coord));
+        let view_now = view_for!(host.services());
+        let active_ctx = ActiveSessionContext::default();
+        let r1 = direct_ui.resolve_results(&view_now, &active_ctx);
+        let r2 = direct_ui.resolve_results(&view_now, &active_ctx);
+        assert!(
+            Rc::ptr_eq(&r1, &r2),
+            "repeated render frames with unchanged query/revision must hit results_cache"
+        );
+        coord.ui.write().search.set_text("kubectl");
+        let r3 = direct_ui.resolve_results(&view_now, &active_ctx);
+        assert!(
+            !Rc::ptr_eq(&r1, &r3),
+            "mutating search query must invalidate results_cache"
+        );
+        assert_eq!(r3.len(), 1);
     })
     .unwrap();
 }

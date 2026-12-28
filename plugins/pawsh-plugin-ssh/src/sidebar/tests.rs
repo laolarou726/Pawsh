@@ -409,7 +409,7 @@ fn quick_connect_row_dispatches_per_entry_edit_and_delete_or_fallback_manage(
             let commands = CommandRegistry::new();
             let services = ServiceRegistry::new();
             let view = WorkspaceRenderView {
-                window_id: pawsh_core::WindowId::new(),
+                window_id: WindowId::new(),
                 theme: &theme,
                 motion: &motion,
                 i18n: &i18n,
@@ -462,6 +462,21 @@ fn quick_connect_row_dispatches_per_entry_edit_and_delete_or_fallback_manage(
             entry_with_cmds.delete_command = Some(CommandId::new("pawsh.rdp:delete:p1"));
             let entry_fallback = make_entry("rdp", "rdp", "Fallback", "rdp://fb:3389", Some("RDP"));
 
+            let ctx = SshSidebarRenderCtx {
+                theme: Arc::clone(&theme),
+                i18n: Arc::clone(&i18n),
+                window_id: view.window_id,
+                active_tab: view.active_tab,
+                sidebar_row_py: view.density().sidebar_row_py,
+                peers: SidebarPeerVisibility::from_view(&view),
+                preview_hub: None,
+                tab_org_provider: None,
+                drag_indicator: None,
+                latency_snapshot: LatencyUiSnapshot::default(),
+                motion,
+                sink: Rc::clone(&sink),
+            };
+
             div()
                 .w(px(300.0))
                 .flex()
@@ -472,10 +487,7 @@ fn quick_connect_row_dispatches_per_entry_edit_and_delete_or_fallback_manage(
                     "RDP",
                     "RDP",
                     true,
-                    &view,
-                    &theme,
-                    motion,
-                    &sink,
+                    &ctx,
                 ))
                 .child(render_quick_connect_row(
                     &entry_fallback,
@@ -483,10 +495,7 @@ fn quick_connect_row_dispatches_per_entry_edit_and_delete_or_fallback_manage(
                     "RDP",
                     "RDP",
                     true,
-                    &view,
-                    &theme,
-                    motion,
-                    &sink,
+                    &ctx,
                 ))
         }
     }

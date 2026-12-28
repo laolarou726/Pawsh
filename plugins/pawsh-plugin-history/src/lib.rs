@@ -37,7 +37,7 @@ pub use state::{
     sanitize_command_for_panel_insert,
 };
 
-use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, ScrollHandle, Task, Window};
+use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, ScrollStrategy, Task, Window};
 use pawsh_config::SidePanelDock;
 use pawsh_core::{
     HistoryMatch, NoticeLevel, PluginId, SessionId, SessionNotice, global_i18n, unix_epoch_ms,
@@ -48,6 +48,7 @@ use pawsh_plugin_api::{
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
     SettingsTabDescriptor, TitlebarButtonDescriptor, TitlebarSlot,
 };
+use pawsh_ui::components::VirtualScrollHandle;
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
 use pawsh_ui::{
     HostActionSink, IconName, SidebarRenderOutput, TextEditOutcome, UiPlugin, WorkspaceRenderView,
@@ -305,11 +306,25 @@ impl PawshPlugin for HistorySidePanelPlugin {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HistoryResultsCacheKey {
+    history_rev: u64,
+    query: String,
+    scope: HistoryScopeFilter,
+    date_filter: pawsh_core::HistoryDateFilter,
+    max_visible_rows: usize,
+    active_is_remote: bool,
+    active_host: Option<String>,
+    active_cwd: Option<String>,
+    date_bucket_10s: i64,
+}
+
 /// GPUI 0.3 UI companion plugin for `pawsh.history`.
 pub struct HistorySidePanelUiPlugin {
     coordinator: Arc<HistoryPanelCoordinator>,
     drawer_presence: PresenceController,
-    scroll_handle: ScrollHandle,
+    scroll_handle: VirtualScrollHandle,
+    results_cache: RefCell<Option<(HistoryResultsCacheKey, Rc<[HistoryMatch]>)>>,
     sink_slot: Rc<RefCell<Option<HostActionSink>>>,
     wakeup_task: Option<Task<()>>,
     history_watch_task: Option<Task<()>>,
@@ -320,7 +335,8 @@ impl HistorySidePanelUiPlugin {
         Self {
             coordinator,
             drawer_presence: PresenceController::new(false, &MotionPolicy::instant()),
-            scroll_handle: ScrollHandle::new(),
+            scroll_handle: VirtualScrollHandle::new(),
+            results_cache: RefCell::new(None),
             sink_slot: Rc::new(RefCell::new(None)),
             wakeup_task: None,
             history_watch_task: None,
@@ -399,7 +415,7 @@ impl HistorySidePanelUiPlugin {
         &self,
         view: &WorkspaceRenderView<'_>,
         active_ctx: &ActiveSessionContext,
-    ) -> Vec<HistoryMatch> {
+    ) -> Rc<[HistoryMatch]> {
         let Some(svc) = self
             .coordinator
             .history_service
@@ -407,13 +423,34 @@ impl HistorySidePanelUiPlugin {
             .clone()
             .or_else(|| view.services.get::<pawsh_core::HistoryService>())
         else {
-            return Vec::new();
+            return Rc::from([]);
         };
         let cfg = self.coordinator.config.read().clone();
         let ui = self.coordinator.ui.read();
         let now_ms = i64::try_from(unix_epoch_ms()).unwrap_or(i64::MAX);
+        let date_bucket_10s = if ui.date_filter == pawsh_core::HistoryDateFilter::All {
+            0
+        } else {
+            now_ms / 10_000
+        };
+        let key = HistoryResultsCacheKey {
+            history_rev: svc.revision(),
+            query: ui.search.text().to_string(),
+            scope: ui.scope,
+            date_filter: ui.date_filter,
+            max_visible_rows: cfg.max_visible_rows,
+            active_is_remote: active_ctx.is_remote,
+            active_host: active_ctx.host_label.clone(),
+            active_cwd: active_ctx.cwd.clone(),
+            date_bucket_10s,
+        };
+        if let Some((cached_key, cached_res)) = self.results_cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return Rc::clone(cached_res);
+        }
         let records = svc.recent_records(usize::MAX);
-        query_history_panel_records(
+        let matches: Rc<[HistoryMatch]> = Rc::from(query_history_panel_records(
             &records,
             ui.search.text(),
             ui.scope,
@@ -421,7 +458,9 @@ impl HistorySidePanelUiPlugin {
             active_ctx,
             now_ms,
             cfg.max_visible_rows,
-        )
+        ));
+        *self.results_cache.borrow_mut() = Some((key, Rc::clone(&matches)));
+        matches
     }
 
     fn start_remote_fetch(&self, session_id: SessionId, host_label: String) -> Vec<HostAction> {
@@ -680,18 +719,21 @@ impl HistorySidePanelUiPlugin {
                 let mut ui = self.coordinator.ui.write();
                 ui.search.clear();
                 ui.selected_index = 0;
+                self.scroll_handle.scroll_to_top();
                 vec![HostAction::NotifyPluginUi]
             }
             HistoryPanelMessage::SetScope(scope) => {
                 let mut ui = self.coordinator.ui.write();
                 ui.scope = scope;
                 ui.selected_index = 0;
+                self.scroll_handle.scroll_to_top();
                 vec![HostAction::NotifyPluginUi]
             }
             HistoryPanelMessage::SetDateFilter(date) => {
                 let mut ui = self.coordinator.ui.write();
                 ui.date_filter = date;
                 ui.selected_index = 0;
+                self.scroll_handle.scroll_to_top();
                 vec![HostAction::NotifyPluginUi]
             }
             HistoryPanelMessage::SelectIndex(idx) => {
@@ -965,6 +1007,8 @@ impl UiPlugin for HistorySidePanelUiPlugin {
                 } else {
                     ui.selected_index - 1
                 };
+                self.scroll_handle
+                    .scroll_to_item(ui.selected_index, ScrollStrategy::Nearest);
             }
             return Some(vec![HostAction::NotifyPluginUi]);
         }
@@ -977,6 +1021,8 @@ impl UiPlugin for HistorySidePanelUiPlugin {
             let mut ui = self.coordinator.ui.write();
             if !results.is_empty() {
                 ui.selected_index = (ui.selected_index + 1) % results.len();
+                self.scroll_handle
+                    .scroll_to_item(ui.selected_index, ScrollStrategy::Nearest);
             }
             return Some(vec![HostAction::NotifyPluginUi]);
         }
@@ -1142,7 +1188,7 @@ impl UiPlugin for HistorySidePanelUiPlugin {
             ui: &ui,
             scroll_handle: &self.scroll_handle,
             active_ctx: &active_ctx,
-            results: &results,
+            results: Rc::clone(&results),
             progress,
         };
         let element = panel::render_history_panel(&props, view, sink);

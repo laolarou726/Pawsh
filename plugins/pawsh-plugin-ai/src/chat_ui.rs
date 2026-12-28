@@ -21,10 +21,10 @@ use crate::chat::{
 use crate::config::EnvironmentTier;
 use crate::context_chips::{ContextChipSelection, ContextSnapshot, render_context_chips_bar};
 use crate::i18n::AiKey;
-use crate::markdown::{MarkdownRenderOptions, render_markdown};
+use crate::markdown::{MarkdownRenderOptions, MarkdownStaticCtx, render_markdown_owned};
 use crate::overlay_stream::{
-    ReasoningDisclosureProps, render_reasoning_disclosure_for, render_retry_status_row,
-    render_stop_button,
+    ReasoningDisclosureProps, ReasoningStaticLabels, format_retry_status,
+    render_reasoning_disclosure_owned, render_retry_status_row_owned, render_stop_button,
 };
 use crate::providers::ChatRole;
 use crate::safety::ElevatedWarningBanner;
@@ -32,18 +32,18 @@ use crate::service::RedactedAiPayload;
 use crate::state::{AiInputFocus, AiMessage};
 use crate::streaming::{AiStreamPhase, AiStreamViewState};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div,
+    AnyElement, FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment,
+    ListSizingBehavior, ParentElement, SharedString, Styled, div,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ComponentTheme, ControlSize,
-    Divider, EmptyState, IconButton, SegmentedControl, SegmentedItem, TextInput, Tone,
+    Divider, DynamicList, EmptyState, IconButton, SegmentedControl, SegmentedItem, TextInput, Tone,
 };
-use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, MotionPolicy, WorkspaceRenderView, render_icon, ui_rem,
+    DensityMetrics, HostActionSink, ICON_SM, IconName, MotionPolicy, WorkspaceRenderView,
+    render_icon, ui_rem,
 };
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -612,6 +612,32 @@ fn render_elevated_chat_guard(
         .into_any_element()
 }
 
+fn fnv1a_bytes(seed: u64, bytes: &[u8]) -> u64 {
+    let mut hash = seed;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+#[derive(Clone)]
+struct ChatBubbleStaticCtx {
+    density: DensityMetrics,
+    role_user: SharedString,
+    role_assistant: SharedString,
+    status_stopped: SharedString,
+    status_stopped_empty: SharedString,
+    status_busy: SharedString,
+    status_streaming: SharedString,
+    status_waiting_tokens: SharedString,
+    reasoning_thinking_title: SharedString,
+    markdown: MarkdownStaticCtx,
+    reasoning: ReasoningStaticLabels,
+    env_tier: EnvironmentTier,
+    elevated_confirmed: bool,
+}
+
 fn render_conversation_timeline(
     snap: &AiChatSnapshot,
     view: &WorkspaceRenderView<'_>,
@@ -619,7 +645,7 @@ fn render_conversation_timeline(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let m = view.density();
+    let m = *view.density();
     let messages: &[ChatTurn] = snap
         .active_conversation
         .as_ref()
@@ -643,46 +669,115 @@ fn render_conversation_timeline(
             .into_any_element();
     }
 
-    let mut list = div()
-        .id("ai-chat-messages-scroll")
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .max_h(ui_rem(380.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(m.form_field_gap + 4.0));
-
-    for (idx, turn) in messages.iter().enumerate() {
-        list = list.child(render_chat_turn_bubble(
-            snap, idx, turn, view, ct, motion, sink,
-        ));
+    let total_items = messages.len() + usize::from(is_streaming_chat);
+    let conv_reset_key = fnv1a_bytes(
+        0xcbf2_9ce4_8422_2325,
+        active_conv_id.unwrap_or("").as_bytes(),
+    );
+    let mut layout_key = (u64::from(snap.elevated_confirmed))
+        | ((snap.env_tier as u64) << 1)
+        | ((snap.expanded_reasoning_ids.len() as u64) << 8);
+    for id in &snap.expanded_reasoning_ids {
+        layout_key ^= fnv1a_bytes(0xcbf2_9ce4_8422_2325, id.as_bytes());
     }
+    let tail_key = (u64::from(is_streaming_chat))
+        ^ ((snap.stream.visible_text.len() as u64) << 2)
+        ^ ((snap.stream.reasoning_text.len() as u64) << 20)
+        ^ (u64::from(snap.stream.is_thinking_active) << 40)
+        ^ (u64::from(snap.stream.retry_status.is_some()) << 41);
 
-    if is_streaming_chat {
-        list = list.child(render_streaming_assistant_bubble(
-            snap, view, ct, motion, sink,
-        ));
-    }
+    let turns_rc: Rc<Vec<ChatTurn>> = Rc::new(messages.to_vec());
+    let expanded_rc: Rc<HashSet<String>> = Rc::new(snap.expanded_reasoning_ids.clone());
+    let stream_rc: Option<Rc<(AiStreamViewState, Option<SharedString>)>> =
+        is_streaming_chat.then(|| {
+            let retry_text = snap
+                .stream
+                .retry_status
+                .as_ref()
+                .map(|r| format_retry_status(r, view));
+            Rc::new((snap.stream.clone(), retry_text))
+        });
 
-    list.smooth_scroll().into_any_element()
+    let bubble_ctx = ChatBubbleStaticCtx {
+        density: m,
+        role_user: view.msg(AiKey::ChatRoleUser),
+        role_assistant: view.msg(AiKey::ChatRoleAssistant),
+        status_stopped: view.msg(AiKey::StatusStopped),
+        status_stopped_empty: view.msg(AiKey::StatusStoppedEmpty),
+        status_busy: view.msg(AiKey::StatusBusy),
+        status_streaming: view.msg(AiKey::StatusStreaming),
+        status_waiting_tokens: view.msg(AiKey::StatusWaitingTokens),
+        reasoning_thinking_title: view.msg(AiKey::ReasoningThinkingTitle),
+        markdown: MarkdownStaticCtx::from_view(view, snap.env_tier),
+        reasoning: ReasoningStaticLabels::from_view(view),
+        env_tier: snap.env_tier,
+        elevated_confirmed: snap.elevated_confirmed,
+    };
+    let comp_copy = *ct;
+    let list_sink = Rc::clone(sink);
+    let item_gap = m.form_field_gap + 4.0;
+
+    DynamicList::new("ai-chat-messages-scroll", total_items, move |idx, _, _| {
+        let is_last = idx + 1 == total_items;
+        let inner = if let Some(turn) = turns_rc.get(idx) {
+            render_chat_turn_bubble(
+                idx,
+                turn,
+                &expanded_rc,
+                &bubble_ctx,
+                &comp_copy,
+                motion,
+                &list_sink,
+            )
+        } else if let Some(ref stream_data) = stream_rc {
+            render_streaming_assistant_bubble(
+                &stream_data.0,
+                stream_data.1.as_ref(),
+                &expanded_rc,
+                &bubble_ctx,
+                &comp_copy,
+                motion,
+                &list_sink,
+            )
+        } else {
+            return div().into_any_element();
+        };
+
+        let mut wrap = div().w_full().min_w(ui_rem(0.0)).child(inner);
+        if !is_last {
+            wrap = wrap.pb(ui_rem(item_gap));
+        }
+        wrap.into_any_element()
+    })
+    .alignment(ListAlignment::Bottom)
+    .follow_mode(FollowMode::Tail)
+    .append_only(true)
+    .sizing_behavior(ListSizingBehavior::Infer)
+    .estimated_item_height(ui_rem(104.0))
+    .reset_key(conv_reset_key)
+    .layout_key(layout_key)
+    .tail_key(tail_key)
+    .w_full()
+    .min_w(ui_rem(0.0))
+    .max_h(ui_rem(380.0))
+    .into_any_element()
 }
 
 fn render_chat_turn_bubble(
-    snap: &AiChatSnapshot,
     idx: usize,
     turn: &ChatTurn,
-    view: &WorkspaceRenderView<'_>,
+    expanded_reasoning_ids: &HashSet<String>,
+    ctx: &ChatBubbleStaticCtx,
     ct: &ComponentTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let m = view.density();
+    let m = &ctx.density;
     let is_user = turn.role == ChatRole::User;
     let role_label = if is_user {
-        view.msg(AiKey::ChatRoleUser)
+        ctx.role_user.clone()
     } else {
-        view.msg(AiKey::ChatRoleAssistant)
+        ctx.role_assistant.clone()
     };
     let icon = if is_user {
         IconName::Terminal
@@ -719,7 +814,7 @@ fn render_chat_turn_bubble(
 
     if turn.stopped {
         header = header.child(
-            Badge::new(view.msg(AiKey::StatusStopped), ct)
+            Badge::new(ctx.status_stopped.clone(), ct)
                 .tone(Tone::Warning)
                 .size(ControlSize::Xs),
         );
@@ -751,9 +846,9 @@ fn render_chat_turn_bubble(
 
     if !is_user && let Some(reasoning) = turn.reasoning.as_deref().filter(|r| !r.trim().is_empty())
     {
-        let expanded = snap.expanded_reasoning_ids.contains(&turn.id);
+        let expanded = expanded_reasoning_ids.contains(&turn.id);
         let id_prefix = format!("ai-chat-turn-{idx}-reason");
-        card = card.child(render_reasoning_disclosure_for(
+        card = card.child(render_reasoning_disclosure_owned(
             ReasoningDisclosureProps {
                 id_prefix: &id_prefix,
                 reasoning_text: reasoning,
@@ -761,7 +856,7 @@ fn render_chat_turn_bubble(
                 expanded,
                 toggle_msg: AiMessage::ToggleChatMessageReasoning(turn.id.clone()),
             },
-            view,
+            &ctx.reasoning,
             ct,
             motion,
             sink,
@@ -779,15 +874,15 @@ fn render_chat_turn_bubble(
         );
     } else if !turn.content.trim().is_empty() {
         let id_prefix = format!("ai-chat-msg-{idx}");
-        card = card.child(render_markdown(
+        card = card.child(render_markdown_owned(
             &turn.content,
             MarkdownRenderOptions {
                 id_prefix: &id_prefix,
-                env_tier: snap.env_tier,
-                elevated_confirmed: snap.elevated_confirmed,
+                env_tier: ctx.env_tier,
+                elevated_confirmed: ctx.elevated_confirmed,
                 streaming_cursor: false,
             },
-            view,
+            &ctx.markdown,
             ct,
             motion,
             sink,
@@ -801,7 +896,7 @@ fn render_chat_turn_bubble(
                 } else {
                     ct.text_muted
                 })
-                .child(view.msg(AiKey::StatusStoppedEmpty)),
+                .child(ctx.status_stopped_empty.clone()),
         );
     }
 
@@ -809,22 +904,23 @@ fn render_chat_turn_bubble(
 }
 
 fn render_streaming_assistant_bubble(
-    snap: &AiChatSnapshot,
-    view: &WorkspaceRenderView<'_>,
+    stream: &AiStreamViewState,
+    retry_status_text: Option<&SharedString>,
+    expanded_reasoning_ids: &HashSet<String>,
+    ctx: &ChatBubbleStaticCtx,
     ct: &ComponentTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let m = view.density();
-    let is_thinking_live =
-        snap.stream.phase == AiStreamPhase::Streaming && snap.stream.is_thinking_active;
-    let is_retrying = snap.stream.retry_status.is_some();
+    let m = &ctx.density;
+    let is_thinking_live = stream.phase == AiStreamPhase::Streaming && stream.is_thinking_active;
+    let is_retrying = retry_status_text.is_some();
     let (badge_label, badge_tone) = if is_retrying {
-        (view.msg(AiKey::StatusBusy), Tone::Warning)
-    } else if is_thinking_live && snap.stream.visible_text.trim().is_empty() {
-        (view.msg(AiKey::ReasoningThinkingTitle), Tone::Accent)
+        (ctx.status_busy.clone(), Tone::Warning)
+    } else if is_thinking_live && stream.visible_text.trim().is_empty() {
+        (ctx.reasoning_thinking_title.clone(), Tone::Accent)
     } else {
-        (view.msg(AiKey::StatusStreaming), Tone::Accent)
+        (ctx.status_streaming.clone(), Tone::Accent)
     };
 
     let header = div()
@@ -850,7 +946,7 @@ fn render_streaming_assistant_bubble(
                         .text_size(ui_rem(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(ct.text)
-                        .child(view.msg(AiKey::ChatRoleAssistant)),
+                        .child(ctx.role_assistant.clone()),
                 ),
         )
         .child(
@@ -870,30 +966,30 @@ fn render_streaming_assistant_bubble(
         .motion(motion)
         .child(header);
 
-    if let Some(retry) = &snap.stream.retry_status {
-        card = card.child(render_retry_status_row(retry, view, ct));
+    if let Some(retry_text) = retry_status_text {
+        card = card.child(render_retry_status_row_owned(retry_text.clone(), m, ct));
     }
 
-    if snap.stream.has_reasoning() {
-        let expanded = snap.expanded_reasoning_ids.contains(STREAMING_REASONING_ID);
-        card = card.child(render_reasoning_disclosure_for(
+    if stream.has_reasoning() {
+        let expanded = expanded_reasoning_ids.contains(STREAMING_REASONING_ID);
+        card = card.child(render_reasoning_disclosure_owned(
             ReasoningDisclosureProps {
                 id_prefix: "ai-chat-stream-reason",
-                reasoning_text: &snap.stream.reasoning_text,
+                reasoning_text: &stream.reasoning_text,
                 is_thinking_live,
                 expanded,
                 toggle_msg: AiMessage::ToggleChatMessageReasoning(
                     STREAMING_REASONING_ID.to_string(),
                 ),
             },
-            view,
+            &ctx.reasoning,
             ct,
             motion,
             sink,
         ));
     }
 
-    if snap.stream.visible_text.trim().is_empty() {
+    if stream.visible_text.trim().is_empty() {
         card = card.child(
             div()
                 .text_size(ui_rem(11.5))
@@ -903,21 +999,21 @@ fn render_streaming_assistant_bubble(
                     ct.text_muted
                 })
                 .child(if is_thinking_live {
-                    view.msg(AiKey::ReasoningThinkingTitle)
+                    ctx.reasoning_thinking_title.clone()
                 } else {
-                    view.msg(AiKey::StatusWaitingTokens)
+                    ctx.status_waiting_tokens.clone()
                 }),
         );
     } else {
-        card = card.child(render_markdown(
-            &snap.stream.visible_text,
+        card = card.child(render_markdown_owned(
+            &stream.visible_text,
             MarkdownRenderOptions {
                 id_prefix: "ai-chat-stream",
-                env_tier: snap.env_tier,
-                elevated_confirmed: snap.elevated_confirmed,
+                env_tier: ctx.env_tier,
+                elevated_confirmed: ctx.elevated_confirmed,
                 streaming_cursor: true,
             },
-            view,
+            &ctx.markdown,
             ct,
             motion,
             sink,

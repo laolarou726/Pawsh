@@ -22,15 +22,16 @@ use crate::transfers::{
     format_permissions_octal, format_permissions_rwx, remote_breadcrumbs,
 };
 use gpui_kit::{
-    AnyElement, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ListSizingBehavior, MouseButton, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div, px,
 };
 use pawsh_core::{CoreKey, SessionId, format_bytes, format_duration_ms, format_rate};
 use pawsh_ssh::{SftpDirEntry, SftpFileKind, SshProfile, detect_archive_format};
 use pawsh_ui::components::{
     Badge, Banner, BreadcrumbBar, Button, ButtonVariant, Chip, DrawerContainer, DrawerDock,
     EmptyState, Icon, IconButton, ListRow, ProgressBar, SectionHeader, StatusDot, TextInput,
-    TooltipView,
+    TooltipView, VirtualList,
 };
 use pawsh_ui::motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset,
@@ -42,6 +43,7 @@ use pawsh_ui::{
     WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 
 const COL_SIZE_WIDTH: f32 = 72.0;
 const COL_PERMS_WIDTH: f32 = 86.0;
@@ -123,6 +125,27 @@ pub struct TransferPanelView<'a> {
     pub show_history: bool,
 }
 
+/// Cached immutable SFTP snapshot + pre-filtered, pre-sorted visible directory indices
+/// shared across scroll frames in O(1) via `Arc`.
+#[derive(Clone, Debug)]
+pub(crate) struct SftpCachedRenderSnap {
+    pub(crate) snap: Arc<SftpInstanceSnapshot>,
+    pub(crate) visible_local: Arc<[usize]>,
+    pub(crate) visible_remote: Arc<[usize]>,
+}
+
+impl SftpCachedRenderSnap {
+    pub(crate) fn from_arc(snap: Arc<SftpInstanceSnapshot>) -> Self {
+        let visible_local: Arc<[usize]> = Arc::from(snap.visible_local_indices());
+        let visible_remote: Arc<[usize]> = Arc::from(snap.visible_remote_indices());
+        Self {
+            snap,
+            visible_local,
+            visible_remote,
+        }
+    }
+}
+
 /// Renders the right-docked SFTP browser drawer bound to the active/locked SSH session,
 /// wrapped in [`DrawerContainer`] (`DrawerDock::Right`) driven by [`pawsh_ui::motion::PresenceController`].
 #[allow(
@@ -140,6 +163,36 @@ pub fn render_drawer(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let cached = SftpCachedRenderSnap::from_arc(Arc::new(snap.clone()));
+    render_drawer_cached(
+        &cached,
+        panel,
+        live_sessions,
+        saved_profiles,
+        conflict_prompt,
+        drawer_width_px,
+        progress,
+        view,
+        sink,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "cached SFTP drawer renderer threads cached snapshot, transfer panel, sessions, profiles, conflict prompt, dimensions, view, and sink"
+)]
+pub(crate) fn render_drawer_cached(
+    cached: &SftpCachedRenderSnap,
+    panel: &TransferPanelView<'_>,
+    live_sessions: &[(SessionId, String)],
+    saved_profiles: &[SshProfile],
+    conflict_prompt: Option<&ConflictPromptSnapshot>,
+    drawer_width_px: u32,
+    progress: f32,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let snap = cached.snap.as_ref();
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = view.effective_motion();
@@ -293,7 +346,7 @@ pub fn render_drawer(
         }
         body = body
             .child(render_drawer_actions_bar(snap, view, sink))
-            .child(render_remote_file_list(snap, true, view, sink));
+            .child(render_remote_file_list(cached, true, view, sink));
         if snap.drag_out.active_drag.is_some() {
             body = body.child(render_drawer_drag_drop_zone(snap, view, sink));
         }
@@ -398,6 +451,28 @@ pub fn render_workspace_view(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let cached = SftpCachedRenderSnap::from_arc(Arc::new(snap.clone()));
+    render_workspace_view_cached(
+        &cached,
+        panel,
+        live_sessions,
+        saved_profiles,
+        conflict_prompt,
+        view,
+        sink,
+    )
+}
+
+pub(crate) fn render_workspace_view_cached(
+    cached: &SftpCachedRenderSnap,
+    panel: &TransferPanelView<'_>,
+    live_sessions: &[(SessionId, String)],
+    saved_profiles: &[SshProfile],
+    conflict_prompt: Option<&ConflictPromptSnapshot>,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let snap = cached.snap.as_ref();
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = view.effective_motion();
@@ -599,7 +674,7 @@ pub fn render_workspace_view(
             );
         })
         .child(render_local_nav_bar(snap, view, sink))
-        .child(render_local_file_list(snap, view, sink));
+        .child(render_local_file_list(cached, view, sink));
 
     let mut right_pane = div()
         .flex_1()
@@ -617,7 +692,7 @@ pub fn render_workspace_view(
         if let Some(rsearch) = render_remote_search_panel(snap, false, view, sink) {
             right_pane = right_pane.child(rsearch);
         }
-        right_pane = right_pane.child(render_remote_file_list(snap, false, view, sink));
+        right_pane = right_pane.child(render_remote_file_list(cached, false, view, sink));
     } else {
         right_pane = right_pane.child(render_disconnected_panel(
             snap,
@@ -2068,10 +2143,11 @@ fn render_remote_nav_bar(
 }
 
 fn render_local_file_list(
-    snap: &SftpInstanceSnapshot,
+    cached: &SftpCachedRenderSnap,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let snap = cached.snap.as_ref();
     let theme = view.theme.as_ref();
     let key = snap.key;
     let slug = key.id_slug();
@@ -2125,49 +2201,87 @@ fn render_local_file_list(
             .flex_shrink_0(),
     );
 
-    let mut list = div()
-        .id(SharedString::from(format!("sftp-{slug}-local-scroll")))
+    let list_el: AnyElement = if snap.local_loading && snap.local_entries.is_empty() {
+        div()
+            .id(SharedString::from(format!("sftp-{slug}-local-scroll")))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(3.0))
+            .py(px(2.0))
+            .child(empty_notice(
+                view.msg(SftpKey::Loading),
+                Some(IconName::RefreshCw),
+                view,
+            ))
+            .into_any_element()
+    } else if let Some(ref err) = snap.local_error {
+        div()
+            .id(SharedString::from(format!("sftp-{slug}-local-scroll")))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(3.0))
+            .py(px(2.0))
+            .child(empty_notice(err.clone(), Some(IconName::AlertCircle), view))
+            .into_any_element()
+    } else if cached.visible_local.is_empty() {
+        let msg = view.msg(if snap.local_entries.is_empty() {
+            SftpKey::EmptyDir
+        } else {
+            SftpKey::EmptyNoMatches
+        });
+        div()
+            .id(SharedString::from(format!("sftp-{slug}-local-scroll")))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(3.0))
+            .py(px(2.0))
+            .child(empty_notice(msg, Some(IconName::Folder), view))
+            .into_any_element()
+    } else {
+        let snap_arc = Arc::clone(&cached.snap);
+        let vis_arc = Arc::clone(&cached.visible_local);
+        let row_count = vis_arc.len();
+        let theme_arc = Arc::clone(view.theme);
+        let motion = view.effective_motion();
+        let open_tip = view.msg(SftpKey::TooltipOpenFolder);
+        let upload_tip = view.msg(SftpKey::TooltipUpload);
+        let sink_rc = Rc::clone(sink);
+
+        VirtualList::uniform_measured_item(
+            SharedString::from(format!("sftp-{slug}-local-scroll")),
+            row_count,
+            move |idx, _, _| {
+                let Some(&entry_idx) = vis_arc.get(idx) else {
+                    return div().into_any_element();
+                };
+                let Some(entry) = snap_arc.local_entries.get(entry_idx) else {
+                    return div().into_any_element();
+                };
+                render_local_row(
+                    snap_arc.as_ref(),
+                    entry,
+                    idx,
+                    show_modified,
+                    theme_arc.as_ref(),
+                    motion,
+                    &open_tip,
+                    &upload_tip,
+                    &sink_rc,
+                )
+            },
+        )
+        .row_gap(px(1.0))
+        .motion(motion)
         .flex_1()
         .min_h_0()
         .w_full()
         .px(px(3.0))
         .py(px(2.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(1.0))
-        .smooth_scroll();
-
-    if snap.local_loading && snap.local_entries.is_empty() {
-        list = list.child(empty_notice(
-            view.msg(SftpKey::Loading),
-            Some(IconName::RefreshCw),
-            view,
-        ));
-    } else if let Some(ref err) = snap.local_error {
-        list = list.child(empty_notice(err.clone(), Some(IconName::AlertCircle), view));
-    } else {
-        let visible = snap.visible_local_entries();
-        if visible.is_empty() {
-            let msg = view.msg(if snap.local_entries.is_empty() {
-                SftpKey::EmptyDir
-            } else {
-                SftpKey::EmptyNoMatches
-            });
-            list = list.child(empty_notice(msg, Some(IconName::Folder), view));
-        } else {
-            for (idx, entry) in visible.into_iter().enumerate() {
-                list = list.child(render_local_row(
-                    snap,
-                    entry,
-                    idx,
-                    show_modified,
-                    view,
-                    sink,
-                ));
-            }
-        }
-    }
+        .into_any_element()
+    };
 
     div()
         .flex_1()
@@ -2176,20 +2290,25 @@ fn render_local_file_list(
         .flex()
         .flex_col()
         .child(header)
-        .child(list)
+        .child(list_el)
         .into_any_element()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "local file row renderer receives snapshot, entry, index, column flag, theme, motion, tooltips, and sink"
+)]
 fn render_local_row(
     snap: &SftpInstanceSnapshot,
     entry: &LocalEntry,
     idx: usize,
     show_modified: bool,
-    view: &WorkspaceRenderView<'_>,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    open_tip: &SharedString,
+    upload_tip: &SharedString,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
-    let motion = view.effective_motion();
     let key = snap.key;
     let selected = snap.selected_local.as_ref() == Some(&entry.path);
     let path_for_click = entry.path.clone();
@@ -2219,7 +2338,7 @@ fn render_local_row(
         row_action_button(
             format!("sftp-{}-lopen-{idx}", key.id_slug()),
             IconName::FolderOpen,
-            view.msg(SftpKey::TooltipOpenFolder),
+            open_tip.clone(),
             theme,
             motion,
             dispatch(
@@ -2234,7 +2353,7 @@ fn render_local_row(
         row_action_button(
             format!("sftp-{}-lup-{idx}", key.id_slug()),
             IconName::Upload,
-            view.msg(SftpKey::TooltipUpload),
+            upload_tip.clone(),
             theme,
             motion,
             dispatch(
@@ -2330,11 +2449,12 @@ fn render_local_row(
 }
 
 fn render_remote_file_list(
-    snap: &SftpInstanceSnapshot,
+    cached: &SftpCachedRenderSnap,
     compact: bool,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let snap = cached.snap.as_ref();
     let theme = view.theme.as_ref();
     let key = snap.key;
     let slug = key.id_slug();
@@ -2403,50 +2523,90 @@ fn render_remote_file_list(
             .flex_shrink_0(),
     );
 
-    let mut list = div()
-        .id(SharedString::from(format!("sftp-{slug}-remote-scroll")))
+    let list_el: AnyElement = if snap.remote_loading && snap.remote_entries.is_empty() {
+        div()
+            .id(SharedString::from(format!("sftp-{slug}-remote-scroll")))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(3.0))
+            .py(px(2.0))
+            .child(empty_notice(
+                view.msg(SftpKey::Loading),
+                Some(IconName::RefreshCw),
+                view,
+            ))
+            .into_any_element()
+    } else if let Some(ref err) = snap.remote_error {
+        div()
+            .id(SharedString::from(format!("sftp-{slug}-remote-scroll")))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(3.0))
+            .py(px(2.0))
+            .child(empty_notice(err.clone(), Some(IconName::AlertCircle), view))
+            .into_any_element()
+    } else if cached.visible_remote.is_empty() {
+        let msg = view.msg(if snap.remote_entries.is_empty() {
+            SftpKey::EmptyDir
+        } else {
+            SftpKey::EmptyNoMatches
+        });
+        div()
+            .id(SharedString::from(format!("sftp-{slug}-remote-scroll")))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .px(px(3.0))
+            .py(px(2.0))
+            .child(empty_notice(msg, Some(IconName::Folder), view))
+            .into_any_element()
+    } else {
+        let snap_arc = Arc::clone(&cached.snap);
+        let vis_arc = Arc::clone(&cached.visible_remote);
+        let row_count = vis_arc.len();
+        let theme_arc = Arc::clone(view.theme);
+        let motion = view.effective_motion();
+        let open_tip = view.msg(SftpKey::TooltipOpenFolder);
+        let preview_tip = view.msg(SftpKey::TooltipPreview);
+        let download_tip = view.msg(SftpKey::TooltipDownload);
+        let sink_rc = Rc::clone(sink);
+
+        VirtualList::uniform_measured_item(
+            SharedString::from(format!("sftp-{slug}-remote-scroll")),
+            row_count,
+            move |idx, _, _| {
+                let Some(&entry_idx) = vis_arc.get(idx) else {
+                    return div().into_any_element();
+                };
+                let Some(entry) = snap_arc.remote_entries.get(entry_idx) else {
+                    return div().into_any_element();
+                };
+                render_remote_row(
+                    snap_arc.as_ref(),
+                    entry,
+                    idx,
+                    show_perms,
+                    show_modified,
+                    &theme_arc,
+                    motion,
+                    &open_tip,
+                    &preview_tip,
+                    &download_tip,
+                    &sink_rc,
+                )
+            },
+        )
+        .row_gap(px(1.0))
+        .motion(motion)
         .flex_1()
         .min_h_0()
         .w_full()
         .px(px(3.0))
         .py(px(2.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(1.0))
-        .smooth_scroll();
-
-    if snap.remote_loading && snap.remote_entries.is_empty() {
-        list = list.child(empty_notice(
-            view.msg(SftpKey::Loading),
-            Some(IconName::RefreshCw),
-            view,
-        ));
-    } else if let Some(ref err) = snap.remote_error {
-        list = list.child(empty_notice(err.clone(), Some(IconName::AlertCircle), view));
-    } else {
-        let visible = snap.visible_remote_entries();
-        if visible.is_empty() {
-            let msg = view.msg(if snap.remote_entries.is_empty() {
-                SftpKey::EmptyDir
-            } else {
-                SftpKey::EmptyNoMatches
-            });
-            list = list.child(empty_notice(msg, Some(IconName::Folder), view));
-        } else {
-            for (idx, entry) in visible.into_iter().enumerate() {
-                list = list.child(render_remote_row(
-                    snap,
-                    entry,
-                    idx,
-                    show_perms,
-                    show_modified,
-                    view,
-                    sink,
-                ));
-            }
-        }
-    }
+        .into_any_element()
+    };
 
     div()
         .flex_1()
@@ -2455,13 +2615,13 @@ fn render_remote_file_list(
         .flex()
         .flex_col()
         .child(header)
-        .child(list)
+        .child(list_el)
         .into_any_element()
 }
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "remote file row renderer receives snapshot, entry, index, column visibility flags, view, and action sink"
+    reason = "remote file row renderer receives snapshot, entry, index, column visibility flags, theme, motion, tooltips, and action sink"
 )]
 fn render_remote_row(
     snap: &SftpInstanceSnapshot,
@@ -2469,11 +2629,14 @@ fn render_remote_row(
     idx: usize,
     show_perms: bool,
     show_modified: bool,
-    view: &WorkspaceRenderView<'_>,
+    theme_arc: &Arc<ResolvedTheme>,
+    motion: MotionPolicy,
+    open_tip: &SharedString,
+    preview_tip: &SharedString,
+    download_tip: &SharedString,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
-    let motion = view.effective_motion();
+    let theme = theme_arc.as_ref();
     let key = snap.key;
     let selected = snap.selected_remote.as_deref() == Some(entry.path.as_str());
     let is_dir = entry.metadata.kind == SftpFileKind::Directory;
@@ -2544,7 +2707,7 @@ fn render_remote_row(
         row_action_button(
             format!("sftp-{}-ropen-{idx}", key.id_slug()),
             IconName::FolderOpen,
-            view.msg(SftpKey::TooltipOpenFolder),
+            open_tip.clone(),
             theme,
             motion,
             dispatch(
@@ -2563,7 +2726,7 @@ fn render_remote_row(
             .child(row_action_button(
                 format!("sftp-{}-rprev-{idx}", key.id_slug()),
                 IconName::Eye,
-                view.msg(SftpKey::TooltipPreview),
+                preview_tip.clone(),
                 theme,
                 motion,
                 dispatch(
@@ -2577,7 +2740,7 @@ fn render_remote_row(
             .child(row_action_button(
                 format!("sftp-{}-rdl-{idx}", key.id_slug()),
                 IconName::Download,
-                view.msg(SftpKey::TooltipDownload),
+                download_tip.clone(),
                 theme,
                 motion,
                 dispatch(
@@ -2596,7 +2759,7 @@ fn render_remote_row(
         source_key: key,
         entries: vec![entry.clone()],
     };
-    let theme_for_drag = std::sync::Arc::clone(view.theme);
+    let theme_for_drag = Arc::clone(theme_arc);
 
     div()
         .id(ElementId::NamedInteger(
@@ -2956,21 +3119,39 @@ fn render_transfer_queue(
             container = container.child(render_transfer_history_list(
                 history, active_key, connected, compact, view, sink,
             ));
-        } else {
-            let mut list = div()
+        } else if transfers.is_empty() {
+            let empty_box = div()
                 .id(SharedString::from(format!("sftp-{prefix}-queue-scroll")))
                 .w_full()
                 .min_h_0()
                 .max_h(px(160.0))
-                .overflow_y_scroll()
                 .bg(theme.control_bg)
-                .flex()
-                .flex_col();
+                .child(empty_notice(view.msg(SftpKey::QueueEmpty), None, view));
+            container = container.child(empty_box.motion_enter(
+                SharedString::from(format!("sftp-{prefix}-queue-list-enter")),
+                &motion,
+                TransitionPreset::Fade,
+            ));
+        } else {
+            let transfers_rc: Rc<[TransferItem]> = Rc::from(transfers);
+            let row_heights: Rc<[f32]> = transfers_rc
+                .iter()
+                .map(|it| if it.status.is_active() { 38.0 } else { 29.0 })
+                .collect::<Vec<_>>()
+                .into();
+            let theme_arc = Arc::clone(view.theme);
+            let i18n_clone = view.i18n.as_ref().clone();
+            let sink_rc = Rc::clone(sink);
 
-            if transfers.is_empty() {
-                list = list.child(empty_notice(view.msg(SftpKey::QueueEmpty), None, view));
-            } else {
-                for item in transfers.iter().take(24) {
+            let vlist = VirtualList::variable_item(
+                SharedString::from(format!("sftp-{prefix}-queue-scroll")),
+                row_heights,
+                move |idx, _, _| {
+                    let Some(item) = transfers_rc.get(idx) else {
+                        return div().into_any_element();
+                    };
+                    let theme = theme_arc.as_ref();
+                    let ct = &theme.components;
                     let frac = item.fraction();
                     let dir_icon = match item.direction {
                         TransferDirection::Upload => IconName::Upload,
@@ -2980,15 +3161,15 @@ fn render_transfer_queue(
                         TransferStatus::Queued => (
                             theme.text_muted,
                             Tone::Neutral,
-                            view.msg(SftpKey::QueueQueued),
+                            pawsh_ui::I18nUiExt::msg_shared(&i18n_clone, SftpKey::QueueQueued),
                         ),
                         TransferStatus::Running if item.auto_resuming => (
                             theme.warning,
                             Tone::Warning,
-                            view.fmt(SftpKey::queue_auto_resuming(
-                                item.retry_count,
-                                item.max_retries,
-                            )),
+                            pawsh_ui::I18nUiExt::fmt_shared(
+                                &i18n_clone,
+                                SftpKey::queue_auto_resuming(item.retry_count, item.max_retries),
+                            ),
                         ),
                         TransferStatus::Running => {
                             let mut text = format!(
@@ -3000,7 +3181,10 @@ fn render_transfer_queue(
                             if let Some(eta_ms) = item.eta_ms() {
                                 let eta_fmt = format_duration_ms(eta_ms);
                                 text.push_str(" · ");
-                                text.push_str(&view.fmt(SftpKey::queue_eta(&eta_fmt)));
+                                text.push_str(&pawsh_ui::I18nUiExt::fmt_shared(
+                                    &i18n_clone,
+                                    SftpKey::queue_eta(&eta_fmt),
+                                ));
                             }
                             (theme.accent, Tone::Accent, SharedString::from(text))
                         }
@@ -3011,14 +3195,23 @@ fn render_transfer_queue(
                                 let offset = format_bytes(item.resumed_from_offset);
                                 SharedString::from(format!(
                                     "{} · {} ({})",
-                                    view.msg(SftpKey::QueueCompleted),
+                                    pawsh_ui::I18nUiExt::msg_shared(
+                                        &i18n_clone,
+                                        SftpKey::QueueCompleted,
+                                    ),
                                     format_bytes(item.bytes_transferred),
-                                    view.fmt(SftpKey::queue_resumed_from(&offset)),
+                                    pawsh_ui::I18nUiExt::fmt_shared(
+                                        &i18n_clone,
+                                        SftpKey::queue_resumed_from(&offset),
+                                    ),
                                 ))
                             } else {
                                 SharedString::from(format!(
                                     "{} · {}",
-                                    view.msg(SftpKey::QueueCompleted),
+                                    pawsh_ui::I18nUiExt::msg_shared(
+                                        &i18n_clone,
+                                        SftpKey::QueueCompleted,
+                                    ),
                                     format_bytes(item.bytes_transferred)
                                 ))
                             },
@@ -3026,38 +3219,46 @@ fn render_transfer_queue(
                         TransferStatus::Skipped => (
                             theme.text_muted,
                             Tone::Neutral,
-                            view.msg(SftpKey::QueueSkipped),
+                            pawsh_ui::I18nUiExt::msg_shared(&i18n_clone, SftpKey::QueueSkipped),
                         ),
                         TransferStatus::Cancelled => (
                             theme.warning,
                             Tone::Warning,
-                            view.msg(SftpKey::QueueCancelled),
+                            pawsh_ui::I18nUiExt::msg_shared(&i18n_clone, SftpKey::QueueCancelled),
                         ),
                         TransferStatus::Failed(err) => (
                             theme.danger,
                             Tone::Danger,
                             SharedString::from(format!(
                                 "{}: {err}",
-                                view.msg(SftpKey::QueueFailed)
+                                pawsh_ui::I18nUiExt::msg_shared(&i18n_clone, SftpKey::QueueFailed)
                             )),
                         ),
                     };
 
                     let resume_badge = (item.was_resumed && item.status.is_active()).then(|| {
                         let offset = format_bytes(item.resumed_from_offset);
-                        Badge::new(view.fmt(SftpKey::queue_resumed_from(&offset)), ct)
-                            .tone(Tone::Accent)
-                            .size(ControlSize::Xs)
+                        Badge::new(
+                            pawsh_ui::I18nUiExt::fmt_shared(
+                                &i18n_clone,
+                                SftpKey::queue_resumed_from(&offset),
+                            ),
+                            ct,
+                        )
+                        .tone(Tone::Accent)
+                        .size(ControlSize::Xs)
                     });
 
                     let mut row = div()
                         .w_full()
+                        .h_full()
                         .px(px(10.0))
                         .py(px(5.0))
                         .border_t_1()
                         .border_color(theme.divider_hairline)
                         .flex()
                         .flex_col()
+                        .justify_center()
                         .gap(px(4.0))
                         .child(
                             div()
@@ -3111,10 +3312,16 @@ fn render_transfer_queue(
                                             )
                                             .box_size(18.0)
                                             .icon_size(11.0)
-                                            .tooltip(view.msg(SftpKey::TooltipResumeTransfer))
+                                            .tooltip(pawsh_ui::I18nUiExt::msg_shared(
+                                                &i18n_clone,
+                                                SftpKey::TooltipResumeTransfer,
+                                            ))
                                             .motion(motion)
                                             .on_click(
-                                                dispatch(sink, SftpUiMsg::ResumeTransfer(item.id)),
+                                                dispatch(
+                                                    &sink_rc,
+                                                    SftpUiMsg::ResumeTransfer(item.id),
+                                                ),
                                             )
                                         }))
                                         .children(item.status.is_active().then(|| {
@@ -3126,10 +3333,16 @@ fn render_transfer_queue(
                                             .box_size(18.0)
                                             .icon_size(11.0)
                                             .danger_hover(true)
-                                            .tooltip(view.msg(SftpKey::TooltipCancelTransfer))
+                                            .tooltip(pawsh_ui::I18nUiExt::msg_shared(
+                                                &i18n_clone,
+                                                SftpKey::TooltipCancelTransfer,
+                                            ))
                                             .motion(motion)
                                             .on_click(
-                                                dispatch(sink, SftpUiMsg::CancelTransfer(item.id)),
+                                                dispatch(
+                                                    &sink_rc,
+                                                    SftpUiMsg::CancelTransfer(item.id),
+                                                ),
                                             )
                                         })),
                                 ),
@@ -3151,10 +3364,17 @@ fn render_transfer_queue(
                         );
                     }
 
-                    list = list.child(row);
-                }
-            }
-            container = container.child(list.smooth_scroll().motion_enter(
+                    row.into_any_element()
+                },
+            )
+            .sizing_behavior(ListSizingBehavior::Infer)
+            .motion(motion)
+            .w_full()
+            .min_h_0()
+            .max_h(px(160.0))
+            .bg(theme.control_bg);
+
+            container = container.child(vlist.motion_enter(
                 SharedString::from(format!("sftp-{prefix}-queue-list-enter")),
                 &motion,
                 TransitionPreset::Fade,

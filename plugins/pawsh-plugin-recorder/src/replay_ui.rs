@@ -10,14 +10,14 @@ use crate::i18n::RecorderKey;
 use crate::replay::{RecordingFileEntry, ReplayMarker, ReplaySpeed, format_duration_mmss};
 use crate::state::{RecorderFeedback, RecorderInputFocus, RecorderMessage, RecorderState};
 use gpui_kit::{
-    AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::{CellFlags, ColorSpec, PackedColor, TerminalRow, TerminalSnapshot};
 use pawsh_term::ExportFormat;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Chip, ComponentTheme, ControlSize, EmptyState,
-    IconButton, ListRow, Modal, Slider, TextInput, Tone,
+    IconButton, ListRow, Modal, Slider, TextInput, Tone, VirtualList,
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
@@ -382,41 +382,60 @@ fn render_recent_recordings_rail(
                 .on_click(dispatch(sink, RecorderMessage::RefreshRecentRecordings)),
         );
 
-    let mut list = div()
-        .id("recorder-recent-list")
-        .w_full()
-        .flex_1()
-        .max_h(ui_rem(400.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(4.0));
-
-    if snap.recent.is_empty() {
-        list = list
-            .child(EmptyState::new(view.msg(RecorderKey::ReplayNoRecordings), ct).motion(motion));
+    let list_el: AnyElement = if snap.recent.is_empty() {
+        div()
+            .id("recorder-recent-list")
+            .w_full()
+            .child(EmptyState::new(view.msg(RecorderKey::ReplayNoRecordings), ct).motion(motion))
+            .into_any_element()
     } else {
-        for (idx, item) in snap.recent.iter().enumerate() {
-            let selected = snap.active_path.as_ref() == Some(&item.path);
-            let title = item.title.clone().unwrap_or_else(|| item.file_name.clone());
-            let kb = (item.file_size_bytes / 1024).max(1);
-            let sub = format!("{}×{} · {} KB", item.width, item.height, kb);
-            list = list.child(
-                ListRow::new(
-                    SharedString::from(format!("recorder-recent-row-{idx}")),
-                    title,
-                    ct,
-                )
-                .subtitle(sub)
-                .selected(selected)
+        struct RecentRowData {
+            title: String,
+            subtitle: String,
+            path: PathBuf,
+            selected: bool,
+        }
+        let rows: Rc<Vec<RecentRowData>> = Rc::new(
+            snap.recent
+                .iter()
+                .map(|item| {
+                    let selected = snap.active_path.as_ref() == Some(&item.path);
+                    let title = item.title.clone().unwrap_or_else(|| item.file_name.clone());
+                    let kb = (item.file_size_bytes / 1024).max(1);
+                    let subtitle = format!("{}×{} · {} KB", item.width, item.height, kb);
+                    RecentRowData {
+                        title,
+                        subtitle,
+                        path: item.path.clone(),
+                        selected,
+                    }
+                })
+                .collect(),
+        );
+        let comp_copy = *ct;
+        let list_sink = Rc::clone(sink);
+
+        VirtualList::uniform_measured_item("recorder-recent-list", rows.len(), move |idx, _, _| {
+            let Some(item) = rows.get(idx) else {
+                return div().into_any_element();
+            };
+            ListRow::new(("recorder-recent-row", idx), item.title.clone(), &comp_copy)
+                .subtitle(item.subtitle.clone())
+                .selected(item.selected)
                 .motion(motion)
                 .on_click(dispatch(
-                    sink,
+                    &list_sink,
                     RecorderMessage::LoadRecordingFile(item.path.clone()),
-                )),
-            );
-        }
-    }
+                ))
+                .into_any_element()
+        })
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .row_gap(ui_rem(4.0))
+        .motion(motion)
+        .w_full()
+        .max_h(ui_rem(400.0))
+        .into_any_element()
+    };
 
     let mut panel = div()
         .rounded(px(ct.radius_md))
@@ -428,7 +447,7 @@ fn render_recent_recordings_rail(
         .flex_col()
         .gap(px(8.0))
         .child(header)
-        .child(list);
+        .child(list_el);
 
     panel = if full_width {
         panel.w_full()

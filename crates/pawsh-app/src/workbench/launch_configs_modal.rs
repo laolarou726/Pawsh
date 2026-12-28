@@ -13,17 +13,17 @@ use crate::workbench::a11y::{
     A11Y_NODE_WORKSPACE_TRUST_CANCEL, A11Y_NODE_WORKSPACE_TRUST_RESTRICTED,
 };
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use pawsh_components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, Divider, EmptyState, IconButton,
-    Modal, TextEditState, TextInput, Tone, TooltipView,
+    Modal, TextEditState, TextInput, Tone, TooltipView, VirtualList,
 };
 use pawsh_config::{LaunchConfig, RepoWorkspaceConfig, WorkspaceTrustEntry, WorkspaceTrustStatus};
 use pawsh_core::redaction::SecretRedactor;
 use pawsh_core::{I18nSnapshot, truncate_chars};
-use pawsh_motion::{MotionPolicy, PresencePhase, SmoothScrollExt};
+use pawsh_motion::{MotionPolicy, PresencePhase};
 use pawsh_plugin_api::{
     CORE_CMD_MANAGE_LAUNCH_CONFIGS, CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, HostAction,
     LaunchConfigSource, LaunchConfigSummary,
@@ -822,151 +822,167 @@ pub fn render_manage_launch_configs_modal(
             )
             .into_any_element()
     } else {
-        let mut list = div()
-            .id("manage-launch-configs-scroll")
-            .w_full()
-            .max_h(ui_rem(240.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(ui_rem(4.0));
-        for (idx, cfg) in props.configs.iter().enumerate() {
-            let is_repo = matches!(cfg.source, LaunchConfigSource::RepoWorkspace);
-            let run_cb = Rc::clone(on_action);
-            let run_name = cfg.name.clone();
-            let run_repo = cfg.repo_root.clone();
-            let mut row_actions = div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(ui_rem(4.0))
-                .child(
-                    Button::new(
-                        ("manage-lc-run", idx),
-                        i18n.msg_shared(WorkbenchKey::LaunchManageOpenBtn),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ControlSize::Xs)
-                    .icon(IconName::Play)
-                    .disabled(exiting)
-                    .motion(motion)
-                    .on_click(move |window, cx| {
-                        run_cb(
-                            ManageLaunchConfigsAction::LaunchConfig {
-                                name: run_name.clone(),
-                                repo_root: run_repo.clone(),
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
-                );
-            if !is_repo {
-                let del_cb = Rc::clone(on_action);
-                let del_name = cfg.name.clone();
-                row_actions = row_actions.child(
-                    IconButton::new(("manage-lc-del", idx), IconName::Trash, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .danger_hover(true)
-                        .box_size(22.0)
-                        .icon_size(12.0)
+        let configs_rc: Rc<[LaunchConfigSummary]> = Rc::from(props.configs);
+        let row_heights: Rc<[f32]> = configs_rc
+            .iter()
+            .map(|cfg| {
+                if cfg.description.trim().is_empty() {
+                    34.0
+                } else {
+                    48.0
+                }
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let ct_copy = *ct;
+        let i18n_clone = i18n.clone();
+        let cb_for_rows = Rc::clone(on_action);
+
+        let list = VirtualList::variable_item(
+            "manage-launch-configs-scroll",
+            row_heights,
+            move |idx, _, _| {
+                let Some(cfg) = configs_rc.get(idx) else {
+                    return div().into_any_element();
+                };
+                let ct = &ct_copy;
+                let i18n = &i18n_clone;
+                let is_repo = matches!(cfg.source, LaunchConfigSource::RepoWorkspace);
+                let run_cb = Rc::clone(&cb_for_rows);
+                let run_name = cfg.name.clone();
+                let run_repo = cfg.repo_root.clone();
+                let mut row_actions = div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(ui_rem(4.0))
+                    .child(
+                        Button::new(
+                            ("manage-lc-run", idx),
+                            i18n.msg_shared(WorkbenchKey::LaunchManageOpenBtn),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Subtle)
+                        .size(ControlSize::Xs)
+                        .icon(IconName::Play)
                         .disabled(exiting)
-                        .tooltip(i18n.msg_shared(WorkbenchKey::LaunchManageDeleteBtn))
                         .motion(motion)
                         .on_click(move |window, cx| {
-                            del_cb(
-                                ManageLaunchConfigsAction::DeleteUserConfig(del_name.clone()),
+                            run_cb(
+                                ManageLaunchConfigsAction::LaunchConfig {
+                                    name: run_name.clone(),
+                                    repo_root: run_repo.clone(),
+                                },
                                 window,
                                 cx,
                             );
                         }),
-                );
-            }
+                    );
+                if !is_repo {
+                    let del_cb = Rc::clone(&cb_for_rows);
+                    let del_name = cfg.name.clone();
+                    row_actions = row_actions.child(
+                        IconButton::new(("manage-lc-del", idx), IconName::Trash, ct)
+                            .variant(ButtonVariant::Ghost)
+                            .danger_hover(true)
+                            .box_size(22.0)
+                            .icon_size(12.0)
+                            .disabled(exiting)
+                            .tooltip(i18n.msg_shared(WorkbenchKey::LaunchManageDeleteBtn))
+                            .motion(motion)
+                            .on_click(move |window, cx| {
+                                del_cb(
+                                    ManageLaunchConfigsAction::DeleteUserConfig(del_name.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    );
+                }
 
-            let mut badges = div()
-                .flex()
-                .items_center()
-                .gap(ui_rem(4.0))
-                .child(
-                    Badge::new(
-                        i18n.msg_shared(if is_repo {
-                            WorkbenchKey::LaunchSourceRepo
-                        } else {
-                            WorkbenchKey::LaunchSourceUser
-                        }),
-                        ct,
-                    )
-                    .tone(if is_repo { Tone::Accent } else { Tone::Neutral })
-                    .size(ControlSize::Xs),
-                )
-                .child(
-                    Badge::new(
-                        i18n.fmt_shared(WorkbenchKey::launch_tabs_panes_summary(
-                            cfg.tab_count,
-                            cfg.pane_count,
-                        )),
-                        ct,
-                    )
-                    .tone(Tone::Neutral)
-                    .size(ControlSize::Xs),
-                );
-            if is_repo {
-                badges = badges.child(
-                    Badge::new(
-                        i18n.msg_shared(if cfg.trusted {
-                            WorkbenchKey::LaunchBadgeTrusted
-                        } else {
-                            WorkbenchKey::LaunchBadgeUntrusted
-                        }),
-                        ct,
-                    )
-                    .tone(if cfg.trusted {
-                        Tone::Success
-                    } else {
-                        Tone::Warning
-                    })
-                    .size(ControlSize::Xs),
-                );
-            }
-
-            let mut info_col = div()
-                .flex_1()
-                .min_w(px(0.0))
-                .flex()
-                .flex_col()
-                .gap(ui_rem(2.0))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .gap(ui_rem(6.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(0.0))
-                                .text_size(ui_rem(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ct.text)
-                                .truncate()
-                                .child(cfg.name.clone()),
+                let mut badges = div()
+                    .flex()
+                    .items_center()
+                    .gap(ui_rem(4.0))
+                    .child(
+                        Badge::new(
+                            i18n.msg_shared(if is_repo {
+                                WorkbenchKey::LaunchSourceRepo
+                            } else {
+                                WorkbenchKey::LaunchSourceUser
+                            }),
+                            ct,
                         )
-                        .child(badges),
-                );
-            if !cfg.description.trim().is_empty() {
-                info_col = info_col.child(
-                    div()
-                        .text_size(ui_rem(10.5))
-                        .text_color(muted)
-                        .truncate()
-                        .child(cfg.description.clone()),
-                );
-            }
+                        .tone(if is_repo { Tone::Accent } else { Tone::Neutral })
+                        .size(ControlSize::Xs),
+                    )
+                    .child(
+                        Badge::new(
+                            i18n.fmt_shared(WorkbenchKey::launch_tabs_panes_summary(
+                                cfg.tab_count,
+                                cfg.pane_count,
+                            )),
+                            ct,
+                        )
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs),
+                    );
+                if is_repo {
+                    badges = badges.child(
+                        Badge::new(
+                            i18n.msg_shared(if cfg.trusted {
+                                WorkbenchKey::LaunchBadgeTrusted
+                            } else {
+                                WorkbenchKey::LaunchBadgeUntrusted
+                            }),
+                            ct,
+                        )
+                        .tone(if cfg.trusted {
+                            Tone::Success
+                        } else {
+                            Tone::Warning
+                        })
+                        .size(ControlSize::Xs),
+                    );
+                }
 
-            list = list.child(
+                let mut info_col = div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(ui_rem(2.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(ui_rem(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_size(ui_rem(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ct.text)
+                                    .truncate()
+                                    .child(cfg.name.clone()),
+                            )
+                            .child(badges),
+                    );
+                if !cfg.description.trim().is_empty() {
+                    info_col = info_col.child(
+                        div()
+                            .text_size(ui_rem(10.5))
+                            .text_color(muted)
+                            .truncate()
+                            .child(cfg.description.clone()),
+                    );
+                }
+
                 div()
                     .w_full()
+                    .h_full()
                     .px(ui_rem(8.0))
                     .py(ui_rem(6.0))
                     .rounded(ui_rem(ct.radius_sm))
@@ -976,13 +992,20 @@ pub fn render_manage_launch_configs_modal(
                     .justify_between()
                     .gap(ui_rem(8.0))
                     .child(info_col)
-                    .child(row_actions),
-            );
-        }
+                    .child(row_actions)
+                    .into_any_element()
+            },
+        )
+        .row_gap(ui_rem(4.0))
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .motion(motion)
+        .w_full()
+        .max_h(ui_rem(240.0));
+
         Card::new(ct)
             .padding(8.0)
             .motion(motion)
-            .child(list.smooth_scroll())
+            .child(list)
             .into_any_element()
     };
 

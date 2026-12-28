@@ -8,8 +8,7 @@ use crate::state::{
 };
 use gpui_kit::{
     AnyElement, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    StyledText, div, px,
+    MouseButton, ParentElement, SharedString, Styled, StyledText, div, px,
 };
 use pawsh_config::SidePanelDock;
 use pawsh_core::history::{format_relative_time_en, format_relative_time_zh_cn};
@@ -19,15 +18,16 @@ use pawsh_core::{
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, ButtonVariant, Chip, ControlSize, DrawerContainer, DrawerDock, EmptyState,
-    IconButton, SearchInput, Tone,
+    IconButton, SearchInput, Tone, VirtualList, VirtualScrollHandle,
 };
-use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
+use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     BASE_UI_REM_PX, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
     WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
@@ -127,9 +127,9 @@ fn format_relative_age(timestamp_ms: i64, now_ms: i64, locale: Locale) -> String
 pub struct HistoryPanelRenderProps<'a> {
     pub config: &'a HistoryPanelConfig,
     pub ui: &'a HistoryPanelUiState,
-    pub scroll_handle: &'a ScrollHandle,
+    pub scroll_handle: &'a VirtualScrollHandle,
     pub active_ctx: &'a ActiveSessionContext,
-    pub results: &'a [HistoryMatch],
+    pub results: Rc<[HistoryMatch]>,
     pub progress: f32,
 }
 
@@ -142,7 +142,7 @@ pub fn render_history_panel(
     let config = props.config;
     let ui = props.ui;
     let active_ctx = props.active_ctx;
-    let results = props.results;
+    let results = &props.results;
     let progress = props.progress;
     let theme = view.theme.as_ref();
     let ct = &theme.components;
@@ -437,19 +437,6 @@ pub fn render_history_panel(
             .child(empty)
             .into_any_element()
     } else {
-        let mut rows_col = div()
-            .id("history-panel-list-scroll")
-            .track_scroll(props.scroll_handle)
-            .flex_1()
-            .min_h(px(0.0))
-            .w_full()
-            .overflow_y_scroll()
-            .px(ui_rem(6.0))
-            .py(ui_rem(6.0))
-            .flex()
-            .flex_col()
-            .gap(ui_rem(density.scale_custom_gap(4.0, 2.0)));
-
         let hl_style = HighlightStyle {
             color: Some(ct.accent),
             font_weight: Some(FontWeight::BOLD),
@@ -461,25 +448,56 @@ pub fn render_history_panel(
             ..HighlightStyle::default()
         };
 
-        for (idx, item) in results.iter().enumerate() {
-            rows_col = rows_col.child(render_history_row(
-                &HistoryRowProps {
-                    idx,
-                    item,
-                    is_selected: idx == ui.selected_index,
-                    active_session_id: active_ctx.session_id,
-                    now_ms,
-                    locale,
-                    hl_style,
-                    motion,
-                },
-                view,
-                theme,
-                sink,
-            ));
-        }
+        let results_rc = Rc::clone(&props.results);
+        let item_count = results_rc.len();
+        let selected_index = ui.selected_index;
+        let active_session_id = active_ctx.session_id;
+        let theme_arc = Arc::clone(view.theme);
+        let sink_rc = Rc::clone(sink);
+        let density_copy = *density;
+        let row_labels = HistoryRowLabels {
+            insert_tip: view.msg(HistoryPanelKey::ActionInsert),
+            run_tip: view.msg(HistoryPanelKey::ActionRun),
+            copy_tip: view.msg(HistoryPanelKey::ActionCopy),
+            delete_tip: view.msg(HistoryPanelKey::ActionDelete),
+            local_badge: view.msg(HistoryPanelKey::SessionLocalBadge),
+            remote_badge: view.msg(HistoryPanelKey::SessionRemoteBadge),
+        };
 
-        rows_col.smooth_scroll().into_any_element()
+        VirtualList::uniform_measured_item(
+            "history-panel-list-scroll",
+            item_count,
+            move |idx, _, _| {
+                let Some(item) = results_rc.get(idx) else {
+                    return div().into_any_element();
+                };
+                render_history_row(
+                    &HistoryRowProps {
+                        idx,
+                        item,
+                        is_selected: idx == selected_index,
+                        active_session_id,
+                        now_ms,
+                        locale,
+                        hl_style,
+                        density: density_copy,
+                        motion,
+                    },
+                    &row_labels,
+                    theme_arc.as_ref(),
+                    &sink_rc,
+                )
+            },
+        )
+        .row_gap(ui_rem(density.scale_custom_gap(4.0, 2.0)))
+        .motion(motion)
+        .track_scroll(props.scroll_handle)
+        .flex_1()
+        .min_h(px(0.0))
+        .w_full()
+        .px(ui_rem(6.0))
+        .py(ui_rem(6.0))
+        .into_any_element()
     };
 
     // 6. Compact keyboard hint footer
@@ -592,6 +610,15 @@ fn render_active_session_strip(
     row.into_any_element()
 }
 
+struct HistoryRowLabels {
+    insert_tip: SharedString,
+    run_tip: SharedString,
+    copy_tip: SharedString,
+    delete_tip: SharedString,
+    local_badge: SharedString,
+    remote_badge: SharedString,
+}
+
 struct HistoryRowProps<'a> {
     idx: usize,
     item: &'a HistoryMatch,
@@ -600,12 +627,13 @@ struct HistoryRowProps<'a> {
     now_ms: i64,
     locale: Locale,
     hl_style: HighlightStyle,
+    density: pawsh_ui::components::DensityMetrics,
     motion: MotionPolicy,
 }
 
 fn render_history_row(
     props: &HistoryRowProps<'_>,
-    view: &WorkspaceRenderView<'_>,
+    labels: &HistoryRowLabels,
     theme: &ResolvedTheme,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -618,7 +646,7 @@ fn render_history_row(
     let hl_style = props.hl_style;
     let motion = props.motion;
     let ct = &theme.components;
-    let density = view.density();
+    let density = props.density;
     let rec = &item.record;
     let record_id = rec.id;
     let mono = platform_mono_font();
@@ -678,10 +706,10 @@ fn render_history_row(
 
     // Row inline action buttons (Insert, Run, Copy, Delete)
     let has_session = active_session_id.is_some();
-    let insert_tip = view.msg(HistoryPanelKey::ActionInsert);
-    let run_tip = view.msg(HistoryPanelKey::ActionRun);
-    let copy_tip = view.msg(HistoryPanelKey::ActionCopy);
-    let delete_tip = view.msg(HistoryPanelKey::ActionDelete);
+    let insert_tip = labels.insert_tip.clone();
+    let run_tip = labels.run_tip.clone();
+    let copy_tip = labels.copy_tip.clone();
+    let delete_tip = labels.delete_tip.clone();
 
     let mut actions = div()
         .flex_shrink_0()
@@ -768,21 +796,17 @@ fn render_history_row(
     let mut meta_row = div()
         .w_full()
         .min_w(px(0.0))
+        .overflow_hidden()
         .flex()
         .flex_row()
-        .flex_wrap()
         .items_center()
         .gap(ui_rem(4.0));
 
     if is_local_history_record(rec) {
         let local_label: SharedString = if rec.shell.trim().is_empty() {
-            view.msg(HistoryPanelKey::SessionLocalBadge)
+            labels.local_badge.clone()
         } else {
-            SharedString::from(format!(
-                "{} · {}",
-                view.msg(HistoryPanelKey::SessionLocalBadge),
-                rec.shell.trim()
-            ))
+            SharedString::from(format!("{} · {}", labels.local_badge, rec.shell.trim()))
         };
         meta_row = meta_row.child(
             Badge::new(local_label, ct)
@@ -792,11 +816,7 @@ fn render_history_row(
                 .size(ControlSize::Xs),
         );
     } else {
-        let remote_label = format!(
-            "{} · {}",
-            view.msg(HistoryPanelKey::SessionRemoteBadge),
-            rec.host.trim()
-        );
+        let remote_label = format!("{} · {}", labels.remote_badge, rec.host.trim());
         meta_row = meta_row.child(
             Badge::new(remote_label, ct)
                 .tone(Tone::Accent)

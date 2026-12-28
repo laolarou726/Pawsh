@@ -9,11 +9,12 @@ use crate::port_forward::{
 };
 use crate::ui_plugin::{ACTIONS, ContainersUiMsg};
 use gpui_kit::{AnyElement, FontWeight, IntoElement, ParentElement, Styled, div};
-use pawsh_core::CoreKey;
+use pawsh_core::{CoreKey, I18nSnapshot};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, ControlSize, EmptyState, IconButton, Modal,
     SectionHeader, StatusDot, Tone,
 };
+use pawsh_ui::i18n::I18nUiExt;
 use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::{HostActionSink, ICON_SM, IconName, ResolvedTheme, WorkspaceRenderView, ui_rem};
 use std::rc::Rc;
@@ -166,8 +167,27 @@ pub fn render_active_port_forwards_panel(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    render_active_port_forwards_panel_with_i18n(
+        entries,
+        view.i18n.as_ref(),
+        view.density().card_pad,
+        theme,
+        motion,
+        sink,
+    )
+}
+
+/// Renders the compact active `kubectl port-forward` summary panel using owned theme/i18n handles
+/// (callable inside `'static` virtualized list render closures).
+pub(crate) fn render_active_port_forwards_panel_with_i18n(
+    entries: &[PortForwardEntry],
+    i18n: &I18nSnapshot,
+    card_pad: f32,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
     let ct = &theme.components;
-    let dm = view.density();
     let stop_all_sink = Rc::clone(sink);
 
     let mut body = div().w_full().flex().flex_col().gap(ui_rem(6.0)).child(
@@ -179,13 +199,16 @@ pub fn render_active_port_forwards_panel(
             .justify_between()
             .gap(ui_rem(6.0))
             .child(
-                SectionHeader::new(view.msg(ContainersKey::SidebarActiveForwardsTitle), ct)
-                    .trailing(entries.len().to_string()),
+                SectionHeader::new(
+                    I18nUiExt::msg(i18n, ContainersKey::SidebarActiveForwardsTitle),
+                    ct,
+                )
+                .trailing(entries.len().to_string()),
             )
             .child(
                 Button::new(
                     "containers-pf-stop-all",
-                    view.msg(ContainersKey::SidebarStopAllForwards),
+                    I18nUiExt::msg(i18n, ContainersKey::SidebarStopAllForwards),
                     ct,
                 )
                 .variant(ButtonVariant::Ghost)
@@ -256,7 +279,7 @@ pub fn render_active_port_forwards_panel(
                                 .box_size(18.0)
                                 .icon_size(11.0)
                                 .disabled(!is_active)
-                                .tooltip(view.msg(ContainersKey::ActionCopyUrl))
+                                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionCopyUrl))
                                 .motion(motion)
                                 .on_click(move |w, cx| {
                                     copy_sink(
@@ -275,7 +298,7 @@ pub fn render_active_port_forwards_panel(
                                 .box_size(18.0)
                                 .icon_size(11.0)
                                 .disabled(!is_active)
-                                .tooltip(view.msg(ContainersKey::ActionOpenBrowser))
+                                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionOpenBrowser))
                                 .motion(motion)
                                 .on_click(move |w, cx| {
                                     open_sink(
@@ -292,7 +315,7 @@ pub fn render_active_port_forwards_panel(
                                 .variant(ButtonVariant::Ghost)
                                 .box_size(18.0)
                                 .icon_size(11.0)
-                                .tooltip(view.msg(ContainersKey::ActionStopForward))
+                                .tooltip(I18nUiExt::msg(i18n, ContainersKey::ActionStopForward))
                                 .motion(motion)
                                 .on_click(move |w, cx| {
                                     stop_sink(
@@ -308,12 +331,7 @@ pub fn render_active_port_forwards_panel(
 
     div()
         .px(ui_rem(8.0))
-        .child(
-            Card::new(ct)
-                .padding(dm.card_pad)
-                .motion(motion)
-                .child(body),
-        )
+        .child(Card::new(ct).padding(card_pad).motion(motion).child(body))
         .into_any_element()
 }
 

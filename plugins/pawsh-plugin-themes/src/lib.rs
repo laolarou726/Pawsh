@@ -46,7 +46,7 @@ pub use state::{
 
 use crate::i18n::ThemesKey;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement, ScrollHandle,
+    AnyElement, App, InteractiveElement, IntoElement, Keystroke, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, rgba,
 };
 use pawsh_core::{CoreKey, PluginId, RgbColor, SystemHighContrast, ThemePalette, ThemeTone};
@@ -56,7 +56,7 @@ use pawsh_plugin_api::{
     PluginDeactivateContext, PluginInitContext, PluginManifest, PluginResult, SettingsSearchItem,
     SettingsTabDescriptor, StatusAlign, ThemeCatalogEntry, ThemeCatalogProvider,
 };
-use pawsh_ui::components::{StatusDot, TooltipView};
+use pawsh_ui::components::{StatusDot, TooltipView, VirtualScrollHandle};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
 use std::cell::Cell;
@@ -165,7 +165,7 @@ pub fn create_plugin(themes_dir: PathBuf) -> (Box<dyn PawshPlugin>, Box<dyn UiPl
         Box::new(ThemesUiPlugin {
             shared,
             ui: ThemesUiState::default(),
-            popover_scroll: ScrollHandle::new(),
+            popover_scroll: VirtualScrollHandle::new(),
             popover_scroll_pending: Cell::new(false),
         }),
     )
@@ -404,7 +404,7 @@ impl PawshPlugin for ThemesPlugin {
 pub struct ThemesUiPlugin {
     shared: Arc<RwLock<ThemesSharedState>>,
     ui: ThemesUiState,
-    popover_scroll: ScrollHandle,
+    popover_scroll: VirtualScrollHandle,
     popover_scroll_pending: Cell<bool>,
 }
 
@@ -1787,7 +1787,7 @@ mod tests {
         let mut ui = ThemesUiPlugin {
             shared: Arc::clone(&shared),
             ui: ThemesUiState::default(),
-            popover_scroll: ScrollHandle::new(),
+            popover_scroll: VirtualScrollHandle::new(),
             popover_scroll_pending: Cell::new(false),
         };
 
@@ -1834,7 +1834,7 @@ mod tests {
         let mut ui = ThemesUiPlugin {
             shared: Arc::clone(&shared),
             ui: ThemesUiState::default(),
-            popover_scroll: ScrollHandle::new(),
+            popover_scroll: VirtualScrollHandle::new(),
             popover_scroll_pending: Cell::new(false),
         };
         let actions = ui.import_theme_text(&json_payload);
@@ -1874,7 +1874,7 @@ mod tests {
         let mut ui = ThemesUiPlugin {
             shared: Arc::clone(&shared),
             ui: ThemesUiState::default(),
-            popover_scroll: ScrollHandle::new(),
+            popover_scroll: VirtualScrollHandle::new(),
             popover_scroll_pending: Cell::new(false),
         };
 
@@ -2133,7 +2133,7 @@ mod tests {
         let mut ui = ThemesUiPlugin {
             shared: Arc::clone(&shared),
             ui: ThemesUiState::default(),
-            popover_scroll: ScrollHandle::new(),
+            popover_scroll: VirtualScrollHandle::new(),
             popover_scroll_pending: Cell::new(false),
         };
 
@@ -2277,7 +2277,7 @@ mod tests {
         services: pawsh_plugin_api::ServiceRegistry,
         window_id: pawsh_core::WindowId,
         tab_id: pawsh_core::TabId,
-        scroll: ScrollHandle,
+        scroll: VirtualScrollHandle,
         scroll_pending: Cell<bool>,
     }
 
@@ -2386,7 +2386,7 @@ mod tests {
                     services: pawsh_plugin_api::ServiceRegistry::new(),
                     window_id: pawsh_core::WindowId::new(),
                     tab_id: pawsh_core::TabId::new(),
-                    scroll: ScrollHandle::new(),
+                    scroll: VirtualScrollHandle::new(),
                     scroll_pending: Cell::new(true),
                 }
             });

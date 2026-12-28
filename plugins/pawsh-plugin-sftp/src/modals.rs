@@ -17,15 +17,16 @@ use crate::state::{
 };
 use crate::transfers::{TransferDirection, format_mtime, format_permissions_octal};
 use gpui_kit::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ObjectFit,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
-    div, img, px,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior,
+    MouseButton, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, img, px,
 };
 use pawsh_core::{CoreKey, format_bytes};
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{SftpDirEntry, SftpFileKind, TransferConflictPolicy};
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, EmptyState, IconButton, Modal,
+    VirtualList,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
@@ -34,6 +35,7 @@ use pawsh_ui::{
     render_icon,
 };
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[inline]
 const fn platform_mono_font() -> &'static str {
@@ -615,120 +617,143 @@ pub fn render_remote_search_panel(
                     .child(view.msg(SftpKey::RsearchEmpty)),
             );
         } else {
-            let mut results = div()
-                .id(SharedString::from(format!("sftp-{slug}-rsearch-results")))
-                .w_full()
-                .max_h(px(150.0))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .smooth_scroll();
+            let matches_rc: Rc<[pawsh_ssh::RemoteSearchMatch]> =
+                Rc::from(report.matches.as_slice());
+            let row_heights: Rc<[f32]> = matches_rc
+                .iter()
+                .map(|m| {
+                    if m.line_matches.is_empty() {
+                        26.0
+                    } else {
+                        42.0
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into();
+            let slug_rc: Rc<str> = Rc::from(slug.as_str());
+            let theme_arc = Arc::clone(view.theme);
+            let preview_tip = view.msg(SftpKey::TooltipPreview);
+            let sink_rc = Rc::clone(sink);
 
-            for (idx, m) in report.matches.iter().take(80).enumerate() {
-                let is_dir = m.metadata.is_dir();
-                let icon = icon_for_path(is_dir, &m.path);
-                let entry_for_preview = SftpDirEntry {
-                    name: m.name.clone(),
-                    path: m.path.clone(),
-                    longname: String::new(),
-                    metadata: m.metadata.clone(),
-                };
-                let mut item_box = div()
-                    .id(SharedString::from(format!("sftp-{slug}-rsm-{idx}")))
-                    .w_full()
-                    .px(px(6.0))
-                    .py(px(4.0))
-                    .rounded(px(5.0))
-                    .bg(theme.control_bg)
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .cursor_pointer()
-                    .on_click({
-                        let jump_fn = dispatch(
-                            sink,
-                            SftpUiMsg::JumpToSearchMatch {
-                                key,
-                                matched: m.clone(),
-                            },
-                        );
-                        move |_, window, cx| jump_fn(window, cx)
-                    })
-                    .child(
+            let results = VirtualList::variable_item(
+                SharedString::from(format!("sftp-{slug}-rsearch-results")),
+                row_heights,
+                move |idx, _, _| {
+                    let Some(m) = matches_rc.get(idx) else {
+                        return div().into_any_element();
+                    };
+                    let theme = theme_arc.as_ref();
+                    let ct = &theme.components;
+                    let is_dir = m.metadata.is_dir();
+                    let icon = icon_for_path(is_dir, &m.path);
+                    let entry_for_preview = SftpDirEntry {
+                        name: m.name.clone(),
+                        path: m.path.clone(),
+                        longname: String::new(),
+                        metadata: m.metadata.clone(),
+                    };
+                    let mut item_box =
                         div()
+                            .id(SharedString::from(format!("sftp-{slug_rc}-rsm-{idx}")))
                             .w_full()
+                            .h_full()
+                            .px(px(6.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(theme.control_bg)
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
+                            .flex_col()
+                            .justify_center()
+                            .gap(px(2.0))
+                            .cursor_pointer()
+                            .on_click({
+                                let jump_fn = dispatch(
+                                    &sink_rc,
+                                    SftpUiMsg::JumpToSearchMatch {
+                                        key,
+                                        matched: m.clone(),
+                                    },
+                                );
+                                move |_, window, cx| jump_fn(window, cx)
+                            })
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .w_full()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.0))
-                                    .child(render_icon(icon, 12.0, theme.accent))
+                                    .justify_between()
+                                    .gap(px(6.0))
                                     .child(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .font_family(platform_mono_font())
-                                            .text_size(ui_rem(11.0))
-                                            .text_color(theme.text)
-                                            .truncate()
-                                            .child(SharedString::from(m.path.clone())),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .children((!is_dir).then(|| {
-                                        IconButton::new(
-                                            format!("sftp-{slug}-rsm-prev-{idx}"),
-                                            IconName::Eye,
-                                            ct,
-                                        )
-                                        .box_size(18.0)
-                                        .icon_size(11.0)
-                                        .tooltip(view.msg(SftpKey::TooltipPreview))
-                                        .motion(motion)
-                                        .on_click(
-                                            dispatch(
-                                                sink,
-                                                SftpUiMsg::PreviewRemoteFile {
-                                                    key,
-                                                    entry: entry_for_preview,
-                                                },
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .child(render_icon(icon, 12.0, theme.accent))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .font_family(platform_mono_font())
+                                                    .text_size(ui_rem(11.0))
+                                                    .text_color(theme.text)
+                                                    .truncate()
+                                                    .child(SharedString::from(m.path.clone())),
                                             ),
-                                        )
-                                    })),
-                            ),
-                    );
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .children((!is_dir).then(|| {
+                                                IconButton::new(
+                                                    format!("sftp-{slug_rc}-rsm-prev-{idx}"),
+                                                    IconName::Eye,
+                                                    ct,
+                                                )
+                                                .box_size(18.0)
+                                                .icon_size(11.0)
+                                                .tooltip(preview_tip.clone())
+                                                .motion(motion)
+                                                .on_click(dispatch(
+                                                    &sink_rc,
+                                                    SftpUiMsg::PreviewRemoteFile {
+                                                        key,
+                                                        entry: entry_for_preview,
+                                                    },
+                                                ))
+                                            })),
+                                    ),
+                            );
 
-                if let Some(first_line) = m.line_matches.first() {
-                    let snippet = format!(
-                        "L{}: {}",
-                        first_line.line_number,
-                        first_line.line_text.trim()
-                    );
-                    item_box = item_box.child(
-                        div()
-                            .pl(px(17.0))
-                            .font_family(platform_mono_font())
-                            .text_size(ui_rem(10.0))
-                            .text_color(theme.text_muted)
-                            .truncate()
-                            .child(SharedString::from(snippet)),
-                    );
-                }
+                    if let Some(first_line) = m.line_matches.first() {
+                        let snippet = format!(
+                            "L{}: {}",
+                            first_line.line_number,
+                            first_line.line_text.trim()
+                        );
+                        item_box = item_box.child(
+                            div()
+                                .pl(px(17.0))
+                                .font_family(platform_mono_font())
+                                .text_size(ui_rem(10.0))
+                                .text_color(theme.text_muted)
+                                .truncate()
+                                .child(SharedString::from(snippet)),
+                        );
+                    }
 
-                results = results.child(item_box);
-            }
+                    item_box.into_any_element()
+                },
+            )
+            .row_gap(px(3.0))
+            .sizing_behavior(ListSizingBehavior::Infer)
+            .motion(motion)
+            .w_full()
+            .max_h(px(150.0));
             panel = panel.child(results);
         }
     }
@@ -1215,58 +1240,76 @@ pub fn render_preview_modal(
                 draft.clone()
             };
 
-            let mut lines_col = div()
-                .id(SharedString::from(format!("sftp-{slug}-prev-code")))
-                .w_full()
-                .max_h(ui_rem(340.0))
-                .overflow_y_scroll()
-                .p(px(10.0))
-                .rounded(px(ct.radius_sm))
-                .bg(theme.control_bg)
-                .border_1()
-                .border_color(if *editing {
-                    theme.accent
-                } else {
-                    theme.divider_hairline
+            let lines_rc: Rc<[SharedString]> = display_text
+                .split('\n')
+                .map(|line| {
+                    if line.is_empty() {
+                        SharedString::new_static(" ")
+                    } else {
+                        SharedString::from(line.to_string())
+                    }
                 })
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .smooth_scroll();
+                .collect::<Vec<_>>()
+                .into();
+            let line_count = lines_rc.len();
+            let text_muted = theme.text_muted;
+            let text_fg = theme.text;
+            let mono = platform_mono_font();
 
-            for (idx, line) in display_text.split('\n').take(400).enumerate() {
-                lines_col = lines_col.child(
+            let lines_col = VirtualList::uniform_item(
+                SharedString::from(format!("sftp-{slug}-prev-code")),
+                line_count,
+                ui_rem(16.0),
+                move |idx, _, _| {
+                    let line = lines_rc
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_else(|| SharedString::new_static(" "));
                     div()
                         .w_full()
+                        .h_full()
                         .flex()
-                        .items_start()
+                        .items_center()
                         .gap(px(10.0))
                         .child(
                             div()
                                 .w(ui_rem(38.0))
                                 .flex_shrink_0()
                                 .text_right()
-                                .font_family(platform_mono_font())
+                                .font_family(mono)
                                 .text_size(ui_rem(11.0))
-                                .text_color(theme.text_muted)
+                                .text_color(text_muted)
                                 .child(SharedString::from((idx + 1).to_string())),
                         )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .font_family(platform_mono_font())
+                                .font_family(mono)
                                 .text_size(ui_rem(11.5))
-                                .text_color(theme.text)
-                                .child(SharedString::from(if line.is_empty() {
-                                    " ".to_string()
-                                } else {
-                                    line.to_string()
-                                })),
-                        ),
-                );
-            }
+                                .text_color(text_fg)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(line),
+                        )
+                        .into_any_element()
+                },
+            )
+            .row_gap(px(1.0))
+            .sizing_behavior(ListSizingBehavior::Infer)
+            .motion(motion)
+            .w_full()
+            .max_h(ui_rem(340.0))
+            .p(px(10.0))
+            .rounded(px(ct.radius_sm))
+            .bg(theme.control_bg)
+            .border_1()
+            .border_color(if *editing {
+                theme.accent
+            } else {
+                theme.divider_hairline
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
             box_el.child(lines_col).into_any_element()
         }

@@ -10,12 +10,13 @@ use gpui_kit::{
     AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, Styled,
     div,
 };
-use pawsh_core::SessionId;
+use pawsh_core::{I18nSnapshot, SessionId};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ssh::{SshSessionWarning, SshSessionWarningKind};
 use pawsh_ui::components::{Badge, Banner, ControlSize, Tone};
+use pawsh_ui::i18n::I18nUiExt;
 use pawsh_ui::ui_rem;
-use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
+use pawsh_ui::{HostActionSink, IconName, ResolvedTheme, WorkspaceRenderView};
 use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
@@ -23,8 +24,16 @@ const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 /// Renders a visible, high-contrast-safe warning badge (`LEGACY` / `弱加密兼容`) used across
 /// the SSH sidebar, tab strip, status bar, and host editor whenever legacy weak crypto is enabled.
 pub fn render_legacy_compat_badge(view: &WorkspaceRenderView<'_>) -> AnyElement {
-    let ct = &view.theme.components;
-    Badge::new(view.msg(SshKey::BadgeLegacy), ct)
+    render_legacy_compat_badge_with_i18n(view.theme.as_ref(), view.i18n.as_ref())
+}
+
+/// Renders the legacy weak-crypto badge using owned theme/i18n handles (for `'static` virtual list closures).
+pub(crate) fn render_legacy_compat_badge_with_i18n(
+    theme: &ResolvedTheme,
+    i18n: &I18nSnapshot,
+) -> AnyElement {
+    let ct = &theme.components;
+    Badge::new(I18nUiExt::msg(i18n, SshKey::BadgeLegacy), ct)
         .tone(Tone::Warning)
         .icon(IconName::AlertTriangle)
         .bordered(true)

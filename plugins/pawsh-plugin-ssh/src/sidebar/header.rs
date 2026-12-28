@@ -1,6 +1,6 @@
 //! Section headers, footer actions, badge helpers, and quick-connect rows.
 
-use super::SidebarPeerVisibility;
+use super::SshSidebarRenderCtx;
 use super::hash_str_key;
 use super::transport_fallback_icon;
 use crate::i18n::SshKey;
@@ -22,9 +22,9 @@ use pawsh_plugin_api::ConnectionProviderMeta;
 use pawsh_plugin_api::HostAction;
 use pawsh_plugin_api::QuickConnectEntry;
 use pawsh_ui::HostActionSink;
+use pawsh_ui::I18nUiExt;
 use pawsh_ui::IconName;
 use pawsh_ui::ResolvedTheme;
-use pawsh_ui::WorkspaceRenderView;
 use pawsh_ui::components::ButtonVariant;
 use pawsh_ui::components::Icon;
 use pawsh_ui::components::IconButton;
@@ -338,7 +338,7 @@ pub(super) fn render_collapsible_section_header(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "quick-connect row renderer accepts entry, provider metadata, section context, view, theme, motion, and sink"
+    reason = "quick-connect row renderer accepts entry, provider metadata, section context, and owned render context"
 )]
 pub(super) fn render_quick_connect_row(
     entry: &QuickConnectEntry,
@@ -346,11 +346,12 @@ pub(super) fn render_quick_connect_row(
     section_title: &str,
     section_short_name: &str,
     section_is_homogeneous: bool,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
+    ctx: &SshSidebarRenderCtx,
 ) -> AnyElement {
+    let theme = ctx.theme.as_ref();
+    let i18n = ctx.i18n.as_ref();
+    let motion = ctx.motion;
+    let sink = &ctx.sink;
     let ct = &theme.components;
     let key = hash_str_key(&entry.id);
     let grp = SharedString::from(format!("conn-qc-g-{key:x}"));
@@ -393,7 +394,7 @@ pub(super) fn render_quick_connect_row(
         trailing = trailing.child(render_quiet_meta_label(badge.clone(), false, ct));
     }
 
-    let peers = SidebarPeerVisibility::from_view(view);
+    let peers = ctx.peers;
     let fallback_manage_cmd = if entry.edit_command.is_none() && !entry.is_direct {
         meta.primary_create_command.as_ref()
     } else {
@@ -424,7 +425,7 @@ pub(super) fn render_quick_connect_row(
                     .variant(ButtonVariant::Ghost)
                     .box_size(21.0)
                     .icon_size(13.0)
-                    .tooltip(view.msg(SshKey::TooltipConnectSplit))
+                    .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipConnectSplit))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -447,7 +448,7 @@ pub(super) fn render_quick_connect_row(
                     .variant(ButtonVariant::Ghost)
                     .box_size(21.0)
                     .icon_size(13.0)
-                    .tooltip(view.msg(CoreKey::CommonEdit))
+                    .tooltip(I18nUiExt::msg(i18n, CoreKey::CommonEdit))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -462,7 +463,7 @@ pub(super) fn render_quick_connect_row(
                     .variant(ButtonVariant::Ghost)
                     .box_size(21.0)
                     .icon_size(13.0)
-                    .tooltip(view.msg(SshKey::TooltipManageConnections))
+                    .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipManageConnections))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -480,7 +481,7 @@ pub(super) fn render_quick_connect_row(
                     .danger_hover(true)
                     .box_size(21.0)
                     .icon_size(13.0)
-                    .tooltip(view.msg(CoreKey::CommonDelete))
+                    .tooltip(I18nUiExt::msg(i18n, CoreKey::CommonDelete))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();

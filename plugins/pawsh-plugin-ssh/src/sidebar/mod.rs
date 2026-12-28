@@ -27,6 +27,7 @@ use crate::CMD_NEW_HOST;
 use crate::PEER_SFTP_PLUGIN_ID;
 use crate::PEER_TUNNELS_PLUGIN_ID;
 use crate::i18n::SshKey;
+use crate::latency::LatencyUiSnapshot;
 use crate::quick_connect::build_quick_connect_profile;
 use crate::quick_connect::parse_quick_connect_target;
 use gpui_kit::Context;
@@ -39,7 +40,10 @@ use gpui_kit::SharedString;
 use gpui_kit::Styled;
 use gpui_kit::Window;
 use gpui_kit::div;
+use pawsh_core::I18nSnapshot;
 use pawsh_core::LOCAL_TRANSPORT_ID;
+use pawsh_core::TabId;
+use pawsh_core::WindowId;
 use pawsh_plugin_api::CommandId;
 use pawsh_plugin_api::ConnectionCreateAction;
 use pawsh_plugin_api::ConnectionProviderMeta;
@@ -47,19 +51,39 @@ use pawsh_plugin_api::HostAction;
 use pawsh_plugin_api::QuickConnectEntry;
 use pawsh_plugin_api::QuickConnectProvider;
 use pawsh_plugin_api::TabDragVisualMode;
+use pawsh_plugin_api::TabDropIndicator;
+use pawsh_plugin_api::TabOrganizationProvider;
 use pawsh_plugin_api::WorkspaceHub;
 use pawsh_ssh::SSH_TRANSPORT_ID;
 use pawsh_ui::BASE_UI_REM_PX;
 use pawsh_ui::HostActionSink;
 use pawsh_ui::I18nUiExt;
 use pawsh_ui::IconName;
+use pawsh_ui::ResolvedTheme;
 use pawsh_ui::ViewportScaleMetrics;
 use pawsh_ui::WorkspaceRenderView;
 use pawsh_ui::looks_like_i18n_key;
+use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::ui_rem;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+
+/// Owned render context captured by `'static` virtualized SSH sidebar row closures.
+pub(super) struct SshSidebarRenderCtx {
+    pub theme: Arc<ResolvedTheme>,
+    pub i18n: Arc<I18nSnapshot>,
+    pub window_id: WindowId,
+    pub active_tab: TabId,
+    pub sidebar_row_py: f32,
+    pub peers: SidebarPeerVisibility,
+    pub preview_hub: Option<Arc<dyn WorkspaceHub>>,
+    pub tab_org_provider: Option<Arc<dyn TabOrganizationProvider>>,
+    pub drag_indicator: Option<TabDropIndicator>,
+    pub latency_snapshot: LatencyUiSnapshot,
+    pub motion: MotionPolicy,
+    pub sink: HostActionSink,
+}
 
 /// Runtime toggle between Flat and Tree presentation for the Active Sessions section
 /// whenever `pawsh.tabs` publishes [`TabOrganizationProvider`] in `ServiceRegistry`.

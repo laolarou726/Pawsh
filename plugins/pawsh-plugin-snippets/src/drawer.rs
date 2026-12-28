@@ -19,9 +19,9 @@ use pawsh_core::{CoreKey, SessionId};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Chip, ControlSize, Divider, DrawerContainer, DrawerDock,
-    EmptyState, IconButton, SearchInput, SectionHeader, TextInput, Tone, TooltipView,
+    DynamicList, EmptyState, IconButton, SearchInput, SectionHeader, TextInput, Tone, TooltipView,
 };
-use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt, lerp_hsla, with_hover_motion};
+use pawsh_ui::motion::{MotionPolicy, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     BASE_UI_REM_PX, HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, ResolvedTheme,
@@ -177,6 +177,33 @@ pub fn render_titlebar_toggle(
 }
 
 /// Renders the right-docked collapsible Snippets Library drawer wrapped in [`DrawerContainer`].
+enum SnippetsDrawerRow {
+    FoldersHeader,
+    NewFolderInput,
+    RootAll {
+        count: usize,
+    },
+    RootUncategorized {
+        count: usize,
+    },
+    RenameFolderRow {
+        tree_idx: usize,
+        depth: usize,
+    },
+    FolderRow {
+        tree_idx: usize,
+        selected: bool,
+        collapsed: bool,
+    },
+    SnippetsDividerAndHeader {
+        count: usize,
+    },
+    EmptySnippets,
+    SnippetCard {
+        filtered_idx: usize,
+    },
+}
+
 pub fn render_snippets_drawer(
     state: &SnippetsRuntime,
     progress: f32,
@@ -355,10 +382,61 @@ pub fn render_snippets_drawer(
             .on_click(dispatch(sink, SnippetsMessage::ToggleFavoritesFilter)),
         );
 
-    // Folder tree section
-    let folder_section = render_folder_tree_section(state, &folder_tree, view, sink);
+    // Flatten folder tree + divider + scope header + snippet cards into a single virtualized
+    // DynamicList so off-screen folders and snippet cards skip template parsing & layout completely.
+    let uncategorized_count = state
+        .config
+        .snippets
+        .iter()
+        .filter(|s| s.folder.is_none())
+        .count();
 
-    // Snippet items list with active scope header
+    let mut drawer_rows: Vec<SnippetsDrawerRow> =
+        Vec::with_capacity(folder_tree.len() + filtered.len() + 6);
+    drawer_rows.push(SnippetsDrawerRow::FoldersHeader);
+    if state.creating_folder {
+        drawer_rows.push(SnippetsDrawerRow::NewFolderInput);
+    }
+    drawer_rows.push(SnippetsDrawerRow::RootAll {
+        count: state.config.snippets.len(),
+    });
+    if uncategorized_count > 0 {
+        drawer_rows.push(SnippetsDrawerRow::RootUncategorized {
+            count: uncategorized_count,
+        });
+    }
+    for (idx, row) in folder_tree.iter().enumerate() {
+        if has_collapsed_ancestor(&row.path, &state.collapsed_folders) {
+            continue;
+        }
+        let is_renaming = state
+            .renaming_folder
+            .as_ref()
+            .is_some_and(|(p, _)| p == &row.path);
+        if is_renaming {
+            drawer_rows.push(SnippetsDrawerRow::RenameFolderRow {
+                tree_idx: idx,
+                depth: row.depth,
+            });
+        } else {
+            drawer_rows.push(SnippetsDrawerRow::FolderRow {
+                tree_idx: idx,
+                selected: state.selected_folder.as_deref() == Some(row.path.as_str()),
+                collapsed: state.collapsed_folders.contains(&row.path),
+            });
+        }
+    }
+    drawer_rows.push(SnippetsDrawerRow::SnippetsDividerAndHeader {
+        count: filtered.len(),
+    });
+    if filtered.is_empty() {
+        drawer_rows.push(SnippetsDrawerRow::EmptySnippets);
+    } else {
+        for idx in 0..filtered.len() {
+            drawer_rows.push(SnippetsDrawerRow::SnippetCard { filtered_idx: idx });
+        }
+    }
+
     let list_title: SharedString = match state.selected_folder.as_deref() {
         Some("") => view.msg(SnippetsKey::DrawerUncategorized),
         Some(path) => SharedString::from(path.to_string()),
@@ -366,40 +444,24 @@ pub fn render_snippets_drawer(
         None => view.msg(SnippetsKey::DrawerAllSnippets),
     };
 
-    let mut list = div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .px(px(10.0))
-        .pb(px(10.0))
-        .child(
-            div()
-                .px(px(2.0))
-                .child(SectionHeader::new(list_title, ct).trailing(filtered.len().to_string())),
-        );
-
-    if filtered.is_empty() {
-        list = list.child(
-            EmptyState::new(view.msg(SnippetsKey::DrawerEmptyTitle), ct)
-                .icon(IconName::Code)
-                .motion(motion),
-        );
-    } else {
-        for (idx, item) in filtered.iter().enumerate() {
-            list = list.child(render_snippet_card(
-                idx,
-                &item.snippet,
-                active_sid,
-                active_target.as_ref(),
-                active_title.as_deref(),
-                active_cwd.as_deref(),
-                &broadcast_targets,
-                view,
-                sink,
-            ));
+    // Hash filter scope for reset_key so typing a query resets scroll cleanly.
+    let mut reset_hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in state.search_edit.text().as_bytes() {
+        reset_hash ^= u64::from(*b);
+        reset_hash = reset_hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    if let Some(ref folder) = state.selected_folder {
+        reset_hash ^= 0xff;
+        for b in folder.as_bytes() {
+            reset_hash ^= u64::from(*b);
+            reset_hash = reset_hash.wrapping_mul(0x0100_0000_01b3);
         }
     }
+    reset_hash ^= u64::from(state.favorites_only);
+
+    let layout_hash = (u64::from(state.creating_folder))
+        | (u64::from(state.renaming_folder.is_some()) << 1)
+        | ((state.collapsed_folders.len() as u64) << 8);
 
     // Optional transient status footer
     let status_footer: Option<AnyElement> = state.last_status.as_ref().map(|msg| {
@@ -417,25 +479,335 @@ pub fn render_snippets_drawer(
             .into_any_element()
     });
 
-    let body = div()
-        .id("snippets-drawer-scroll")
-        .flex_1()
-        .min_h(px(0.0))
-        .w_full()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .py(px(8.0))
-        .child(folder_section)
-        .child(
-            div()
-                .w_full()
-                .px(px(10.0))
-                .child(Divider::horizontal(ct).margin(0.0)),
+    let drawer_rows_rc = Rc::new(drawer_rows);
+    let filtered_rc = Rc::new(filtered);
+    let folder_tree_rc = Rc::new(folder_tree);
+    let theme_arc = std::sync::Arc::clone(view.theme);
+    let list_sink = Rc::clone(sink);
+    let active_target_rc = Rc::new(active_target);
+    let active_title_rc = Rc::new(active_title);
+    let active_cwd_rc = Rc::new(active_cwd);
+    let broadcast_targets_rc = Rc::new(broadcast_targets);
+
+    let folders_title = view.msg(SnippetsKey::DrawerFolders);
+    let add_folder_tip = view.msg(SnippetsKey::TooltipAddFolder);
+    let new_folder_text = state.new_folder_edit.text().to_string();
+    let new_folder_anchor = state.new_folder_edit.selection_anchor();
+    let new_folder_cursor = state.new_folder_edit.cursor();
+    let new_folder_focused = state.drawer_focus == Some(DrawerInputFocus::NewFolder);
+    let new_folder_placeholder = view.msg(SnippetsKey::DrawerNewFolderPlaceholder);
+    let all_snippets_label = view.msg(SnippetsKey::DrawerAllSnippets);
+    let uncat_label = view.msg(SnippetsKey::DrawerUncategorized);
+    let all_selected = state.selected_folder.is_none();
+    let uncat_selected = state.selected_folder.as_deref() == Some("");
+    let rename_edit_snap = state.renaming_folder.as_ref().map(|(_, e)| {
+        (
+            e.text().to_string(),
+            e.selection_anchor(),
+            e.cursor(),
+            state.drawer_focus == Some(DrawerInputFocus::RenameFolder),
         )
-        .child(list)
-        .smooth_scroll();
+    });
+    let rename_placeholder = view.msg(SnippetsKey::DrawerRenameFolderPlaceholder);
+    let rename_folder_tip = view.msg(SnippetsKey::TooltipRenameFolder);
+    let delete_folder_tip = view.msg(SnippetsKey::TooltipDeleteFolder);
+    let empty_title = view.msg(SnippetsKey::DrawerEmptyTitle);
+    let card_labels = SnippetCardLabels {
+        tooltip_favorite: view.msg(SnippetsKey::TooltipFavorite),
+        tooltip_edit: view.msg(SnippetsKey::TooltipEdit),
+        tooltip_delete: view.msg(SnippetsKey::TooltipDelete),
+        action_execute: view.msg(SnippetsKey::ActionExecute),
+        tooltip_execute: view.msg(SnippetsKey::TooltipExecute),
+        action_insert: view.msg(SnippetsKey::ActionInsert),
+        tooltip_insert: view.msg(SnippetsKey::TooltipInsert),
+        action_broadcast: view.msg(SnippetsKey::ActionBroadcast),
+        tooltip_broadcast: view.msg(SnippetsKey::TooltipBroadcast),
+        tooltip_host_group: view.msg(SnippetsKey::TooltipHostGroup),
+        vars_badge_suffix: view.fmt(SnippetsKey::quick_run_vars_badge(0)),
+        locale: view.i18n.locale(),
+    };
+
+    let body = DynamicList::new(
+        "snippets-drawer-scroll",
+        drawer_rows_rc.len(),
+        move |ix, _, _| {
+            let Some(row_kind) = drawer_rows_rc.get(ix) else {
+                return div().into_any_element();
+            };
+            let th = theme_arc.as_ref();
+            let comp = &th.components;
+            match row_kind {
+                SnippetsDrawerRow::FoldersHeader => {
+                    let add_folder_btn =
+                        IconButton::new("snippets-folder-add-btn", IconName::FolderPlus, comp)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ControlSize::Xs)
+                            .icon_size(12.0)
+                            .tooltip(add_folder_tip.clone())
+                            .motion(motion)
+                            .on_click(dispatch(&list_sink, SnippetsMessage::StartNewFolder));
+                    div()
+                        .w_full()
+                        .px(px(12.0))
+                        .pb(px(4.0))
+                        .child(
+                            SectionHeader::new(folders_title.clone(), comp)
+                                .trailing_element(add_folder_btn),
+                        )
+                        .into_any_element()
+                }
+                SnippetsDrawerRow::NewFolderInput => {
+                    let sel_sink = Rc::clone(&list_sink);
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .py(px(2.0))
+                        .pb(px(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div().flex_1().min_w(px(0.0)).child(
+                                TextInput::new(
+                                    "snippets-new-folder-input",
+                                    new_folder_text.clone(),
+                                    comp,
+                                )
+                                .selection(new_folder_anchor, new_folder_cursor)
+                                .placeholder(new_folder_placeholder.clone())
+                                .focused(new_folder_focused)
+                                .size(ControlSize::Sm)
+                                .motion(motion)
+                                .on_focus(dispatch(
+                                    &list_sink,
+                                    SnippetsMessage::FocusDrawerInput(Some(
+                                        DrawerInputFocus::NewFolder,
+                                    )),
+                                ))
+                                .on_selection_change(
+                                    move |anchor, cursor, window, cx| {
+                                        sel_sink(
+                                            ACTIONS.message(SnippetsMessage::SetDrawerSelection {
+                                                focus: DrawerInputFocus::NewFolder,
+                                                anchor,
+                                                cursor,
+                                            }),
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            ),
+                        )
+                        .child(
+                            IconButton::new("snippets-new-folder-ok", IconName::Check, comp)
+                                .variant(ButtonVariant::Primary)
+                                .size(ControlSize::Sm)
+                                .icon_size(12.0)
+                                .motion(motion)
+                                .on_click(dispatch(&list_sink, SnippetsMessage::SubmitNewFolder)),
+                        )
+                        .child(
+                            IconButton::new("snippets-new-folder-cancel", IconName::Close, comp)
+                                .variant(ButtonVariant::Ghost)
+                                .size(ControlSize::Sm)
+                                .icon_size(12.0)
+                                .motion(motion)
+                                .on_click(dispatch(&list_sink, SnippetsMessage::CancelNewFolder)),
+                        )
+                        .into_any_element()
+                }
+                SnippetsDrawerRow::RootAll { count } => div()
+                    .w_full()
+                    .px(px(10.0))
+                    .pb(px(2.0))
+                    .child(render_root_folder_pill(
+                        "snippets-folder-all",
+                        all_snippets_label.clone(),
+                        *count,
+                        all_selected,
+                        th,
+                        motion,
+                        dispatch(&list_sink, SnippetsMessage::SelectFolder(None)),
+                    ))
+                    .into_any_element(),
+                SnippetsDrawerRow::RootUncategorized { count } => div()
+                    .w_full()
+                    .px(px(10.0))
+                    .pb(px(2.0))
+                    .child(render_root_folder_pill(
+                        "snippets-folder-uncat",
+                        uncat_label.clone(),
+                        *count,
+                        uncat_selected,
+                        th,
+                        motion,
+                        dispatch(
+                            &list_sink,
+                            SnippetsMessage::SelectFolder(Some(String::new())),
+                        ),
+                    ))
+                    .into_any_element(),
+                SnippetsDrawerRow::RenameFolderRow { tree_idx, depth } => {
+                    let Some((ref text, anchor, cursor, focused)) = rename_edit_snap else {
+                        return div().into_any_element();
+                    };
+                    let sel_sink = Rc::clone(&list_sink);
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .pb(px(2.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .pl(px((*depth as f32) * 12.0))
+                                .py(px(2.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    div().flex_1().min_w(px(0.0)).child(
+                                        TextInput::new(
+                                            ("snippets-rename-folder", *tree_idx),
+                                            text.clone(),
+                                            comp,
+                                        )
+                                        .selection(anchor, cursor)
+                                        .placeholder(rename_placeholder.clone())
+                                        .focused(focused)
+                                        .size(ControlSize::Sm)
+                                        .motion(motion)
+                                        .on_focus(dispatch(
+                                            &list_sink,
+                                            SnippetsMessage::FocusDrawerInput(Some(
+                                                DrawerInputFocus::RenameFolder,
+                                            )),
+                                        ))
+                                        .on_selection_change(move |anchor, cursor, window, cx| {
+                                            sel_sink(
+                                                ACTIONS.message(
+                                                    SnippetsMessage::SetDrawerSelection {
+                                                        focus: DrawerInputFocus::RenameFolder,
+                                                        anchor,
+                                                        cursor,
+                                                    },
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    IconButton::new("snippets-rename-ok", IconName::Check, comp)
+                                        .variant(ButtonVariant::Primary)
+                                        .size(ControlSize::Xs)
+                                        .icon_size(12.0)
+                                        .motion(motion)
+                                        .on_click(dispatch(
+                                            &list_sink,
+                                            SnippetsMessage::SubmitRenameFolder,
+                                        )),
+                                )
+                                .child(
+                                    IconButton::new(
+                                        "snippets-rename-cancel",
+                                        IconName::Close,
+                                        comp,
+                                    )
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ControlSize::Xs)
+                                    .icon_size(12.0)
+                                    .motion(motion)
+                                    .on_click(dispatch(
+                                        &list_sink,
+                                        SnippetsMessage::CancelRenameFolder,
+                                    )),
+                                ),
+                        )
+                        .into_any_element()
+                }
+                SnippetsDrawerRow::FolderRow {
+                    tree_idx,
+                    selected,
+                    collapsed,
+                } => {
+                    let Some(row) = folder_tree_rc.get(*tree_idx) else {
+                        return div().into_any_element();
+                    };
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .pb(px(2.0))
+                        .child(render_folder_tree_row_owned(
+                            *tree_idx,
+                            row,
+                            *selected,
+                            *collapsed,
+                            rename_folder_tip.clone(),
+                            delete_folder_tip.clone(),
+                            th,
+                            motion,
+                            &list_sink,
+                        ))
+                        .into_any_element()
+                }
+                SnippetsDrawerRow::SnippetsDividerAndHeader { count } => div()
+                    .w_full()
+                    .px(px(10.0))
+                    .pt(px(6.0))
+                    .pb(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(Divider::horizontal(comp).margin(0.0))
+                    .child(div().px(px(2.0)).child(
+                        SectionHeader::new(list_title.clone(), comp).trailing(count.to_string()),
+                    ))
+                    .into_any_element(),
+                SnippetsDrawerRow::EmptySnippets => div()
+                    .w_full()
+                    .px(px(10.0))
+                    .pb(px(10.0))
+                    .child(
+                        EmptyState::new(empty_title.clone(), comp)
+                            .icon(IconName::Code)
+                            .motion(motion),
+                    )
+                    .into_any_element(),
+                SnippetsDrawerRow::SnippetCard { filtered_idx } => {
+                    let Some(item) = filtered_rc.get(*filtered_idx) else {
+                        return div().into_any_element();
+                    };
+                    div()
+                        .w_full()
+                        .px(px(10.0))
+                        .pb(px(8.0))
+                        .child(render_snippet_card_owned(
+                            *filtered_idx,
+                            &item.snippet,
+                            active_sid,
+                            active_target_rc.as_ref().as_ref(),
+                            active_title_rc.as_deref(),
+                            active_cwd_rc.as_deref(),
+                            &broadcast_targets_rc,
+                            &card_labels,
+                            th,
+                            motion,
+                            &list_sink,
+                        ))
+                        .into_any_element()
+                }
+            }
+        },
+    )
+    .estimated_item_height(ui_rem(140.0))
+    .reset_key(reset_hash)
+    .layout_key(layout_hash)
+    .flex_1()
+    .min_h(px(0.0))
+    .w_full()
+    .py(px(8.0));
 
     let mut inner = div()
         .size_full()
@@ -455,212 +827,6 @@ pub fn render_snippets_drawer(
         .motion(motion)
         .child(inner)
         .into_any_element()
-}
-
-fn render_folder_tree_section(
-    state: &SnippetsRuntime,
-    tree: &[FolderTreeRow],
-    view: &WorkspaceRenderView<'_>,
-    sink: &HostActionSink,
-) -> AnyElement {
-    let theme = view.theme.as_ref();
-    let ct = &theme.components;
-    let motion = view.effective_motion();
-
-    let add_folder_btn = IconButton::new("snippets-folder-add-btn", IconName::FolderPlus, ct)
-        .variant(ButtonVariant::Ghost)
-        .size(ControlSize::Xs)
-        .icon_size(12.0)
-        .tooltip(view.msg(SnippetsKey::TooltipAddFolder))
-        .motion(motion)
-        .on_click(dispatch(sink, SnippetsMessage::StartNewFolder));
-
-    let mut section = div()
-        .w_full()
-        .px(px(10.0))
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(
-            div().px(px(2.0)).pb(px(2.0)).child(
-                SectionHeader::new(view.msg(SnippetsKey::DrawerFolders), ct)
-                    .trailing_element(add_folder_btn),
-            ),
-        );
-
-    // Inline new-folder creation input
-    if state.creating_folder {
-        let sel_sink = Rc::clone(sink);
-        section = section.child(
-            div()
-                .w_full()
-                .py(px(2.0))
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .child(
-                    div().flex_1().min_w(px(0.0)).child(
-                        TextInput::new(
-                            "snippets-new-folder-input",
-                            state.new_folder_edit.text().to_string(),
-                            ct,
-                        )
-                        .selection(
-                            state.new_folder_edit.selection_anchor(),
-                            state.new_folder_edit.cursor(),
-                        )
-                        .placeholder(view.msg(SnippetsKey::DrawerNewFolderPlaceholder))
-                        .focused(state.drawer_focus == Some(DrawerInputFocus::NewFolder))
-                        .size(ControlSize::Sm)
-                        .motion(motion)
-                        .on_focus(dispatch(
-                            sink,
-                            SnippetsMessage::FocusDrawerInput(Some(DrawerInputFocus::NewFolder)),
-                        ))
-                        .on_selection_change(
-                            move |anchor, cursor, window, cx| {
-                                sel_sink(
-                                    ACTIONS.message(SnippetsMessage::SetDrawerSelection {
-                                        focus: DrawerInputFocus::NewFolder,
-                                        anchor,
-                                        cursor,
-                                    }),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        ),
-                    ),
-                )
-                .child(
-                    IconButton::new("snippets-new-folder-ok", IconName::Check, ct)
-                        .variant(ButtonVariant::Primary)
-                        .size(ControlSize::Sm)
-                        .icon_size(12.0)
-                        .motion(motion)
-                        .on_click(dispatch(sink, SnippetsMessage::SubmitNewFolder)),
-                )
-                .child(
-                    IconButton::new("snippets-new-folder-cancel", IconName::Close, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .icon_size(12.0)
-                        .motion(motion)
-                        .on_click(dispatch(sink, SnippetsMessage::CancelNewFolder)),
-                ),
-        );
-    }
-
-    // All / Uncategorized quick rows
-    let uncategorized_count = state
-        .config
-        .snippets
-        .iter()
-        .filter(|s| s.folder.is_none())
-        .count();
-
-    section = section.child(render_root_folder_pill(
-        "snippets-folder-all",
-        view.msg(SnippetsKey::DrawerAllSnippets),
-        state.config.snippets.len(),
-        state.selected_folder.is_none(),
-        theme,
-        motion,
-        dispatch(sink, SnippetsMessage::SelectFolder(None)),
-    ));
-
-    if uncategorized_count > 0 {
-        section = section.child(render_root_folder_pill(
-            "snippets-folder-uncat",
-            view.msg(SnippetsKey::DrawerUncategorized),
-            uncategorized_count,
-            state.selected_folder.as_deref() == Some(""),
-            theme,
-            motion,
-            dispatch(sink, SnippetsMessage::SelectFolder(Some(String::new()))),
-        ));
-    }
-
-    // Hierarchical folder rows (respecting collapsed ancestors)
-    for (idx, row) in tree.iter().enumerate() {
-        if has_collapsed_ancestor(&row.path, &state.collapsed_folders) {
-            continue;
-        }
-        let is_renaming = state
-            .renaming_folder
-            .as_ref()
-            .is_some_and(|(p, _)| p == &row.path);
-        if is_renaming && let Some((_, edit)) = &state.renaming_folder {
-            let sel_sink = Rc::clone(sink);
-            section = section.child(
-                div()
-                    .w_full()
-                    .pl(px((row.depth as f32) * 12.0))
-                    .py(px(2.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div().flex_1().min_w(px(0.0)).child(
-                            TextInput::new(
-                                SharedString::from(format!("snippets-rename-folder-{idx}")),
-                                edit.text().to_string(),
-                                ct,
-                            )
-                            .selection(edit.selection_anchor(), edit.cursor())
-                            .placeholder(view.msg(SnippetsKey::DrawerRenameFolderPlaceholder))
-                            .focused(state.drawer_focus == Some(DrawerInputFocus::RenameFolder))
-                            .size(ControlSize::Sm)
-                            .motion(motion)
-                            .on_focus(dispatch(
-                                sink,
-                                SnippetsMessage::FocusDrawerInput(Some(
-                                    DrawerInputFocus::RenameFolder,
-                                )),
-                            ))
-                            .on_selection_change(
-                                move |anchor, cursor, window, cx| {
-                                    sel_sink(
-                                        ACTIONS.message(SnippetsMessage::SetDrawerSelection {
-                                            focus: DrawerInputFocus::RenameFolder,
-                                            anchor,
-                                            cursor,
-                                        }),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            ),
-                        ),
-                    )
-                    .child(
-                        IconButton::new("snippets-rename-ok", IconName::Check, ct)
-                            .variant(ButtonVariant::Primary)
-                            .size(ControlSize::Xs)
-                            .icon_size(12.0)
-                            .motion(motion)
-                            .on_click(dispatch(sink, SnippetsMessage::SubmitRenameFolder)),
-                    )
-                    .child(
-                        IconButton::new("snippets-rename-cancel", IconName::Close, ct)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Xs)
-                            .icon_size(12.0)
-                            .motion(motion)
-                            .on_click(dispatch(sink, SnippetsMessage::CancelRenameFolder)),
-                    ),
-            );
-            continue;
-        }
-
-        let selected = state.selected_folder.as_deref() == Some(row.path.as_str());
-        let collapsed = state.collapsed_folders.contains(&row.path);
-        section = section.child(render_folder_tree_row(
-            idx, row, selected, collapsed, view, sink,
-        ));
-    }
-
-    section.into_any_element()
 }
 
 fn has_collapsed_ancestor(path: &str, collapsed: &HashSet<String>) -> bool {
@@ -743,17 +909,22 @@ fn render_root_folder_pill(
     .into_any_element()
 }
 
-fn render_folder_tree_row(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "folder tree row renderer takes index, row data, selection/collapse flags, tooltips, theme, motion, and action sink"
+)]
+fn render_folder_tree_row_owned(
     idx: usize,
     row: &FolderTreeRow,
     selected: bool,
     collapsed: bool,
-    view: &WorkspaceRenderView<'_>,
+    rename_tip: SharedString,
+    delete_tip: SharedString,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = view.effective_motion();
     let grp = SharedString::from(format!("snippets-folder-grp-{idx}"));
     let base_bg = if selected {
         theme.accent_subtle_bg
@@ -780,8 +951,6 @@ fn render_folder_tree_row(
     let has_children = row.has_children;
     let name = row.name.clone();
     let total_count = row.total_count;
-    let rename_tip = view.msg(SnippetsKey::TooltipRenameFolder);
-    let delete_tip = view.msg(SnippetsKey::TooltipDeleteFolder);
     let comp_copy = *ct;
 
     let action_pill = div()
@@ -934,6 +1103,35 @@ fn render_folder_tree_row(
         .into_any_element()
 }
 
+struct SnippetCardLabels {
+    tooltip_favorite: SharedString,
+    tooltip_edit: SharedString,
+    tooltip_delete: SharedString,
+    action_execute: SharedString,
+    tooltip_execute: SharedString,
+    action_insert: SharedString,
+    tooltip_insert: SharedString,
+    action_broadcast: SharedString,
+    tooltip_broadcast: SharedString,
+    tooltip_host_group: SharedString,
+    vars_badge_suffix: SharedString,
+    locale: pawsh_core::Locale,
+}
+
+impl SnippetCardLabels {
+    fn vars_badge(&self, count: usize) -> SharedString {
+        let _ = &self.vars_badge_suffix;
+        match self.locale {
+            pawsh_core::Locale::ZhCn => SharedString::from(format!("{count} 个参数")),
+            _ => SharedString::from(if count == 1 {
+                "1 var".to_string()
+            } else {
+                format!("{count} vars")
+            }),
+        }
+    }
+}
+
 /// Renders an individual command snippet card inside the Snippets Library drawer.
 #[allow(
     clippy::too_many_arguments,
@@ -950,9 +1148,53 @@ pub fn render_snippet_card(
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
+    let labels = SnippetCardLabels {
+        tooltip_favorite: view.msg(SnippetsKey::TooltipFavorite),
+        tooltip_edit: view.msg(SnippetsKey::TooltipEdit),
+        tooltip_delete: view.msg(SnippetsKey::TooltipDelete),
+        action_execute: view.msg(SnippetsKey::ActionExecute),
+        tooltip_execute: view.msg(SnippetsKey::TooltipExecute),
+        action_insert: view.msg(SnippetsKey::ActionInsert),
+        tooltip_insert: view.msg(SnippetsKey::TooltipInsert),
+        action_broadcast: view.msg(SnippetsKey::ActionBroadcast),
+        tooltip_broadcast: view.msg(SnippetsKey::TooltipBroadcast),
+        tooltip_host_group: view.msg(SnippetsKey::TooltipHostGroup),
+        vars_badge_suffix: view.fmt(SnippetsKey::quick_run_vars_badge(0)),
+        locale: view.i18n.locale(),
+    };
+    render_snippet_card_owned(
+        idx,
+        snippet,
+        active_session,
+        active_target,
+        active_title,
+        active_cwd,
+        broadcast_targets,
+        &labels,
+        view.theme.as_ref(),
+        view.effective_motion(),
+        sink,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "owned snippet card renderer takes index, snippet, session context, broadcast targets, pre-localized labels, theme, motion, and action sink"
+)]
+fn render_snippet_card_owned(
+    idx: usize,
+    snippet: &SnippetEntry,
+    active_session: Option<SessionId>,
+    active_target: Option<&pawsh_core::SessionTarget>,
+    active_title: Option<&str>,
+    active_cwd: Option<&str>,
+    broadcast_targets: &[SessionId],
+    labels: &SnippetCardLabels,
+    theme: &ResolvedTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
     let ct = &theme.components;
-    let motion = view.effective_motion();
     let vars = extract_interactive_vars(&snippet.command, &snippet.param_defaults);
 
     let make_launch = |mode: ExecutionMode| {
@@ -973,7 +1215,7 @@ pub fn render_snippet_card(
     // Zone 1: Header row (Title + borderless Favorite/Edit/Delete icons) + Description
     let is_fav = snippet.favorite;
     let fav_click = dispatch(sink, SnippetsMessage::ToggleFavorite(snippet.id.clone()));
-    let fav_tip = view.msg(SnippetsKey::TooltipFavorite);
+    let fav_tip = labels.tooltip_favorite.clone();
     let fav_hover_bg = ct.control_hover;
     let fav_active_bg = ct.control_active;
     let fav_rest_fg = ct.text_muted.alpha(0.65);
@@ -1038,7 +1280,7 @@ pub fn render_snippet_card(
                         .box_size(22.0)
                         .icon_size(12.5)
                         .radius(5.0)
-                        .tooltip(view.msg(SnippetsKey::TooltipEdit))
+                        .tooltip(labels.tooltip_edit.clone())
                         .motion(motion)
                         .on_click(dispatch(
                             sink,
@@ -1052,7 +1294,7 @@ pub fn render_snippet_card(
                         .box_size(22.0)
                         .icon_size(12.5)
                         .radius(5.0)
-                        .tooltip(view.msg(SnippetsKey::TooltipDelete))
+                        .tooltip(labels.tooltip_delete.clone())
                         .motion(motion)
                         .on_click(dispatch(
                             sink,
@@ -1166,7 +1408,7 @@ pub fn render_snippet_card(
 
         if !vars.is_empty() {
             row = row.child(
-                Badge::new(view.fmt(SnippetsKey::quick_run_vars_badge(vars.len())), ct)
+                Badge::new(labels.vars_badge(vars.len()), ct)
                     .tone(Tone::Accent)
                     .size(ControlSize::Xs),
             );
@@ -1214,26 +1456,22 @@ pub fn render_snippet_card(
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    Button::new(("snip-exec", idx), view.msg(SnippetsKey::ActionExecute), ct)
+                    Button::new(("snip-exec", idx), labels.action_execute.clone(), ct)
                         .variant(ButtonVariant::Primary)
                         .size(ControlSize::Sm)
                         .icon(IconName::Play)
-                        .tooltip(view.msg(SnippetsKey::TooltipExecute))
+                        .tooltip(labels.tooltip_execute.clone())
                         .motion(motion)
                         .on_click(make_launch(ExecutionMode::Execute)),
                 )
                 .child(
-                    Button::new(
-                        ("snip-insert", idx),
-                        view.msg(SnippetsKey::ActionInsert),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Secondary)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::CornerDownLeft)
-                    .tooltip(view.msg(SnippetsKey::TooltipInsert))
-                    .motion(motion)
-                    .on_click(make_launch(ExecutionMode::Insert)),
+                    Button::new(("snip-insert", idx), labels.action_insert.clone(), ct)
+                        .variant(ButtonVariant::Secondary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::CornerDownLeft)
+                        .tooltip(labels.tooltip_insert.clone())
+                        .motion(motion)
+                        .on_click(make_launch(ExecutionMode::Insert)),
                 ),
         )
         .child(
@@ -1242,17 +1480,13 @@ pub fn render_snippet_card(
                 .items_center()
                 .gap(px(2.0))
                 .child(
-                    Button::new(
-                        ("snip-bcast", idx),
-                        view.msg(SnippetsKey::ActionBroadcast),
-                        ct,
-                    )
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::Radio)
-                    .tooltip(view.msg(SnippetsKey::TooltipBroadcast))
-                    .motion(motion)
-                    .on_click(make_launch(ExecutionMode::BroadcastExecute)),
+                    Button::new(("snip-bcast", idx), labels.action_broadcast.clone(), ct)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Radio)
+                        .tooltip(labels.tooltip_broadcast.clone())
+                        .motion(motion)
+                        .on_click(make_launch(ExecutionMode::BroadcastExecute)),
                 )
                 .child(
                     IconButton::new(("snip-group-run", idx), IconName::Server, ct)
@@ -1260,7 +1494,7 @@ pub fn render_snippet_card(
                         .box_size(24.0)
                         .icon_size(12.5)
                         .radius(5.0)
-                        .tooltip(view.msg(SnippetsKey::TooltipHostGroup))
+                        .tooltip(labels.tooltip_host_group.clone())
                         .motion(motion)
                         .on_click(make_launch(ExecutionMode::HostGroup)),
                 ),

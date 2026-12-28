@@ -17,16 +17,15 @@ use crate::pricing::{effective_pricing_entries, format_rate_pair};
 use crate::providers::model_omits_temperature;
 use crate::state::{AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode, AiUiState};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, SharedString, Styled,
+    div, px,
 };
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ComponentTheme, ControlSize, Divider,
     IconButton, NumericStepper, SecretInput, SectionHeader, SettingsGroup, Slider,
-    SliderPickHandler, TextInput, ToggleRow, Tone,
+    SliderPickHandler, TextInput, ToggleRow, Tone, VirtualList,
 };
-use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
     DensityMetrics, FormField, HostActionSink, ICON_SM, IconName, MotionPolicy,
     WorkspaceRenderView, labeled_field, labeled_input, render_icon, ui_rem,
@@ -734,6 +733,12 @@ fn build_regex_list_field(
         .into_any_element()
 }
 
+struct FetchedModelItem {
+    id: String,
+    label: String,
+    selected: bool,
+}
+
 fn render_fetched_models_picker(
     snap: &AiSettingsSnapshot,
     view: &WorkspaceRenderView<'_>,
@@ -754,34 +759,72 @@ fn render_fetched_models_picker(
         ct.text_muted
     };
 
-    let mut chips = div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(ui_rem(5.0));
+    let models_rc: Rc<Vec<FetchedModelItem>> = Rc::new(
+        snap.fetched_models
+            .iter()
+            .map(|model| {
+                let label = match &model.display_name {
+                    Some(display) if display != &model.id => format!("{} ({})", model.id, display),
+                    _ => model.id.clone(),
+                };
+                FetchedModelItem {
+                    id: model.id.clone(),
+                    label,
+                    selected: model.id == active_model,
+                }
+            })
+            .collect(),
+    );
+    let pair_rows = models_rc.len().div_ceil(2);
+    let comp_copy = *ct;
+    let list_sink = Rc::clone(sink);
 
-    for (idx, model) in snap.fetched_models.iter().enumerate() {
-        let selected = model.id == active_model;
-        let label = match &model.display_name {
-            Some(display) if display != &model.id => format!("{} ({})", model.id, display),
-            _ => model.id.clone(),
-        };
-        chips = chips.child(
-            Chip::new(
-                SharedString::from(format!("ai-model-pick-{idx}")),
-                label,
-                ct,
-            )
-            .active(selected)
-            .bordered(true)
-            .size(ControlSize::Xs)
-            .max_width(240.0)
-            .motion(motion)
-            .on_click(dispatch(sink, AiMessage::SelectModel(model.id.clone()))),
-        );
-    }
+    let models_list = VirtualList::uniform_measured_item(
+        "ai-fetched-models-scroll",
+        pair_rows,
+        move |row_ix, _, _| {
+            let left_idx = row_ix * 2;
+            let right_idx = left_idx + 1;
+            let mut row = div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .flex()
+                .items_center()
+                .gap(ui_rem(5.0));
+            for idx in [left_idx, right_idx] {
+                if let Some(model) = models_rc.get(idx) {
+                    row = row.child(
+                        div().flex_1().min_w(ui_rem(0.0)).child(
+                            Chip::new(("ai-model-pick", idx), model.label.clone(), &comp_copy)
+                                .active(model.selected)
+                                .bordered(true)
+                                .size(ControlSize::Xs)
+                                .max_width(240.0)
+                                .motion(motion)
+                                .on_click(dispatch(
+                                    &list_sink,
+                                    AiMessage::SelectModel(model.id.clone()),
+                                )),
+                        ),
+                    );
+                } else {
+                    row = row.child(div().flex_1().min_w(ui_rem(0.0)));
+                }
+            }
+            row.into_any_element()
+        },
+    )
+    .sizing_behavior(ListSizingBehavior::Infer)
+    .row_gap(ui_rem(5.0))
+    .motion(motion)
+    .w_full()
+    .min_w(ui_rem(0.0))
+    .max_h(ui_rem(148.0))
+    .p(ui_rem(m.list_row_px))
+    .rounded(ui_rem(m.radius_sm))
+    .bg(ct.control_bg)
+    .border_1()
+    .border_color(border_col);
 
     div()
         .w_full()
@@ -795,21 +838,7 @@ fn render_fetched_models_picker(
                 .text_color(muted_color)
                 .child(view.fmt(AiKey::models_available_count(snap.fetched_models.len()))),
         )
-        .child(
-            div()
-                .id("ai-fetched-models-scroll")
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .max_h(ui_rem(148.0))
-                .p(ui_rem(m.list_row_px))
-                .rounded(ui_rem(m.radius_sm))
-                .bg(ct.control_bg)
-                .border_1()
-                .border_color(border_col)
-                .overflow_y_scroll()
-                .child(chips)
-                .smooth_scroll(),
-        )
+        .child(models_list)
         .into_any_element()
 }
 
@@ -1079,108 +1108,115 @@ fn render_pricing_settings_card(
         editor_form = editor_form.error(err.clone());
     }
 
-    let entries = effective_pricing_entries(&cfg.model_prices);
-    let mut rows_col = div()
-        .w_full()
-        .min_w(ui_rem(0.0))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(4.0));
+    let entries = Rc::new(effective_pricing_entries(&cfg.model_prices));
+    let comp_copy = *ct;
+    let row_px = m.list_row_px;
+    let row_py = m.list_row_py;
+    let radius_sm = m.radius_sm;
+    let input_gap = m.input_gap;
+    let custom_badge_label = view.msg(AiKey::BadgeCustomPrice);
+    let edit_tip = view.msg(AiKey::ActionEditPrice);
+    let remove_tip = view.msg(AiKey::ActionRemovePrice);
+    let list_sink = Rc::clone(sink);
 
-    for (idx, entry) in entries.iter().enumerate() {
-        let mut row = div()
-            .w_full()
-            .min_w(ui_rem(0.0))
-            .px(ui_rem(m.list_row_px))
-            .py(ui_rem(m.list_row_py))
-            .rounded(ui_rem(m.radius_sm))
-            .bg(ct.control_bg)
-            .border_1()
-            .border_color(border_col)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(ui_rem(m.input_gap))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(ui_rem(0.0))
-                    .flex()
-                    .items_center()
-                    .gap(ui_rem(5.0))
-                    .child(
-                        div()
-                            .min_w(ui_rem(0.0))
-                            .text_size(ui_rem(11.0))
-                            .font_family("monospace")
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ct.text)
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(entry.model.clone()),
-                    )
-                    .child(if entry.is_custom {
-                        Badge::new(view.msg(AiKey::BadgeCustomPrice), ct)
-                            .tone(Tone::Accent)
-                            .size(ControlSize::Xs)
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }),
-            );
-
-        let mut trailing = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(ui_rem(4.0))
-            .child(
-                div()
-                    .text_size(ui_rem(10.5))
-                    .font_family("monospace")
-                    .text_color(muted_color)
-                    .whitespace_nowrap()
-                    .child(format_rate_pair(&entry.pricing)),
-            )
-            .child(
-                IconButton::new(
-                    SharedString::from(format!("ai-price-edit-{idx}")),
-                    IconName::Edit,
-                    ct,
+    let pricing_list = VirtualList::uniform_measured_item(
+        "ai-pricing-table-scroll",
+        entries.len(),
+        move |idx, _, _| {
+            let Some(entry) = entries.get(idx) else {
+                return div().into_any_element();
+            };
+            let mut trailing = div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(ui_rem(4.0))
+                .child(
+                    div()
+                        .text_size(ui_rem(10.5))
+                        .font_family("monospace")
+                        .text_color(muted_color)
+                        .whitespace_nowrap()
+                        .child(format_rate_pair(&entry.pricing)),
                 )
-                .variant(ButtonVariant::Ghost)
-                .icon_size(ICON_SM)
-                .box_size(20.0)
-                .tooltip(view.msg(AiKey::ActionEditPrice))
-                .motion(motion)
-                .on_click(dispatch(
-                    sink,
-                    AiMessage::EditModelPrice(entry.model.clone()),
-                )),
-            );
+                .child(
+                    IconButton::new(("ai-price-edit", idx), IconName::Edit, &comp_copy)
+                        .variant(ButtonVariant::Ghost)
+                        .icon_size(ICON_SM)
+                        .box_size(20.0)
+                        .tooltip(edit_tip.clone())
+                        .motion(motion)
+                        .on_click(dispatch(
+                            &list_sink,
+                            AiMessage::EditModelPrice(entry.model.clone()),
+                        )),
+                );
 
-        if entry.is_custom {
-            trailing = trailing.child(
-                IconButton::new(
-                    SharedString::from(format!("ai-price-del-{idx}")),
-                    IconName::Trash,
-                    ct,
+            if entry.is_custom {
+                trailing = trailing.child(
+                    IconButton::new(("ai-price-del", idx), IconName::Trash, &comp_copy)
+                        .variant(ButtonVariant::Ghost)
+                        .icon_size(ICON_SM)
+                        .box_size(20.0)
+                        .tooltip(remove_tip.clone())
+                        .motion(motion)
+                        .on_click(dispatch(
+                            &list_sink,
+                            AiMessage::DeleteModelPrice(entry.model.clone()),
+                        )),
+                );
+            }
+
+            div()
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .px(ui_rem(row_px))
+                .py(ui_rem(row_py))
+                .rounded(ui_rem(radius_sm))
+                .bg(comp_copy.control_bg)
+                .border_1()
+                .border_color(border_col)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(input_gap))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(5.0))
+                        .child(
+                            div()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(11.0))
+                                .font_family("monospace")
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(comp_copy.text)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(entry.model.clone()),
+                        )
+                        .child(if entry.is_custom {
+                            Badge::new(custom_badge_label.clone(), &comp_copy)
+                                .tone(Tone::Accent)
+                                .size(ControlSize::Xs)
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }),
                 )
-                .variant(ButtonVariant::Ghost)
-                .icon_size(ICON_SM)
-                .box_size(20.0)
-                .tooltip(view.msg(AiKey::ActionRemovePrice))
-                .motion(motion)
-                .on_click(dispatch(
-                    sink,
-                    AiMessage::DeleteModelPrice(entry.model.clone()),
-                )),
-            );
-        }
-
-        row = row.child(trailing);
-        rows_col = rows_col.child(row);
-    }
+                .child(trailing)
+                .into_any_element()
+        },
+    )
+    .sizing_behavior(ListSizingBehavior::Infer)
+    .row_gap(ui_rem(4.0))
+    .motion(motion)
+    .w_full()
+    .min_w(ui_rem(0.0))
+    .max_h(ui_rem(196.0));
 
     Card::new(ct)
         .gap(m.card_pad.min(12.0))
@@ -1194,16 +1230,7 @@ fn render_pricing_settings_card(
                 .child(view.msg(AiKey::PricingOverview)),
         )
         .child(editor_form)
-        .child(
-            div()
-                .id("ai-pricing-table-scroll")
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .max_h(ui_rem(196.0))
-                .overflow_y_scroll()
-                .child(rows_col)
-                .smooth_scroll(),
-        )
+        .child(pricing_list)
         .child(
             div().w_full().flex().justify_end().child(
                 Button::new(

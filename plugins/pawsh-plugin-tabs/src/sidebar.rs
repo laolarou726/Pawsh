@@ -16,16 +16,17 @@ use gpui_kit::{
     IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, div,
     px,
 };
-use pawsh_core::TabId;
+use pawsh_core::{I18nSnapshot, SessionId, TabId, WindowId};
 use pawsh_plugin_api::{
     CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX, CORE_CMD_MANAGE_LAUNCH_CONFIGS,
     CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX, CORE_CMD_SAVE_LAUNCH_CONFIG, CommandId, HostAction,
     LaunchConfigService, LaunchConfigSource, WorkspaceHub,
 };
 use pawsh_ui::components::{
-    Badge, ButtonVariant, ControlSize, IconButton, SectionHeader, Tone, TooltipView,
+    Badge, ButtonVariant, ControlSize, DynamicList, IconButton, SectionHeader, Tone, TooltipView,
 };
-use pawsh_ui::motion::{MotionPolicy, MotionTokens, SmoothScrollExt, lerp_hsla, with_hover_motion};
+use pawsh_ui::i18n::I18nUiExt;
+use pawsh_ui::motion::{MotionPolicy, MotionTokens, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     ActiveSessionSummary, HostActionSink, ICON_SM, IconName, ResolvedTheme, TabSummary, WhenExt,
@@ -33,8 +34,61 @@ use pawsh_ui::{
     status_dot_color,
 };
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+
+struct TabsSidebarRenderCtx {
+    theme: Arc<ResolvedTheme>,
+    i18n: Arc<I18nSnapshot>,
+    window_id: WindowId,
+    motion: MotionPolicy,
+    row_pad_x: f32,
+    sidebar_row_py: f32,
+    pane_row_py: f32,
+    section_gap_px: f32,
+    drag_indicator: Option<DragDropIndicator>,
+    update_hint_enabled: bool,
+    unread_sessions: HashSet<SessionId>,
+    preview_hub: Option<Arc<dyn WorkspaceHub>>,
+    sink: HostActionSink,
+}
+
+enum TabsSidebarRow {
+    SectionHeader {
+        title: SharedString,
+        count: String,
+        top_gap: bool,
+    },
+    GroupHeader {
+        group: TabGroup,
+        count: usize,
+        unread_count: usize,
+        group_color: Hsla,
+        top_gap: bool,
+    },
+    TabNode {
+        tab: TabSummary,
+        is_pinned: bool,
+        group_color: Option<Hsla>,
+        in_group_branch: bool,
+        panes: Vec<ActiveSessionSummary>,
+        has_unread: bool,
+    },
+    LaunchConfigsHeader {
+        count: String,
+        top_gap: bool,
+    },
+    LaunchConfigRow {
+        idx: usize,
+        name: String,
+        is_repo: bool,
+        trusted: bool,
+        repo_root: Option<PathBuf>,
+        run_cmd: CommandId,
+    },
+}
 
 /// Renders the standalone collapsible left Tabs & Groups Tree Sidebar content.
 pub fn render_tabs_sidebar(
@@ -164,16 +218,10 @@ pub fn render_tabs_sidebar(
         )
         .child(header_actions);
 
-    let mut scroll = div()
-        .id("tabs-sidebar-tree-scroll")
-        .flex_1()
-        .min_h(ui_rem(0.0))
-        .w_full()
-        .overflow_y_scroll()
-        .py(ui_rem(density.scale_custom_pad(8.0, 4.0)))
-        .flex()
-        .flex_col()
-        .gap(ui_rem(density.scale_custom_gap(10.0, 6.0)));
+    let mut rows: Vec<TabsSidebarRow> = Vec::new();
+    let mut has_section = false;
+    let mut layout_hasher = std::collections::hash_map::DefaultHasher::new();
+    density.sidebar_row_py.to_bits().hash(&mut layout_hasher);
 
     // 1. Pinned Tabs section
     let pinned_tabs: Vec<&TabSummary> = view
@@ -182,24 +230,30 @@ pub fn render_tabs_sidebar(
         .filter(|t| pinned_set.contains(&t.id))
         .collect();
     if !pinned_tabs.is_empty() {
-        let mut sec = div().flex().flex_col().gap(ui_rem(2.0)).child(
-            div().px(ui_rem(density.row_pad_x)).py(ui_rem(2.0)).child(
-                SectionHeader::new(view.msg(TabsKey::SidebarPinned), ct)
-                    .trailing(pinned_tabs.len().to_string()),
-            ),
-        );
+        rows.push(TabsSidebarRow::SectionHeader {
+            title: view.msg(TabsKey::SidebarPinned),
+            count: pinned_tabs.len().to_string(),
+            top_gap: has_section,
+        });
+        has_section = true;
         for tab in pinned_tabs {
-            let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
-            sec = sec.child(render_sidebar_tab_node(
-                tab, true, None, panes, state, view, theme, motion, sink,
-            ));
+            let panes: Vec<ActiveSessionSummary> = panes_by_tab
+                .get(&tab.id)
+                .map_or_else(Vec::new, |v| v.iter().map(|s| (*s).clone()).collect());
+            (0u8, tab.id.as_u64(), panes.len()).hash(&mut layout_hasher);
+            rows.push(TabsSidebarRow::TabNode {
+                has_unread: !tab.is_active && state.has_unread_tab(tab.id),
+                tab: tab.clone(),
+                is_pinned: true,
+                group_color: None,
+                in_group_branch: false,
+                panes,
+            });
         }
-        scroll = scroll.child(sec);
     }
 
     // 2. Tab Groups section
     let mut rendered_any_group = false;
-    let mut groups_sec = div().flex().flex_col().gap(ui_rem(4.0));
     for group in &state.groups {
         let member_ids = state.group_member_tabs(group.id, &state.known_tab_order);
         let members: Vec<&TabSummary> = member_ids
@@ -209,58 +263,45 @@ pub fn render_tabs_sidebar(
         if members.is_empty() {
             continue;
         }
-        if !rendered_any_group {
+        let first_group = !rendered_any_group;
+        if first_group {
             rendered_any_group = true;
-            groups_sec = groups_sec.child(
-                div().px(ui_rem(density.row_pad_x)).py(ui_rem(2.0)).child(
-                    SectionHeader::new(view.msg(TabsKey::SidebarGroups), ct)
-                        .trailing(state.groups.len().to_string()),
-                ),
-            );
+            rows.push(TabsSidebarRow::SectionHeader {
+                title: view.msg(TabsKey::SidebarGroups),
+                count: state.groups.len().to_string(),
+                top_gap: has_section,
+            });
+            has_section = true;
         }
 
         let group_color =
             resolve_color_tag(Some(group.color.as_str()), theme).unwrap_or(theme.accent);
         let unread_count = state.group_unread_count(group.id);
-        groups_sec = groups_sec.child(render_sidebar_group_header(
-            group,
-            members.len(),
+        (1u8, group.id, group.collapsed).hash(&mut layout_hasher);
+        rows.push(TabsSidebarRow::GroupHeader {
+            group: group.clone(),
+            count: members.len(),
             unread_count,
             group_color,
-            state.drag_indicator,
-            view,
-            theme,
-            sink,
-        ));
+            top_gap: !first_group,
+        });
 
         if !group.collapsed {
-            let mut branch = div()
-                .ml(ui_rem(14.0))
-                .pl(ui_rem(6.0))
-                .border_l_2()
-                .border_color(group_color.alpha(0.55))
-                .flex()
-                .flex_col()
-                .gap(ui_rem(2.0));
             for tab in members {
-                let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
-                branch = branch.child(render_sidebar_tab_node(
-                    tab,
-                    false,
-                    Some(group_color),
+                let panes: Vec<ActiveSessionSummary> = panes_by_tab
+                    .get(&tab.id)
+                    .map_or_else(Vec::new, |v| v.iter().map(|s| (*s).clone()).collect());
+                (2u8, tab.id.as_u64(), panes.len()).hash(&mut layout_hasher);
+                rows.push(TabsSidebarRow::TabNode {
+                    has_unread: !tab.is_active && state.has_unread_tab(tab.id),
+                    tab: tab.clone(),
+                    is_pinned: false,
+                    group_color: Some(group_color),
+                    in_group_branch: true,
                     panes,
-                    state,
-                    view,
-                    theme,
-                    motion,
-                    sink,
-                ));
+                });
             }
-            groups_sec = groups_sec.child(branch);
         }
-    }
-    if rendered_any_group {
-        scroll = scroll.child(groups_sec);
     }
 
     // 3. Ungrouped Open Tabs section
@@ -270,19 +311,26 @@ pub fn render_tabs_sidebar(
         .filter(|t| !pinned_set.contains(&t.id) && !grouped_set.contains(&t.id))
         .collect();
     if !ungrouped_tabs.is_empty() {
-        let mut sec = div().flex().flex_col().gap(ui_rem(2.0)).child(
-            div().px(ui_rem(density.row_pad_x)).py(ui_rem(2.0)).child(
-                SectionHeader::new(view.msg(TabsKey::SidebarUngrouped), ct)
-                    .trailing(ungrouped_tabs.len().to_string()),
-            ),
-        );
+        rows.push(TabsSidebarRow::SectionHeader {
+            title: view.msg(TabsKey::SidebarUngrouped),
+            count: ungrouped_tabs.len().to_string(),
+            top_gap: has_section,
+        });
+        has_section = true;
         for tab in ungrouped_tabs {
-            let panes = panes_by_tab.get(&tab.id).map_or(&[][..], Vec::as_slice);
-            sec = sec.child(render_sidebar_tab_node(
-                tab, false, None, panes, state, view, theme, motion, sink,
-            ));
+            let panes: Vec<ActiveSessionSummary> = panes_by_tab
+                .get(&tab.id)
+                .map_or_else(Vec::new, |v| v.iter().map(|s| (*s).clone()).collect());
+            (3u8, tab.id.as_u64(), panes.len()).hash(&mut layout_hasher);
+            rows.push(TabsSidebarRow::TabNode {
+                has_unread: !tab.is_active && state.has_unread_tab(tab.id),
+                tab: tab.clone(),
+                is_pinned: false,
+                group_color: None,
+                in_group_branch: false,
+                panes,
+            });
         }
-        scroll = scroll.child(sec);
     }
 
     // 4. Launch Configs & Project Workspaces (via decoupled Core LaunchConfigService)
@@ -292,193 +340,60 @@ pub fn render_tabs_sidebar(
         .map(|b| Arc::clone(&*b))
     {
         let configs = launch_svc.list_configs();
-        let save_sink = Rc::clone(sink);
-        let manage_sink = Rc::clone(sink);
-        let mut sec = div().flex().flex_col().gap(ui_rem(2.0)).child(
-            div()
-                .px(ui_rem(density.row_pad_x))
-                .py(ui_rem(2.0))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(4.0))
-                .child(
-                    div().flex_1().min_w(ui_rem(0.0)).child(
-                        SectionHeader::new(view.msg(TabsKey::SidebarLaunchConfigs), ct)
-                            .trailing(configs.len().to_string()),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(ui_rem(2.0))
-                        .child(
-                            IconButton::new("tabs-sb-save-layout", IconName::Plus, ct)
-                                .variant(ButtonVariant::Ghost)
-                                .box_size(18.0)
-                                .icon_size(11.0)
-                                .tooltip(view.msg(TabsKey::SidebarSaveLayout))
-                                .motion(motion)
-                                .on_click(move |window, cx| {
-                                    save_sink(
-                                        HostAction::InvokeCommand(CommandId::new(
-                                            CORE_CMD_SAVE_LAUNCH_CONFIG,
-                                        )),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        )
-                        .child(
-                            IconButton::new("tabs-sb-manage-launch", IconName::Settings, ct)
-                                .variant(ButtonVariant::Ghost)
-                                .box_size(18.0)
-                                .icon_size(11.0)
-                                .tooltip(view.msg(TabsKey::SidebarManageLaunchConfigs))
-                                .motion(motion)
-                                .on_click(move |window, cx| {
-                                    manage_sink(
-                                        HostAction::InvokeCommand(CommandId::new(
-                                            CORE_CMD_MANAGE_LAUNCH_CONFIGS,
-                                        )),
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                        ),
-                ),
-        );
+        rows.push(TabsSidebarRow::LaunchConfigsHeader {
+            count: configs.len().to_string(),
+            top_gap: has_section,
+        });
+        (4u8, configs.len()).hash(&mut layout_hasher);
 
-        for (idx, cfg) in configs.iter().take(12).enumerate() {
+        for (idx, cfg) in configs.iter().enumerate() {
             let run_cmd = launch_svc.launch_command_id_for(cfg);
-            let run_sink = Rc::clone(sink);
             let is_repo = matches!(cfg.source, LaunchConfigSource::RepoWorkspace);
-            let mut trailing = div()
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .gap(ui_rem(3.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-
-            if is_repo {
-                trailing = trailing.child(
-                    Badge::new(
-                        view.msg(if cfg.trusted {
-                            TabsKey::SidebarLaunchConfigTrusted
-                        } else {
-                            TabsKey::SidebarLaunchConfigUntrusted
-                        }),
-                        ct,
-                    )
-                    .tone(if cfg.trusted {
-                        Tone::Success
-                    } else {
-                        Tone::Warning
-                    })
-                    .size(ControlSize::Xs),
-                );
-                if cfg.trusted
-                    && let Some(ref repo_root) = cfg.repo_root
-                {
-                    let revoke_cmd = CommandId::new(format!(
-                        "{CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX}{}",
-                        repo_root.display()
-                    ));
-                    let revoke_sink = Rc::clone(sink);
-                    trailing = trailing.child(
-                        IconButton::new(("tabs-sb-lc-revoke", idx), IconName::ShieldAlert, ct)
-                            .variant(ButtonVariant::Ghost)
-                            .box_size(18.0)
-                            .icon_size(11.0)
-                            .tooltip(view.msg(TabsKey::SidebarLaunchConfigRevokeTrust))
-                            .motion(motion)
-                            .on_click(move |window, cx| {
-                                revoke_sink(
-                                    HostAction::InvokeCommand(revoke_cmd.clone()),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                    );
-                }
-            } else {
-                let del_cmd = CommandId::new(format!(
-                    "{CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX}{}",
-                    cfg.name
-                ));
-                let del_sink = Rc::clone(sink);
-                trailing = trailing.child(
-                    IconButton::new(("tabs-sb-lc-del", idx), IconName::Trash, ct)
-                        .variant(ButtonVariant::Ghost)
-                        .danger_hover(true)
-                        .box_size(18.0)
-                        .icon_size(11.0)
-                        .tooltip(view.msg(TabsKey::SidebarLaunchConfigDelete))
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            del_sink(HostAction::InvokeCommand(del_cmd.clone()), window, cx);
-                        }),
-                );
-            }
-
-            let row = div()
-                .id(("tabs-sb-lc-row", idx))
-                .mx(ui_rem(6.0))
-                .px(ui_rem(6.0))
-                .py(ui_rem(4.0))
-                .rounded(ui_rem(ct.radius_sm))
-                .cursor_pointer()
-                .hover(|s| s.bg(ct.control_hover))
-                .tooltip(TooltipView::for_text(
-                    view.msg(TabsKey::SidebarLaunchConfigRun),
-                    ct,
-                    motion,
-                ))
-                .on_click(move |_, window, cx| {
-                    run_sink(HostAction::InvokeCommand(run_cmd.clone()), window, cx);
-                })
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(5.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(ui_rem(5.0))
-                        .child(
-                            render_icon(
-                                if is_repo {
-                                    IconName::FolderOpen
-                                } else {
-                                    IconName::Play
-                                },
-                                12.0,
-                                theme.accent,
-                            )
-                            .flex_shrink_0(),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(ui_rem(0.0))
-                                .text_size(ui_rem(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ct.text)
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(cfg.name.clone()),
-                        ),
-                )
-                .child(trailing);
-            sec = sec.child(row);
+            rows.push(TabsSidebarRow::LaunchConfigRow {
+                idx,
+                name: cfg.name.clone(),
+                is_repo,
+                trusted: cfg.trusted,
+                repo_root: cfg.repo_root.clone(),
+                run_cmd,
+            });
         }
-        scroll = scroll.child(sec);
     }
+
+    let layout_key = layout_hasher.finish();
+    let row_count = rows.len();
+    let rows_rc = Rc::new(rows);
+    let render_ctx = Rc::new(TabsSidebarRenderCtx {
+        theme: Arc::clone(view.theme),
+        i18n: Arc::clone(view.i18n),
+        window_id: view.window_id,
+        motion,
+        row_pad_x: density.row_pad_x,
+        sidebar_row_py: density.sidebar_row_py,
+        pane_row_py: density.scale_custom_pad(3.5, 2.0),
+        section_gap_px: density.scale_custom_gap(10.0, 6.0),
+        drag_indicator: state.drag_indicator,
+        update_hint_enabled: state.config.update_hint_style.is_enabled(),
+        unread_sessions: state.unread_sessions.clone(),
+        preview_hub: view
+            .services
+            .get::<Arc<dyn WorkspaceHub>>()
+            .map(|outer| Arc::clone(&*outer)),
+        sink: Rc::clone(sink),
+    });
+
+    let list = DynamicList::new("tabs-sidebar-tree-scroll", row_count, move |idx, _, _| {
+        let Some(row) = rows_rc.get(idx) else {
+            return div().into_any_element();
+        };
+        render_tabs_sidebar_row(row, &render_ctx)
+    })
+    .estimated_item_height(ui_rem(32.0))
+    .layout_key(layout_key)
+    .flex_1()
+    .min_h(ui_rem(0.0))
+    .w_full()
+    .py(ui_rem(density.scale_custom_pad(8.0, 4.0)));
 
     div()
         .id("pawsh-tabs-tree-sidebar")
@@ -489,28 +404,308 @@ pub fn render_tabs_sidebar(
         .flex()
         .flex_col()
         .child(top_bar)
-        .child(scroll.smooth_scroll())
+        .child(list)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "sidebar group header renderer takes group, counts, color, drag indicator, view, theme, and action sink"
-)]
+fn render_tabs_sidebar_row(row: &TabsSidebarRow, ctx: &TabsSidebarRenderCtx) -> AnyElement {
+    let theme = ctx.theme.as_ref();
+    let ct = &theme.components;
+    match row {
+        TabsSidebarRow::SectionHeader {
+            title,
+            count,
+            top_gap,
+        } => {
+            let mut wrap = div().w_full().px(ui_rem(ctx.row_pad_x)).pb(ui_rem(2.0));
+            wrap = if *top_gap {
+                wrap.pt(ui_rem(ctx.section_gap_px + 2.0))
+            } else {
+                wrap.pt(ui_rem(2.0))
+            };
+            wrap.child(SectionHeader::new(title.clone(), ct).trailing(count.clone()))
+                .into_any_element()
+        }
+        TabsSidebarRow::GroupHeader {
+            group,
+            count,
+            unread_count,
+            group_color,
+            top_gap,
+        } => {
+            let hdr = render_sidebar_group_header(group, *count, *unread_count, *group_color, ctx);
+            let mut wrap = div().w_full().pb(ui_rem(2.0));
+            if *top_gap {
+                wrap = wrap.pt(ui_rem(4.0));
+            }
+            wrap.child(hdr).into_any_element()
+        }
+        TabsSidebarRow::TabNode {
+            tab,
+            is_pinned,
+            group_color,
+            in_group_branch,
+            panes,
+            has_unread,
+        } => {
+            let node =
+                render_sidebar_tab_node(tab, *is_pinned, *group_color, panes, *has_unread, ctx);
+            if *in_group_branch {
+                let rail = group_color.unwrap_or(theme.accent).alpha(0.55);
+                div()
+                    .w_full()
+                    .pl(ui_rem(14.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .pl(ui_rem(6.0))
+                            .py(ui_rem(1.0))
+                            .border_l_2()
+                            .border_color(rail)
+                            .child(node),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .w_full()
+                    .pb(ui_rem(2.0))
+                    .child(node)
+                    .into_any_element()
+            }
+        }
+        TabsSidebarRow::LaunchConfigsHeader { count, top_gap } => {
+            let save_sink = Rc::clone(&ctx.sink);
+            let manage_sink = Rc::clone(&ctx.sink);
+            let mut wrap = div()
+                .w_full()
+                .px(ui_rem(ctx.row_pad_x))
+                .pb(ui_rem(2.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(4.0));
+            wrap = if *top_gap {
+                wrap.pt(ui_rem(ctx.section_gap_px + 2.0))
+            } else {
+                wrap.pt(ui_rem(2.0))
+            };
+            wrap.child(
+                div().flex_1().min_w(ui_rem(0.0)).child(
+                    SectionHeader::new(
+                        I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::SidebarLaunchConfigs),
+                        ct,
+                    )
+                    .trailing(count.clone()),
+                ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .gap(ui_rem(2.0))
+                    .child(
+                        IconButton::new("tabs-sb-save-layout", IconName::Plus, ct)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(18.0)
+                            .icon_size(11.0)
+                            .tooltip(I18nUiExt::msg(
+                                ctx.i18n.as_ref(),
+                                TabsKey::SidebarSaveLayout,
+                            ))
+                            .motion(ctx.motion)
+                            .on_click(move |window, cx| {
+                                save_sink(
+                                    HostAction::InvokeCommand(CommandId::new(
+                                        CORE_CMD_SAVE_LAUNCH_CONFIG,
+                                    )),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                    .child(
+                        IconButton::new("tabs-sb-manage-launch", IconName::Settings, ct)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(18.0)
+                            .icon_size(11.0)
+                            .tooltip(I18nUiExt::msg(
+                                ctx.i18n.as_ref(),
+                                TabsKey::SidebarManageLaunchConfigs,
+                            ))
+                            .motion(ctx.motion)
+                            .on_click(move |window, cx| {
+                                manage_sink(
+                                    HostAction::InvokeCommand(CommandId::new(
+                                        CORE_CMD_MANAGE_LAUNCH_CONFIGS,
+                                    )),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    ),
+            )
+            .into_any_element()
+        }
+        TabsSidebarRow::LaunchConfigRow {
+            idx,
+            name,
+            is_repo,
+            trusted,
+            repo_root,
+            run_cmd,
+        } => {
+            let run_sink = Rc::clone(&ctx.sink);
+            let run_cmd = run_cmd.clone();
+            let mut trailing = div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(ui_rem(3.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+            if *is_repo {
+                trailing = trailing.child(
+                    Badge::new(
+                        I18nUiExt::msg(
+                            ctx.i18n.as_ref(),
+                            if *trusted {
+                                TabsKey::SidebarLaunchConfigTrusted
+                            } else {
+                                TabsKey::SidebarLaunchConfigUntrusted
+                            },
+                        ),
+                        ct,
+                    )
+                    .tone(if *trusted {
+                        Tone::Success
+                    } else {
+                        Tone::Warning
+                    })
+                    .size(ControlSize::Xs),
+                );
+                if *trusted && let Some(repo_root) = repo_root {
+                    let revoke_cmd = CommandId::new(format!(
+                        "{CORE_CMD_REVOKE_WORKSPACE_TRUST_PREFIX}{}",
+                        repo_root.display()
+                    ));
+                    let revoke_sink = Rc::clone(&ctx.sink);
+                    trailing = trailing.child(
+                        IconButton::new(("tabs-sb-lc-revoke", *idx), IconName::ShieldAlert, ct)
+                            .variant(ButtonVariant::Ghost)
+                            .box_size(18.0)
+                            .icon_size(11.0)
+                            .tooltip(I18nUiExt::msg(
+                                ctx.i18n.as_ref(),
+                                TabsKey::SidebarLaunchConfigRevokeTrust,
+                            ))
+                            .motion(ctx.motion)
+                            .on_click(move |window, cx| {
+                                revoke_sink(
+                                    HostAction::InvokeCommand(revoke_cmd.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    );
+                }
+            } else {
+                let del_cmd =
+                    CommandId::new(format!("{CORE_CMD_DELETE_LAUNCH_CONFIG_PREFIX}{name}"));
+                let del_sink = Rc::clone(&ctx.sink);
+                trailing = trailing.child(
+                    IconButton::new(("tabs-sb-lc-del", *idx), IconName::Trash, ct)
+                        .variant(ButtonVariant::Ghost)
+                        .danger_hover(true)
+                        .box_size(18.0)
+                        .icon_size(11.0)
+                        .tooltip(I18nUiExt::msg(
+                            ctx.i18n.as_ref(),
+                            TabsKey::SidebarLaunchConfigDelete,
+                        ))
+                        .motion(ctx.motion)
+                        .on_click(move |window, cx| {
+                            del_sink(HostAction::InvokeCommand(del_cmd.clone()), window, cx);
+                        }),
+                );
+            }
+
+            div()
+                .w_full()
+                .pb(ui_rem(2.0))
+                .child(
+                    div()
+                        .id(("tabs-sb-lc-row", *idx))
+                        .mx(ui_rem(6.0))
+                        .px(ui_rem(6.0))
+                        .py(ui_rem(4.0))
+                        .rounded(ui_rem(ct.radius_sm))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ct.control_hover))
+                        .tooltip(TooltipView::for_text(
+                            I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::SidebarLaunchConfigRun),
+                            ct,
+                            ctx.motion,
+                        ))
+                        .on_click(move |_, window, cx| {
+                            run_sink(HostAction::InvokeCommand(run_cmd.clone()), window, cx);
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(ui_rem(5.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(ui_rem(0.0))
+                                .flex()
+                                .items_center()
+                                .gap(ui_rem(5.0))
+                                .child(
+                                    render_icon(
+                                        if *is_repo {
+                                            IconName::FolderOpen
+                                        } else {
+                                            IconName::Play
+                                        },
+                                        12.0,
+                                        theme.accent,
+                                    )
+                                    .flex_shrink_0(),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(ui_rem(0.0))
+                                        .text_size(ui_rem(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(ct.text)
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(name.clone()),
+                                ),
+                        )
+                        .child(trailing),
+                )
+                .into_any_element()
+        }
+    }
+}
+
 fn render_sidebar_group_header(
     group: &TabGroup,
     count: usize,
     unread_count: usize,
     group_color: Hsla,
-    drag_indicator: Option<DragDropIndicator>,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    sink: &HostActionSink,
+    ctx: &TabsSidebarRenderCtx,
 ) -> AnyElement {
+    let theme = ctx.theme.as_ref();
     let ct = &theme.components;
-    let motion = view.effective_motion();
+    let motion = ctx.motion;
+    let drag_indicator = ctx.drag_indicator;
+    let sink = &ctx.sink;
     let group_id = group.id;
     let label: SharedString = if group.name.trim().is_empty() {
-        view.fmt(TabsKey::group_default_name(group_id))
+        I18nUiExt::fmt(ctx.i18n.as_ref(), TabsKey::group_default_name(group_id))
     } else {
         SharedString::from(group.name.clone())
     };
@@ -539,7 +734,7 @@ fn render_sidebar_group_header(
     let text_muted = ct.text_muted;
     let accent = theme.accent;
     let is_collapsed = group.collapsed;
-    let target_window_id = view.window_id;
+    let target_window_id = ctx.window_id;
     let drag_payload = TabDragPayload::Group {
         source_window_id: target_window_id,
         group_id,
@@ -550,14 +745,11 @@ fn render_sidebar_group_header(
     let preview_bg = ct.popover_bg;
     let preview_fg = ct.text;
     let preview_border = group_color.alpha(0.65);
-    let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
-        .services
-        .get::<Arc<dyn WorkspaceHub>>()
-        .map(|outer| Arc::clone(&*outer));
-    let detach_label = view.msg(TabsKey::DragBadgeNewWindow);
-    let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
+    let preview_hub = ctx.preview_hub.clone();
+    let detach_label = I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::DragBadgeNewWindow);
+    let dock_label = I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::DragBadgeMoveToWindow);
 
-    let row_py = view.density().sidebar_row_py;
+    let row_py = ctx.sidebar_row_py;
     let row = with_hover_motion(
         ("tabs-sb-grp-hover", group_id),
         true,
@@ -721,26 +913,21 @@ fn render_sidebar_group_header(
     )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "sidebar tab node renderer takes tab, pin state, group color, panes, state, view, theme, motion, and sink"
-)]
 fn render_sidebar_tab_node(
     tab: &TabSummary,
     is_pinned: bool,
     group_color: Option<Hsla>,
-    panes: &[&ActiveSessionSummary],
-    state: &TabsState,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
+    panes: &[ActiveSessionSummary],
+    has_unread: bool,
+    ctx: &TabsSidebarRenderCtx,
 ) -> AnyElement {
+    let theme = ctx.theme.as_ref();
     let ct = &theme.components;
+    let motion = ctx.motion;
+    let sink = &ctx.sink;
     let tab_id = tab.id;
     let tab_num = tab_id.as_u64();
     let grp_name = SharedString::from(format!("tabs-sb-row-{tab_num:x}"));
-    let has_unread = !tab.is_active && state.has_unread_tab(tab_id);
     let accent = resolve_color_tag(tab.color_tag.as_deref(), theme)
         .or(group_color)
         .unwrap_or(theme.accent);
@@ -764,10 +951,10 @@ fn render_sidebar_tab_node(
     let drag_move_sink = Rc::clone(sink);
     let drop_sink = Rc::clone(sink);
     let session_id = tab.focused_session_id;
-    let drag_indicator = state.drag_indicator;
+    let drag_indicator = ctx.drag_indicator;
     let is_drop_before = drag_indicator == Some(DragDropIndicator::BeforeTab(tab_id));
     let is_drop_after = drag_indicator == Some(DragDropIndicator::AfterTab(tab_id));
-    let target_window_id = view.window_id;
+    let target_window_id = ctx.window_id;
     let drag_payload = TabDragPayload::Tab {
         source_window_id: target_window_id,
         tab_id,
@@ -820,11 +1007,14 @@ fn render_sidebar_tab_node(
         .box_size(20.0)
         .icon_size(11.0)
         .active(is_pinned)
-        .tooltip(if is_pinned {
-            view.msg(TabsKey::MenuUnpin)
-        } else {
-            view.msg(TabsKey::MenuPin)
-        })
+        .tooltip(I18nUiExt::msg(
+            ctx.i18n.as_ref(),
+            if is_pinned {
+                TabsKey::MenuUnpin
+            } else {
+                TabsKey::MenuPin
+            },
+        ))
         .motion(motion)
         .on_click(move |window, cx| {
             cx.stop_propagation();
@@ -843,7 +1033,7 @@ fn render_sidebar_tab_node(
                 .danger_hover(true)
                 .box_size(20.0)
                 .icon_size(11.0)
-                .tooltip(view.msg(TabsKey::MenuClose))
+                .tooltip(I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::MenuClose))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -875,7 +1065,7 @@ fn render_sidebar_tab_node(
     };
     let radius_sm = ct.radius_sm;
     let radius_xs = ct.radius_xs;
-    let row_py = view.density().sidebar_row_py;
+    let row_py = ctx.sidebar_row_py;
     let tab_color_dot = resolve_color_tag(tab.color_tag.as_deref(), theme);
     let tab_title = tab.title.clone();
     let tab_is_active = tab.is_active;
@@ -897,18 +1087,16 @@ fn render_sidebar_tab_node(
             || !motion
                 .scale_duration(MotionTokens::DEFAULT.hover_exit)
                 .is_zero());
-    let unread_tip = has_unread.then(|| view.msg(TabsKey::TabUnreadTooltip));
+    let unread_tip =
+        has_unread.then(|| I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::TabUnreadTooltip));
     let unread_ct = *ct;
     let accent_col = theme.accent;
     let pane_count = panes.len();
     let pill_bg = ct.pill_bg;
     let text_muted = ct.text_muted;
-    let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
-        .services
-        .get::<Arc<dyn WorkspaceHub>>()
-        .map(|outer| Arc::clone(&*outer));
-    let detach_label = view.msg(TabsKey::DragBadgeNewWindow);
-    let dock_label = view.msg(TabsKey::DragBadgeMoveToWindow);
+    let preview_hub = ctx.preview_hub.clone();
+    let detach_label = I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::DragBadgeNewWindow);
+    let dock_label = I18nUiExt::msg(ctx.i18n.as_ref(), TabsKey::DragBadgeMoveToWindow);
     let row = with_hover_motion(
         ("tabs-sb-tab-hover", tab_num),
         !tab_is_active,
@@ -1089,7 +1277,7 @@ fn render_sidebar_tab_node(
         return row;
     }
 
-    let pane_row_py = view.density().scale_custom_pad(3.5, 2.0);
+    let pane_row_py = ctx.pane_row_py;
     let mut container = div().flex().flex_col().gap(ui_rem(1.5)).child(row);
     let mut pane_list = div()
         .ml(ui_rem(22.0))
@@ -1100,14 +1288,14 @@ fn render_sidebar_tab_node(
         .flex_col()
         .gap(ui_rem(1.5));
 
-    for &pane in panes {
+    for pane in panes {
         let pane_id = pane.pane_id;
         let pane_tab_id = pane.tab_id;
         let focus_sink = Rc::clone(sink);
         let dot = status_dot_color(&pane.connection_state, theme);
         let pane_unread = !pane.is_active
-            && state.config.update_hint_style.is_enabled()
-            && state.unread_sessions.contains(&pane.session_id);
+            && ctx.update_hint_enabled
+            && ctx.unread_sessions.contains(&pane.session_id);
         let pane_hover = ct.control_hover;
 
         let pane_bg = if pane.is_active {
@@ -1252,7 +1440,7 @@ mod tests {
         active_tab: TabId,
         theme: Arc<ResolvedTheme>,
         motion: MotionPolicy,
-        i18n: Arc<pawsh_core::I18nSnapshot>,
+        i18n: Arc<I18nSnapshot>,
         commands: CommandRegistry,
         services: ServiceRegistry,
         renders: usize,

@@ -13,17 +13,17 @@ use crate::state::{
 };
 use crate::template::extract_interactive_vars;
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Checkbox, Chip, ControlSize, Divider, EmptyState,
     ListRow, Modal, SearchInput, SectionHeader, SegmentedControl, SegmentedItem,
-    SegmentedPillStyle, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
+    SegmentedPillStyle, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone, VirtualList,
+    VirtualScrollHandle,
 };
-use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -58,9 +58,28 @@ fn dispatch(
     }
 }
 
+struct QuickRunRowData {
+    id: String,
+    title: String,
+    subtitle: String,
+    favorite: bool,
+    vars_badge: Option<SharedString>,
+}
+
 /// Renders the Quick Run fuzzy snippet picker modal (`OVERLAY_QUICK_RUN`).
 pub fn render_quick_run_modal(
     state: &SnippetsRuntime,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    render_quick_run_modal_with_scroll(state, None, view, sink)
+}
+
+/// Renders the Quick Run fuzzy snippet picker modal (`OVERLAY_QUICK_RUN`) with optional
+/// keyboard-synchronized [`VirtualScrollHandle`].
+pub fn render_quick_run_modal_with_scroll(
+    state: &SnippetsRuntime,
+    scroll_handle: Option<&VirtualScrollHandle>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -134,66 +153,94 @@ pub fn render_quick_run_modal(
         );
     });
 
-    let mut list = div()
-        .id("snippets-quick-run-list")
-        .w_full()
-        .max_h(ui_rem(340.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(4.0));
-
-    if results.is_empty() {
-        list = list.child(
-            EmptyState::new(view.msg(SnippetsKey::QuickRunEmpty), ct)
-                .icon(IconName::Code)
-                .motion(motion),
-        );
-    } else {
-        for (idx, scored) in results.iter().enumerate() {
-            let s = &scored.snippet;
-            let selected = idx == state.quick_run_selected;
-            let vars_count = extract_interactive_vars(&s.command, &s.param_defaults).len();
-            let subtitle = match &s.folder {
-                Some(folder) => format!("{folder} · {}", s.command),
-                None => s.command.clone(),
-            };
-            let mut row = ListRow::new(
-                SharedString::from(format!("snippets-qr-row-{idx}")),
-                s.title.clone(),
-                ct,
+    let list_el: AnyElement = if results.is_empty() {
+        div()
+            .id("snippets-quick-run-list")
+            .w_full()
+            .child(
+                EmptyState::new(view.msg(SnippetsKey::QuickRunEmpty), ct)
+                    .icon(IconName::Code)
+                    .motion(motion),
             )
-            .subtitle(subtitle)
-            .icon(if s.favorite {
-                IconName::Star
-            } else {
-                IconName::Code
-            })
-            .selected(selected)
-            .motion(motion)
-            .on_click(dispatch(
-                sink,
-                SnippetsMessage::LaunchSnippet(Box::new(LaunchSnippetRequest {
-                    snippet_id: s.id.clone(),
-                    mode: state.quick_run_mode,
-                    active_session: active_sid,
-                    target: active_target.clone(),
-                    session_title: active_title.clone(),
-                    cwd: active_cwd.clone(),
-                    broadcast_targets: broadcast_targets.clone(),
-                })),
-            ));
+            .into_any_element()
+    } else {
+        let rows: Rc<Vec<QuickRunRowData>> = Rc::new(
+            results
+                .iter()
+                .map(|scored| {
+                    let s = &scored.snippet;
+                    let vars_count = extract_interactive_vars(&s.command, &s.param_defaults).len();
+                    let subtitle = match &s.folder {
+                        Some(folder) => format!("{folder} · {}", s.command),
+                        None => s.command.clone(),
+                    };
+                    QuickRunRowData {
+                        id: s.id.clone(),
+                        title: s.title.clone(),
+                        subtitle,
+                        favorite: s.favorite,
+                        vars_badge: (vars_count > 0)
+                            .then(|| view.fmt(SnippetsKey::quick_run_vars_badge(vars_count))),
+                    }
+                })
+                .collect(),
+        );
+        let selected_idx = state.quick_run_selected;
+        let mode = state.quick_run_mode;
+        let comp_copy = *ct;
+        let list_sink = Rc::clone(sink);
+        let active_target = Rc::new(active_target);
+        let active_title = Rc::new(active_title);
+        let active_cwd = Rc::new(active_cwd);
+        let broadcast_targets = Rc::new(broadcast_targets);
 
-            if vars_count > 0 {
-                row = row.trailing(
-                    Badge::new(view.fmt(SnippetsKey::quick_run_vars_badge(vars_count)), ct)
-                        .tone(Tone::Accent)
-                        .size(ControlSize::Xs),
-                );
-            }
-            list = list.child(row);
+        let mut list = VirtualList::uniform_measured_item(
+            "snippets-quick-run-list",
+            rows.len(),
+            move |idx, _, _| {
+                let Some(item) = rows.get(idx) else {
+                    return div().into_any_element();
+                };
+                let mut row =
+                    ListRow::new(("snippets-qr-row", idx), item.title.clone(), &comp_copy)
+                        .subtitle(item.subtitle.clone())
+                        .icon(if item.favorite {
+                            IconName::Star
+                        } else {
+                            IconName::Code
+                        })
+                        .selected(idx == selected_idx)
+                        .motion(motion)
+                        .on_click(dispatch(
+                            &list_sink,
+                            SnippetsMessage::LaunchSnippet(Box::new(LaunchSnippetRequest {
+                                snippet_id: item.id.clone(),
+                                mode,
+                                active_session: active_sid,
+                                target: (*active_target).clone(),
+                                session_title: (*active_title).clone(),
+                                cwd: (*active_cwd).clone(),
+                                broadcast_targets: (*broadcast_targets).clone(),
+                            })),
+                        ));
+                if let Some(ref badge) = item.vars_badge {
+                    row = row.trailing(
+                        Badge::new(badge.clone(), &comp_copy)
+                            .tone(Tone::Accent)
+                            .size(ControlSize::Xs),
+                    );
+                }
+                row.into_any_element()
+            },
+        )
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .row_gap(ui_rem(4.0))
+        .motion(motion);
+        if let Some(handle) = scroll_handle {
+            list = list.track_scroll(handle);
         }
-    }
+        list.w_full().max_h(ui_rem(340.0)).into_any_element()
+    };
 
     let modal_w = 580.0_f32;
     let modal_max_h = 640.0_f32;
@@ -217,7 +264,7 @@ pub fn render_quick_run_modal(
                 .child(search)
                 .child(mode_selector)
                 .child(Divider::horizontal(ct))
-                .child(list.smooth_scroll()),
+                .child(list_el),
         )
         .into_any_element()
 }

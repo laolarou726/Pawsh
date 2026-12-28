@@ -23,7 +23,8 @@ use pawsh_ui::components::{
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
-    HostActionSink, ICON_SM, IconName, MotionPolicy, WorkspaceRenderView, render_icon, ui_rem,
+    DensityMetrics, HostActionSink, ICON_SM, IconName, MotionPolicy, WorkspaceRenderView,
+    render_icon, ui_rem,
 };
 use std::rc::Rc;
 
@@ -92,6 +93,38 @@ pub fn render_reasoning_disclosure(
     )
 }
 
+/// Pre-extracted labels allowing [`render_reasoning_disclosure_owned`] inside `'static`
+/// virtual-list closures without borrowing [`WorkspaceRenderView`].
+#[derive(Clone)]
+pub(crate) struct ReasoningStaticLabels {
+    pub density: DensityMetrics,
+    pub thinking_title: SharedString,
+    pub reasoning_title: SharedString,
+    pub status_busy: SharedString,
+    pub waiting_tokens: SharedString,
+    pub locale: pawsh_core::Locale,
+}
+
+impl ReasoningStaticLabels {
+    pub(crate) fn from_view(view: &WorkspaceRenderView<'_>) -> Self {
+        Self {
+            density: *view.density(),
+            thinking_title: view.msg(AiKey::ReasoningThinkingTitle),
+            reasoning_title: view.msg(AiKey::ReasoningTitle),
+            status_busy: view.msg(AiKey::StatusBusy),
+            waiting_tokens: view.msg(AiKey::StatusWaitingTokens),
+            locale: view.i18n.locale(),
+        }
+    }
+
+    fn format_chars(&self, count: usize) -> SharedString {
+        match self.locale {
+            pawsh_core::Locale::ZhCn => SharedString::from(format!("{count} 字符")),
+            _ => SharedString::from(format!("{count} chars")),
+        }
+    }
+}
+
 /// Reusable collapsible reasoning disclosure keyed by `props.id_prefix`, enabling per-message
 /// `<think>` blocks inside multi-turn Chat alongside single-turn modes.
 pub fn render_reasoning_disclosure_for(
@@ -101,18 +134,29 @@ pub fn render_reasoning_disclosure_for(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let m = view.density();
+    let labels = ReasoningStaticLabels::from_view(view);
+    render_reasoning_disclosure_owned(props, &labels, ct, motion, sink)
+}
+
+pub(crate) fn render_reasoning_disclosure_owned(
+    props: ReasoningDisclosureProps<'_>,
+    labels: &ReasoningStaticLabels,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let m = &labels.density;
     let title = if props.is_thinking_live {
-        view.msg(AiKey::ReasoningThinkingTitle)
+        labels.thinking_title.clone()
     } else {
-        view.msg(AiKey::ReasoningTitle)
+        labels.reasoning_title.clone()
     };
 
     let char_count = props.reasoning_text.chars().count();
     let trailing = if char_count > 0 {
-        view.fmt(AiKey::reasoning_chars(char_count))
+        labels.format_chars(char_count)
     } else {
-        view.msg(AiKey::StatusBusy)
+        labels.status_busy.clone()
     };
 
     let border_col = if ct.high_contrast {
@@ -127,7 +171,7 @@ pub fn render_reasoning_disclosure_for(
     };
 
     let display_text = if props.reasoning_text.trim().is_empty() {
-        view.msg(AiKey::StatusWaitingTokens).to_string()
+        labels.waiting_tokens.to_string()
     } else if props.is_thinking_live {
         format!("{}▍", props.reasoning_text.trim_start())
     } else {
@@ -337,7 +381,14 @@ pub(crate) fn render_retry_status_row(
     view: &WorkspaceRenderView<'_>,
     ct: &ComponentTheme,
 ) -> AnyElement {
-    let m = view.density();
+    render_retry_status_row_owned(format_retry_status(retry, view), view.density(), ct)
+}
+
+pub(crate) fn render_retry_status_row_owned(
+    status_text: SharedString,
+    m: &DensityMetrics,
+    ct: &ComponentTheme,
+) -> AnyElement {
     let (bg, fg, border) = ct.tone_colors(Tone::Warning);
     let text_col = if ct.high_contrast { ct.text } else { fg };
     let border_col = if ct.high_contrast {
@@ -367,7 +418,7 @@ pub(crate) fn render_retry_status_row(
                 .text_size(ui_rem(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_col)
-                .child(format_retry_status(retry, view)),
+                .child(status_text),
         )
         .into_any_element()
 }

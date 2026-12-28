@@ -87,6 +87,8 @@ use pawsh_ui::{
     TextEditOutcome, Tone, UiPlugin, WorkspaceRenderView, is_escape_key, render_icon,
 };
 use std::any::Any;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -131,6 +133,7 @@ pub fn create_plugin() -> (Box<dyn PawshPlugin>, Box<dyn UiPlugin>) {
             ),
             shared,
             ui_refresh_task: None,
+            render_cache: RefCell::new(HashMap::new()),
         }),
     )
 }
@@ -294,6 +297,9 @@ pub struct SftpUiPlugin {
     shared: Arc<SftpSharedState>,
     drawer_presence: PresenceController,
     ui_refresh_task: Option<Task<()>>,
+    /// Per-instance revision-keyed cache holding `Arc<SftpInstanceSnapshot>` + pre-filtered,
+    /// pre-sorted visible indices so 60–120Hz scroll frames perform zero cloning or sorting.
+    render_cache: RefCell<HashMap<SftpInstanceKey, (u64, view::SftpCachedRenderSnap)>>,
 }
 
 impl SftpUiPlugin {
@@ -303,7 +309,25 @@ impl SftpUiPlugin {
             shared,
             drawer_presence: PresenceController::new(initially_open, &MotionPolicy::instant()),
             ui_refresh_task: None,
+            render_cache: RefCell::new(HashMap::new()),
         }
+    }
+
+    fn cached_snapshot(&self, key: SftpInstanceKey) -> view::SftpCachedRenderSnap {
+        let rev = self.shared.revision();
+        if let Some((cached_rev, cached)) = self.render_cache.borrow().get(&key)
+            && *cached_rev == rev
+        {
+            return cached.clone();
+        }
+        // Capture `(snap_rev, snap)` atomically under `instances.read()` so a stale pre-mutation
+        // snapshot can never be cached under a post-mutation revision bumped by a background task.
+        let (snap_rev, snap) = self.shared.snapshot_instance_with_revision(key);
+        let entry = view::SftpCachedRenderSnap::from_arc(Arc::new(snap));
+        self.render_cache
+            .borrow_mut()
+            .insert(key, (snap_rev, entry.clone()));
+        entry
     }
 
     pub fn shared(&self) -> &Arc<SftpSharedState> {
@@ -1624,7 +1648,7 @@ impl UiPlugin for SftpUiPlugin {
             self.shared.observe_prompt_cwd_hint(cursor.session_id, cwd);
         }
 
-        let snap = self.shared.snapshot_instance(SftpInstanceKey::BoundDrawer);
+        let cached = self.cached_snapshot(SftpInstanceKey::BoundDrawer);
         let transfers = self.shared.transfers.snapshot();
         let history = self.shared.transfer_history.snapshot();
         let panel = TransferPanelView {
@@ -1641,8 +1665,8 @@ impl UiPlugin for SftpUiPlugin {
             .conflicts
             .active_prompt_for(SftpInstanceKey::BoundDrawer);
 
-        let element = view::render_drawer(
-            &snap,
+        let element = view::render_drawer_cached(
+            &cached,
             &panel,
             &live_sessions,
             &saved_profiles,
@@ -1675,7 +1699,7 @@ impl UiPlugin for SftpUiPlugin {
         };
         self.shared.sync_bound_session_from_view(key, bound_session);
 
-        let snap = self.shared.snapshot_instance(key);
+        let cached = self.cached_snapshot(key);
         let transfers = self.shared.transfers.snapshot();
         let history = self.shared.transfer_history.snapshot();
         let panel = TransferPanelView {
@@ -1688,8 +1712,8 @@ impl UiPlugin for SftpUiPlugin {
         let saved_profiles = self.shared.saved_profiles();
         let conflict_prompt = self.shared.conflicts.active_prompt_for(key);
 
-        Some(view::render_workspace_view(
-            &snap,
+        Some(view::render_workspace_view_cached(
+            &cached,
             &panel,
             &live_sessions,
             &saved_profiles,
@@ -2179,7 +2203,7 @@ mod tests {
             remote_edit_poll_interval_ms: 2500,
             request_timeout_secs: 45,
             max_parallel_transfers: 4,
-            bookmarks: std::collections::HashMap::new(),
+            bookmarks: HashMap::new(),
         };
         assert_eq!(SftpConfig::from_toml(Some(&cfg.to_toml())), cfg);
 
@@ -3737,5 +3761,87 @@ mod tests {
         assert!(!shared.has_open_modal());
         assert_eq!(shared.open_operation_dialog_instance(), None);
         assert_eq!(shared.open_compare_instance(), None);
+    }
+
+    #[test]
+    fn sftp_visible_remote_indices_scales_to_10k_entries_and_caches_by_revision() {
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::Standalone;
+
+        // Pre-seed the instance with `local_loaded_once = true` so this unit test exercises
+        // revision caching deterministically without spawning a background `$HOME` scan.
+        let _ = shared.ensure_instance(key);
+        if let Some(pane) = shared.instances.write().get_mut(&key) {
+            pane.local_loaded_once = true;
+        }
+
+        // Verify revision-keyed render_cache reuses Arc without cloning and invalidates on bump.
+        let c1 = ui.cached_snapshot(key);
+        let c2 = ui.cached_snapshot(key);
+        assert!(Arc::ptr_eq(&c1.snap, &c2.snap));
+        shared.bump_revision();
+        let c3 = ui.cached_snapshot(key);
+        assert!(!Arc::ptr_eq(&c1.snap, &c3.snap));
+
+        let mut snap = shared.snapshot_instance(key);
+        snap.remote_entries = (0..10_000_usize)
+            .map(|i| {
+                let is_dir = i % 20 == 0;
+                let name = if is_dir {
+                    format!("dir-{i:05}")
+                } else {
+                    format!("file-{i:05}.log")
+                };
+                SftpDirEntry {
+                    path: format!("/srv/{name}"),
+                    name,
+                    longname: String::new(),
+                    metadata: SftpMetadata {
+                        kind: if is_dir {
+                            SftpFileKind::Directory
+                        } else {
+                            SftpFileKind::File
+                        },
+                        size: (i as u64) * 16,
+                        permissions: if is_dir { 0o755 } else { 0o644 },
+                        uid: Some(1000),
+                        gid: Some(1000),
+                        mtime: Some(1_700_000_000 + i as u64),
+                        atime: None,
+                    },
+                }
+            })
+            .collect();
+
+        let indices = snap.visible_remote_indices();
+        assert_eq!(indices.len(), 10_000);
+        // Directories must sort ahead of files (500 dirs then 9,500 files).
+        assert_eq!(
+            snap.remote_entries[indices[0]].metadata.kind,
+            SftpFileKind::Directory
+        );
+        assert_eq!(
+            snap.remote_entries[indices[499]].metadata.kind,
+            SftpFileKind::Directory
+        );
+        assert_eq!(
+            snap.remote_entries[indices[500]].metadata.kind,
+            SftpFileKind::File
+        );
+
+        // Search query narrows cleanly without cloning entries.
+        snap.search_query = "file-0099".to_string();
+        let filtered = snap.visible_remote_indices();
+        assert_eq!(filtered.len(), 10);
+        assert!(
+            filtered
+                .iter()
+                .all(|&idx| snap.remote_entries[idx].name.starts_with("file-0099"))
+        );
     }
 }

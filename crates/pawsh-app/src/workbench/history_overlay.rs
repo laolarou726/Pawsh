@@ -20,12 +20,12 @@ use crate::workbench::a11y::{
 };
 use gpui_kit::{
     AnyElement, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    StyledText, Window, div, px,
+    ListSizingBehavior, MouseButton, ParentElement, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Window, div, px,
 };
 use pawsh_components::{
     Badge, Button, ButtonVariant, Card, Chip, ControlSize, EmptyState, IconButton, Modal,
-    TextEditState, TextInput, Tone,
+    TextEditState, TextInput, Tone, VirtualList, VirtualScrollHandle,
 };
 use pawsh_core::history::{format_relative_time_en, format_relative_time_zh_cn};
 use pawsh_core::{
@@ -40,8 +40,8 @@ use pawsh_ui::icons::IconName;
 use pawsh_ui::{I18nUiExt, ResolvedTheme, ViewportScaleMetrics, ui_rem};
 use std::rc::Rc;
 
-/// Maximum results rendered in the Ctrl+R modal list to keep scrolling instantaneous.
-pub const MAX_HISTORY_OVERLAY_RESULTS: usize = 150;
+/// Maximum results loaded into the virtualized Ctrl+R modal list.
+pub const MAX_HISTORY_OVERLAY_RESULTS: usize = 1_000;
 
 /// Live state for the Ctrl+R Pawsh Command History fuzzy search modal.
 #[derive(Clone, Debug)]
@@ -56,9 +56,10 @@ pub struct HistorySearchOverlayState {
     pub filter_failed_only: bool,
     pub filter_date: HistoryDateFilter,
     pub results: Vec<HistoryMatch>,
+    results_rc: Rc<[HistoryMatch]>,
     pub selected: usize,
     pub last_history_rev: u64,
-    pub scroll_handle: ScrollHandle,
+    pub scroll_handle: VirtualScrollHandle,
 }
 
 impl Default for HistorySearchOverlayState {
@@ -74,9 +75,10 @@ impl Default for HistorySearchOverlayState {
             filter_failed_only: false,
             filter_date: HistoryDateFilter::All,
             results: Vec::new(),
+            results_rc: Rc::from([]),
             selected: 0,
             last_history_rev: 0,
-            scroll_handle: ScrollHandle::new(),
+            scroll_handle: VirtualScrollHandle::new(),
         }
     }
 }
@@ -126,15 +128,35 @@ impl HistorySearchOverlayState {
         let prev_selected_id = self.selected_record().map(|r| r.id);
         let filter = self.build_filter(now_ms);
         self.results = service.search(self.query.text(), &filter, MAX_HISTORY_OVERLAY_RESULTS);
+        self.results_rc = Rc::from(self.results.as_slice());
         self.last_history_rev = service.revision();
         if self.results.is_empty() {
             self.selected = 0;
+            self.scroll_handle.scroll_to_top();
         } else if let Some(prev_id) = prev_selected_id
             && let Some(pos) = self.results.iter().position(|m| m.record.id == prev_id)
         {
             self.selected = pos;
+            self.scroll_handle
+                .scroll_to_item(self.selected, ScrollStrategy::Nearest);
         } else {
             self.selected = self.selected.min(self.results.len() - 1);
+            self.scroll_handle
+                .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// Returns a cheap O(1) `Rc` view of `self.results` for virtualized row rendering.
+    fn shared_results(&self) -> Rc<[HistoryMatch]> {
+        if self.results_rc.len() == self.results.len()
+            && self.results_rc.first().map(|m| m.record.id)
+                == self.results.first().map(|m| m.record.id)
+            && self.results_rc.last().map(|m| m.record.id)
+                == self.results.last().map(|m| m.record.id)
+        {
+            Rc::clone(&self.results_rc)
+        } else {
+            Rc::from(self.results.as_slice())
         }
     }
 
@@ -145,7 +167,7 @@ impl HistorySearchOverlayState {
         self.results.get(self.selected).map(|m| &m.record)
     }
 
-    /// Moves selection up/down cleanly with wrap-around.
+    /// Moves selection up/down cleanly with wrap-around and keeps the selected row scrolled into view.
     pub fn move_selection(&mut self, delta: isize) {
         let len = self.results.len();
         if len == 0 {
@@ -156,6 +178,8 @@ impl HistorySearchOverlayState {
         let cur_i = isize::try_from(self.selected).unwrap_or(0);
         let next = (cur_i + delta).rem_euclid(len_i);
         self.selected = usize::try_from(next).unwrap_or(0);
+        self.scroll_handle
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
     }
 }
 
@@ -442,22 +466,14 @@ pub fn render_history_search_overlay(
             )
             .into_any_element()
     } else {
-        let mut rows_col = div()
-            .id("history-results-scroll")
-            .track_scroll(&state.scroll_handle)
-            .w_full()
-            .min_w(px(0.0))
-            .max_h(px(list_max_h))
-            .overflow_y_scroll()
-            .rounded(ui_rem(ct.radius_sm))
-            .border_1()
-            .border_color(list_border)
-            .bg(ct.surface)
-            .p(ui_rem(4.0))
-            .flex()
-            .flex_col()
-            .gap(ui_rem(2.0));
-
+        let results_rc = state.shared_results();
+        let item_count = results_rc.len();
+        let selected_idx = state.selected;
+        let ct_copy = *ct;
+        let row_pad_x = dm.row_pad_x;
+        let row_pad_y = dm.row_pad_y.min(6.0);
+        let del_tooltip = i18n.msg_shared(WorkbenchKey::HistoryActionDelete);
+        let cb_for_rows = Rc::clone(on_action);
         let hl_style = HighlightStyle {
             color: Some(ct.accent),
             font_weight: Some(FontWeight::BOLD),
@@ -469,107 +485,121 @@ pub fn render_history_search_overlay(
             ..HighlightStyle::default()
         };
 
-        for (idx, item) in state.results.iter().enumerate() {
-            let is_selected = idx == state.selected;
-            let row_bg = if is_selected {
-                ct.accent_subtle
-            } else {
-                ct.surface.alpha(0.0)
-            };
-            let row_border = if is_selected {
-                if ct.high_contrast {
-                    ct.accent
+        VirtualList::uniform_measured_item(
+            "history-results-scroll",
+            item_count,
+            move |idx, _, _| {
+                let Some(item) = results_rc.get(idx) else {
+                    return div().into_any_element();
+                };
+                let ct = &ct_copy;
+                let is_selected = idx == selected_idx;
+                let row_bg = if is_selected {
+                    ct.accent_subtle
                 } else {
-                    ct.accent.alpha(0.55)
-                }
-            } else {
-                ct.border_subtle.alpha(0.0)
-            };
-
-            let single_line_cmd = item.record.command.replace(['\r', '\n'], " ⏎ ");
-            let cmd_text_el: AnyElement = if item.match_ranges.is_empty()
-                || single_line_cmd.len() != item.record.command.len()
-            {
-                div()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .truncate()
-                    .font_family(mono_family)
-                    .text_size(ui_rem(12.0))
-                    .text_color(ct.text)
-                    .child(single_line_cmd)
-                    .into_any_element()
-            } else {
-                let highlights: Vec<_> = item
-                    .match_ranges
-                    .iter()
-                    .filter(|r| {
-                        r.start < r.end
-                            && r.end <= item.record.command.len()
-                            && item.record.command.is_char_boundary(r.start)
-                            && item.record.command.is_char_boundary(r.end)
-                    })
-                    .map(|r| (r.clone(), hl_style))
-                    .collect();
-                div()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .font_family(mono_family)
-                    .text_size(ui_rem(12.0))
-                    .text_color(ct.text)
-                    .child(StyledText::new(item.record.command.clone()).with_highlights(highlights))
-                    .into_any_element()
-            };
-
-            let age = format_relative_age(item.record.timestamp_ms, now_ms, locale);
-            let sel_row_cb = Rc::clone(on_action);
-            let del_row_cb = Rc::clone(on_action);
-            let record_id = item.record.id;
-
-            let mut meta_badges = div()
-                .flex_shrink_0()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(ui_rem(5.0));
-
-            if let Some(code) = item.record.exit_code {
-                if code == 0 {
-                    meta_badges = meta_badges.child(
-                        Badge::new("0", ct)
-                            .tone(Tone::Success)
-                            .size(ControlSize::Xs),
-                    );
+                    ct.surface.alpha(0.0)
+                };
+                let row_border = if is_selected {
+                    if ct.high_contrast {
+                        ct.accent
+                    } else {
+                        ct.accent.alpha(0.55)
+                    }
                 } else {
-                    meta_badges = meta_badges.child(
-                        Badge::new(format!("{code}"), ct)
-                            .tone(Tone::Danger)
-                            .size(ControlSize::Xs),
-                    );
-                }
-            }
+                    ct.border_subtle.alpha(0.0)
+                };
 
-            meta_badges = meta_badges
-                .child(
+                let single_line_cmd = item.record.command.replace(['\r', '\n'], " ⏎ ");
+                let cmd_text_el: AnyElement = if item.match_ranges.is_empty()
+                    || single_line_cmd.len() != item.record.command.len()
+                {
                     div()
-                        .text_size(ui_rem(10.5))
-                        .text_color(ct.text_muted)
+                        .w_full()
+                        .min_w(px(0.0))
+                        .truncate()
+                        .font_family(mono_family)
+                        .text_size(ui_rem(12.0))
+                        .text_color(ct.text)
+                        .child(single_line_cmd)
+                        .into_any_element()
+                } else {
+                    let highlights: Vec<_> = item
+                        .match_ranges
+                        .iter()
+                        .filter(|r| {
+                            r.start < r.end
+                                && r.end <= item.record.command.len()
+                                && item.record.command.is_char_boundary(r.start)
+                                && item.record.command.is_char_boundary(r.end)
+                        })
+                        .map(|r| (r.clone(), hl_style))
+                        .collect();
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(age),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .font_family(mono_family)
+                        .text_size(ui_rem(12.0))
+                        .text_color(ct.text)
                         .child(
-                            IconButton::new(("history-row-del", record_id), IconName::Trash, ct)
+                            StyledText::new(item.record.command.clone())
+                                .with_highlights(highlights),
+                        )
+                        .into_any_element()
+                };
+
+                let age = format_relative_age(item.record.timestamp_ms, now_ms, locale);
+                let sel_row_cb = Rc::clone(&cb_for_rows);
+                let del_row_cb = Rc::clone(&cb_for_rows);
+                let record_id = item.record.id;
+
+                let mut meta_badges = div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(ui_rem(5.0));
+
+                if let Some(code) = item.record.exit_code {
+                    if code == 0 {
+                        meta_badges = meta_badges.child(
+                            Badge::new("0", ct)
+                                .tone(Tone::Success)
+                                .size(ControlSize::Xs),
+                        );
+                    } else {
+                        meta_badges = meta_badges.child(
+                            Badge::new(format!("{code}"), ct)
+                                .tone(Tone::Danger)
+                                .size(ControlSize::Xs),
+                        );
+                    }
+                }
+
+                meta_badges = meta_badges
+                    .child(
+                        div()
+                            .text_size(ui_rem(10.5))
+                            .text_color(ct.text_muted)
+                            .whitespace_nowrap()
+                            .child(age),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                IconButton::new(
+                                    ("history-row-del", record_id),
+                                    IconName::Trash,
+                                    ct,
+                                )
                                 .size(ControlSize::Xs)
                                 .variant(ButtonVariant::Ghost)
                                 .danger_hover(true)
-                                .tooltip(i18n.msg_shared(WorkbenchKey::HistoryActionDelete))
-                                .a11y_label(i18n.msg_shared(WorkbenchKey::HistoryActionDelete))
+                                .tooltip(del_tooltip.clone())
+                                .a11y_label(del_tooltip.clone())
                                 .disabled(exiting)
                                 .motion(motion)
                                 .on_click(move |window, cx| {
@@ -580,45 +610,56 @@ pub fn render_history_search_overlay(
                                         cx,
                                     );
                                 }),
-                        ),
-                );
+                            ),
+                    );
 
-            let row = div()
-                .id(ElementId::from(("history-result-row", record_id)))
-                .w_full()
-                .min_w(px(0.0))
-                .px(ui_rem(dm.row_pad_x))
-                .py(ui_rem(dm.row_pad_y.min(6.0)))
-                .rounded(px(ct.radius_xs))
-                .bg(row_bg)
-                .border_1()
-                .border_color(row_border)
-                .cursor_pointer()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(ui_rem(8.0))
-                .child(div().flex_1().min_w(px(0.0)).child(cmd_text_el))
-                .child(meta_badges)
-                .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                    cx.stop_propagation();
-                    sel_row_cb(HistoryOverlayAction::SelectIndex(idx), window, cx);
-                    if ev.click_count >= 2 {
-                        sel_row_cb(HistoryOverlayAction::InsertSelected, window, cx);
-                    }
-                });
+                let row = div()
+                    .id(ElementId::from(("history-result-row", record_id)))
+                    .w_full()
+                    .min_w(px(0.0))
+                    .px(ui_rem(row_pad_x))
+                    .py(ui_rem(row_pad_y))
+                    .rounded(px(ct.radius_xs))
+                    .bg(row_bg)
+                    .border_1()
+                    .border_color(row_border)
+                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(ui_rem(8.0))
+                    .child(div().flex_1().min_w(px(0.0)).child(cmd_text_el))
+                    .child(meta_badges)
+                    .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                        cx.stop_propagation();
+                        sel_row_cb(HistoryOverlayAction::SelectIndex(idx), window, cx);
+                        if ev.click_count >= 2 {
+                            sel_row_cb(HistoryOverlayAction::InsertSelected, window, cx);
+                        }
+                    });
 
-            let row_with_hover = if is_selected || exiting {
-                row.into_any_element()
-            } else {
-                let hover_bg = ct.elevated;
-                row.hover(move |s| s.bg(hover_bg)).into_any_element()
-            };
-            rows_col = rows_col.child(row_with_hover);
-        }
-
-        rows_col.smooth_scroll().into_any_element()
+                if is_selected || exiting {
+                    row.into_any_element()
+                } else {
+                    let hover_bg = ct.elevated;
+                    row.hover(move |s| s.bg(hover_bg)).into_any_element()
+                }
+            },
+        )
+        .row_gap(ui_rem(2.0))
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .motion(motion)
+        .track_scroll(&state.scroll_handle)
+        .w_full()
+        .min_w(px(0.0))
+        .max_h(px(list_max_h))
+        .rounded(ui_rem(ct.radius_sm))
+        .border_1()
+        .border_color(list_border)
+        .bg(ct.surface)
+        .p(ui_rem(4.0))
+        .into_any_element()
     };
 
     // 4. Detail preview strip for selected record (full command, cwd, host, shell, exit badge,
@@ -1091,5 +1132,47 @@ mod tests {
         assert_eq!(safe_decision, CommandInterceptDecision::Allow);
 
         let _ = std::fs::remove_dir_all(&cfg_dir);
+    }
+
+    #[test]
+    fn history_overlay_virtual_scroll_caches_rc_and_handles_1000_results() {
+        let now_ms = 1_750_000_000_000_i64;
+        let seeded: Vec<HistoryRecord> = (0..1_200_u64)
+            .map(|i| HistoryRecord {
+                id: i + 1,
+                command: format!("echo item-{i:04}"),
+                cwd: "/workspace".to_string(),
+                host: "local".to_string(),
+                shell: "zsh".to_string(),
+                exit_code: Some(0),
+                duration_ms: Some(12),
+                timestamp_ms: now_ms - i64::try_from(i).unwrap_or(0),
+            })
+            .collect();
+        let svc = HistoryService::in_memory_seeded(seeded);
+
+        let mut overlay = HistorySearchOverlayState::open_for_pane(
+            Some(SessionId::new()),
+            Some(PaneId::new()),
+            Some("/workspace".to_string()),
+            Some("local".to_string()),
+            None,
+        );
+        overlay.refresh_results(&svc, now_ms);
+
+        assert_eq!(overlay.results.len(), MAX_HISTORY_OVERLAY_RESULTS);
+        assert_eq!(overlay.results.len(), 1_000);
+
+        let first_rc = overlay.shared_results();
+        let second_rc = overlay.shared_results();
+        assert!(
+            Rc::ptr_eq(&first_rc, &second_rc),
+            "repeated render-frame reads must share the cached Rc<Vec<HistoryMatch>> without cloning"
+        );
+
+        overlay.move_selection(250);
+        assert_eq!(overlay.selected, 250);
+        overlay.move_selection(-300);
+        assert_eq!(overlay.selected, 950);
     }
 }

@@ -10,20 +10,20 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use jiff::Timestamp;
-use pawsh_core::{CoreKey, HighlightStyle, PaneId, RgbColor, SessionId};
+use pawsh_core::{CoreKey, HighlightStyle, PaneId, RgbColor, SessionId, TabId};
 use pawsh_plugin_api::{HostAction, PluginActions};
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Chip, ControlSize, EmptyState, IconButton, SearchInput,
-    TextEditState, Tone, TooltipView,
+    TextEditState, Tone, TooltipView, VirtualList,
 };
-use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     HostActionSink, ICON_SM, ICON_TOOLBAR, IconName, WorkspaceRenderView, contrast_fg_for,
     render_icon, rgb_to_hsla,
 };
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
@@ -385,36 +385,51 @@ pub fn render_captured_output_panel(
                 ),
         );
 
-    let mut list = div()
-        .id("triggers-captured-list")
-        .flex_1()
-        .min_h(ui_rem(0.0))
-        .w_full()
-        .overflow_y_scroll()
-        .px(row_pad_x)
-        .py(header_pad_y)
-        .flex()
-        .flex_col()
-        .gap(list_gap);
-
-    if filtered.is_empty() {
-        list = list.child(
-            EmptyState::new(view.msg(TriggersKey::CapturedEmpty), ct)
-                .icon(IconName::Flag)
-                .motion(motion),
-        );
+    let list_el: AnyElement = if filtered.is_empty() {
+        div()
+            .id("triggers-captured-list")
+            .flex_1()
+            .min_h(ui_rem(0.0))
+            .w_full()
+            .px(row_pad_x)
+            .py(header_pad_y)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                EmptyState::new(view.msg(TriggersKey::CapturedEmpty), ct)
+                    .icon(IconName::Flag)
+                    .motion(motion),
+            )
+            .into_any_element()
     } else {
-        for (idx, entry) in filtered.iter().enumerate() {
+        let entries_rc: Rc<[CapturedOutputEntry]> =
+            filtered.into_iter().cloned().collect::<Vec<_>>().into();
+        let row_count = entries_rc.len();
+        let session_tabs: Rc<HashMap<SessionId, (TabId, PaneId)>> = Rc::new(
+            view.all_sessions
+                .iter()
+                .map(|s| (s.session_id, (s.tab_id, s.pane_id)))
+                .collect(),
+        );
+        let theme_arc = Arc::clone(view.theme);
+        let density_copy = *density;
+        let jump_tip = view.msg(TriggersKey::CapturedJumpTooltip);
+        let copy_tip = view.msg(TriggersKey::CapturedCopyLine);
+        let sink_rc = Rc::clone(sink);
+
+        VirtualList::uniform_measured_item("triggers-captured-list", row_count, move |idx, _, _| {
+            let Some(entry) = entries_rc.get(idx) else {
+                return div().into_any_element();
+            };
+            let theme = theme_arc.as_ref();
+            let ct = &theme.components;
             let sid = entry.session_id;
             let abs_line = entry.jump_abs_line();
             let line_for_copy = entry.line_text.clone();
-            let matching_tab = view
-                .all_sessions
-                .iter()
-                .find(|s| s.session_id == sid)
-                .map(|s| (s.tab_id, s.pane_id));
-            let jump_sink = Rc::clone(sink);
-            let copy_sink = Rc::clone(sink);
+            let matching_tab = session_tabs.get(&sid).copied();
+            let jump_sink = Rc::clone(&sink_rc);
+            let copy_sink = Rc::clone(&sink_rc);
 
             let tag_pill = if let Some(rgb) = entry.color {
                 let (bg, fg) = if theme.palette.high_contrast {
@@ -443,7 +458,7 @@ pub fn render_captured_output_panel(
                     .truncate()
                     .px(ui_rem(5.0))
                     .py(ui_rem(1.0))
-                    .rounded(ui_rem(density.radius_xs))
+                    .rounded(ui_rem(density_copy.radius_xs))
                     .bg(bg)
                     .text_color(fg)
                     .text_size(ui_rem(9.5))
@@ -457,93 +472,96 @@ pub fn render_captured_output_panel(
                     .into_any_element()
             };
 
-            list = list.child(
-                div()
-                    .id(("triggers-cap-row", idx))
-                    .w_full()
-                    .px(row_pad_x)
-                    .py(row_pad_y)
-                    .rounded(ui_rem(density.radius_sm))
-                    .bg(ct.elevated)
-                    .border_1()
-                    .border_color(ct.border_subtle)
-                    .flex()
-                    .items_center()
-                    .gap(gap_sm)
-                    .cursor_pointer()
-                    .tooltip(TooltipView::for_text(
-                        view.msg(TriggersKey::CapturedJumpTooltip),
+            div()
+                .id(("triggers-cap-row", idx))
+                .w_full()
+                .px(row_pad_x)
+                .py(row_pad_y)
+                .rounded(ui_rem(density_copy.radius_sm))
+                .bg(ct.elevated)
+                .border_1()
+                .border_color(ct.border_subtle)
+                .flex()
+                .items_center()
+                .gap(gap_sm)
+                .cursor_pointer()
+                .tooltip(TooltipView::for_text(jump_tip.clone(), ct, motion))
+                .on_click(move |_, window, cx| {
+                    if let Some((tab_id, pane_id)) = matching_tab {
+                        jump_sink(HostAction::FocusSession { tab_id, pane_id }, window, cx);
+                    }
+                    jump_sink(
+                        HostAction::ScrollSessionToAbsLine {
+                            session_id: sid,
+                            abs_line,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+                .child(tag_pill)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(ui_rem(10.0))
+                        .text_color(theme.text_muted)
+                        .child(entry.formatted_time()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(ui_rem(90.0))
+                        .truncate()
+                        .text_size(ui_rem(10.0))
+                        .text_color(theme.text_muted)
+                        .child(entry.session_label.clone()),
+                )
+                .child(
+                    Badge::new(format!("L{abs_line}"), ct)
+                        .tone(Tone::Neutral)
+                        .size(ControlSize::Xs),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .font_family(platform_mono_font())
+                        .text_size(ui_rem(11.0))
+                        .text_color(ct.text)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(entry.line_text.clone()),
+                )
+                .child(
+                    IconButton::new(
+                        SharedString::from(format!("triggers-cap-copy-{idx}")),
+                        IconName::Copy,
                         ct,
-                        motion,
-                    ))
-                    .on_click(move |_, window, cx| {
-                        if let Some((tab_id, pane_id)) = matching_tab {
-                            jump_sink(HostAction::FocusSession { tab_id, pane_id }, window, cx);
-                        }
-                        jump_sink(
-                            HostAction::ScrollSessionToAbsLine {
-                                session_id: sid,
-                                abs_line,
-                            },
+                    )
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Xs)
+                    .icon_size(11.0)
+                    .tooltip(copy_tip.clone())
+                    .motion(motion)
+                    .on_click(move |window, cx| {
+                        copy_sink(
+                            HostAction::WriteClipboard(line_for_copy.clone()),
                             window,
                             cx,
                         );
-                    })
-                    .child(tag_pill)
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(ui_rem(10.0))
-                            .text_color(theme.text_muted)
-                            .child(entry.formatted_time()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .max_w(ui_rem(90.0))
-                            .truncate()
-                            .text_size(ui_rem(10.0))
-                            .text_color(theme.text_muted)
-                            .child(entry.session_label.clone()),
-                    )
-                    .child(
-                        Badge::new(format!("L{abs_line}"), ct)
-                            .tone(Tone::Neutral)
-                            .size(ControlSize::Xs),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .font_family(platform_mono_font())
-                            .text_size(ui_rem(11.0))
-                            .text_color(ct.text)
-                            .whitespace_nowrap()
-                            .truncate()
-                            .child(entry.line_text.clone()),
-                    )
-                    .child(
-                        IconButton::new(
-                            SharedString::from(format!("triggers-cap-copy-{idx}")),
-                            IconName::Copy,
-                            ct,
-                        )
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Xs)
-                        .icon_size(11.0)
-                        .tooltip(view.msg(TriggersKey::CapturedCopyLine))
-                        .motion(motion)
-                        .on_click(move |window, cx| {
-                            copy_sink(
-                                HostAction::WriteClipboard(line_for_copy.clone()),
-                                window,
-                                cx,
-                            );
-                        }),
-                    ),
-            );
-        }
-    }
+                    }),
+                )
+                .into_any_element()
+        })
+        .row_gap(list_gap)
+        .motion(motion)
+        .flex_1()
+        .min_h(ui_rem(0.0))
+        .w_full()
+        .px(row_pad_x)
+        .py(header_pad_y)
+        .into_any_element()
+    };
 
     div()
         .id("triggers-captured-output-panel")
@@ -555,7 +573,7 @@ pub fn render_captured_output_panel(
         .flex()
         .flex_col()
         .child(header)
-        .child(list.smooth_scroll())
+        .child(list_el)
         .into_any_element()
 }
 

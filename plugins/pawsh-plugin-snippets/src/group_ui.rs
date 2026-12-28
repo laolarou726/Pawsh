@@ -16,8 +16,8 @@ use crate::state::{
     SnippetsMessage, SnippetsRuntime,
 };
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::HostAction;
@@ -25,8 +25,8 @@ use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, Elevation,
     EmptyState, IconButton, Modal, NumericStepper, SearchInput, SectionHeader, SegmentedControl,
     SegmentedItem, SegmentedPillStyle, SettingRow, SettingsGroup, TextInput, ToggleRow, Tone,
+    VirtualList,
 };
-use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{HostActionSink, IconName, WorkspaceRenderView};
 use std::rc::Rc;
@@ -311,27 +311,37 @@ pub fn render_import_export_modal(
                     );
 
                 if !preview.conflicts.is_empty() {
-                    let mut conflict_list = div()
-                        .id("snippets-io-conflict-list")
-                        .w_full()
-                        .max_h(ui_rem(120.0))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0));
-                    for c in preview.conflicts.iter().take(12) {
-                        let label = match &c.folder {
-                            Some(f) => format!("{f} / {}", c.title),
-                            None => c.title.clone(),
-                        };
-                        conflict_list = conflict_list.child(
+                    let conflict_labels: Rc<Vec<String>> = Rc::new(
+                        preview
+                            .conflicts
+                            .iter()
+                            .map(|c| match &c.folder {
+                                Some(f) => format!("• {f} / {}", c.title),
+                                None => format!("• {}", c.title),
+                            })
+                            .collect(),
+                    );
+                    let warning_color = theme.warning;
+                    let conflict_list = VirtualList::uniform_measured_item(
+                        "snippets-io-conflict-list",
+                        conflict_labels.len(),
+                        move |idx, _, _| {
+                            let Some(label) = conflict_labels.get(idx) else {
+                                return div().into_any_element();
+                            };
                             div()
                                 .text_size(ui_rem(11.0))
-                                .text_color(theme.warning)
+                                .text_color(warning_color)
                                 .truncate()
-                                .child(format!("• {label}")),
-                        );
-                    }
+                                .child(label.clone())
+                                .into_any_element()
+                        },
+                    )
+                    .sizing_behavior(ListSizingBehavior::Infer)
+                    .row_gap(ui_rem(3.0))
+                    .motion(motion)
+                    .w_full()
+                    .max_h(ui_rem(120.0));
                     preview_card = preview_card
                         .child(Divider::horizontal(ct))
                         .child(
@@ -402,6 +412,14 @@ pub fn render_import_export_modal(
 }
 
 /// Renders the SSH Host-Group Pre-Flight Safety Confirmation modal (`OVERLAY_HOST_GROUP_CONFIRM`).
+struct TargetHostRowData {
+    name: String,
+    address: String,
+    env_label: String,
+    env_tone: Tone,
+    has_live_session: bool,
+}
+
 pub fn render_host_group_confirm_modal(
     confirm: &HostGroupConfirmState,
     view: &WorkspaceRenderView<'_>,
@@ -537,38 +555,53 @@ pub fn render_host_group_confirm_modal(
             );
         }
 
-        // Target host list
-        let mut host_list = div()
-            .id("snippets-grp-targets-list")
-            .w_full()
-            .max_h(ui_rem(170.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(4.0));
+        // Target host list (virtualized for large SSH host groups)
+        let target_rows: Rc<Vec<TargetHostRowData>> = Rc::new(
+            members
+                .iter()
+                .map(|member| {
+                    let env_tone = match member.env_tier {
+                        HostEnvTier::Prod => Tone::Danger,
+                        HostEnvTier::Staging => Tone::Warning,
+                        HostEnvTier::Dev => Tone::Success,
+                        _ => Tone::Neutral,
+                    };
+                    TargetHostRowData {
+                        name: member.name.clone(),
+                        address: member.display_address(),
+                        env_label: member.env_tier.label().to_string(),
+                        env_tone,
+                        has_live_session: member.has_live_session,
+                    }
+                })
+                .collect(),
+        );
+        let live_label = view.msg(SnippetsKey::GroupSessionLive);
+        let connect_label = view.msg(SnippetsKey::GroupSessionConnect);
+        let comp_copy = *ct;
+        let muted_fg = theme.text_muted;
 
-        for (idx, member) in members.iter().enumerate() {
-            let env_tone = match member.env_tier {
-                HostEnvTier::Prod => Tone::Danger,
-                HostEnvTier::Staging => Tone::Warning,
-                HostEnvTier::Dev => Tone::Success,
-                _ => Tone::Neutral,
-            };
-            let sess_label = if member.has_live_session {
-                view.msg(SnippetsKey::GroupSessionLive)
-            } else {
-                view.msg(SnippetsKey::GroupSessionConnect)
-            };
-            host_list = host_list.child(
+        let host_list = VirtualList::uniform_measured_item(
+            "snippets-grp-targets-list",
+            target_rows.len(),
+            move |idx, _, _| {
+                let Some(member) = target_rows.get(idx) else {
+                    return div().into_any_element();
+                };
+                let sess_label = if member.has_live_session {
+                    live_label.clone()
+                } else {
+                    connect_label.clone()
+                };
                 div()
                     .id(("snippets-grp-host", idx))
                     .w_full()
                     .px(px(8.0))
                     .py(px(6.0))
                     .rounded(px(6.0))
-                    .bg(ct.elevated)
+                    .bg(comp_copy.elevated)
                     .border_1()
-                    .border_color(ct.border_subtle)
+                    .border_color(comp_copy.border_subtle)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -583,16 +616,16 @@ pub fn render_host_group_confirm_modal(
                                 div()
                                     .text_size(ui_rem(12.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ct.text)
+                                    .text_color(comp_copy.text)
                                     .truncate()
                                     .child(member.name.clone()),
                             )
                             .child(
                                 div()
                                     .text_size(ui_rem(10.5))
-                                    .text_color(theme.text_muted)
+                                    .text_color(muted_fg)
                                     .truncate()
-                                    .child(member.display_address()),
+                                    .child(member.address.clone()),
                             ),
                     )
                     .child(
@@ -602,12 +635,12 @@ pub fn render_host_group_confirm_modal(
                             .gap(px(4.0))
                             .flex_shrink_0()
                             .child(
-                                Badge::new(member.env_tier.label().to_string(), ct)
-                                    .tone(env_tone)
+                                Badge::new(member.env_label.clone(), &comp_copy)
+                                    .tone(member.env_tone)
                                     .size(ControlSize::Xs),
                             )
                             .child(
-                                Badge::new(sess_label, ct)
+                                Badge::new(sess_label, &comp_copy)
                                     .tone(if member.has_live_session {
                                         Tone::Accent
                                     } else {
@@ -615,16 +648,22 @@ pub fn render_host_group_confirm_modal(
                                     })
                                     .size(ControlSize::Xs),
                             ),
-                    ),
-            );
-        }
+                    )
+                    .into_any_element()
+            },
+        )
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .row_gap(ui_rem(4.0))
+        .motion(motion)
+        .w_full()
+        .max_h(ui_rem(170.0));
 
         body = body
             .child(SectionHeader::new(
                 view.fmt(SnippetsKey::group_targets_header(target_count)),
                 ct,
             ))
-            .child(host_list.smooth_scroll())
+            .child(host_list)
             .child(
                 SettingsGroup::new(ct)
                     .motion(motion)
@@ -814,6 +853,14 @@ pub fn render_host_group_confirm_modal(
 }
 
 /// Renders the searchable Host-Group Execution Summary Panel (`OVERLAY_HOST_GROUP_SUMMARY`).
+struct SummaryCardItem {
+    idx: usize,
+    res: HostExecResult,
+    expanded: bool,
+    status_label: SharedString,
+    exit_badge: Option<(SharedString, u32)>,
+}
+
 pub fn render_host_group_summary_modal(
     snapshot: &HostGroupRunSnapshot,
     ui: &HostGroupSummaryUiState,
@@ -952,28 +999,93 @@ pub fn render_host_group_summary_modal(
         );
     });
 
-    let mut list = div()
-        .id("snippets-grp-summary-list")
+    let list_el: AnyElement = if filtered.is_empty() {
+        div()
+            .id("snippets-grp-summary-list")
+            .w_full()
+            .child(
+                EmptyState::new(view.msg(SnippetsKey::DrawerEmptyTitle), ct)
+                    .icon(IconName::Server)
+                    .motion(motion),
+            )
+            .into_any_element()
+    } else {
+        let mut heights: Vec<f32> = Vec::with_capacity(filtered.len());
+        let items: Rc<Vec<SummaryCardItem>> = Rc::new(
+            filtered
+                .into_iter()
+                .map(|(idx, res)| {
+                    let expanded = ui.expanded_hosts.contains(&res.profile_id)
+                        || res.status.is_retryable_failure();
+                    let status_label = match res.status {
+                        HostExecStatus::Pending => view.msg(SnippetsKey::GroupStatusPending),
+                        HostExecStatus::Running => view.msg(SnippetsKey::GroupStatusRunning),
+                        HostExecStatus::Succeeded => view.msg(SnippetsKey::GroupStatusOk),
+                        HostExecStatus::Failed => view.msg(SnippetsKey::GroupStatusFailed),
+                        HostExecStatus::TimedOut => view.msg(SnippetsKey::GroupStatusTimedOut),
+                        HostExecStatus::Cancelled => view.msg(SnippetsKey::GroupStatusCancelled),
+                    };
+                    let exit_badge = res
+                        .exit_code
+                        .map(|code| (view.fmt(SnippetsKey::group_exit_code(code)), code));
+                    let mut est_h = 40.0_f32;
+                    if expanded {
+                        let has_err = res.error_message.is_some();
+                        let has_out = !res.stdout.trim().is_empty();
+                        let has_stderr = !res.stderr.trim().is_empty();
+                        if has_err {
+                            est_h += 24.0;
+                        }
+                        if has_out {
+                            let lines = res.stdout.trim_end().lines().count().clamp(1, 7) as f32;
+                            est_h += (lines * 15.0 + 18.0).min(126.0);
+                        }
+                        if has_stderr {
+                            let lines = res.stderr.trim_end().lines().count().clamp(1, 5) as f32;
+                            est_h += (lines * 15.0 + 18.0).min(96.0);
+                        }
+                        if !has_err && !has_out && !has_stderr {
+                            est_h += 22.0;
+                        }
+                    }
+                    heights.push(est_h);
+                    SummaryCardItem {
+                        idx,
+                        res: res.clone(),
+                        expanded,
+                        status_label,
+                        exit_badge,
+                    }
+                })
+                .collect(),
+        );
+        let no_output_label = view.msg(SnippetsKey::GroupStatusNoOutput);
+        let theme_arc = std::sync::Arc::clone(view.theme);
+        let list_sink = Rc::clone(sink);
+
+        VirtualList::variable_item("snippets-grp-summary-list", heights, move |row_ix, _, _| {
+            let Some(item) = items.get(row_ix) else {
+                return div().into_any_element();
+            };
+            render_host_result_card(
+                item.idx,
+                &item.res,
+                item.expanded,
+                item.status_label.clone(),
+                item.exit_badge.as_ref().map(|(s, c)| (s.clone(), *c)),
+                no_output_label.clone(),
+                theme_arc.as_ref(),
+                motion,
+                &list_sink,
+            )
+        })
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .row_gap(ui_rem(6.0))
+        .motion(motion)
         .w_full()
         .max_h(ui_rem(330.0))
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(6.0));
-
-    if filtered.is_empty() {
-        list = list.child(
-            EmptyState::new(view.msg(SnippetsKey::DrawerEmptyTitle), ct)
-                .icon(IconName::Server)
-                .motion(motion),
-        );
-    } else {
-        for (idx, res) in filtered {
-            let expanded =
-                ui.expanded_hosts.contains(&res.profile_id) || res.status.is_retryable_failure();
-            list = list.child(render_host_result_card(idx, res, expanded, view, sink));
-        }
-    }
+        .into_any_element()
+    };
 
     let mut body = div()
         .w_full()
@@ -1004,7 +1116,7 @@ pub fn render_host_group_summary_modal(
                 .child(div().flex_1().min_w(px(180.0)).child(search_bar))
                 .child(filter_ctrl),
         )
-        .child(list.smooth_scroll());
+        .child(list_el);
 
     if let Some(err) = &ui.export_error {
         body = body.child(
@@ -1132,28 +1244,33 @@ pub fn render_host_group_summary_modal(
         .into_any_element()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "host result card renderer takes index, result, expansion flag, pre-localized labels, theme, motion, and action sink"
+)]
 fn render_host_result_card(
     idx: usize,
     res: &HostExecResult,
     expanded: bool,
-    view: &WorkspaceRenderView<'_>,
+    status_label: SharedString,
+    exit_badge_data: Option<(SharedString, u32)>,
+    no_output_label: SharedString,
+    theme: &pawsh_ui::ResolvedTheme,
+    motion: pawsh_ui::MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let motion = view.effective_motion();
 
-    let (status_label, status_tone) = match res.status {
-        HostExecStatus::Pending => (view.msg(SnippetsKey::GroupStatusPending), Tone::Neutral),
-        HostExecStatus::Running => (view.msg(SnippetsKey::GroupStatusRunning), Tone::Accent),
-        HostExecStatus::Succeeded => (view.msg(SnippetsKey::GroupStatusOk), Tone::Success),
-        HostExecStatus::Failed => (view.msg(SnippetsKey::GroupStatusFailed), Tone::Danger),
-        HostExecStatus::TimedOut => (view.msg(SnippetsKey::GroupStatusTimedOut), Tone::Warning),
-        HostExecStatus::Cancelled => (view.msg(SnippetsKey::GroupStatusCancelled), Tone::Warning),
+    let status_tone = match res.status {
+        HostExecStatus::Pending => Tone::Neutral,
+        HostExecStatus::Running => Tone::Accent,
+        HostExecStatus::Succeeded => Tone::Success,
+        HostExecStatus::Failed => Tone::Danger,
+        HostExecStatus::TimedOut | HostExecStatus::Cancelled => Tone::Warning,
     };
 
-    let exit_badge = res.exit_code.map(|code| {
-        Badge::new(view.fmt(SnippetsKey::group_exit_code(code)), ct)
+    let exit_badge = exit_badge_data.map(|(label, code)| {
+        Badge::new(label, ct)
             .tone(if code == 0 {
                 Tone::Success
             } else {
@@ -1290,7 +1407,7 @@ fn render_host_result_card(
                 div()
                     .text_size(ui_rem(11.0))
                     .text_color(theme.text_muted)
-                    .child(view.msg(SnippetsKey::GroupStatusNoOutput)),
+                    .child(no_output_label),
             );
         }
     }

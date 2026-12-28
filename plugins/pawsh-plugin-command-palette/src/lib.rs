@@ -9,16 +9,16 @@ pub mod i18n;
 pub mod modal;
 pub mod search;
 
-use gpui_kit::{AnyElement, App, Keystroke, ScrollHandle, Window};
+use gpui_kit::{AnyElement, App, Keystroke, Window};
 use parking_lot::RwLock;
-use pawsh_core::{I18nSnapshot, PluginId, SessionTarget, SplitDirection};
+use pawsh_core::{I18nSnapshot, Locale, PluginId, SessionTarget, SplitDirection};
 use pawsh_plugin_api::{
     CommandId, CommandRegistry, CommandSpec, HookFlags, HostAction, HostEvent, KeybindingSpec,
     OverlayId, PawshPlugin, PluginActivateContext, PluginCapabilities, PluginCategory,
     PluginInitContext, PluginManifest, PluginResult, QuickConnectProvider, SnippetProvider,
     TitlebarButtonDescriptor, TitlebarSlot,
 };
-use pawsh_ui::components::{TextEditOutcome, TextEditState};
+use pawsh_ui::components::{TextEditOutcome, TextEditState, VirtualScrollHandle};
 use pawsh_ui::{HostActionSink, IconName, UiPlugin, WorkspaceRenderView};
 use search::{
     CMD_SNIPPET_LAUNCH_PREFIX, PaletteItem, build_palette_items_with_snippets,
@@ -26,7 +26,8 @@ use search::{
 };
 use serde::{Deserialize, Serialize};
 use std::any::Any;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 pub const PLUGIN_ID: &str = "pawsh.command_palette";
@@ -251,6 +252,15 @@ impl PawshPlugin for CommandPalettePlugin {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PaletteCacheKey {
+    trimmed_query: String,
+    commands_len: usize,
+    quick_connect_len: usize,
+    has_snippets: bool,
+    locale: Locale,
+}
+
 /// GPUI 0.3 UI plugin managing the 560px Command Palette modal state, keyboard navigation,
 /// clipboard paste, pinned top-bar command buttons, titlebar search trigger, and
 /// `--open-quick-connect` startup flag.
@@ -260,8 +270,9 @@ pub struct CommandPaletteUiPlugin {
     query: TextEditState,
     selected: usize,
     input_focused: bool,
-    scroll_handle: ScrollHandle,
+    scroll_handle: VirtualScrollHandle,
     scroll_pending: Cell<bool>,
+    layout_cache: RefCell<Option<(PaletteCacheKey, Rc<modal::PaletteVirtualLayout>)>>,
 }
 
 impl CommandPaletteUiPlugin {
@@ -301,6 +312,7 @@ impl CommandPaletteUiPlugin {
         self.selected = 0;
         self.input_focused = true;
         self.scroll_pending.set(true);
+        self.layout_cache.borrow_mut().take();
     }
 
     /// Marks the palette closed without clearing `query` or `selected` immediately so
@@ -310,6 +322,36 @@ impl CommandPaletteUiPlugin {
     fn reset_closed(&mut self) {
         self.input_focused = false;
         self.scroll_pending.set(false);
+    }
+
+    fn resolve_cached_layout(
+        &self,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Rc<modal::PaletteVirtualLayout> {
+        let trimmed = self.query.text().trim();
+        let snippet_provider = resolve_snippet_provider(view.services);
+        let key = PaletteCacheKey {
+            trimmed_query: trimmed.to_string(),
+            commands_len: view.commands.all().len(),
+            quick_connect_len: view.quick_connect.len(),
+            has_snippets: snippet_provider.is_some(),
+            locale: view.i18n.locale(),
+        };
+        if let Some((cached_key, cached_layout)) = self.layout_cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return Rc::clone(cached_layout);
+        }
+        let items = build_palette_items_with_snippets(
+            trimmed,
+            view.commands,
+            view.quick_connect,
+            snippet_provider.as_deref(),
+            Some(view.i18n.as_ref()),
+        );
+        let layout = Rc::new(modal::PaletteVirtualLayout::from_items(items));
+        *self.layout_cache.borrow_mut() = Some((key, Rc::clone(&layout)));
+        layout
     }
 
     fn overlay_matches(active_overlay: Option<&OverlayId>) -> bool {
@@ -986,8 +1028,10 @@ impl UiPlugin for CommandPaletteUiPlugin {
             return None;
         }
         let pinned = self.config.read().pinned_commands.clone();
-        Some(modal::render_command_palette_modal_with_pinned(
+        let layout = self.resolve_cached_layout(view);
+        Some(modal::render_command_palette_modal_cached(
             &self.query,
+            &layout,
             self.selected,
             self.input_focused,
             &pinned,
@@ -1347,11 +1391,11 @@ mod tests {
             &PluginId::from("test.ext"),
             &[pawsh_core::TranslationBundle::new(
                 "cmd",
-                pawsh_core::Locale::ZhCn,
+                Locale::ZhCn,
                 &[("split.right.title", "向右分屏")],
             )],
         );
-        host.i18n().set_locale(pawsh_core::Locale::ZhCn);
+        host.i18n().set_locale(Locale::ZhCn);
         let zh_snap = host.i18n().snapshot();
 
         let mut cmds = CommandRegistry::new();
@@ -1506,7 +1550,7 @@ mod tests {
         let motion = pawsh_ui::MotionPolicy::instant();
         let i18n = host.i18n().snapshot();
         let services = pawsh_plugin_api::ServiceRegistry::new();
-        let sink: HostActionSink = std::rc::Rc::new(|_, _, _| {});
+        let sink: HostActionSink = Rc::new(|_, _, _| {});
         let active_overlay = OverlayId::new(OVERLAY_ID);
 
         gpui_kit::AppContext::update_window(cx, win.into(), |_, window, cx| {
@@ -1594,5 +1638,40 @@ mod tests {
             assert_eq!(after_clear.len(), 1);
         })
         .unwrap();
+    }
+
+    #[test]
+    fn palette_virtual_layout_maps_grouped_items_to_exact_row_indices() {
+        let mut reg = CommandRegistry::new();
+        for i in 0..300_usize {
+            let category = match i % 3 {
+                0 => "Workspace",
+                1 => "SSH",
+                _ => "SFTP",
+            };
+            let mut spec = CommandSpec::new(
+                format!("test.cmd.{i:03}"),
+                "test.owner",
+                format!("Command {i:03}"),
+            );
+            spec.category = category.to_string();
+            spec.description = format!("Action {i}");
+            reg.register(spec);
+        }
+
+        let items = build_palette_items_i18n("", &reg, &[], None);
+        // 300 registered commands + 1 built-in "New Local Tab" entry.
+        assert_eq!(items.len(), 301);
+
+        let layout = modal::PaletteVirtualLayout::from_items(items);
+        assert_eq!(layout.item_to_row.len(), 301);
+        // Grouped items insert at least one category header row ahead of items.
+        assert!(layout.rows.len() > 301);
+        for (item_idx, &row_idx) in layout.item_to_row.iter().enumerate() {
+            assert!(
+                matches!(layout.rows.get(row_idx), Some(modal::PaletteVirtualRow::Item(i)) if *i == item_idx),
+                "item_to_row[{item_idx}] -> {row_idx} must point to Item({item_idx})"
+            );
+        }
     }
 }

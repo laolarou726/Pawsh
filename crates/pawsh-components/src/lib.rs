@@ -23,6 +23,7 @@ pub mod slider;
 pub mod surface;
 pub mod toggle;
 pub mod tokens;
+pub mod virtual_list;
 
 pub use a11y::{
     A11yProps, ComponentA11yRole, FocusRingStyle, FocusableControl, MIN_FOCUS_RING_CONTRAST,
@@ -82,6 +83,11 @@ pub use toggle::{Checkbox, Switch, ToggleRow};
 pub use tokens::{
     ClickHandler, ComponentTheme, ControlSize, Elevation, Tone, WhenExt, composite_hsla_over,
     contrast_fg_for, hsla_relative_luminance, overlay_shadow, scale_hsla_alpha,
+};
+pub use virtual_list::{
+    DEFAULT_DYNAMIC_LIST_OVERDRAW_PX, DEFAULT_VIRTUAL_OVERSCAN, DynamicList, PrefixHeights,
+    VirtualList, VirtualScrollHandle, compute_scroll_target_top, compute_uniform_ranges,
+    compute_uniform_total_height, virtual_row_id,
 };
 
 #[cfg(test)]

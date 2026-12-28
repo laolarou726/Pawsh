@@ -35,7 +35,9 @@ use pawsh_ui::components::{
     Badge, Button, ButtonVariant, ComponentTheme, ControlSize, Divider, Tone,
 };
 use pawsh_ui::motion::SmoothScrollExt;
-use pawsh_ui::{HostActionSink, IconName, MotionPolicy, WorkspaceRenderView, ui_rem};
+use pawsh_ui::{
+    DensityMetrics, HostActionSink, IconName, MotionPolicy, WorkspaceRenderView, ui_rem,
+};
 use std::rc::Rc;
 
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
@@ -470,6 +472,38 @@ fn is_emphasis_boundary_after(full: &str, next_byte_idx: usize) -> bool {
         .is_none_or(|c| !c.is_alphanumeric())
 }
 
+/// Pre-extracted owned labels & theme colors allowing [`render_markdown_owned`] inside `'static`
+/// virtual-list render callbacks without borrowing [`WorkspaceRenderView`].
+#[derive(Clone)]
+pub(crate) struct MarkdownStaticCtx {
+    pub density: DensityMetrics,
+    pub term_bg: gpui_kit::Hsla,
+    pub term_fg: gpui_kit::Hsla,
+    pub code_generic: SharedString,
+    pub streaming_block: SharedString,
+    pub insert_prompt: SharedString,
+    pub copy_label: SharedString,
+    pub tooltip_insert: SharedString,
+    pub tooltip_elevated_required: SharedString,
+}
+
+impl MarkdownStaticCtx {
+    pub(crate) fn from_view(view: &WorkspaceRenderView<'_>, env_tier: EnvironmentTier) -> Self {
+        Self {
+            density: *view.density(),
+            term_bg: view.theme.term_bg,
+            term_fg: view.theme.term_fg,
+            code_generic: view.msg(AiKey::MarkdownCodeGeneric),
+            streaming_block: view.msg(AiKey::MarkdownStreamingBlock),
+            insert_prompt: view.msg(AiKey::ActionInsertPrompt),
+            copy_label: view.msg(CoreKey::CommonCopy),
+            tooltip_insert: view.msg(AiKey::TooltipInsertPrompt),
+            tooltip_elevated_required: view
+                .fmt(AiKey::markdown_code_elevated_required(env_tier.label())),
+        }
+    }
+}
+
 /// Renders parsed Markdown content inside a GPUI 0.3 chat bubble with safe Insert/Copy code blocks.
 pub fn render_markdown(
     markdown: &str,
@@ -479,8 +513,21 @@ pub fn render_markdown(
     motion: MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
+    let ctx = MarkdownStaticCtx::from_view(view, opts.env_tier);
+    render_markdown_owned(markdown, opts, &ctx, ct, motion, sink)
+}
+
+/// Owned-context variant of [`render_markdown`] usable inside `'static` virtualized list closures.
+pub(crate) fn render_markdown_owned(
+    markdown: &str,
+    opts: MarkdownRenderOptions<'_>,
+    ctx: &MarkdownStaticCtx,
+    ct: &ComponentTheme,
+    motion: MotionPolicy,
+    sink: &HostActionSink,
+) -> AnyElement {
     let blocks = parse_markdown(markdown);
-    let m = view.density();
+    let m = &ctx.density;
     let mut root = div()
         .w_full()
         .min_w(ui_rem(0.0))
@@ -501,7 +548,7 @@ pub fn render_markdown(
             MdBlock::OrderedList { start, items } => {
                 render_ordered_list(start, &items, append_cursor, ct)
             }
-            MdBlock::Blockquote(lines) => render_blockquote(&lines, append_cursor, view, ct),
+            MdBlock::Blockquote(lines) => render_blockquote(&lines, append_cursor, m, ct),
             MdBlock::CodeBlock {
                 language,
                 code,
@@ -515,7 +562,7 @@ pub fn render_markdown(
                     closed,
                     append_cursor,
                 },
-                view,
+                ctx,
                 ct,
                 motion,
                 sink,
@@ -633,10 +680,9 @@ fn render_ordered_list(
 fn render_blockquote(
     lines: &[Vec<MdInline>],
     append_cursor: bool,
-    view: &WorkspaceRenderView<'_>,
+    m: &DensityMetrics,
     ct: &ComponentTheme,
 ) -> AnyElement {
-    let m = view.density();
     let border_col = if ct.high_contrast {
         ct.accent
     } else {
@@ -800,7 +846,7 @@ struct CodeBlockRenderSpec<'a> {
 fn render_code_block(
     opts: MarkdownRenderOptions<'_>,
     spec: &CodeBlockRenderSpec<'_>,
-    view: &WorkspaceRenderView<'_>,
+    ctx: &MarkdownStaticCtx,
     ct: &ComponentTheme,
     motion: MotionPolicy,
     sink: &HostActionSink,
@@ -810,14 +856,14 @@ fn render_code_block(
     let code = spec.code;
     let closed = spec.closed;
     let append_cursor = spec.append_cursor;
-    let m = view.density();
+    let m = &ctx.density;
     let border_col = if ct.high_contrast {
         ct.border_overlay
     } else {
         ct.border_subtle
     };
     let lang_label: SharedString = language.filter(|s| !s.trim().is_empty()).map_or_else(
-        || view.msg(AiKey::MarkdownCodeGeneric),
+        || ctx.code_generic.clone(),
         |l| SharedString::from(l.to_string()),
     );
 
@@ -833,11 +879,9 @@ fn render_code_block(
     let scroll_id = SharedString::from(format!("{}-code-{block_idx}-scroll", opts.id_prefix));
 
     let insert_tooltip = if needs_elevated && !opts.elevated_confirmed {
-        view.fmt(AiKey::markdown_code_elevated_required(
-            opts.env_tier.label(),
-        ))
+        ctx.tooltip_elevated_required.clone()
     } else {
-        view.msg(AiKey::TooltipInsertPrompt)
+        ctx.tooltip_insert.clone()
     };
 
     let mut left_meta = div()
@@ -859,7 +903,7 @@ fn render_code_block(
         );
     if !closed {
         left_meta = left_meta.child(
-            Badge::new(view.msg(AiKey::MarkdownStreamingBlock), ct)
+            Badge::new(ctx.streaming_block.clone(), ct)
                 .tone(Tone::Accent)
                 .size(ControlSize::Xs),
         );
@@ -871,7 +915,7 @@ fn render_code_block(
         .gap(ui_rem(4.0))
         .flex_shrink_0()
         .child(
-            Button::new(insert_id, view.msg(AiKey::ActionInsertPrompt), ct)
+            Button::new(insert_id, ctx.insert_prompt.clone(), ct)
                 .variant(ButtonVariant::Secondary)
                 .size(ControlSize::Xs)
                 .icon(IconName::CornerDownLeft)
@@ -884,7 +928,7 @@ fn render_code_block(
                 )),
         )
         .child(
-            Button::new(copy_id, view.msg(CoreKey::CommonCopy), ct)
+            Button::new(copy_id, ctx.copy_label.clone(), ct)
                 .variant(ButtonVariant::Ghost)
                 .size(ControlSize::Xs)
                 .icon(IconName::Copy)
@@ -928,7 +972,7 @@ fn render_code_block(
         } else {
             ct.warning
         })
-        .bg(view.theme.term_bg)
+        .bg(ctx.term_bg)
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -944,7 +988,7 @@ fn render_code_block(
                 .overflow_y_scroll()
                 .font_family("monospace")
                 .text_size(ui_rem(11.5))
-                .text_color(view.theme.term_fg)
+                .text_color(ctx.term_fg)
                 .child(display_code)
                 .smooth_scroll(),
         );

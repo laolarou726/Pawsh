@@ -17,14 +17,14 @@ use crate::safety::{CommandHazardLevel, ElevatedWarningBanner};
 use crate::state::{AiInputFocus, AiMessage};
 use crate::streaming::{AiStreamPhase, AiStreamViewState};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div,
 };
 use pawsh_core::CoreKey;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, CollapsibleSection, ComponentTheme,
-    ControlSize, Divider, EmptyState, TextInput, Tone,
+    ControlSize, Divider, EmptyState, TextInput, Tone, VirtualList,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
@@ -982,67 +982,96 @@ fn render_audit_log_card(
                 .child(view.msg(AiAgentKey::AuditEmpty)),
         );
     } else {
-        let mut rows = div().w_full().flex().flex_col().gap(ui_rem(4.0));
-        for (idx, entry) in snap.audit_entries.iter().take(12).enumerate() {
-            rows = rows.child(
-                div()
-                    .id(SharedString::from(format!("ai-audit-row-{idx}")))
-                    .w_full()
-                    .min_w(ui_rem(0.0))
-                    .px(ui_rem(6.0))
-                    .py(ui_rem(4.0))
-                    .rounded(ui_rem(m.radius_sm))
-                    .bg(ct.control_bg)
-                    .border_1()
-                    .border_color(border_col)
-                    .flex()
-                    .flex_col()
-                    .gap(ui_rem(2.0))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap(ui_rem(4.0))
-                            .child(
-                                Badge::new(view.msg(decision_key(entry.decision)), ct)
-                                    .tone(decision_tone(entry.decision))
-                                    .size(ControlSize::Xs),
-                            )
-                            .child(
-                                Badge::new(view.msg(hazard_level_key(entry.hazard_level)), ct)
-                                    .tone(hazard_tone(entry.hazard_level))
-                                    .size(ControlSize::Xs),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui_rem(10.0))
-                                    .text_color(muted_color)
-                                    .child(format!("{} · {}", entry.env_tag, entry.outcome)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w(ui_rem(0.0))
-                            .text_size(ui_rem(10.5))
-                            .font_family("monospace")
-                            .text_color(ct.text)
-                            .truncate()
-                            .child(entry.target.clone()),
-                    ),
-            );
+        struct AuditRowData {
+            decision_label: SharedString,
+            decision_tone: Tone,
+            hazard_label: SharedString,
+            hazard_tone: Tone,
+            meta: String,
+            target: String,
         }
+        let rows: Rc<Vec<AuditRowData>> = Rc::new(
+            snap.audit_entries
+                .iter()
+                .map(|entry| AuditRowData {
+                    decision_label: view.msg(decision_key(entry.decision)),
+                    decision_tone: decision_tone(entry.decision),
+                    hazard_label: view.msg(hazard_level_key(entry.hazard_level)),
+                    hazard_tone: hazard_tone(entry.hazard_level),
+                    meta: format!("{} · {}", entry.env_tag, entry.outcome),
+                    target: entry.target.clone(),
+                })
+                .collect(),
+        );
+        let comp_copy = *ct;
+        let radius_sm = m.radius_sm;
         content = content.child(
-            div()
-                .id("ai-audit-list-scroll")
-                .w_full()
-                .min_w(ui_rem(0.0))
-                .max_h(ui_rem(160.0))
-                .overflow_y_scroll()
-                .child(rows)
-                .smooth_scroll(),
+            VirtualList::uniform_measured_item(
+                "ai-audit-list-scroll",
+                rows.len(),
+                move |idx, _, _| {
+                    let Some(entry) = rows.get(idx) else {
+                        return div().into_any_element();
+                    };
+                    div()
+                        .id(("ai-audit-row", idx))
+                        .w_full()
+                        .min_w(ui_rem(0.0))
+                        .px(ui_rem(6.0))
+                        .py(ui_rem(4.0))
+                        .rounded(ui_rem(radius_sm))
+                        .bg(comp_copy.control_bg)
+                        .border_1()
+                        .border_color(border_col)
+                        .flex()
+                        .flex_col()
+                        .gap(ui_rem(2.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .gap(ui_rem(4.0))
+                                .child(
+                                    Badge::new(entry.decision_label.clone(), &comp_copy)
+                                        .tone(entry.decision_tone)
+                                        .size(ControlSize::Xs),
+                                )
+                                .child(
+                                    Badge::new(entry.hazard_label.clone(), &comp_copy)
+                                        .tone(entry.hazard_tone)
+                                        .size(ControlSize::Xs),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(ui_rem(0.0))
+                                        .text_size(ui_rem(10.0))
+                                        .text_color(muted_color)
+                                        .truncate()
+                                        .child(entry.meta.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(10.5))
+                                .font_family("monospace")
+                                .text_color(comp_copy.text)
+                                .truncate()
+                                .child(entry.target.clone()),
+                        )
+                        .into_any_element()
+                },
+            )
+            .sizing_behavior(ListSizingBehavior::Infer)
+            .row_gap(ui_rem(4.0))
+            .motion(motion)
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .max_h(ui_rem(160.0)),
         );
     }
 

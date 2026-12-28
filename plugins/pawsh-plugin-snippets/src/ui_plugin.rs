@@ -18,13 +18,13 @@ use crate::{
     CMD_TOGGLE_DRAWER, OVERLAY_EDITOR, OVERLAY_HOST_GROUP_CONFIRM, OVERLAY_HOST_GROUP_SUMMARY,
     OVERLAY_IMPORT_EXPORT, OVERLAY_PARAM_PROMPT, OVERLAY_QUICK_RUN, PLUGIN_ID,
 };
-use gpui_kit::{AnyElement, App, Keystroke, Task, Window};
+use gpui_kit::{AnyElement, App, Keystroke, ScrollStrategy, Task, Window};
 use pawsh_core::PluginId;
 use pawsh_plugin_api::{
     CommandId, HookFlags, HostAction, HostEvent, OverlayId, PluginCapabilities,
     TitlebarButtonDescriptor, TitlebarSlot,
 };
-use pawsh_ui::components::TextEditOutcome;
+use pawsh_ui::components::{TextEditOutcome, VirtualScrollHandle};
 use pawsh_ui::motion::{MotionPolicy, PresenceController};
 use pawsh_ui::{HostActionSink, IconName, SidebarRenderOutput, UiPlugin, WorkspaceRenderView};
 use std::any::Any;
@@ -36,6 +36,7 @@ pub struct SnippetsUiPlugin {
     pub(crate) shared: Arc<SnippetsSharedState>,
     pub(crate) drawer_presence: PresenceController,
     pub(crate) group_refresh_task: Option<Task<()>>,
+    pub(crate) quick_run_scroll: VirtualScrollHandle,
 }
 
 impl SnippetsUiPlugin {
@@ -45,6 +46,7 @@ impl SnippetsUiPlugin {
             shared,
             drawer_presence: PresenceController::new(open, &MotionPolicy::instant()),
             group_refresh_task: None,
+            quick_run_scroll: VirtualScrollHandle::new(),
         }
     }
 
@@ -254,6 +256,7 @@ impl SnippetsUiPlugin {
                 guard.quick_run_query.clear();
                 guard.quick_run_selected = 0;
                 guard.drawer_focus = None;
+                self.quick_run_scroll.scroll_to_top();
                 vec![
                     HostAction::OpenOverlay(OverlayId::new(OVERLAY_QUICK_RUN)),
                     HostAction::NotifyPluginUi,
@@ -270,6 +273,7 @@ impl SnippetsUiPlugin {
             SnippetsMessage::ClearQuickRunQuery => {
                 guard.quick_run_query.clear();
                 guard.quick_run_selected = 0;
+                self.quick_run_scroll.scroll_to_top();
                 vec![HostAction::NotifyPluginUi]
             }
             SnippetsMessage::SetQuickRunMode(mode) => {
@@ -278,6 +282,8 @@ impl SnippetsUiPlugin {
             }
             SnippetsMessage::SelectQuickRunIndex(idx) => {
                 guard.quick_run_selected = idx;
+                self.quick_run_scroll
+                    .scroll_to_item(idx, ScrollStrategy::Nearest);
                 vec![HostAction::NotifyPluginUi]
             }
             SnippetsMessage::FocusParamIndex(idx) => {
@@ -708,6 +714,7 @@ impl SnippetsUiPlugin {
             match guard.quick_run_query.handle_keystroke(keystroke, cx, false) {
                 TextEditOutcome::TextChanged => {
                     guard.quick_run_selected = 0;
+                    self.quick_run_scroll.scroll_to_top();
                     return Some(vec![HostAction::NotifyPluginUi]);
                 }
                 TextEditOutcome::SelectionChanged => {
@@ -725,6 +732,8 @@ impl SnippetsUiPlugin {
             if key == "down" || (key == "n" && mods.control && !mods.platform) {
                 if !results.is_empty() {
                     guard.quick_run_selected = (guard.quick_run_selected + 1) % results.len();
+                    self.quick_run_scroll
+                        .scroll_to_item(guard.quick_run_selected, ScrollStrategy::Nearest);
                 }
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
@@ -735,6 +744,8 @@ impl SnippetsUiPlugin {
                     } else {
                         guard.quick_run_selected - 1
                     };
+                    self.quick_run_scroll
+                        .scroll_to_item(guard.quick_run_selected, ScrollStrategy::Nearest);
                 }
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
@@ -1265,6 +1276,7 @@ impl UiPlugin for SnippetsUiPlugin {
         if Self::overlay_is(view.active_overlay, OVERLAY_QUICK_RUN) {
             guard.quick_run_query.insert_single_line(text);
             guard.quick_run_selected = 0;
+            self.quick_run_scroll.scroll_to_top();
             return Some(vec![HostAction::NotifyPluginUi]);
         }
         if Self::overlay_is(view.active_overlay, OVERLAY_PARAM_PROMPT) {
@@ -1388,7 +1400,12 @@ impl UiPlugin for SnippetsUiPlugin {
             return None;
         }
         match overlay_id.as_str() {
-            OVERLAY_QUICK_RUN => Some(modals::render_quick_run_modal(&guard, view, sink)),
+            OVERLAY_QUICK_RUN => Some(modals::render_quick_run_modal_with_scroll(
+                &guard,
+                Some(&self.quick_run_scroll),
+                view,
+                sink,
+            )),
             OVERLAY_PARAM_PROMPT => guard
                 .param_prompt
                 .as_ref()

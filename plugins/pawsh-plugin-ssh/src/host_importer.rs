@@ -13,8 +13,8 @@ use crate::i18n::{SshKey, localize, localize_fmt};
 use crate::plugin::SshSharedState;
 use crate::state::{SshInputFocus, SshUiMessage, SshUiState};
 use gpui_kit::{
-    AnyElement, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, div, px,
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, px,
 };
 use pawsh_plugin_api::HostAction;
 use pawsh_ssh::{
@@ -23,7 +23,7 @@ use pawsh_ssh::{
 };
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ControlSize, Divider, EmptyState,
-    Modal, SectionHeader, SegmentedControl, SegmentedItem, TextInput, Tone,
+    Modal, SectionHeader, SegmentedControl, SegmentedItem, TextInput, Tone, VirtualList,
 };
 use pawsh_ui::motion::{MotionPolicy, SmoothScrollExt};
 use pawsh_ui::ui_rem;
@@ -1099,6 +1099,16 @@ fn render_paste_input(
         .into_any_element()
 }
 
+struct PreviewRowData {
+    selected: bool,
+    name: String,
+    addr: String,
+    auth_lbl: SharedString,
+    group: Option<String>,
+    tags: Vec<String>,
+    is_duplicate: bool,
+}
+
 fn render_preview_section(
     imp: &HostImporterUiState,
     view: &WorkspaceRenderView<'_>,
@@ -1233,49 +1243,84 @@ fn render_preview_section(
     }
 
     let default_user = default_import_username();
-    let mut host_list = div().w_full().flex().flex_col().gap(px(5.0));
+    let rows: Rc<Vec<PreviewRowData>> = Rc::new(
+        imp.preview_entries
+            .iter()
+            .map(|entry| PreviewRowData {
+                selected: entry.selected,
+                name: entry.host.name.clone(),
+                addr: format_imported_address(&entry.host, &default_user),
+                auth_lbl: view.msg(auth_hint_key(&entry.host.auth)),
+                group: entry
+                    .host
+                    .group
+                    .as_ref()
+                    .filter(|g| !g.trim().is_empty())
+                    .cloned(),
+                tags: entry
+                    .host
+                    .tags
+                    .iter()
+                    .filter(|t| !t.trim().is_empty())
+                    .take(3)
+                    .cloned()
+                    .collect(),
+                is_duplicate: entry.is_duplicate,
+            })
+            .collect(),
+    );
+    let dup_badge_label = view.msg(SshKey::ImportBadgeDuplicate);
+    let comp_copy = *ct;
+    let theme_control_bg = theme.control_bg;
+    let theme_accent = theme.accent;
+    let theme_text = theme.text;
+    let theme_text_muted = theme.text_muted;
+    let list_sink = Rc::clone(sink);
 
-    for (idx, entry) in imp.preview_entries.iter().enumerate() {
-        let toggle_sink = Rc::clone(sink);
-        let addr = format_imported_address(&entry.host, &default_user);
-        let auth_lbl = view.msg(auth_hint_key(&entry.host.auth));
+    let host_list = VirtualList::uniform_measured_item(
+        "ssh-import-preview-list",
+        rows.len(),
+        move |idx, _, _| {
+            let Some(entry) = rows.get(idx) else {
+                return div().into_any_element();
+            };
+            let toggle_sink = Rc::clone(&list_sink);
+            let mut badges = div()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .child(Badge::new(entry.auth_lbl.clone(), &comp_copy));
 
-        let mut badges = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(4.0))
-            .child(Badge::new(auth_lbl, ct));
-
-        if let Some(ref group) = entry.host.group
-            && !group.trim().is_empty()
-        {
-            badges = badges.child(Badge::new(group.clone(), ct).tone(Tone::Accent));
-        }
-        for tag in entry.host.tags.iter().take(3) {
-            if !tag.trim().is_empty() {
-                badges = badges.child(Badge::new(tag.clone(), ct));
+            if let Some(ref group) = entry.group {
+                badges = badges.child(
+                    Badge::new(group.clone(), &comp_copy)
+                        .tone(Tone::Accent)
+                        .max_width(110.0),
+                );
             }
-        }
-        if entry.is_duplicate {
-            badges = badges
-                .child(Badge::new(view.msg(SshKey::ImportBadgeDuplicate), ct).tone(Tone::Warning));
-        }
+            for tag in &entry.tags {
+                badges = badges.child(Badge::new(tag.clone(), &comp_copy).max_width(84.0));
+            }
+            if entry.is_duplicate {
+                badges = badges
+                    .child(Badge::new(dup_badge_label.clone(), &comp_copy).tone(Tone::Warning));
+            }
 
-        host_list = host_list.child(
             div()
                 .id(("ssh-import-host-row", idx))
                 .w_full()
                 .px(px(9.0))
                 .py(px(7.0))
-                .rounded(px(ct.radius_sm))
-                .bg(theme.control_bg)
+                .rounded(px(comp_copy.radius_sm))
+                .bg(theme_control_bg)
                 .border_1()
                 .border_color(if entry.selected {
-                    theme.accent.alpha(0.35)
+                    theme_accent.alpha(0.35)
                 } else {
-                    ct.border_subtle
+                    comp_copy.border_subtle
                 })
                 .flex()
                 .flex_row()
@@ -1295,7 +1340,7 @@ fn render_preview_section(
                                 ("ssh-import-host-chk", idx),
                                 entry.selected,
                                 IconName::Check,
-                                ct,
+                                &comp_copy,
                             )
                             .motion(motion)
                             .on_toggle(move |window, cx| {
@@ -1320,23 +1365,29 @@ fn render_preview_section(
                                     div()
                                         .text_size(ui_rem(12.0))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme.text)
+                                        .text_color(theme_text)
                                         .truncate()
-                                        .child(entry.host.name.clone()),
+                                        .child(entry.name.clone()),
                                 )
                                 .child(
                                     div()
                                         .font_family(platform_mono_font())
                                         .text_size(ui_rem(10.5))
-                                        .text_color(theme.text_muted)
+                                        .text_color(theme_text_muted)
                                         .truncate()
-                                        .child(addr),
+                                        .child(entry.addr.clone()),
                                 ),
                         ),
                 )
-                .child(badges),
-        );
-    }
+                .child(badges)
+                .into_any_element()
+        },
+    )
+    .sizing_behavior(ListSizingBehavior::Infer)
+    .row_gap(ui_rem(5.0))
+    .motion(motion)
+    .w_full()
+    .max_h(ui_rem(260.0));
 
     sec = sec.child(host_list);
 

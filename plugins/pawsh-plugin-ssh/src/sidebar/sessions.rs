@@ -1,16 +1,14 @@
 //! Active session rows, plugin tab rows, and vertical drop indicators.
 
-use super::SidebarPeerVisibility;
 use super::SidebarTabDragPreview;
+use super::SshSidebarRenderCtx;
 use super::dispatch_actions;
 use super::header::render_quiet_meta_label;
 use super::transport_badge_label;
 use super::transport_fallback_icon;
 use crate::i18n::SshKey;
-use crate::latency::LatencyBadgeVariant;
-use crate::latency::LatencyUiSnapshot;
-use crate::latency::render_latency_badge;
-use crate::session_banner::render_legacy_compat_badge;
+use crate::latency::render_sidebar_latency_badge;
+use crate::session_banner::render_legacy_compat_badge_with_i18n;
 use crate::state::SshUiMessage;
 use crate::ui_plugin::ACTIONS;
 use gpui_kit::AnyElement;
@@ -28,21 +26,16 @@ use gpui_kit::div;
 use pawsh_plugin_api::HostAction;
 use pawsh_plugin_api::TabDragPayload;
 use pawsh_plugin_api::TabDropIndicator;
-use pawsh_plugin_api::TabOrganizationProvider;
-use pawsh_plugin_api::WorkspaceHub;
 use pawsh_ssh::SSH_TRANSPORT_ID;
 use pawsh_ui::ActiveSessionSummary;
-use pawsh_ui::HostActionSink;
+use pawsh_ui::I18nUiExt;
 use pawsh_ui::ICON_SM;
 use pawsh_ui::IconName;
-use pawsh_ui::ResolvedTheme;
 use pawsh_ui::TabSummary;
-use pawsh_ui::WorkspaceRenderView;
 use pawsh_ui::components::ButtonVariant;
 use pawsh_ui::components::IconButton;
 use pawsh_ui::components::IconSource;
 use pawsh_ui::components::ListRow;
-use pawsh_ui::motion::MotionPolicy;
 use pawsh_ui::render_icon;
 use pawsh_ui::resolve_color_tag;
 use pawsh_ui::status_dot_color;
@@ -50,22 +43,19 @@ use pawsh_ui::ui_rem;
 use std::rc::Rc;
 use std::sync::Arc;
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "plugin tab row renderer accepts tab summary, pin/unread/indent flags, provider, drag indicator, view, theme, motion, and sink"
-)]
 pub(super) fn render_plugin_tab_row(
     tab: &TabSummary,
     is_pinned: bool,
     has_unread: bool,
     indented: bool,
-    tab_org_provider: Option<&Arc<dyn TabOrganizationProvider>>,
-    drag_indicator: Option<TabDropIndicator>,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
+    ctx: &SshSidebarRenderCtx,
 ) -> AnyElement {
+    let theme = ctx.theme.as_ref();
+    let i18n = ctx.i18n.as_ref();
+    let motion = ctx.motion;
+    let sink = &ctx.sink;
+    let tab_org_provider = ctx.tab_org_provider.as_ref();
+    let drag_indicator = ctx.drag_indicator;
     let ct = &theme.components;
     let tab_id = tab.id;
     let tab_key = tab_id.as_u64();
@@ -127,7 +117,7 @@ pub(super) fn render_plugin_tab_row(
                     .danger_hover(true)
                     .box_size(22.0)
                     .icon_size(ICON_SM)
-                    .tooltip(view.msg(SshKey::TooltipCloseSession))
+                    .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipCloseSession))
                     .motion(motion)
                     .on_click(move |window, cx| {
                         cx.stop_propagation();
@@ -172,7 +162,7 @@ pub(super) fn render_plugin_tab_row(
         let drop_provider = Arc::clone(provider);
         let drop_sink = Rc::clone(sink);
         let focused_sid = tab.focused_session_id;
-        let target_window_id = view.window_id;
+        let target_window_id = ctx.window_id;
         let drag_payload = TabDragPayload::Tab {
             source_window_id: target_window_id,
             tab_id,
@@ -183,12 +173,9 @@ pub(super) fn render_plugin_tab_row(
         let preview_bg = ct.popover_bg;
         let preview_fg = ct.text;
         let preview_border = dot.alpha(0.65);
-        let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
-            .services
-            .get::<Arc<dyn WorkspaceHub>>()
-            .map(|outer| Arc::clone(&*outer));
-        let detach_label = SharedString::from(view.i18n.t("core.drag.badge_new_window"));
-        let dock_label = SharedString::from(view.i18n.t("core.drag.badge_move_to_window"));
+        let preview_hub = ctx.preview_hub.clone();
+        let detach_label = SharedString::from(i18n.t("core.drag.badge_new_window"));
+        let dock_label = SharedString::from(i18n.t("core.drag.badge_move_to_window"));
 
         wrapper = wrapper
             .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
@@ -282,7 +269,7 @@ pub(super) fn render_plugin_tab_row(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "active session row renderer accepts session/tab summaries, display flags, provider, drag indicator, view, theme, motion, and sink"
+    reason = "active session row renderer accepts session/tab summaries, display flags, and owned render context"
 )]
 pub(super) fn render_active_session_row(
     item: &ActiveSessionSummary,
@@ -292,14 +279,15 @@ pub(super) fn render_active_session_row(
     has_unread: bool,
     is_legacy: bool,
     indented: bool,
-    tab_org_provider: Option<&Arc<dyn TabOrganizationProvider>>,
-    drag_indicator: Option<TabDropIndicator>,
-    latency_snapshot: &LatencyUiSnapshot,
-    view: &WorkspaceRenderView<'_>,
-    theme: &ResolvedTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
+    ctx: &SshSidebarRenderCtx,
 ) -> AnyElement {
+    let theme = ctx.theme.as_ref();
+    let i18n = ctx.i18n.as_ref();
+    let motion = ctx.motion;
+    let sink = &ctx.sink;
+    let tab_org_provider = ctx.tab_org_provider.as_ref();
+    let drag_indicator = ctx.drag_indicator;
+    let latency_snapshot = &ctx.latency_snapshot;
     let ct = &theme.components;
     let pane_key = item.pane_id.as_u64();
     let grp = SharedString::from(format!("ssh-sess-g-{pane_key:x}"));
@@ -322,7 +310,7 @@ pub(super) fn render_active_session_row(
     let mid_close_sink = Rc::clone(sink);
     let sftp_sink = Rc::clone(sink);
     let tunnels_sink = Rc::clone(sink);
-    let peers = SidebarPeerVisibility::from_view(view);
+    let peers = ctx.peers;
     let allow_close = is_multi_pane_child || !is_pinned;
 
     let mut action_pill = div()
@@ -345,7 +333,7 @@ pub(super) fn render_active_session_row(
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.msg(SshKey::TooltipOpenSftp))
+                .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipOpenSftp))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -367,7 +355,7 @@ pub(super) fn render_active_session_row(
                 .variant(ButtonVariant::Ghost)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.msg(SshKey::TooltipOpenTunnels))
+                .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipOpenTunnels))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -389,7 +377,7 @@ pub(super) fn render_active_session_row(
                 .danger_hover(true)
                 .box_size(22.0)
                 .icon_size(ICON_SM)
-                .tooltip(view.msg(SshKey::TooltipCloseSession))
+                .tooltip(I18nUiExt::msg(i18n, SshKey::TooltipCloseSession))
                 .motion(motion)
                 .on_click(move |window, cx| {
                     cx.stop_propagation();
@@ -429,16 +417,14 @@ pub(super) fn render_active_session_row(
             ));
         }
         if is_legacy {
-            trailing = trailing.child(render_legacy_compat_badge(view));
+            trailing = trailing.child(render_legacy_compat_badge_with_i18n(theme, i18n));
         }
         if let Some(sample) = latency_sample {
-            trailing = trailing.child(render_latency_badge(
+            trailing = trailing.child(render_sidebar_latency_badge(
                 ("ssh-sess-rtt", pane_key),
                 sample,
-                LatencyBadgeVariant::Sidebar,
-                view,
-                motion,
-                None,
+                theme,
+                i18n,
             ));
         } else if let Some(badge) = proto_badge {
             trailing = trailing.child(render_quiet_meta_label(badge, false, ct));
@@ -510,7 +496,7 @@ pub(super) fn render_active_session_row(
             let drag_move_sink = Rc::clone(sink);
             let drop_provider = Arc::clone(provider);
             let drop_sink = Rc::clone(sink);
-            let target_window_id = view.window_id;
+            let target_window_id = ctx.window_id;
             let drag_payload = TabDragPayload::Tab {
                 source_window_id: target_window_id,
                 tab_id,
@@ -522,12 +508,9 @@ pub(super) fn render_active_session_row(
             let preview_bg = ct.popover_bg;
             let preview_fg = ct.text;
             let preview_border = preview_accent.alpha(0.65);
-            let preview_hub: Option<Arc<dyn WorkspaceHub>> = view
-                .services
-                .get::<Arc<dyn WorkspaceHub>>()
-                .map(|outer| Arc::clone(&*outer));
-            let detach_label = SharedString::from(view.i18n.t("core.drag.badge_new_window"));
-            let dock_label = SharedString::from(view.i18n.t("core.drag.badge_move_to_window"));
+            let preview_hub = ctx.preview_hub.clone();
+            let detach_label = SharedString::from(i18n.t("core.drag.badge_new_window"));
+            let dock_label = SharedString::from(i18n.t("core.drag.badge_move_to_window"));
 
             wrapper = wrapper
                 .on_drag(drag_payload, move |payload, _, _, cx| {

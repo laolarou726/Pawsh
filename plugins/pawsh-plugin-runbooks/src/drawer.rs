@@ -17,16 +17,16 @@ use crate::state::{
 };
 use crate::store::{export_markdown_file, import_markdown_file, import_warp_yaml_file};
 use gpui_kit::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    PathPromptOptions, SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
-    transparent_black,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton,
+    ParentElement, PathPromptOptions, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, relative, transparent_black,
 };
 use pawsh_core::{CoreKey, SessionId, SessionTarget, TemplateContext};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Chip, ControlSize, Divider, DrawerContainer,
     DrawerDock, EmptyState, IconButton, SearchInput, SectionHeader, SegmentedControl,
-    SegmentedItem, TextInput, Tone,
+    SegmentedItem, TextInput, Tone, VirtualList,
 };
 use pawsh_ui::motion::{SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
@@ -559,11 +559,61 @@ pub fn render_runbooks_drawer(
                 .motion(motion),
         );
     } else {
-        for (idx, rb) in filtered.iter().enumerate() {
-            let selected = state.selected_runbook_id.as_deref() == Some(rb.id.as_str());
-            list_section =
-                list_section.child(render_runbook_list_row(idx, rb, selected, view, sink));
+        struct RunbookRowData {
+            id: String,
+            name: String,
+            selected: bool,
+            step_badge: SharedString,
+            source_label: SharedString,
         }
+        let rows: Rc<Vec<RunbookRowData>> = Rc::new(
+            filtered
+                .iter()
+                .map(|rb| RunbookRowData {
+                    id: rb.id.clone(),
+                    name: rb.name.clone(),
+                    selected: state.selected_runbook_id.as_deref() == Some(rb.id.as_str()),
+                    step_badge: view.fmt(RunbooksKey::step_count_badge(rb.steps.len())),
+                    source_label: localized_source_badge(rb.source_format, view),
+                })
+                .collect(),
+        );
+        let edit_tip = view.msg(RunbooksKey::TooltipEditRunbook);
+        let del_tip = view.msg(RunbooksKey::TooltipDeleteRunbook);
+        let theme_arc = std::sync::Arc::clone(view.theme);
+        let density_copy = *density;
+        let list_sink = Rc::clone(sink);
+
+        list_section = list_section.child(
+            VirtualList::uniform_measured_item(
+                "runbooks-library-list",
+                rows.len(),
+                move |idx, _, _| {
+                    let Some(rb) = rows.get(idx) else {
+                        return div().into_any_element();
+                    };
+                    render_runbook_list_row(
+                        idx,
+                        &rb.id,
+                        &rb.name,
+                        rb.selected,
+                        rb.step_badge.clone(),
+                        rb.source_label.clone(),
+                        edit_tip.clone(),
+                        del_tip.clone(),
+                        theme_arc.as_ref(),
+                        &density_copy,
+                        motion,
+                        &list_sink,
+                    )
+                },
+            )
+            .sizing_behavior(ListSizingBehavior::Infer)
+            .row_gap(ui_rem(4.0))
+            .motion(motion)
+            .w_full()
+            .max_h(ui_rem(220.0)),
+        );
     }
 
     body = body
@@ -609,17 +659,25 @@ pub fn render_runbooks_drawer(
         .into_any_element()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "runbook row renderer takes index, id/name/selection, pre-localized badges/tooltips, theme, density, motion, and action sink"
+)]
 fn render_runbook_list_row(
     idx: usize,
-    rb: &Runbook,
+    rb_id: &str,
+    rb_name: &str,
     selected: bool,
-    view: &WorkspaceRenderView<'_>,
+    step_badge: SharedString,
+    source_label: SharedString,
+    edit_tip: SharedString,
+    del_tip: SharedString,
+    theme: &pawsh_ui::ResolvedTheme,
+    density: &pawsh_ui::components::DensityMetrics,
+    motion: pawsh_ui::MotionPolicy,
     sink: &HostActionSink,
 ) -> AnyElement {
-    let theme = view.theme.as_ref();
     let ct = &theme.components;
-    let density = view.density();
-    let motion = view.effective_motion();
 
     let base_bg = if selected {
         theme.accent_subtle_bg
@@ -635,14 +693,10 @@ fn render_runbook_list_row(
         transparent_black()
     };
     let fg = if selected { theme.accent } else { theme.text };
-    let select_click = dispatch(sink, RunbooksMessage::SelectRunbook(rb.id.clone()));
-    let edit_click = dispatch(sink, RunbooksMessage::OpenEditEditor(rb.id.clone()));
-    let delete_click = dispatch(sink, RunbooksMessage::DeleteRunbook(rb.id.clone()));
-    let name = rb.name.clone();
-    let step_badge = view.fmt(RunbooksKey::step_count_badge(rb.steps.len()));
-    let source_label = localized_source_badge(rb.source_format, view);
-    let edit_tip = view.msg(RunbooksKey::TooltipEditRunbook);
-    let del_tip = view.msg(RunbooksKey::TooltipDeleteRunbook);
+    let select_click = dispatch(sink, RunbooksMessage::SelectRunbook(rb_id.to_string()));
+    let edit_click = dispatch(sink, RunbooksMessage::OpenEditEditor(rb_id.to_string()));
+    let delete_click = dispatch(sink, RunbooksMessage::DeleteRunbook(rb_id.to_string()));
+    let name = rb_name.to_string();
     let comp = *ct;
     let row_h = (density.list_row_py * 2.0 + 18.0).max(28.0);
     let row_pad_x = density.list_row_px.clamp(6.0, 10.0);

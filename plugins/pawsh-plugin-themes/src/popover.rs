@@ -4,15 +4,15 @@ use crate::ACTIONS;
 use crate::i18n::ThemesKey;
 use crate::state::{ThemesMessage, ThemesSharedState};
 use gpui_kit::{
-    AnyElement, InteractiveElement, IntoElement, MouseButton, ParentElement, ScrollHandle,
-    StatefulInteractiveElement, Styled, div, px,
+    AnyElement, InteractiveElement, IntoElement, ListSizingBehavior, MouseButton, ParentElement,
+    ScrollStrategy, Styled, div, px,
 };
-use pawsh_core::CoreKey;
+use pawsh_core::{CoreKey, ThemePalette};
 use pawsh_plugin_api::HostAction;
 use pawsh_ui::components::{
     Badge, Button, ButtonVariant, Divider, IconButton, ListRow, Popover, SectionHeader,
+    VirtualList, VirtualScrollHandle,
 };
-use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
     BASE_UI_REM_PX, ControlSize, HostActionSink, I18nUiExt, ICON_SM, IconName, PopoverEdge,
@@ -20,6 +20,7 @@ use pawsh_ui::{
 };
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 fn active_check_slot(is_active: bool, theme: &ResolvedTheme) -> AnyElement {
     if is_active {
@@ -45,7 +46,7 @@ pub fn render_theme_popover(
 /// Renders the animated Z4 Quick Theme Switcher popover with optional keyboard scroll tracking.
 pub fn render_theme_popover_with_scroll(
     shared: &ThemesSharedState,
-    scroll: Option<(&ScrollHandle, &Cell<bool>)>,
+    scroll: Option<(&VirtualScrollHandle, &Cell<bool>)>,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
@@ -84,83 +85,91 @@ pub fn render_theme_popover_with_scroll(
         vp.scale.to_px_f32(92.0)
     };
 
-    let mut list = div()
-        .id("theme-popover-list")
-        .w_full()
-        .min_h(ui_rem(0.0))
-        .max_h(list_max_h)
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(ui_rem(2.0));
+    let active_idx = themes.iter().position(|t| t.id == active_theme_id);
+    if let Some((handle, pending)) = scroll
+        && pending.replace(false)
+        && let Some(idx) = active_idx
+    {
+        handle.scroll_to_item(idx, ScrollStrategy::Nearest);
+    }
 
-    let mut active_idx = None;
-    for (idx, preset) in themes.into_iter().enumerate() {
-        let is_active = preset.id == active_theme_id;
-        if is_active {
-            active_idx = Some(idx);
-        }
-        let id = preset.id.clone();
-        let sink_select = Rc::clone(sink);
+    let themes_rc: Rc<[ThemePalette]> = themes.into_iter().cloned().collect::<Vec<_>>().into();
+    let theme_count = themes_rc.len();
+    let active_id_rc: Rc<str> = Rc::from(active_theme_id);
+    let theme_arc = Arc::clone(view.theme);
+    let tone_light_label = i18n.msg_shared(ThemesKey::ToneLight);
+    let tone_dark_label = i18n.msg_shared(ThemesKey::ToneDark);
+    let hc_label = i18n.msg_shared(ThemesKey::BadgeHighContrast);
+    let sink_rc = Rc::clone(sink);
 
-        let mini_swatches = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(2.5))
-            .child(
-                div()
-                    .w(px(7.5))
-                    .h(px(7.5))
-                    .rounded_full()
-                    .bg(rgb_to_hsla(preset.colors.term_bg, 1.0))
-                    .border_1()
-                    .border_color(swatch_dot_border(preset.colors.term_bg, theme)),
-            )
-            .child(
-                div()
-                    .w(px(7.5))
-                    .h(px(7.5))
-                    .rounded_full()
-                    .bg(rgb_to_hsla(preset.colors.accent, 1.0))
-                    .border_1()
-                    .border_color(swatch_dot_border(preset.colors.accent, theme)),
-            )
-            .child(
-                div()
-                    .w(px(7.5))
-                    .h(px(7.5))
-                    .rounded_full()
-                    .bg(rgb_to_hsla(preset.colors.success, 1.0))
-                    .border_1()
-                    .border_color(swatch_dot_border(preset.colors.success, theme)),
-            );
+    let list =
+        VirtualList::uniform_measured_item("theme-popover-list", theme_count, move |idx, _, _| {
+            let Some(preset) = themes_rc.get(idx) else {
+                return div().into_any_element();
+            };
+            let theme = theme_arc.as_ref();
+            let ct = &theme.components;
+            let is_active = preset.id.as_str() == active_id_rc.as_ref();
+            let id = preset.id.clone();
+            let sink_select = Rc::clone(&sink_rc);
 
-        let tone_label = if preset.is_light {
-            i18n.msg_shared(ThemesKey::ToneLight)
-        } else {
-            i18n.msg_shared(ThemesKey::ToneDark)
-        };
+            let mini_swatches = div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(2.5))
+                .child(
+                    div()
+                        .w(px(7.5))
+                        .h(px(7.5))
+                        .rounded_full()
+                        .bg(rgb_to_hsla(preset.colors.term_bg, 1.0))
+                        .border_1()
+                        .border_color(swatch_dot_border(preset.colors.term_bg, theme)),
+                )
+                .child(
+                    div()
+                        .w(px(7.5))
+                        .h(px(7.5))
+                        .rounded_full()
+                        .bg(rgb_to_hsla(preset.colors.accent, 1.0))
+                        .border_1()
+                        .border_color(swatch_dot_border(preset.colors.accent, theme)),
+                )
+                .child(
+                    div()
+                        .w(px(7.5))
+                        .h(px(7.5))
+                        .rounded_full()
+                        .bg(rgb_to_hsla(preset.colors.success, 1.0))
+                        .border_1()
+                        .border_color(swatch_dot_border(preset.colors.success, theme)),
+                );
 
-        let mut trailing = div()
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .child(mini_swatches);
-        if preset.high_contrast {
-            trailing = trailing.child(
-                Badge::new(i18n.msg_shared(ThemesKey::BadgeHighContrast), ct)
-                    .size(ControlSize::Xs)
-                    .tone(Tone::Accent)
-                    .bordered(true),
-            );
-        }
-        trailing = trailing
-            .child(Badge::new(tone_label, ct).size(ControlSize::Xs))
-            .child(active_check_slot(is_active, theme));
+            let tone_label = if preset.is_light {
+                tone_light_label.clone()
+            } else {
+                tone_dark_label.clone()
+            };
 
-        list = list.child(
+            let mut trailing = div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(mini_swatches);
+            if preset.high_contrast {
+                trailing = trailing.child(
+                    Badge::new(hc_label.clone(), ct)
+                        .size(ControlSize::Xs)
+                        .tone(Tone::Accent)
+                        .bordered(true),
+                );
+            }
+            trailing = trailing
+                .child(Badge::new(tone_label, ct).size(ControlSize::Xs))
+                .child(active_check_slot(is_active, theme));
+
             ListRow::new(("popover-theme", idx), preset.name.clone(), ct)
                 .selected(is_active)
                 .compact(true)
@@ -172,16 +181,16 @@ pub fn render_theme_popover_with_scroll(
                         window,
                         cx,
                     );
-                }),
-        );
-    }
-
-    if let Some((handle, pending)) = scroll
-        && pending.replace(false)
-        && let Some(idx) = active_idx
-    {
-        handle.scroll_to_item(idx);
-    }
+                })
+                .into_any_element()
+        })
+        .row_gap(ui_rem(2.0))
+        .sizing_behavior(ListSizingBehavior::Infer)
+        .motion(motion)
+        .track_scroll_opt(scroll.map(|(h, _)| h))
+        .w_full()
+        .min_h(ui_rem(0.0))
+        .max_h(list_max_h);
 
     let sink_close = Rc::clone(sink);
     let sink_open = Rc::clone(sink);
@@ -352,7 +361,7 @@ pub fn render_theme_popover_with_scroll(
         .child(system_accent_row)
         .child(auto_hc_row)
         .child(Divider::horizontal(ct))
-        .child(list.smooth_scroll_opt(scroll.map(|(h, _)| h)))
+        .child(list)
         .child(Divider::horizontal(ct))
         .child(customize_btn);
 

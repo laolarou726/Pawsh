@@ -27,9 +27,7 @@ use engine::{
     should_chain_after_accept,
 };
 use env::{SessionEnvRegistry, parse_remote_env_probe_output};
-use gpui_kit::{
-    AnyElement, App, AsyncWindowContext, Keystroke, ScrollHandle, Task, Window, point, px,
-};
+use gpui_kit::{AnyElement, App, AsyncWindowContext, Keystroke, ScrollStrategy, Task, Window};
 use history::HistoryStore;
 use i18n::IntellisenseKey;
 use parking_lot::{Mutex, RwLock};
@@ -41,7 +39,7 @@ use pawsh_plugin_api::{
     PluginInitContext, PluginManifest, PluginResult, ServiceRegistry, SettingsSearchItem,
     SettingsTabDescriptor, TerminalInputKind,
 };
-use pawsh_ui::components::{TextEditOutcome, TextEditState};
+use pawsh_ui::components::{TextEditOutcome, TextEditState, VirtualScrollHandle};
 use pawsh_ui::{
     ActiveCursorContext, HostActionSink, IconName, PaneOverlayContext, UiPlugin,
     WorkspaceRenderView,
@@ -711,7 +709,7 @@ struct PopupState {
     last_parsed: Option<ParsedCommandLine>,
     selected: usize,
     result: CompletionResult,
-    scroll_handle: ScrollHandle,
+    scroll_handle: VirtualScrollHandle,
     scroll_pending: bool,
 }
 
@@ -740,7 +738,7 @@ impl Default for PopupState {
             last_parsed: None,
             selected: 0,
             result: CompletionResult::default(),
-            scroll_handle: ScrollHandle::default(),
+            scroll_handle: VirtualScrollHandle::default(),
             scroll_pending: false,
         }
     }
@@ -2045,10 +2043,11 @@ impl UiPlugin for IntelliSenseUiPlugin {
         if popup.scroll_pending && popup.result.has_selectable_items() {
             popup.scroll_pending = false;
             if popup.selected == 0 {
-                popup.scroll_handle.set_offset(point(px(0.0), px(0.0)));
-                popup.scroll_handle.scroll_to_item(0);
+                popup.scroll_handle.scroll_to_top();
             } else {
-                popup.scroll_handle.scroll_to_item(popup.selected);
+                popup
+                    .scroll_handle
+                    .scroll_to_item(popup.selected, ScrollStrategy::Nearest);
             }
         }
         let enter_accepts = popup.user_navigated || popup.manual_triggered;

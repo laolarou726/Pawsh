@@ -418,6 +418,59 @@ const fn platform_mono_font() -> &'static str {
     }
 }
 
+/// Renders a compact sidebar RTT latency badge using owned theme/i18n handles
+/// (callable inside `'static` virtualized list closures).
+pub(crate) fn render_sidebar_latency_badge(
+    id: impl Into<gpui_kit::ElementId>,
+    sample: &SessionLatencySample,
+    theme: &ResolvedTheme,
+    i18n: &pawsh_core::I18nSnapshot,
+) -> AnyElement {
+    let ct = &theme.components;
+    let colors = resolve_latency_badge_colors(sample.tier(), theme);
+    let label = if sample.timed_out && (sample.samples == 0 || sample.consecutive_timeouts >= 2) {
+        pawsh_ui::I18nUiExt::msg(i18n, SshKey::LatencyBadgeTimeout)
+    } else {
+        SharedString::from(sample.badge_text())
+    };
+    let mut pill = div()
+        .id(id)
+        .flex_shrink_0()
+        .px(ui_rem(4.5))
+        .py(ui_rem(1.0))
+        .rounded(ui_rem(ct.radius_sm))
+        .bg(colors.bg)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(ui_rem(3.5))
+        .child(
+            div()
+                .w(ui_rem(4.5))
+                .h(ui_rem(4.5))
+                .rounded_full()
+                .flex_shrink_0()
+                .bg(colors.dot),
+        )
+        .child(
+            div()
+                .font_family(platform_mono_font())
+                .text_size(ui_rem(9.5))
+                .font_weight(if ct.high_contrast {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(colors.fg)
+                .whitespace_nowrap()
+                .child(label),
+        );
+    if colors.show_border {
+        pill = pill.border_1().border_color(colors.border);
+    }
+    pill.into_any_element()
+}
+
 /// Renders a live RTT latency badge (`24 ms`, `148 ms`, `420 ms`) respecting semantic thresholds
 /// and all 4 High-Contrast themes.
 pub fn render_latency_badge(
