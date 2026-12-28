@@ -269,6 +269,7 @@ pub struct TerminalPaneView {
     last_cursor_sig: CursorSignature,
     last_minimap_sig: MinimapSignature,
     last_minimap_content_sync: Option<Instant>,
+    minimap_sync_task: Option<Task<()>>,
     last_blur_sync_gen: u64,
     last_overlay_scroll_pos: f32,
 
@@ -408,6 +409,7 @@ impl TerminalPaneView {
             last_cursor_sig: initial_cursor_sig,
             last_minimap_sig: initial_minimap_sig,
             last_minimap_content_sync: None,
+            minimap_sync_task: None,
             last_blur_sync_gen: 0,
             last_overlay_scroll_pos: 0.0,
             last_synced_theme_gen: 0,
@@ -913,6 +915,7 @@ impl TerminalPaneView {
             None
         };
         self.last_minimap_sig = snapshot_minimap_signature(&self.snapshot);
+        self.minimap_sync_task = None;
         self.last_overlay_scroll_pos = self.scroll_pos_lines();
         self.worker = Some(worker);
         self.initial_layout_done = false;
@@ -1108,6 +1111,7 @@ impl TerminalPaneView {
 
         if !visible {
             self.clear_visual_bell();
+            self.minimap_sync_task = None;
         }
 
         if focused {

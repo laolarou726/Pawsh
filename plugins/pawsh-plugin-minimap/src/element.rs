@@ -66,10 +66,17 @@ impl MinimapSearchTickCache {
             if total_lines > 0 && !search.matches.is_empty() {
                 let denom = total_lines as f32;
                 let span_h = (track_h - 2.0).max(0.0);
+                let max_abs_line =
+                    abs_top_line.saturating_add(total_lines.saturating_sub(1) as u64);
                 let mut last_bucket_y: i32 = i32::MIN;
                 for m in search.matches.iter() {
-                    let end_line = m.effective_end_abs_line();
-                    for line in m.abs_line..=end_line {
+                    let raw_end = m.effective_end_abs_line();
+                    if raw_end < abs_top_line || m.abs_line > max_abs_line {
+                        continue;
+                    }
+                    let start_line = m.abs_line.max(abs_top_line);
+                    let end_line = raw_end.min(max_abs_line);
+                    for line in start_line..=end_line {
                         let rel = line.saturating_sub(abs_top_line) as f32;
                         let frac = (rel / denom).clamp(0.0, 1.0);
                         let rel_y = frac * span_h;
@@ -173,9 +180,10 @@ impl MinimapPromptTickCache {
             if total_lines > 0 && !marks.is_empty() {
                 let denom = total_lines as f32;
                 let span_h = (track_h - tick_h).max(0.0);
+                let end_abs_excl = abs_top_line.saturating_add(total_lines as u64);
                 let mut last_bucket_y: i32 = i32::MIN;
                 for mark in marks.iter() {
-                    if mark.abs_line < abs_top_line {
+                    if mark.abs_line < abs_top_line || mark.abs_line >= end_abs_excl {
                         continue;
                     }
                     let rel = mark.abs_line.saturating_sub(abs_top_line) as f32;
@@ -415,12 +423,18 @@ impl Element for MinimapElement {
         }
 
         let is_hovered = prepaint.hitbox.is_hovered(window);
-        let is_dragging = self.dragging.load(Ordering::Acquire);
+        let raw_dragging = self.dragging.load(Ordering::Acquire);
 
         // Register pointer scrubbing handlers (click jump + continuous drag + window-level mouse up).
         let session_id = self.session_id;
         let history_size = self.history_size;
         let screen_rows = self.screen_rows;
+
+        if history_size == 0 && raw_dragging {
+            // Scrollback was cleared or alt-screen entered mid-drag: clear stuck drag latch.
+            self.dragging.store(false, Ordering::Release);
+        }
+        let is_dragging = history_size > 0 && raw_dragging;
 
         if history_size > 0 {
             let hitbox = prepaint.hitbox.clone();
@@ -484,7 +498,12 @@ impl Element for MinimapElement {
         let inner_x = bounds_x + 6.0;
         let inner_w = (bounds_w - 11.0).max(8.0);
 
-        let total_lines = self.minimap.total_lines.max(self.screen_rows).max(1);
+        let viewport_total_lines = self.history_size.saturating_add(self.screen_rows).max(1);
+        let minimap_total_lines = self
+            .minimap
+            .total_lines
+            .max(self.minimap.screen_rows)
+            .max(1);
         let (slider_y, slider_h) = compute_viewport_slider(
             track_top,
             track_h,
@@ -492,7 +511,7 @@ impl Element for MinimapElement {
             self.display_offset,
             self.history_size,
             self.screen_rows,
-            total_lines,
+            viewport_total_lines,
         );
 
         let alpha = self.opacity;
@@ -620,7 +639,7 @@ impl Element for MinimapElement {
                 let mut prompt_cache = self.prompt_tick_cache.lock();
                 let ticks = prompt_cache.ensure_ticks(
                     &self.minimap.prompt_marks,
-                    total_lines,
+                    minimap_total_lines,
                     base_abs,
                     track_h,
                     tick_h,
@@ -659,7 +678,9 @@ impl Element for MinimapElement {
                 && !search.matches.is_empty()
             {
                 let base_abs = self.minimap.abs_top_history_line;
-                let denom = total_lines.max(1) as f32;
+                let denom = minimap_total_lines.max(1) as f32;
+                let max_abs_line =
+                    base_abs.saturating_add(minimap_total_lines.saturating_sub(1) as u64);
                 let marker_color = Hsla {
                     h: 0.11,
                     s: 0.92,
@@ -679,7 +700,8 @@ impl Element for MinimapElement {
 
                 {
                     let mut tick_cache = self.search_tick_cache.lock();
-                    let offsets = tick_cache.ensure_offsets(search, total_lines, base_abs, track_h);
+                    let offsets =
+                        tick_cache.ensure_offsets(search, minimap_total_lines, base_abs, track_h);
                     let marker_w = (bounds_w - 6.0).max(4.0);
                     for &rel_y in offsets {
                         window.paint_quad(fill(
@@ -692,9 +714,12 @@ impl Element for MinimapElement {
                     }
                 }
 
-                // Paint active match marker prominently on top.
-                if let Some(active) = search.active_match() {
-                    let rel = active.abs_line.saturating_sub(base_abs) as f32;
+                // Paint active match marker prominently on top when still within retained scrollback.
+                if let Some(active) = search.active_match()
+                    && active.effective_end_abs_line() >= base_abs
+                    && active.abs_line <= max_abs_line
+                {
+                    let rel = active.abs_line.max(base_abs).saturating_sub(base_abs) as f32;
                     let frac = (rel / denom).clamp(0.0, 1.0);
                     let y = track_top + frac * (track_h - 3.0).max(0.0);
                     window.paint_quad(fill(
@@ -801,7 +826,7 @@ pub fn y_to_display_offset(
         clippy::cast_sign_loss,
         reason = "frac_from_top is clamped to [0.0, 1.0] so the scaled display offset is non-negative and bounded by history_size"
     )]
-    let offset = ((1.0 - frac_from_top) * history_size as f32).round() as usize;
+    let offset = (((1.0 - frac_from_top) * history_size as f32).round() as usize).min(history_size);
     offset
 }
 

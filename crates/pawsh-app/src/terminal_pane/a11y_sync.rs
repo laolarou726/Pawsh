@@ -16,7 +16,7 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Lightweight accessibility notification emitted by [`TerminalPaneView`] toward its owning
 /// workbench without ever triggering a root workbench re-render (`cx.notify()`).
@@ -214,8 +214,12 @@ impl TerminalPaneView {
     /// prompt cursor, minimap scrollbar, or open context-menu acrylic blur) changed meaningfully
     /// for this visible pane, avoiding redundant root workbench repaints.
     pub(super) fn evaluate_overlay_sync_dirty(&mut self) -> bool {
+        self.evaluate_overlay_sync_dirty_with_minimap_delay().0
+    }
+
+    fn evaluate_overlay_sync_dirty_with_minimap_delay(&mut self) -> (bool, Option<Duration>) {
         if self.on_overlay_sync.is_none() || !self.is_visible {
-            return false;
+            return (false, None);
         }
 
         let blocks_changed = if self.command_blocks_overlay_active {
@@ -250,27 +254,40 @@ impl TerminalPaneView {
         let cursor_changed = intellisense_active && cursor_sig != self.last_cursor_sig;
         self.last_cursor_sig = cursor_sig;
 
-        let minimap_changed = if self.custom_scrollbar_active {
-            let minimap_sig = snapshot_minimap_signature(&self.snapshot);
-            if minimap_sig == self.last_minimap_sig {
+        let minimap_sig = self
+            .custom_scrollbar_active
+            .then(|| snapshot_minimap_signature(&self.snapshot));
+        let mut minimap_throttled_delay: Option<Duration> = None;
+        let minimap_changed = if let Some(sig) = minimap_sig {
+            if sig == self.last_minimap_sig {
                 false
-            } else if minimap_sig.0 != self.last_minimap_sig.0 {
-                // Scroll position changed: update minimap viewport indicator immediately.
-                self.last_minimap_sig = minimap_sig;
+            } else if sig.0 != self.last_minimap_sig.0 || sig.1 < self.last_minimap_sig.1 {
+                // Scroll position changed or history shrank (clear/reset/alt-screen): sync immediately.
+                self.last_minimap_sig = sig;
                 self.last_minimap_content_sync = Some(Instant::now());
                 true
             } else {
-                // Content-only / history-growth churn during PTY output floods: coalesce to ~8 Hz.
+                // Content-only / history-growth churn during PTY output floods: coalesce to ~8 Hz
+                // with a trailing-edge flush scheduled when throttled so final burst output never stalls.
                 let now = Instant::now();
-                let due = self.last_minimap_content_sync.is_none_or(|prev| {
-                    now.saturating_duration_since(prev) >= MINIMAP_CONTENT_SYNC_MIN_INTERVAL
-                });
-                if due {
-                    self.last_minimap_sig = minimap_sig;
-                    self.last_minimap_content_sync = Some(now);
-                    true
-                } else {
-                    false
+                match self.last_minimap_content_sync {
+                    None => {
+                        self.last_minimap_sig = sig;
+                        self.last_minimap_content_sync = Some(now);
+                        true
+                    }
+                    Some(prev) => {
+                        let elapsed = now.saturating_duration_since(prev);
+                        if elapsed >= MINIMAP_CONTENT_SYNC_MIN_INTERVAL {
+                            self.last_minimap_sig = sig;
+                            self.last_minimap_content_sync = Some(now);
+                            true
+                        } else {
+                            minimap_throttled_delay =
+                                Some(MINIMAP_CONTENT_SYNC_MIN_INTERVAL.saturating_sub(elapsed));
+                            false
+                        }
+                    }
                 }
             }
         } else {
@@ -285,16 +302,51 @@ impl TerminalPaneView {
             self.last_blur_sync_gen = self.snapshot.generation;
         }
 
-        blocks_changed || cursor_changed || minimap_changed || context_menu_blur_active
+        let any_changed =
+            blocks_changed || cursor_changed || minimap_changed || context_menu_blur_active;
+        if any_changed
+            && !minimap_changed
+            && let Some(sig) = minimap_sig
+            && sig != self.last_minimap_sig
+        {
+            // Workbench is about to repaint for another overlay; advance minimap signature now.
+            self.last_minimap_sig = sig;
+            self.last_minimap_content_sync = Some(Instant::now());
+            minimap_throttled_delay = None;
+        }
+
+        (any_changed, minimap_throttled_delay)
     }
 
     /// Checks whether the latest `self.snapshot` changed pane-anchored overlays, notifying the
     /// workbench ONLY on real overlay deltas.
     pub(super) fn sync_workbench_overlays_if_changed(&mut self, cx: &mut Context<Self>) {
-        if self.evaluate_overlay_sync_dirty()
-            && let Some(cb) = &self.on_overlay_sync
+        let (dirty, throttled_delay) = self.evaluate_overlay_sync_dirty_with_minimap_delay();
+        if dirty {
+            self.minimap_sync_task = None;
+            if let Some(cb) = &self.on_overlay_sync {
+                cb(cx);
+            }
+        } else if let Some(delay) = throttled_delay
+            && self.minimap_sync_task.is_none()
         {
-            cb(cx);
+            self.minimap_sync_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |pane, cx| {
+                    pane.minimap_sync_task = None;
+                    if !pane.custom_scrollbar_active || !pane.is_visible {
+                        return;
+                    }
+                    let sig = snapshot_minimap_signature(&pane.snapshot);
+                    if sig != pane.last_minimap_sig {
+                        pane.last_minimap_sig = sig;
+                        pane.last_minimap_content_sync = Some(Instant::now());
+                        if let Some(cb) = &pane.on_overlay_sync {
+                            cb(cx);
+                        }
+                    }
+                });
+            }));
         }
     }
 }

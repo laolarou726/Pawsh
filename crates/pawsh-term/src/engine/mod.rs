@@ -524,6 +524,8 @@ impl TerminalEngine {
         self.observers
             .observe_bytes(bytes, self.size, self.abs_tracker.abs_line_zero);
 
+        let mut saw_layout_reset = false;
+
         {
             let osc_scanner = &mut self.osc_scanner;
             let term = &mut self.term;
@@ -592,6 +594,7 @@ impl TerminalEngine {
                     }
                     if abs_tracker.saw_reset {
                         abs_tracker.saw_reset = false;
+                        saw_layout_reset = true;
                         blocks.clear();
                         graphics.clear_all();
                         notif_assembler.clear();
@@ -602,11 +605,13 @@ impl TerminalEngine {
                     }
                     if abs_tracker.saw_clear_saved {
                         abs_tracker.saw_clear_saved = false;
+                        saw_layout_reset = true;
                         blocks.prune_before(abs_tracker.abs_line_zero);
                         graphics.prune_before(abs_tracker.abs_line_zero);
                     }
                     if abs_tracker.saw_clear_all {
                         abs_tracker.saw_clear_all = false;
+                        saw_layout_reset = true;
                         blocks.invalidate_active_prompt_origin();
                         graphics.clear_viewport(abs_tracker.abs_line_zero, term.screen_lines());
                     }
@@ -735,6 +740,10 @@ impl TerminalEngine {
                     }
                 }
             });
+        }
+
+        if saw_layout_reset {
+            self.layout_epoch = self.layout_epoch.saturating_add(1);
         }
 
         if !self.blocks.blocks().is_empty() || self.graphics.has_active_placements() {
@@ -980,6 +989,7 @@ impl TerminalEngine {
             }
             if self.abs_tracker.saw_reset {
                 self.abs_tracker.saw_reset = false;
+                self.layout_epoch = self.layout_epoch.saturating_add(1);
                 self.blocks.clear();
                 self.graphics.clear_all();
                 self.notification_assembler.clear();
@@ -990,11 +1000,13 @@ impl TerminalEngine {
             }
             if self.abs_tracker.saw_clear_saved {
                 self.abs_tracker.saw_clear_saved = false;
+                self.layout_epoch = self.layout_epoch.saturating_add(1);
                 self.blocks.prune_before(self.abs_tracker.abs_line_zero);
                 self.graphics.prune_before(self.abs_tracker.abs_line_zero);
             }
             if self.abs_tracker.saw_clear_all {
                 self.abs_tracker.saw_clear_all = false;
+                self.layout_epoch = self.layout_epoch.saturating_add(1);
                 self.blocks.invalidate_active_prompt_origin();
                 self.graphics
                     .clear_viewport(self.abs_tracker.abs_line_zero, self.term.screen_lines());

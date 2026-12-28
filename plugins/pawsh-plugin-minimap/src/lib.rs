@@ -316,7 +316,13 @@ impl UiPlugin for MinimapUiPlugin {
         };
 
         let inspector = view.services.get::<Arc<dyn TerminalSessionInspector>>()?;
-        let pane_h = f32::from(ctx.pane_bounds.size.height).max(64.0);
+        let raw_pane_h = f32::from(ctx.pane_bounds.size.height);
+        let pane_h = if raw_pane_h >= 1.0 {
+            raw_pane_h
+        } else {
+            f32::from(view.viewport_size.height)
+        }
+        .max(64.0);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,

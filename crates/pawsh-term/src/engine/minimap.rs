@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use alacritty_terminal::grid::{Dimensions, Row};
+use alacritty_terminal::grid::{Dimensions, Grid, Row};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags as AlacFlags, LineLength};
@@ -147,6 +147,8 @@ pub(crate) struct CachedMinimap {
     pub(crate) highlight_rev: u64,
     pub(crate) prompt_marks_rev: u64,
     pub(crate) is_alt_screen: bool,
+    pub(crate) abs_line_zero: u64,
+    pub(crate) stride: usize,
     pub(crate) snapshot: Arc<MinimapSnapshot>,
 }
 
@@ -163,7 +165,8 @@ fn minimap_bucket_offset(b: usize, bucket_count: usize, total_lines: usize, abs_
     if b == 0 || total_lines <= bucket_count {
         return b;
     }
-    let raw_start = (b * total_lines) / bucket_count;
+    let raw_start =
+        usize::try_from((b as u128 * total_lines as u128) / bucket_count as u128).unwrap_or(0);
     let stride = total_lines / bucket_count;
     if stride < 2 {
         return raw_start;
@@ -177,10 +180,39 @@ fn minimap_bucket_offset(b: usize, bucket_count: usize, total_lines: usize, abs_
         raw_abs.saturating_add(stride_u64 - rem)
     };
     let delta = aligned_abs.saturating_sub(abs_top);
-    let raw_end = ((b + 1) * total_lines) / bucket_count;
+    let raw_end = usize::try_from(((b + 1) as u128 * total_lines as u128) / bucket_count as u128)
+        .unwrap_or(total_lines);
     usize::try_from(delta)
         .unwrap_or(raw_start)
         .min(raw_end.saturating_sub(1))
+}
+
+/// Computes `(line_offset, probe_span)` for minimap bucket `b`.
+///
+/// Adjacent buckets' probe windows `[line_offset, line_offset + probe_span)` are guaranteed
+/// pairwise disjoint and strictly phase-stable for incremental scrollback cache reuse.
+#[inline]
+fn minimap_bucket_window(
+    b: usize,
+    bucket_count: usize,
+    total_lines: usize,
+    abs_top: u64,
+) -> (usize, usize) {
+    if total_lines <= bucket_count {
+        return (b, 1);
+    }
+    let stride = total_lines / bucket_count;
+    if stride < 2 {
+        let raw_start =
+            usize::try_from((b as u128 * total_lines as u128) / bucket_count as u128).unwrap_or(0);
+        let raw_end =
+            usize::try_from(((b + 1) as u128 * total_lines as u128) / bucket_count as u128)
+                .unwrap_or(total_lines);
+        return (raw_start, raw_end.saturating_sub(raw_start).max(1));
+    }
+    let line_offset = minimap_bucket_offset(b, bucket_count, total_lines, abs_top);
+    let probe_span = stride.min(total_lines.saturating_sub(line_offset)).max(1);
+    (line_offset, probe_span)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -208,6 +240,16 @@ impl BinSample {
 }
 
 impl TerminalEngine {
+    /// Returns the effective prompt-marks revision visible to the minimap (`0` on alt-screen).
+    #[inline]
+    pub(crate) fn minimap_prompt_marks_revision(&self) -> u64 {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            0
+        } else {
+            self.blocks.prompt_marks_revision()
+        }
+    }
+
     /// Returns a cached strided [`MinimapSnapshot`] covering retained scrollback + live grid.
     ///
     /// Cache key is `(self.content_generation, max_buckets.clamp(1, MAX_MINIMAP_BUCKETS), 0)`,
@@ -231,14 +273,11 @@ impl TerminalEngine {
         let active_hl = highlighter.filter(|h| h.is_enabled());
         let highlight_rev = active_hl.map_or(0, |h| h.revision().max(1));
         let is_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
-        let prompt_marks_rev = if is_alt_screen {
-            0
-        } else {
-            self.blocks.prompt_marks_revision()
-        };
+        let prompt_marks_rev = self.minimap_prompt_marks_revision();
 
         if let Some(ref cached) = self.cached_minimap
             && cached.content_generation == self.content_generation
+            && cached.layout_epoch == self.layout_epoch
             && cached.max_buckets == clamped
             && cached.highlight_rev == highlight_rev
             && cached.is_alt_screen == is_alt_screen
@@ -263,6 +302,8 @@ impl TerminalEngine {
                 generation: self.generation,
             });
             let cols = cached.cols;
+            let abs_line_zero = cached.abs_line_zero;
+            let stride = cached.stride;
             self.cached_minimap = Some(CachedMinimap {
                 content_generation: self.content_generation,
                 layout_epoch: self.layout_epoch,
@@ -271,6 +312,8 @@ impl TerminalEngine {
                 highlight_rev,
                 prompt_marks_rev,
                 is_alt_screen,
+                abs_line_zero,
+                stride,
                 snapshot: Arc::clone(&updated_snap),
             });
             return updated_snap;
@@ -284,6 +327,11 @@ impl TerminalEngine {
             highlight_rev,
             is_alt_screen,
         ));
+        let stride = if snap.buckets.is_empty() {
+            1
+        } else {
+            (snap.total_lines / snap.buckets.len()).max(1)
+        };
         self.cached_minimap = Some(CachedMinimap {
             content_generation: self.content_generation,
             layout_epoch: self.layout_epoch,
@@ -292,6 +340,8 @@ impl TerminalEngine {
             highlight_rev,
             prompt_marks_rev,
             is_alt_screen,
+            abs_line_zero: self.abs_tracker.abs_line_zero,
+            stride,
             snapshot: Arc::clone(&snap),
         });
         snap
@@ -348,34 +398,61 @@ impl TerminalEngine {
             };
         }
 
-        // Scrollback rows strictly `< abs_screen_top` are immutable as long as layout_epoch,
-        // column count, highlighter revision, and alt-screen mode match and history did not shrink.
+        let bucket_count = total_lines.min(clamped);
+        let stride = (total_lines / bucket_count).max(1);
+
+        // Only scrollback rows that were ALREADY strictly `< prev_abs_screen_top` when `prev`
+        // was sampled are guaranteed immutable. Rows at `>= prev_abs_screen_top` were on `prev`'s
+        // mutable live screen (often empty rows below the prompt) and may have been filled or
+        // overwritten before scrolling into history, so they MUST NEVER be reused from `prev`.
         let abs_screen_top = abs_top_history_line.saturating_add(history_size as u64);
-        let reusable_prev: Option<&[MinimapBucket]> = prev
+        let current_abs_aligned = self.abs_tracker.abs_line_zero == abs_screen_top;
+        let reusable_prev: Option<(&[MinimapBucket], u64, bool)> = prev
             .filter(|c| {
-                !is_alt_screen
-                    && !c.is_alt_screen
-                    && c.layout_epoch == self.layout_epoch
-                    && c.cols == cols
-                    && c.highlight_rev == highlight_rev
-                    && history_size >= c.snapshot.history_size
-                    && abs_top_history_line >= c.snapshot.abs_top_history_line
+                if !current_abs_aligned
+                    || is_alt_screen
+                    || c.is_alt_screen
+                    || c.layout_epoch != self.layout_epoch
+                    || c.cols != cols
+                    || c.highlight_rev != highlight_rev
+                    || c.stride != stride
+                    || history_size < c.snapshot.history_size
+                    || abs_top_history_line < c.snapshot.abs_top_history_line
+                {
+                    return false;
+                }
+                let prev_abs_screen_top = c
+                    .snapshot
+                    .abs_top_history_line
+                    .saturating_add(c.snapshot.history_size as u64);
+                prev_abs_screen_top == c.abs_line_zero && abs_screen_top >= prev_abs_screen_top
             })
-            .map(|c| &*c.snapshot.buckets);
+            .map(|c| {
+                let prev_abs_screen_top = c
+                    .snapshot
+                    .abs_top_history_line
+                    .saturating_add(c.snapshot.history_size as u64);
+                let prev_is_one_to_one = c.snapshot.total_lines <= c.snapshot.buckets.len();
+                (
+                    &*c.snapshot.buckets,
+                    prev_abs_screen_top,
+                    prev_is_one_to_one,
+                )
+            });
 
         let mut scratch: Option<HighlightScratch> = None;
-        let bucket_count = total_lines.min(clamped);
         let mut buckets = Vec::with_capacity(bucket_count);
         let history_i32 = super::usize_to_i32_sat(history_size);
         let mut prev_idx = 0usize;
 
         for b in 0..bucket_count {
-            let line_offset =
-                minimap_bucket_offset(b, bucket_count, total_lines, abs_top_history_line);
+            let (line_offset, probe_span) =
+                minimap_bucket_window(b, bucket_count, total_lines, abs_top_history_line);
             let abs_line = abs_top_history_line.saturating_add(line_offset as u64);
+            let probe_end_abs = abs_line.saturating_add(probe_span as u64);
 
-            if abs_line < abs_screen_top
-                && let Some(prev_buckets) = reusable_prev
+            if let Some((prev_buckets, reusable_limit, prev_is_one_to_one)) = reusable_prev
+                && probe_end_abs <= reusable_limit
             {
                 while prev_idx < prev_buckets.len() && prev_buckets[prev_idx].abs_line < abs_line {
                     prev_idx += 1;
@@ -383,17 +460,33 @@ impl TerminalEngine {
                 if let Some(&cached_bucket) = prev_buckets.get(prev_idx)
                     && cached_bucket.abs_line == abs_line
                 {
-                    buckets.push(cached_bucket);
-                    prev_idx += 1;
-                    continue;
+                    let span_matches = if stride >= 2 {
+                        probe_span == stride
+                    } else if prev_is_one_to_one {
+                        probe_span == 1
+                    } else {
+                        prev_buckets.get(prev_idx + 1).is_some_and(|next| {
+                            next.abs_line.saturating_sub(abs_line) == probe_span as u64
+                        })
+                    };
+                    if span_matches {
+                        buckets.push(cached_bucket);
+                        prev_idx += 1;
+                        continue;
+                    }
                 }
             }
 
-            let grid_line = Line(super::usize_to_i32_sat(line_offset) - history_i32);
-            let row = &grid[grid_line];
-            let scratch_ref =
-                active_hl.map(|_| scratch.get_or_insert_with(|| HighlightScratch::new(cols)));
-            buckets.push(summarize_row(row, cols, abs_line, active_hl, scratch_ref));
+            buckets.push(summarize_bucket_window(
+                grid,
+                line_offset,
+                probe_span,
+                history_i32,
+                cols,
+                abs_line,
+                active_hl,
+                &mut scratch,
+            ));
         }
 
         MinimapSnapshot {
@@ -492,6 +585,71 @@ fn resolve_cell_sample(
     None
 }
 
+/// Summarizes a bucket's disjoint vertical window `[line_offset, line_offset + probe_span)`.
+///
+/// Touches only the primary row (`line_offset`) when it has visible content (zero overhead on
+/// dense output). When the primary row is blank and `probe_span > 1`, performs at most 4 bounded,
+/// parity-covering fallback probes inside the bucket's disjoint window so alternating blank lines
+/// or sparse text blocks never alias into blank minimap regions.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal helper forwards grid, window bounds, highlighter, and reusable scratch buffer"
+)]
+fn summarize_bucket_window(
+    grid: &Grid<Cell>,
+    line_offset: usize,
+    probe_span: usize,
+    history_i32: i32,
+    cols: usize,
+    abs_line: u64,
+    active_hl: Option<&dyn RowHighlighter>,
+    scratch: &mut Option<HighlightScratch>,
+) -> MinimapBucket {
+    let primary_line = Line(super::usize_to_i32_sat(line_offset) - history_i32);
+    let primary = summarize_row(
+        &grid[primary_line],
+        cols,
+        abs_line,
+        active_hl,
+        active_hl.map(|_| scratch.get_or_insert_with(|| HighlightScratch::new(cols))),
+    );
+    if primary.has_content || probe_span <= 1 {
+        return primary;
+    }
+
+    let (probe_deltas, probe_count): ([usize; 4], usize) = match probe_span {
+        2 => ([1, 0, 0, 0], 1),
+        3 => ([1, 2, 0, 0], 2),
+        4 => ([2, 1, 3, 0], 3),
+        _ => (
+            [
+                probe_span / 2,
+                probe_span / 4,
+                probe_span - probe_span.div_ceil(4),
+                probe_span - 1,
+            ],
+            4,
+        ),
+    };
+
+    for &delta in &probe_deltas[..probe_count] {
+        let probe_offset = line_offset.saturating_add(delta);
+        let probe_line = Line(super::usize_to_i32_sat(probe_offset) - history_i32);
+        let candidate = summarize_row(
+            &grid[probe_line],
+            cols,
+            abs_line,
+            active_hl,
+            active_hl.map(|_| scratch.get_or_insert_with(|| HighlightScratch::new(cols))),
+        );
+        if candidate.has_content {
+            return candidate;
+        }
+    }
+
+    primary
+}
+
 /// Compresses a single terminal row into a 64-bit column occupancy mask, Boyer-Moore dominant
 /// accent foreground color (backward-compatible), and up to [`MAX_MINIMAP_RUNS`] theme-symbolic
 /// colored runs.
@@ -543,22 +701,38 @@ fn summarize_row(
             continue;
         };
 
-        let bit = if cols == MINIMAP_BINS {
-            col
-        } else {
-            ((col * MINIMAP_BINS) / cols).min(MINIMAP_BINS - 1)
-        };
-        mask |= 1u64 << bit;
-        bins[bit].record(sample_color, sample_flags, priority);
-
-        if cell.flags.contains(AlacFlags::WIDE_CHAR) && col + 1 < cols {
-            let bit2 = if cols == MINIMAP_BINS {
-                col + 1
+        if cols < MINIMAP_BINS {
+            let start_bit = (col * MINIMAP_BINS) / cols;
+            let end_col = if cell.flags.contains(AlacFlags::WIDE_CHAR) && col + 1 < cols {
+                col + 2
             } else {
-                (((col + 1) * MINIMAP_BINS) / cols).min(MINIMAP_BINS - 1)
+                col + 1
             };
-            mask |= 1u64 << bit2;
-            bins[bit2].record(sample_color, sample_flags, priority);
+            let end_bit = ((end_col * MINIMAP_BINS) / cols)
+                .max(start_bit + 1)
+                .min(MINIMAP_BINS);
+            for (bit, slot) in bins.iter_mut().enumerate().take(end_bit).skip(start_bit) {
+                mask |= 1u64 << bit;
+                slot.record(sample_color, sample_flags, priority);
+            }
+        } else {
+            let bit = if cols == MINIMAP_BINS {
+                col
+            } else {
+                ((col * MINIMAP_BINS) / cols).min(MINIMAP_BINS - 1)
+            };
+            mask |= 1u64 << bit;
+            bins[bit].record(sample_color, sample_flags, priority);
+
+            if cell.flags.contains(AlacFlags::WIDE_CHAR) && col + 1 < cols {
+                let bit2 = if cols == MINIMAP_BINS {
+                    col + 1
+                } else {
+                    (((col + 1) * MINIMAP_BINS) / cols).min(MINIMAP_BINS - 1)
+                };
+                mask |= 1u64 << bit2;
+                bins[bit2].record(sample_color, sample_flags, priority);
+            }
         }
 
         let has_glyph = !cell.flags.contains(AlacFlags::HIDDEN) && cell.c != ' ' && cell.c != '\0';
@@ -1131,5 +1305,239 @@ mod tests {
         assert_eq!(*engine.sample_minimap(128), engine.compute_minimap(128));
         engine.clear_scrollback();
         assert_eq!(*engine.sample_minimap(128), engine.compute_minimap(128));
+    }
+
+    #[test]
+    fn incremental_minimap_never_reuses_blank_or_overwritten_live_screen_rows_scrolled_into_history()
+     {
+        // Exact reproduction of the blank-gap bug:
+        // 1. Live screen has 40 rows; only the top 12 rows have text while rows 12..40 are empty.
+        // 2. Minimap is sampled, caching empty buckets for live-screen rows 12..40.
+        // 3. A burst of output fills rows 12..40 and scrolls them into scrollback.
+        // 4. Subsequent incremental minimap MUST NOT reuse those old blank live-screen buckets!
+        let mut engine = TerminalEngine::new(TerminalSize::new(80, 40), 2_000);
+        let mut initial = String::new();
+        for i in 0..12 {
+            let _ = write!(initial, "initial line {i:02} payload\r\n");
+        }
+        engine.process_bytes(initial.as_bytes());
+
+        let primed = engine.sample_minimap(256);
+        assert_eq!(primed.history_size, 0);
+        assert_eq!(primed.buckets.len(), 40);
+        assert!(primed.buckets[0..12].iter().all(|b| b.has_content));
+        assert!(primed.buckets[12..40].iter().all(|b| !b.has_content));
+
+        // Now burst 80 dense lines so rows 12..40 get written AND scrolled into history.
+        let mut burst = String::new();
+        for i in 0..80 {
+            let _ = write!(
+                burst,
+                "\x1b[32mburst output line {i:03} ##########\x1b[0m\r\n"
+            );
+        }
+        engine.process_bytes(burst.as_bytes());
+
+        let inc = engine.sample_minimap(256);
+        let cold = engine.compute_minimap(256);
+        assert_eq!(
+            *inc, cold,
+            "incremental minimap must match cold compute after live rows scroll into history"
+        );
+        // Every line 0..92 (all written lines before the final blank cursor row) must have content;
+        // zero blank gap in the middle!
+        let written_rows = 12 + 80;
+        assert!(
+            inc.buckets[..written_rows].iter().all(|b| b.has_content),
+            "unexpected blank gap in middle of minimap: empty indices = {:?}",
+            inc.buckets[..written_rows]
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| !b.has_content)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        );
+
+        // Overwrite a live-screen row in-place (e.g. progress bar) BEFORE scrolling it into history.
+        let mut engine2 = TerminalEngine::new(TerminalSize::new(64, 8), 200);
+        engine2.process_bytes(b"row0\r\n\x1b[31mOLD_RED_SPINNER\x1b[0m");
+        let _ = engine2.sample_minimap(64);
+        // Overwrite row 1 with green text, then scroll past the viewport so row 1 enters scrollback.
+        engine2.process_bytes(b"\r\x1b[2K\x1b[32mFINAL_GREEN_DONE\x1b[0m\r\n");
+        for i in 0..16 {
+            engine2.process_bytes(format!("tail {i:02}\r\n").as_bytes());
+        }
+        let inc2 = engine2.sample_minimap(64);
+        let cold2 = engine2.compute_minimap(64);
+        assert_eq!(*inc2, cold2);
+        assert_eq!(
+            inc2.buckets[1].runs()[0].color,
+            PackedColor::indexed(2),
+            "scrolled-in row must reflect its overwritten green ink, not stale cached red"
+        );
+    }
+
+    #[test]
+    fn incremental_minimap_invalidates_across_vt_ris_reset_and_csi_clear_sequences() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(64, 10), 500);
+        let mut red_payload = String::new();
+        for i in 0..80 {
+            let _ = write!(red_payload, "\x1b[31mPRE_RESET_RED_{i:03}\x1b[0m\r\n");
+        }
+        engine.process_bytes(red_payload.as_bytes());
+        let before = engine.sample_minimap(256);
+        assert!(before.history_size >= 70);
+
+        // VT RIS (`\x1bc`) followed immediately by more lines than before in a single burst:
+        // layout_epoch must bump so pre-reset red scrollback buckets are never reused.
+        let mut post_ris = String::from("\x1bc");
+        for i in 0..100 {
+            let _ = write!(post_ris, "\x1b[32mPOST_RIS_GREEN_{i:03}\x1b[0m\r\n");
+        }
+        engine.process_bytes(post_ris.as_bytes());
+        let after_ris = engine.sample_minimap(256);
+        assert_eq!(*after_ris, engine.compute_minimap(256));
+        assert!(
+            after_ris.buckets[..99]
+                .iter()
+                .all(|b| b.has_content && b.runs()[0].color == PackedColor::indexed(2)),
+            "pre-RIS red buckets leaked into post-RIS minimap"
+        );
+
+        // CSI 3 J (clear scrollback) + burst in a single packet must invalidate cleanly.
+        let mut post_3j = String::from("\x1b[3J\x1b[H\x1b[2J");
+        for i in 0..120 {
+            let _ = write!(post_3j, "\x1b[36mPOST_3J_CYAN_{i:03}\x1b[0m\r\n");
+        }
+        engine.process_bytes(post_3j.as_bytes());
+        let after_3j = engine.sample_minimap(256);
+        assert_eq!(*after_3j, engine.compute_minimap(256));
+        assert!(
+            after_3j.buckets[..after_3j.buckets.len().saturating_sub(2)]
+                .iter()
+                .all(|b| b.has_content),
+            "blank gap after CSI 3J + CSI 2J clear burst"
+        );
+
+        // CSI 2 J (`Ctrl+L` viewport clear) followed by new output must keep exact parity.
+        let mut post_2j = String::from("\x1b[2J\x1b[H");
+        for i in 0..40 {
+            let _ = write!(post_2j, "\x1b[33mPOST_2J_YELLOW_{i:03}\x1b[0m\r\n");
+        }
+        engine.process_bytes(post_2j.as_bytes());
+        assert_eq!(*engine.sample_minimap(256), engine.compute_minimap(256));
+
+        // Same RIS reset inside DEC Mode 2026 synchronized update flushed via force_flush.
+        let mut sync_ris = String::from("\x1b[?2026h\x1bc");
+        for i in 0..60 {
+            let _ = write!(sync_ris, "\x1b[34mSYNC_BLUE_{i:03}\x1b[0m\r\n");
+        }
+        engine.process_bytes(sync_ris.as_bytes());
+        assert!(engine.force_flush_sync_update());
+        let after_sync = engine.sample_minimap(256);
+        assert_eq!(*after_sync, engine.compute_minimap(256));
+        assert!(
+            after_sync.buckets[..59]
+                .iter()
+                .all(|b| b.has_content && b.runs()[0].color == PackedColor::indexed(4))
+        );
+    }
+
+    #[test]
+    fn strided_minimap_avoids_blank_aliasing_on_alternating_lines_with_exact_cache_parity() {
+        // Every even line is blank and every odd line has text: pure point-sampling at even
+        // stride multiples would render the entire region completely blank!
+        let mut engine = TerminalEngine::new(TerminalSize::new(80, 20), 2_000);
+        let mut alternating = String::with_capacity(64 * 1024);
+        for i in 0..500 {
+            let _ = write!(alternating, "\r\nodd content row {i:04} ########\r\n");
+        }
+        engine.process_bytes(alternating.as_bytes());
+
+        // Test mixed 1..2 line spans (stride == 1) and strided downsampling (stride == 2, 3, 4, 8).
+        for max_buckets in [600usize, 500, 400, 300, 250, 128] {
+            let inc = engine.sample_minimap(max_buckets);
+            let cold = engine.compute_minimap(max_buckets);
+            assert_eq!(
+                *inc, cold,
+                "incremental vs cold mismatch at max_buckets={max_buckets}"
+            );
+            // Exclude the very last cursor row (always empty after trailing \r\n).
+            let check_len = inc.buckets.len().saturating_sub(2);
+            let empty_count = inc.buckets[..check_len]
+                .iter()
+                .filter(|b| !b.has_content)
+                .count();
+            if inc.total_lines >= inc.buckets.len() * 2 {
+                // Every bucket spans >= 2 lines, so every bucket covers at least one odd text row.
+                assert_eq!(
+                    empty_count, 0,
+                    "expected zero aliased blank buckets for alternating content at max_buckets={max_buckets}, got {empty_count}"
+                );
+            } else {
+                // When `buckets < total_lines < 2 * buckets`, only single-line buckets that land
+                // strictly on an isolated blank line may remain empty; every 2-line bucket must
+                // surface its non-empty neighbor.
+                let single_line_buckets = inc.buckets.len() * 2 - inc.total_lines;
+                assert!(
+                    empty_count <= single_line_buckets,
+                    "expected at most {single_line_buckets} isolated single-blank buckets at max_buckets={max_buckets}, got {empty_count}"
+                );
+            }
+        }
+
+        // Incremental appends across stride boundaries & ring-buffer eviction remain bit-exact.
+        let mut evict_engine = TerminalEngine::new(TerminalSize::new(80, 16), 300);
+        for step in 0..360 {
+            if step % 2 == 0 {
+                evict_engine.process_bytes(b"\r\n");
+            } else {
+                evict_engine.process_bytes(format!("alt step {step:04}\r\n").as_bytes());
+            }
+            if step % 7 == 0 {
+                let inc = evict_engine.sample_minimap(100);
+                let cold = evict_engine.compute_minimap(100);
+                assert_eq!(*inc, cold, "diverged during eviction wrap at step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_pane_horizontal_binning_fills_contiguous_bars_without_dotted_gaps() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(20, 4), 100);
+        engine.process_bytes("HELLO WORLD\r\n中文AB".as_bytes());
+
+        let snap = engine.sample_minimap(64);
+        // "HELLO" (cols 0..5) spans bins 0..16 continuously with zero dotted gaps.
+        let runs0 = snap.buckets[0].runs();
+        assert_eq!(runs0.len(), 2, "expected 2 solid word runs, got {runs0:?}");
+        assert_eq!((runs0[0].start_bin, runs0[0].end_bin), (0, 16));
+        assert_eq!(snap.buckets[0].occupancy_mask & 0xFFFF, 0xFFFF);
+
+        // Wide CJK + ASCII on row 1 ("中文AB" = cols 0..6) fills bins 0..19 solidly.
+        let runs1 = snap.buckets[1].runs();
+        assert_eq!(runs1.len(), 1, "expected 1 contiguous run, got {runs1:?}");
+        assert_eq!((runs1[0].start_bin, runs1[0].end_bin), (0, 19));
+    }
+
+    #[test]
+    fn collapsed_command_block_keeps_minimap_consistent_and_gap_free() {
+        let mut engine = TerminalEngine::new(TerminalSize::new(64, 12), 400);
+        let mut payload = String::from("\x1b]133;A\x07$ \x1b]133;B\x07seq 1 40\r\n\x1b]133;C\x07");
+        for i in 1..=40 {
+            let _ = write!(payload, "block output {i:02}\r\n");
+        }
+        payload.push_str("\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+        engine.process_bytes(payload.as_bytes());
+
+        let before = engine.sample_minimap(128);
+        assert_eq!(*before, engine.compute_minimap(128));
+        assert!(before.buckets[..41].iter().all(|b| b.has_content));
+
+        let block_id = engine.command_blocks()[0].id;
+        assert!(engine.toggle_block_collapsed(block_id));
+        let collapsed = engine.sample_minimap(128);
+        assert_eq!(*collapsed, engine.compute_minimap(128));
+        assert!(collapsed.buckets[..41].iter().all(|b| b.has_content));
     }
 }

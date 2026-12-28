@@ -211,4 +211,67 @@ mod tests {
         let rc = resolve_minimap_run_color(run, &std_theme, true, 0.85);
         assert!(rc.a >= 0.08 && rc.a <= 1.0);
     }
+
+    #[test]
+    fn search_and_prompt_tick_caches_skip_evicted_and_out_of_range_lines() {
+        let mut search_cache = MinimapSearchTickCache::new();
+        let snap = Arc::new(SearchMatchSnapshot {
+            query: SearchQuery {
+                pattern: "hit".to_string(),
+                case_sensitive: false,
+                whole_word: false,
+                use_regex: false,
+            },
+            matches: Arc::from(vec![
+                // Completely evicted (< abs_top_line = 100) -> must be skipped (no phantom y=0 tick!).
+                SearchMatch::single_line(5, 0, 3),
+                SearchMatch::single_line(99, 0, 3),
+                // Retained match at midpoint (abs_line = 350 out of [100, 600))
+                SearchMatch::single_line(350, 0, 3),
+                // Out-of-range match (>= abs_top_line + total_lines = 600) -> must be skipped.
+                SearchMatch::single_line(900, 0, 3),
+            ]),
+            active_index: Some(0),
+            capped: false,
+            generation: 1,
+            error: None,
+        });
+
+        let offsets = search_cache.ensure_offsets(&snap, 500, 100, 400.0);
+        assert_eq!(
+            offsets.len(),
+            1,
+            "evicted & out-of-range search matches must not emit phantom ticks: {offsets:?}"
+        );
+        assert!(
+            (offsets[0] - 199.0).abs() < 2.0,
+            "expected retained match near track midpoint, got {}",
+            offsets[0]
+        );
+
+        let mut prompt_cache = MinimapPromptTickCache::new();
+        let marks: Arc<[PromptMark]> = Arc::from(vec![
+            PromptMark {
+                abs_line: 40, // evicted (< 100)
+                status: PromptMarkStatus::Failed,
+            },
+            PromptMark {
+                abs_line: 350, // retained midpoint
+                status: PromptMarkStatus::Success,
+            },
+            PromptMark {
+                abs_line: 700, // out-of-range (>= 600)
+                status: PromptMarkStatus::Failed,
+            },
+        ]);
+        let ticks = prompt_cache.ensure_ticks(&marks, 500, 100, 400.0, 2.0);
+        assert_eq!(ticks.len(), 1);
+        assert_eq!(ticks[0].status, PromptMarkStatus::Success);
+        assert!((ticks[0].rel_y - 199.0).abs() < 2.0);
+
+        // Pointer mapping must always clamp cleanly within `0..=history_size`.
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(72.0), px(400.0)));
+        assert!(y_to_display_offset(px(-100.0), bounds, 16_777_217, 24) <= 16_777_217);
+        assert_eq!(y_to_display_offset(px(999.0), bounds, 16_777_217, 24), 0);
+    }
 }

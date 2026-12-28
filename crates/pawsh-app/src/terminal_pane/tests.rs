@@ -1940,3 +1940,219 @@ fn middle_click_action_supports_context_menu_paste_off_and_shift_bypass(
     worker.close();
     drop(rt);
 }
+
+#[gpui_kit::test]
+fn minimap_throttled_content_sync_schedules_trailing_flush_and_clears_when_disabled(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use parking_lot::Mutex;
+    use pawsh_core::{
+        LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TransportError,
+        TransportStreams,
+    };
+    use pawsh_term::worker::WorkerConfig;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use tokio::sync::mpsc;
+
+    struct NoopTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+    }
+
+    impl SessionTransport for NoopTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+        fn start<'life0, 'async_trait>(
+            &'life0 mut self,
+            _initial_size: TerminalSize,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            let out_rx = self.out_rx.lock().take();
+            let ctrl_rx = self.ctrl_rx.lock().take();
+            Box::pin(async move {
+                Ok(TransportStreams {
+                    output_rx: out_rx.ok_or(TransportError::Closed)?,
+                    control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                })
+            })
+        }
+        fn write<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            _data: &'life1 [u8],
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn resize<'life0, 'async_trait>(
+            &'life0 self,
+            _size: TerminalSize,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn close<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    let sid = SessionId::new();
+    let pid = PaneId::new();
+    let (_out_tx, out_rx) = mpsc::channel(16);
+    let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+    let transport = Box::new(NoopTransport {
+        session_id: sid,
+        target: SessionTarget::local(&LocalShellConfig::default()),
+        out_rx: Mutex::new(Some(out_rx)),
+        ctrl_rx: Mutex::new(Some(ctrl_rx)),
+    });
+    let (control_tx, _control_rx) = mpsc::unbounded_channel();
+    let dirty_notify = Arc::new(Notify::new());
+    let dn = Arc::clone(&dirty_notify);
+    let worker = SessionWorkerHandle::spawn(
+        rt.handle(),
+        sid,
+        transport,
+        WorkerConfig::default(),
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(move || dn.notify_one()),
+        control_tx,
+    );
+
+    // Prime worker minimap publication so we can verify disabling custom scrollbar clears it.
+    let _ = worker.sample_minimap(64);
+    assert!(worker.latest_minimap().is_some());
+
+    let overlay_sync_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&overlay_sync_hits);
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+    let theme = ResolvedTheme::core_default();
+    let settings = TerminalSettings::default();
+    let motion = MotionPolicy::instant();
+
+    let pane_window = cx.add_window(|_window, cx| {
+        let mut pane = TerminalPaneView::new(
+            pid,
+            sid,
+            TerminalSize::new(80, 24),
+            Arc::clone(&theme),
+            settings.clone(),
+            true,
+            motion,
+            true,
+            true,
+            sink,
+            None,
+            cx,
+        );
+        pane.bind_worker(worker.clone(), Arc::clone(&dirty_notify), cx);
+        pane.set_command_blocks_overlay_active(false);
+        pane.set_custom_scrollbar(true, 72.0, cx);
+        pane.set_on_overlay_sync(Some(Rc::new(move |_| {
+            hits_clone.fetch_add(1, Ordering::Relaxed);
+        })));
+        pane
+    });
+    cx.run_until_parked();
+
+    // Reset baseline after initial window layout sync.
+    pane_window
+        .update(cx, |pane, _window, _cx| {
+            pane.last_minimap_content_sync = None;
+            pane.minimap_sync_task = None;
+            pane.last_minimap_sig = snapshot_minimap_signature(&pane.snapshot);
+            overlay_sync_hits.store(0, Ordering::Relaxed);
+        })
+        .unwrap();
+
+    // Burst 1: first content delta syncs immediately.
+    pane_window
+        .update(cx, |pane, _window, cx| {
+            let mut s1 = (*pane.snapshot).clone();
+            s1.generation = s1.generation.saturating_add(1);
+            s1.history_size = 10;
+            pane.snapshot = Arc::new(s1);
+            pane.sync_workbench_overlays_if_changed(cx);
+            assert_eq!(overlay_sync_hits.load(Ordering::Relaxed), 1);
+            assert!(pane.minimap_sync_task.is_none());
+
+            // Burst 2 immediately after (< 120ms throttle window): deferred to trailing timer,
+            // NOT permanently dropped!
+            let mut s2 = (*pane.snapshot).clone();
+            s2.generation = s2.generation.saturating_add(1);
+            s2.history_size = 40;
+            pane.snapshot = Arc::new(s2);
+            pane.sync_workbench_overlays_if_changed(cx);
+            assert_eq!(overlay_sync_hits.load(Ordering::Relaxed), 1);
+            assert!(
+                pane.minimap_sync_task.is_some(),
+                "throttled minimap content update must arm a trailing-edge flush timer"
+            );
+        })
+        .unwrap();
+
+    // Advance mock timer past `MINIMAP_CONTENT_SYNC_MIN_INTERVAL` so trailing flush fires.
+    cx.background_executor
+        .advance_clock(MINIMAP_CONTENT_SYNC_MIN_INTERVAL + Duration::from_millis(20));
+    cx.run_until_parked();
+    assert_eq!(
+        overlay_sync_hits.load(Ordering::Relaxed),
+        2,
+        "trailing minimap flush must fire after burst settles"
+    );
+
+    // History shrink (e.g. clear_scrollback / alt-screen) syncs immediately without throttling.
+    pane_window
+        .update(cx, |pane, _window, cx| {
+            let mut s3 = (*pane.snapshot).clone();
+            s3.generation = s3.generation.saturating_add(1);
+            s3.history_size = 0;
+            pane.snapshot = Arc::new(s3);
+            pane.sync_workbench_overlays_if_changed(cx);
+            assert_eq!(overlay_sync_hits.load(Ordering::Relaxed), 3);
+
+            // Switching back to Standard scrollbar clears worker minimap publication & pending task.
+            pane.set_custom_scrollbar(false, 0.0, cx);
+            assert!(pane.minimap_sync_task.is_none());
+        })
+        .unwrap();
+    assert!(
+        worker.latest_minimap().is_none(),
+        "disabling custom scrollbar must clear worker minimap publication"
+    );
+
+    worker.close();
+    drop(rt);
+}

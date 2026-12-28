@@ -139,6 +139,7 @@ struct PublishedMinimap {
     max_buckets: usize,
     highlight_rev: u64,
     content_generation: u64,
+    prompt_marks_rev: u64,
     snapshot: Arc<MinimapSnapshot>,
 }
 
@@ -153,6 +154,8 @@ struct WorkerShared {
     minimap_requested_hl_rev: AtomicU64,
     /// Atomically mirrored `TerminalEngine::content_generation()`.
     content_generation: AtomicU64,
+    /// Atomically mirrored `TerminalEngine::minimap_prompt_marks_revision()`.
+    prompt_marks_rev: AtomicU64,
     latest_visible_images: ArcSwap<Arc<[VisibleImagePlacement]>>,
     images_populated: AtomicBool,
     latest_prompt: ArcSwap<Option<PromptSnapshot>>,
@@ -259,7 +262,7 @@ impl WorkerShared {
     }
 
     /// Publishes an updated [`MinimapSnapshot`] into `latest_minimap` on the worker thread
-    /// whenever minimap sampling is enabled for this session and content mutated.
+    /// whenever minimap sampling is enabled for this session and content or prompt marks mutated.
     #[inline]
     fn sync_minimap_if_requested(&self, engine: &mut TerminalEngine) {
         let cur_content_gen = engine.content_generation();
@@ -267,17 +270,24 @@ impl WorkerShared {
             self.content_generation
                 .store(cur_content_gen, Ordering::Release);
         }
+        let cur_prompt_rev = engine.minimap_prompt_marks_revision();
+        if self.prompt_marks_rev.load(Ordering::Relaxed) != cur_prompt_rev {
+            self.prompt_marks_rev
+                .store(cur_prompt_rev, Ordering::Release);
+        }
         let req_buckets = self.minimap_requested_buckets.load(Ordering::Acquire);
         if req_buckets == 0 {
             return;
         }
         // Highlighted minimap snapshots require the caller's `&dyn RowHighlighter` and are
-        // refreshed lazily in `sample_minimap_with_highlighter` when `content_generation` changes.
+        // refreshed lazily in `sample_minimap_with_highlighter` when `content_generation`
+        // or `prompt_marks_rev` changes.
         if self.minimap_requested_hl_rev.load(Ordering::Acquire) != 0 {
             return;
         }
         if let Some(ref existing) = **self.latest_minimap.load()
             && existing.content_generation == cur_content_gen
+            && existing.prompt_marks_rev == cur_prompt_rev
             && existing.max_buckets == req_buckets
             && existing.highlight_rev == 0
         {
@@ -288,6 +298,7 @@ impl WorkerShared {
             max_buckets: req_buckets,
             highlight_rev: 0,
             content_generation: cur_content_gen,
+            prompt_marks_rev: cur_prompt_rev,
             snapshot: snap,
         })));
     }
@@ -512,6 +523,7 @@ impl SessionWorkerHandle {
         let (replace_tx, mut replace_rx) = mpsc::unbounded_channel::<Box<dyn SessionTransport>>();
 
         let initial_content_gen = engine.content_generation();
+        let initial_prompt_rev = engine.minimap_prompt_marks_revision();
         let shared = Arc::new(WorkerShared {
             session_id,
             engine: Mutex::new(engine),
@@ -520,6 +532,7 @@ impl SessionWorkerHandle {
             minimap_requested_buckets: AtomicUsize::new(0),
             minimap_requested_hl_rev: AtomicU64::new(0),
             content_generation: AtomicU64::new(initial_content_gen),
+            prompt_marks_rev: AtomicU64::new(initial_prompt_rev),
             latest_visible_images: ArcSwap::from_pointee(empty_visible_images()),
             images_populated: AtomicBool::new(false),
             latest_prompt: ArcSwap::from_pointee(initial_prompt),
@@ -1408,22 +1421,30 @@ impl SessionWorkerHandle {
             && pub_mm.max_buckets == clamped
             && pub_mm.highlight_rev == highlight_rev
         {
-            if highlight_rev == 0 {
-                return Arc::clone(&pub_mm.snapshot);
-            }
             let cur_content_gen = self.shared.content_generation.load(Ordering::Acquire);
-            if pub_mm.content_generation == cur_content_gen {
+            let cur_prompt_rev = self.shared.prompt_marks_rev.load(Ordering::Acquire);
+            if pub_mm.content_generation == cur_content_gen
+                && pub_mm.prompt_marks_rev == cur_prompt_rev
+            {
                 return Arc::clone(&pub_mm.snapshot);
             }
             if let Some(mut eng) = self.shared.engine.try_lock() {
                 let snap = eng.sample_minimap_with_highlighter(clamped, active_hl);
                 let cg = eng.content_generation();
+                let pr = eng.minimap_prompt_marks_revision();
+                if self.shared.content_generation.load(Ordering::Relaxed) != cg {
+                    self.shared.content_generation.store(cg, Ordering::Release);
+                }
+                if self.shared.prompt_marks_rev.load(Ordering::Relaxed) != pr {
+                    self.shared.prompt_marks_rev.store(pr, Ordering::Release);
+                }
                 self.shared
                     .latest_minimap
                     .store(Arc::new(Some(PublishedMinimap {
                         max_buckets: clamped,
                         highlight_rev,
                         content_generation: cg,
+                        prompt_marks_rev: pr,
                         snapshot: Arc::clone(&snap),
                     })));
                 return snap;
@@ -1435,8 +1456,12 @@ impl SessionWorkerHandle {
         self.with_engine(|engine| {
             let snap = engine.sample_minimap_with_highlighter(clamped, active_hl);
             let cg = engine.content_generation();
+            let pr = engine.minimap_prompt_marks_revision();
             if self.shared.content_generation.load(Ordering::Relaxed) != cg {
                 self.shared.content_generation.store(cg, Ordering::Release);
+            }
+            if self.shared.prompt_marks_rev.load(Ordering::Relaxed) != pr {
+                self.shared.prompt_marks_rev.store(pr, Ordering::Release);
             }
             self.shared
                 .latest_minimap
@@ -1444,6 +1469,7 @@ impl SessionWorkerHandle {
                     max_buckets: clamped,
                     highlight_rev,
                     content_generation: cg,
+                    prompt_marks_rev: pr,
                     snapshot: Arc::clone(&snap),
                 })));
             snap
@@ -3903,6 +3929,83 @@ mod tests {
         let hl2 = FixedHighlighter(2);
         let mm2 = worker.sample_minimap_with_highlighter(64, Some(&hl2));
         assert!(!Arc::ptr_eq(&refreshed, &mm2));
+
+        worker.close();
+    }
+
+    #[tokio::test]
+    async fn worker_sample_minimap_refreshes_stale_unhighlighted_content_and_prompt_marks() {
+        use pawsh_core::PromptMarkStatus;
+
+        let rt = tokio::runtime::Handle::current();
+        let sid = SessionId::new();
+        let (control_tx, _control_rx) = mpsc::unbounded_channel();
+        let mock = MockTransportHandle::new(sid);
+        let worker = SessionWorkerHandle::spawn(
+            &rt,
+            sid,
+            mock.transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(64, 8),
+                max_coalesce_us: 0,
+                ..Default::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            control_tx,
+        );
+
+        // Emit a running OSC 133 command and prime unhighlighted minimap publication.
+        worker.with_engine(|eng| {
+            eng.process_bytes(b"\x1b]133;A\x07$ \x1b]133;B\x07false\r\n\x1b]133;C\x07");
+        });
+        let mm1 = worker.sample_minimap(64);
+        assert_eq!(mm1.prompt_marks.len(), 1);
+        assert_eq!(mm1.prompt_marks[0].status, PromptMarkStatus::Running);
+
+        // Finish command with `D;1` (updates prompt marks to Failed without extra text) and verify
+        // unhighlighted `sample_minimap` refreshes cleanly instead of serving stale `Running`.
+        worker.with_engine(|eng| {
+            eng.process_bytes(b"\x1b]133;D;1\x07");
+        });
+        let mm2 = worker.sample_minimap(64);
+        assert!(!Arc::ptr_eq(&mm1, &mm2));
+        assert_eq!(mm2.prompt_marks.len(), 1);
+        assert_eq!(mm2.prompt_marks[0].status, PromptMarkStatus::Failed);
+
+        // Simulate a stale `PublishedMinimap` whose `content_generation` lags behind
+        // `shared.content_generation`: unhighlighted `sample_minimap` must refresh immediately
+        // instead of returning stale content forever.
+        worker.with_engine(|eng| {
+            for i in 0..20 {
+                eng.process_bytes(format!("scroll line {i:02}\r\n").as_bytes());
+            }
+        });
+        let before_clear = worker.sample_minimap(64);
+        assert!(before_clear.history_size > 0);
+        worker.with_engine(TerminalEngine::clear_scrollback);
+        let after_clear = worker.sample_minimap(64);
+        assert_eq!(after_clear.history_size, 0);
+
+        // Even if `latest_minimap` holds an older `content_generation` snapshot (e.g. race
+        // across highlighter toggle / hidden-tab wake), `sample_minimap` checks generation
+        // and refreshes via non-blocking `try_lock`.
+        let stale_pub = PublishedMinimap {
+            max_buckets: 64,
+            highlight_rev: 0,
+            content_generation: 0,
+            prompt_marks_rev: 0,
+            snapshot: Arc::clone(&before_clear),
+        };
+        worker
+            .shared
+            .latest_minimap
+            .store(Arc::new(Some(stale_pub)));
+        let recovered = worker.sample_minimap(64);
+        assert_eq!(
+            recovered.history_size, 0,
+            "unhighlighted sample_minimap must refresh stale published snapshots"
+        );
 
         worker.close();
     }

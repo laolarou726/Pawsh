@@ -99,6 +99,11 @@ impl TerminalPaneView {
                 self.scrollbar_dragging = false;
                 self.scrollbar_active = false;
                 self.scrollbar_idle_task = None;
+            } else {
+                self.minimap_sync_task = None;
+                if let Some(worker) = &self.worker {
+                    worker.set_minimap_buckets(0);
+                }
             }
             cx.notify();
         }
