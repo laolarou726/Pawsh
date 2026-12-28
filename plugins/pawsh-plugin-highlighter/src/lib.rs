@@ -14,9 +14,9 @@ pub mod i18n;
 pub mod settings_tab;
 
 pub use engine::{
-    CompileError, CompiledRuleSet, HighlightRule, HighlighterConfig, HighlighterEngine,
-    PresetGroup, RuleKind, build_col_map, default_preset_rules, is_preset_group_active,
-    preset_rules, toggle_preset_group, validate_rule_pattern,
+    CURRENT_BUILTIN_VERSION, CompileError, CompiledRuleSet, HighlightRule, HighlighterConfig,
+    HighlighterEngine, PresetGroup, RuleKind, build_col_map, default_preset_rules,
+    is_preset_group_active, preset_rules, toggle_preset_group, validate_rule_pattern,
 };
 pub use i18n::{BUNDLE_EN, BUNDLE_ZH_CN, HighlighterCmdKey, HighlighterKey, TRANSLATION_BUNDLES};
 
@@ -662,11 +662,20 @@ impl UiPlugin for HighlighterUiPlugin {
                     HighlighterKey::PresetLogLevels.key(),
                     HighlighterKey::PresetHttpStatus.key(),
                     HighlighterKey::PresetNetworkIds.key(),
+                    HighlighterKey::PresetDatesTimes.key(),
+                    HighlighterKey::PresetFilePermissions.key(),
                     HighlighterKey::PresetGitDiff.key(),
                     "regex",
                     "highlight",
                     "log",
                     "error",
+                    "ip",
+                    "ipv4",
+                    "ipv6",
+                    "date",
+                    "timestamp",
+                    "permission",
+                    "mode",
                 ]),
             SettingsSearchItem::new(TAB_HIGHLIGHTER, HighlighterKey::SectionRules.key())
                 .with_keywords([

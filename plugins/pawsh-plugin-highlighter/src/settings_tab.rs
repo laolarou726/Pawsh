@@ -3,7 +3,7 @@
 //! Provides:
 //! - Master enable toggle + live active-rule / regex-error badges
 //! - One-click built-in preset pack chips (`Log Levels`, `HTTP Status`, `Network & IDs`,
-//!   `Git Diff`, `Reset Defaults`)
+//!   `Dates & Times`, `File Permissions`, `Git Diff`, `Reset Defaults`)
 //! - Live highlighted terminal preview powered directly by [`HighlighterEngine`]
 //! - Interactive rule list with inline editor (name, pattern + live regex error banner,
 //!   keyword/regex segmented switcher, case-insensitive/whole-word options, bold/italic/underline
@@ -39,11 +39,11 @@ use std::rc::Rc;
 const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 
 const PREVIEW_LINES: &[&str] = &[
-    "2026-06-15T12:34:56Z ERROR HTTP 502 from 10.0.4.21 https://api.prod.internal/v1",
-    "2026-06-15T12:34:57Z WARN  req=550e8400-e29b-41d4-a716-446655440000 status 200 OK",
-    "@@ -42,3 +42,4 @@ fn deploy() // INFO DEBUG TRACE",
-    "+ added connection timeout retry",
-    "- removed deprecated fallback flag",
+    "2026-06-15T12:34:56Z ERROR HTTP 502 from 10.0.4.21:8443 https://api.prod.internal/v1",
+    "Last login: Mon Dec 28 20:45:09 2026 from [2001:db8::1]:443 status 200 OK",
+    "drwxr-xr-x 4 root root 4096 Dec 28 20:45 release_20261228.tar.gz // INFO DEBUG",
+    "-a----         2025/02/24     10:30           1024 WARN req=550e8400-e29b-41d4-a716-446655440000",
+    "@@ -42,3 +42,4 @@ fn deploy() // TRACE SUCCESS",
 ];
 
 const FG_SWATCHES: &[RgbColor] = &[

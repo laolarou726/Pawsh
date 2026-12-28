@@ -19,6 +19,8 @@ pawsh_core::define_catalog! {
         PresetLogLevels => "preset.log_levels",
         PresetHttpStatus => "preset.http_status",
         PresetNetworkIds => "preset.network_ids",
+        PresetDatesTimes => "preset.dates_times",
+        PresetFilePermissions => "preset.file_permissions",
         PresetGitDiff => "preset.git_diff",
         PresetResetDefaults => "preset.reset_defaults",
         SectionPreview => "section.preview",

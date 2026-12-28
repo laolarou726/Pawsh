@@ -106,22 +106,189 @@ impl HighlightRule {
     }
 }
 
+/// Current built-in preset schema version used to migrate legacy saved user configs cleanly.
+pub const CURRENT_BUILTIN_VERSION: u32 = 2;
+
+const fn legacy_builtin_version() -> u32 {
+    0
+}
+
+// Legacy v1 patterns recognized by `HighlighterConfig::migrate_builtins()` so unmodified
+// built-in rules in existing users' saved configs upgrade seamlessly without overwriting
+// user-customized rules.
+const LEGACY_HTTP_5XX_PATTERN: &str = r"\b5[0-9]{2}\b";
+const LEGACY_HTTP_4XX_PATTERN: &str = r"\b4[0-9]{2}\b";
+const LEGACY_HTTP_2XX_PATTERN: &str = r"\b2[0-9]{2}\b";
+const LEGACY_URL_PATTERN: &str = r#"https?://[^\s"'<>)\]]+"#;
+const LEGACY_IPV4_PATTERN: &str = r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b";
+const LEGACY_UUID_PATTERN: &str =
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b";
+const LEGACY_TIMESTAMP_PATTERN: &str =
+    r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b";
+const LEGACY_GIT_HUNK_PATTERN: &str = r"^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@.*$";
+const LEGACY_GIT_ADDED_PATTERN: &str = r"^\+(?:[^+].*)?$";
+const LEGACY_GIT_REMOVED_PATTERN: &str = r"^-(?:[^-].*)?$";
+
+// Curated built-in regex patterns.
+// Rules using boundary context wrap the highlighted token in `(?P<hl>...)` so Rust's linear-time
+// `regex` engine enforces exact non-overlapping boundaries without lookaround or highlighting
+// surrounding delimiters.
+
+const HTTP_5XX_PATTERN: &str = r"(?:^|[^0-9A-Za-z_.\-/:#+])(?P<hl>50[0-9]|51[01]|52[0-9]|530|59[89])(?:$|[^0-9A-Za-z_.\-/:#%])";
+const HTTP_4XX_PATTERN: &str = r"(?:^|[^0-9A-Za-z_.\-/:#+])(?P<hl>40[0-9]|41[0-8]|42[1-689]|431|451|499)(?:$|[^0-9A-Za-z_.\-/:#%])";
+const HTTP_2XX_PATTERN: &str =
+    r"(?:^|[^0-9A-Za-z_.\-/:#+])(?P<hl>20[0-8]|226)(?:$|[^0-9A-Za-z_.\-/:#%])";
+
+const URL_PATTERN: &str = r#"(?:https?|wss?|s?ftp|ssh)://(?:\[[0-9A-Fa-f:.%]+\](?::\d{1,5})?(?:/[^\s"'<>)\]]*[^\s"'<>)\],.;:]|/)?|[^\s"'<>)\]]*[^\s"'<>)\],.;:])"#;
+
+const IPV4_PATTERN: &str = concat!(
+    r"(?:^|[^0-9A-Za-z.])(?P<hl>",
+    r"(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)",
+    r"(?:/(?:3[0-2]|[12]\d|\d)",
+    r"|:(?:6553[0-5]|655[0-2]\d|65[0-4]\d{2}|6[0-4]\d{3}|[1-5]\d{4}|[1-9]\d{0,3}|0))?",
+    r")(?:$|[^0-9A-Za-z.:/]|[:/](?:$|[^0-9]))",
+);
+
+macro_rules! ipv6_core {
+    () => {
+        concat!(
+            r"(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}",
+            r"|(?:[0-9A-Fa-f]{1,4}:){6}(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)",
+            r"|(?:[0-9A-Fa-f]{1,4}:){5}:(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)",
+            r"|(?:[0-9A-Fa-f]{1,4}:){4}:(?:[0-9A-Fa-f]{1,4}:)?(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)",
+            r"|(?:[0-9A-Fa-f]{1,4}:){3}:(?:[0-9A-Fa-f]{1,4}:){0,2}(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)",
+            r"|(?:[0-9A-Fa-f]{1,4}:){2}:(?:[0-9A-Fa-f]{1,4}:){0,3}(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)",
+            r"|[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}:){0,4}(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)",
+            r"|::(?:[0-9A-Fa-f]{1,4}:){0,5}(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)",
+            r"|(?:[0-9A-Fa-f]{1,4}:){7}:",
+            r"|(?:[0-9A-Fa-f]{1,4}:){6}:[0-9A-Fa-f]{1,4}?",
+            r"|(?:[0-9A-Fa-f]{1,4}:){5}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})?)?",
+            r"|(?:[0-9A-Fa-f]{1,4}:){4}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,2})?",
+            r"|(?:[0-9A-Fa-f]{1,4}:){3}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,3})?",
+            r"|(?:[0-9A-Fa-f]{1,4}:){2}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,4})?",
+            r"|[0-9A-Fa-f]{1,4}::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?",
+            r"|::[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6}",
+        )
+    };
+}
+
+const IPV6_PATTERN: &str = concat!(
+    r"(?:^|[^0-9A-Za-z_:.])(?P<hl_b>",
+    r"\[(?:",
+    ipv6_core!(),
+    r"|::)(?:%[0-9A-Za-z](?:[0-9A-Za-z._-]*[0-9A-Za-z])?)?\]",
+    r"(?::(?:6553[0-5]|655[0-2]\d|65[0-4]\d{2}|6[0-4]\d{3}|[1-5]\d{4}|[1-9]\d{0,3}|0))?",
+    r")(?:$|[^0-9A-Za-z_.:/]|[:/](?:$|[^0-9A-Za-z:]))",
+    r"|(?:^|[^0-9A-Za-z_:.\[])(?P<hl_u>(?:",
+    ipv6_core!(),
+    r")(?:%[0-9A-Za-z](?:[0-9A-Za-z._-]*[0-9A-Za-z])?)?",
+    r"(?:/(?:12[0-8]|1[01]\d|[1-9]?\d))?",
+    r"|::/(?:12[0-8]|1[01]\d|[1-9]?\d)",
+    r")(?:$|[^0-9A-Za-z_.:/\]]|[:/](?:$|[^0-9A-Za-z:]))",
+);
+
+const MAC_PATTERN: &str =
+    r"(?:^|[^0-9A-Za-z_:-])(?P<hl>(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})(?:$|[^0-9A-Za-z_:-])";
+
+const ISO_TIMESTAMP_PATTERN: &str = concat!(
+    r"(?:^|[^0-9A-Za-z])(?P<hl>",
+    r"(?:19|20)\d{2}(?:",
+    r"-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|[12]\d))",
+    r"|/(?:(?:0?[13578]|1[02])/(?:0?[1-9]|[12]\d|3[01])|(?:0?[469]|11)/(?:0?[1-9]|[12]\d|30)|0?2/(?:0?[1-9]|[12]\d))",
+    r")[Tt ](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:[.,]\d{1,9})?",
+    r"(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?",
+    r")(?:$|[^0-9A-Za-z])",
+);
+
+const NUMERIC_DATE_PATTERN: &str = concat!(
+    r"(?:^|[^0-9A-Za-z])(?P<hl>",
+    r"(?:19|20)\d{2}(?:",
+    r"-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|02-(?:0[1-9]|[12]\d))",
+    r"|/(?:(?:0?[13578]|1[02])/(?:0?[1-9]|[12]\d|3[01])|(?:0?[469]|11)/(?:0?[1-9]|[12]\d|30)|0?2/(?:0?[1-9]|[12]\d))",
+    r"))(?:$|[^0-9A-Za-z])",
+);
+
+const COMPACT_DATE_PATTERN: &str = concat!(
+    r"(?:^|[^0-9A-Za-z])(?P<hl>",
+    r"(?:19|20)\d{2}(?:(?:0[13578]|1[02])(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)(?:0[1-9]|[12]\d|30)|02(?:0[1-9]|[12]\d))",
+    r")(?:$|[^0-9A-Za-z])",
+);
+
+const MONTH_NAME_DATE_PATTERN: &str = concat!(
+    r"(?:^|[^0-9A-Za-z])(?P<hl>",
+    // Day-first with mandatory 4-digit year (e.g. `28 Dec 2026`, `15-Mar-2026`, `Mon, 28 Dec 2026 20:45:09 GMT`, `28/Dec/2026:20:45:09 +0000`)
+    r"(?:(?:Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:rs(?:day)?)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?),? +)?",
+    r"(?:3[01]|[12]\d|0?[1-9])(?:",
+    r" +(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),? +",
+    r"|-(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)-",
+    r"|/(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)/",
+    r")(?:19|20)\d{2}",
+    r"(?:(?:[:T]| +)(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?: +(?:(?-i:UTC|GMT|[ECMP][SD]T|CET|CEST|BST|IST|JST|KST|CST|HKT|SGT|AEST|AEDT|NZST|NZDT)|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?)?",
+    // Month-first space-separated (e.g. `Mon Dec 28 20:45:09 2026`, `Mon Dec 28 20:45:09 2026 +0800`, `Dec 28 20:45`, `Dec 28, 2026`, `Dec 28`, `MAR 15`, `JUN 04`)
+    r"|(?:(?:Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:rs(?:day)?)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?),? +)?",
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)",
+    r" +(?:3[01]|[12]\d|0?[1-9])(?:",
+    r"(?:, *| +)(?:19|20)\d{2}(?: +(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?: +(?:(?-i:UTC|GMT|[ECMP][SD]T|CET|CEST|BST|IST|JST|KST|CST|HKT|SGT|AEST|AEDT|NZST|NZDT)|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?)?",
+    r"| +(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?: +(?:(?-i:UTC|GMT|[ECMP][SD]T|CET|CEST|BST|IST|JST|KST|CST|HKT|SGT|AEST|AEDT|NZST|NZDT)|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?(?: +(?:19|20)\d{2}(?: +(?:(?-i:UTC|GMT|[ECMP][SD]T|CET|CEST|BST|IST|JST|KST|CST|HKT|SGT|AEST|AEDT|NZST|NZDT)|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?)?",
+    r")?",
+    // Month-first hyphenated with mandatory year (e.g. `Dec-28-2026`)
+    r"|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)-(?:3[01]|[12]\d|0?[1-9])-(?:19|20)\d{2}(?: +(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?: +(?:(?-i:UTC|GMT|[ECMP][SD]T|CET|CEST|BST|IST|JST|KST|CST|HKT|SGT|AEST|AEDT|NZST|NZDT)|[+-](?:[01]\d|2[0-3]):?[0-5]\d))?)?",
+    r")(?:$|[^0-9A-Za-z])",
+);
+
+const UNIX_PERM_PATTERN: &str = concat!(
+    r"(?:^|[\s(\[\x22'|,:;=])(?P<hl>(?:",
+    r"[dlcbpsD][r-][w-][xsS-][r-][w-][xsS-][r-][w-][xtT-]",
+    r"|-(?:r[w-][xsS-]|-w[xsS-]|--[xsS])[r-][w-][xsS-][r-][w-][xtT-]",
+    r"|----(?:r[w-][xsS-]|-w[xsS-]|--[xsS])[r-][w-][xtT-]",
+    r"|-------(?:r[w-][xtT-]|-w[xtT-]|--[xtT])",
+    r")[@+.]?)(?:$|[\s)\]\x22'|,;])",
+);
+
+const POWERSHELL_MODE_PATTERN: &str = concat!(
+    r"(?:^|[\s(\[\x22'|,:;=])(?P<hl>(?:",
+    r"[dl][a-][r-][h-][s-][l-]",
+    r"|-a[r-][h-][s-][l-]",
+    r"|--r[h-][s-][l-]",
+    r"|---h[s-][l-]",
+    r"|----s[l-]",
+    r"|-----l",
+    r"))(?:$|[\s)\]\x22'|,;])",
+);
+
+const GIT_ADDED_PATTERN: &str = r"^\+(?:[^+\-=].*|[\-=][^\-=+].*)$";
+const GIT_REMOVED_PATTERN: &str =
+    r"^-(?:[^\-ar]|a(?:[^r\-]|$)|r(?:[^w\-]|$)|a[r\-](?:[^h\-]|$)|r[w\-](?:[^xsS\-]|$)).*$";
+
 /// Curated built-in rule preset packs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PresetGroup {
     LogLevels,
     HttpStatus,
     NetworkAndIds,
+    DatesAndTimes,
+    FilePermissions,
     GitDiff,
 }
 
 impl PresetGroup {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
         Self::LogLevels,
         Self::HttpStatus,
         Self::NetworkAndIds,
+        Self::DatesAndTimes,
+        Self::FilePermissions,
         Self::GitDiff,
     ];
+
+    /// Whether rules in this preset group are enabled by default in fresh configurations.
+    ///
+    /// `GitDiff` is opt-in because modern `git diff` already emits ANSI colors and whole-line
+    /// `^+`/`^-` heuristics otherwise collide with normal shell output (lists, flags, prompts).
+    #[inline]
+    pub const fn enabled_by_default(self) -> bool {
+        !matches!(self, Self::GitDiff)
+    }
 
     pub const fn i18n_key(self) -> &'static str {
         self.msg_key().key()
@@ -133,6 +300,8 @@ impl PresetGroup {
             Self::LogLevels => HighlighterKey::PresetLogLevels,
             Self::HttpStatus => HighlighterKey::PresetHttpStatus,
             Self::NetworkAndIds => HighlighterKey::PresetNetworkIds,
+            Self::DatesAndTimes => HighlighterKey::PresetDatesTimes,
+            Self::FilePermissions => HighlighterKey::PresetFilePermissions,
             Self::GitDiff => HighlighterKey::PresetGitDiff,
         }
     }
@@ -264,7 +433,7 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
             re_rule(
                 "preset.http.5xx",
                 "HTTP 5xx",
-                r"\b5[0-9]{2}\b",
+                HTTP_5XX_PATTERN,
                 false,
                 false,
                 Some(RgbColor::new(248, 113, 113)),
@@ -272,12 +441,12 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
                 true,
                 false,
                 false,
-                60,
+                80,
             ),
             re_rule(
                 "preset.http.4xx",
                 "HTTP 4xx",
-                r"\b4[0-9]{2}\b",
+                HTTP_4XX_PATTERN,
                 false,
                 false,
                 Some(RgbColor::new(251, 191, 36)),
@@ -285,12 +454,12 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
                 true,
                 false,
                 false,
-                65,
+                82,
             ),
             re_rule(
                 "preset.http.2xx",
                 "HTTP 2xx",
-                r"\b2[0-9]{2}\b",
+                HTTP_2XX_PATTERN,
                 false,
                 false,
                 Some(RgbColor::new(52, 211, 153)),
@@ -298,14 +467,14 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
                 false,
                 false,
                 false,
-                70,
+                84,
             ),
         ],
         PresetGroup::NetworkAndIds => vec![
             re_rule(
                 "preset.net.url",
                 "URL",
-                r#"https?://[^\s"'<>)\]]+"#,
+                URL_PATTERN,
                 false,
                 false,
                 Some(RgbColor::new(34, 211, 238)),
@@ -313,25 +482,12 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
                 false,
                 false,
                 true,
-                80,
-            ),
-            re_rule(
-                "preset.net.ipv4",
-                "IPv4",
-                r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b",
-                false,
-                false,
-                Some(RgbColor::new(45, 212, 191)),
-                None,
-                false,
-                false,
-                false,
-                85,
+                50,
             ),
             re_rule(
                 "preset.net.uuid",
                 "UUID",
-                r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+                LEGACY_UUID_PATTERN,
                 false,
                 false,
                 Some(RgbColor::new(129, 140, 248)),
@@ -339,27 +495,135 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
                 false,
                 false,
                 false,
-                90,
+                55,
             ),
             re_rule(
-                "preset.net.timestamp",
-                "ISO Timestamp",
-                r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b",
+                "preset.net.ipv6",
+                "IPv6",
+                IPV6_PATTERN,
                 false,
                 false,
-                Some(RgbColor::new(148, 163, 184)),
+                Some(RgbColor::new(45, 212, 191)),
                 None,
                 false,
                 false,
                 false,
-                95,
+                60,
+            ),
+            re_rule(
+                "preset.net.ipv4",
+                "IPv4",
+                IPV4_PATTERN,
+                false,
+                false,
+                Some(RgbColor::new(45, 212, 191)),
+                None,
+                false,
+                false,
+                false,
+                62,
+            ),
+            re_rule(
+                "preset.net.mac",
+                "MAC Address",
+                MAC_PATTERN,
+                false,
+                false,
+                Some(RgbColor::new(244, 114, 182)),
+                None,
+                false,
+                false,
+                false,
+                64,
+            ),
+        ],
+        PresetGroup::DatesAndTimes => vec![
+            re_rule(
+                "preset.net.timestamp",
+                "ISO Timestamp",
+                ISO_TIMESTAMP_PATTERN,
+                false,
+                false,
+                Some(RgbColor::new(167, 139, 250)),
+                None,
+                false,
+                false,
+                false,
+                70,
+            ),
+            re_rule(
+                "preset.date.month_name",
+                "Month-Name Date",
+                MONTH_NAME_DATE_PATTERN,
+                true,
+                false,
+                Some(RgbColor::new(167, 139, 250)),
+                None,
+                false,
+                false,
+                false,
+                72,
+            ),
+            re_rule(
+                "preset.date.numeric",
+                "Date (YYYY-MM-DD)",
+                NUMERIC_DATE_PATTERN,
+                false,
+                false,
+                Some(RgbColor::new(167, 139, 250)),
+                None,
+                false,
+                false,
+                false,
+                74,
+            ),
+            re_rule(
+                "preset.date.compact",
+                "Date (YYYYMMDD)",
+                COMPACT_DATE_PATTERN,
+                false,
+                false,
+                Some(RgbColor::new(167, 139, 250)),
+                None,
+                false,
+                false,
+                false,
+                76,
+            ),
+        ],
+        PresetGroup::FilePermissions => vec![
+            re_rule(
+                "preset.perm.unix",
+                "Unix Permissions",
+                UNIX_PERM_PATTERN,
+                false,
+                false,
+                Some(RgbColor::new(251, 146, 60)),
+                None,
+                false,
+                false,
+                false,
+                58,
+            ),
+            re_rule(
+                "preset.perm.powershell",
+                "PowerShell Mode",
+                POWERSHELL_MODE_PATTERN,
+                false,
+                false,
+                Some(RgbColor::new(251, 146, 60)),
+                None,
+                false,
+                false,
+                false,
+                58,
             ),
         ],
         PresetGroup::GitDiff => vec![
             re_rule(
                 "preset.git.hunk",
                 "Git Diff Hunk",
-                r"^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@.*$",
+                LEGACY_GIT_HUNK_PATTERN,
                 false,
                 false,
                 Some(RgbColor::new(56, 189, 248)),
@@ -372,7 +636,7 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
             re_rule(
                 "preset.git.added",
                 "Git Diff Added",
-                r"^\+(?:[^+].*)?$",
+                GIT_ADDED_PATTERN,
                 false,
                 false,
                 Some(RgbColor::new(74, 222, 128)),
@@ -385,7 +649,7 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
             re_rule(
                 "preset.git.removed",
                 "Git Diff Removed",
-                r"^-(?:[^-].*)?$",
+                GIT_REMOVED_PATTERN,
                 false,
                 false,
                 Some(RgbColor::new(251, 113, 133)),
@@ -399,11 +663,15 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
     }
 }
 
-/// Returns Pawsh's complete default preset rule pack across all 4 curated preset groups.
+/// Returns Pawsh's complete default preset rule pack across all curated preset groups.
 pub fn default_preset_rules() -> Vec<HighlightRule> {
-    let mut rules = Vec::with_capacity(20);
+    let mut rules = Vec::with_capacity(28);
     for group in PresetGroup::ALL {
-        rules.extend(preset_rules(group));
+        let default_enabled = group.enabled_by_default();
+        for mut rule in preset_rules(group) {
+            rule.enabled = default_enabled;
+            rules.push(rule);
+        }
     }
     rules
 }
@@ -512,6 +780,10 @@ fn re_rule(
 pub struct HighlighterConfig {
     pub enabled: bool,
     pub rules: Vec<HighlightRule>,
+    /// Tracks which built-in rule revision has already been applied so legacy saved configs
+    /// pick up bug fixes and new built-in rules once without overriding later user deletions.
+    #[serde(default = "legacy_builtin_version")]
+    pub builtin_version: u32,
 }
 
 impl Default for HighlighterConfig {
@@ -519,23 +791,29 @@ impl Default for HighlighterConfig {
         Self {
             enabled: true,
             rules: default_preset_rules(),
+            builtin_version: CURRENT_BUILTIN_VERSION,
         }
     }
 }
 
 impl HighlighterConfig {
     /// Parses configuration from a plugin TOML value (also supports embedded JSON string
-    /// `"config_json"` for compact serialization), falling back cleanly to defaults.
+    /// `"config_json"` for compact serialization), falling back cleanly to defaults and
+    /// migrating legacy built-in presets non-destructively.
     pub fn from_toml(raw: Option<&toml::Value>) -> Self {
         let Some(val) = raw else {
             return Self::default();
         };
-        if let Some(json_str) = val.get("config_json").and_then(toml::Value::as_str)
-            && let Ok(parsed) = serde_json::from_str::<Self>(json_str)
+        let mut parsed = if let Some(json_str) =
+            val.get("config_json").and_then(toml::Value::as_str)
+            && let Ok(cfg) = serde_json::from_str::<Self>(json_str)
         {
-            return parsed;
-        }
-        val.clone().try_into::<Self>().unwrap_or_default()
+            cfg
+        } else {
+            val.clone().try_into::<Self>().unwrap_or_default()
+        };
+        parsed.migrate_builtins();
+        parsed
     }
 
     /// Serializes configuration to a TOML value suitable for [`pawsh_plugin_api::HostAction::SavePluginConfig`].
@@ -554,9 +832,153 @@ impl HighlighterConfig {
         serde_json::to_string_pretty(self)
     }
 
-    /// Parses configuration from a JSON string.
+    /// Parses configuration from a JSON string and migrates legacy built-in presets cleanly.
     pub fn from_json_str(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
+        let mut parsed: Self = serde_json::from_str(json)?;
+        parsed.migrate_builtins();
+        Ok(parsed)
+    }
+
+    /// Non-destructively migrates saved configurations from older built-in preset revisions:
+    /// - Upgrades unmodified legacy built-in patterns/priorities that had false positives
+    ///   (e.g. overly broad HTTP 2xx/4xx/5xx, unbounded IPv4, whole-line Git Diff).
+    /// - Appends newly introduced built-in rules (IPv6, MAC, Unix & PowerShell permissions,
+    ///   numeric/compact/month-name dates) while respecting user-disabled groups and empty lists.
+    /// - Never modifies user-edited patterns or custom rules, and never re-inserts rules once
+    ///   `builtin_version >= CURRENT_BUILTIN_VERSION`.
+    pub fn migrate_builtins(&mut self) {
+        if self.builtin_version >= CURRENT_BUILTIN_VERSION {
+            return;
+        }
+        if self.rules.is_empty() {
+            self.builtin_version = CURRENT_BUILTIN_VERSION;
+            return;
+        }
+
+        let legacy_net_rules: Vec<&HighlightRule> = self
+            .rules
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.id.as_str(),
+                    "preset.net.url" | "preset.net.ipv4" | "preset.net.uuid"
+                )
+            })
+            .collect();
+        let net_group_enabled =
+            legacy_net_rules.is_empty() || legacy_net_rules.iter().any(|r| r.enabled);
+        let date_group_enabled = self
+            .rules
+            .iter()
+            .find(|r| r.id == "preset.net.timestamp")
+            .is_none_or(|r| r.enabled);
+
+        let all_legacy_git_unmodified = [
+            ("preset.git.hunk", LEGACY_GIT_HUNK_PATTERN),
+            ("preset.git.added", LEGACY_GIT_ADDED_PATTERN),
+            ("preset.git.removed", LEGACY_GIT_REMOVED_PATTERN),
+        ]
+        .iter()
+        .all(|(id, pat)| {
+            self.rules
+                .iter()
+                .find(|r| r.id == *id)
+                .is_none_or(|r| r.pattern == *pat)
+        });
+
+        for rule in &mut self.rules {
+            match rule.id.as_str() {
+                "preset.http.5xx" if rule.pattern == LEGACY_HTTP_5XX_PATTERN => {
+                    rule.pattern = HTTP_5XX_PATTERN.to_string();
+                    if rule.priority == 60 {
+                        rule.priority = 80;
+                    }
+                }
+                "preset.http.4xx" if rule.pattern == LEGACY_HTTP_4XX_PATTERN => {
+                    rule.pattern = HTTP_4XX_PATTERN.to_string();
+                    if rule.priority == 65 {
+                        rule.priority = 82;
+                    }
+                }
+                "preset.http.2xx" if rule.pattern == LEGACY_HTTP_2XX_PATTERN => {
+                    rule.pattern = HTTP_2XX_PATTERN.to_string();
+                    if rule.priority == 70 {
+                        rule.priority = 84;
+                    }
+                }
+                "preset.net.url" if rule.pattern == LEGACY_URL_PATTERN => {
+                    rule.pattern = URL_PATTERN.to_string();
+                    if rule.priority == 80 {
+                        rule.priority = 50;
+                    }
+                }
+                "preset.net.ipv4" if rule.pattern == LEGACY_IPV4_PATTERN => {
+                    rule.pattern = IPV4_PATTERN.to_string();
+                    if rule.priority == 85 {
+                        rule.priority = 62;
+                    }
+                }
+                "preset.net.uuid" if rule.pattern == LEGACY_UUID_PATTERN => {
+                    if rule.priority == 90 {
+                        rule.priority = 55;
+                    }
+                }
+                "preset.net.timestamp" if rule.pattern == LEGACY_TIMESTAMP_PATTERN => {
+                    rule.pattern = ISO_TIMESTAMP_PATTERN.to_string();
+                    if rule.priority == 95 {
+                        rule.priority = 70;
+                    }
+                    if rule.fg == Some(RgbColor::new(148, 163, 184)) {
+                        rule.fg = Some(RgbColor::new(167, 139, 250));
+                    }
+                }
+                "preset.git.hunk" if rule.pattern == LEGACY_GIT_HUNK_PATTERN => {
+                    if all_legacy_git_unmodified {
+                        rule.enabled = false;
+                    }
+                }
+                "preset.git.added" if rule.pattern == LEGACY_GIT_ADDED_PATTERN => {
+                    rule.pattern = GIT_ADDED_PATTERN.to_string();
+                    if all_legacy_git_unmodified {
+                        rule.enabled = false;
+                    }
+                }
+                "preset.git.removed" if rule.pattern == LEGACY_GIT_REMOVED_PATTERN => {
+                    rule.pattern = GIT_REMOVED_PATTERN.to_string();
+                    rule.enabled = false;
+                }
+                _ => {}
+            }
+        }
+
+        // Insert newly introduced built-in rules if not already present.
+        let existing_ids: HashSet<String> = self.rules.iter().map(|r| r.id.clone()).collect();
+        let new_groups = [
+            (PresetGroup::NetworkAndIds, net_group_enabled),
+            (PresetGroup::DatesAndTimes, date_group_enabled),
+            (PresetGroup::FilePermissions, true),
+        ];
+        for (group, group_enabled) in new_groups {
+            for mut candidate in preset_rules(group) {
+                if !existing_ids.contains(&candidate.id)
+                    && matches!(
+                        candidate.id.as_str(),
+                        "preset.net.ipv6"
+                            | "preset.net.mac"
+                            | "preset.date.month_name"
+                            | "preset.date.numeric"
+                            | "preset.date.compact"
+                            | "preset.perm.unix"
+                            | "preset.perm.powershell"
+                    )
+                {
+                    candidate.enabled = group_enabled;
+                    self.rules.push(candidate);
+                }
+            }
+        }
+
+        self.builtin_version = CURRENT_BUILTIN_VERSION;
     }
 }
 
@@ -575,10 +997,103 @@ struct KeywordMeta {
     whole_word: bool,
 }
 
+enum HighlightCapture {
+    WholeMatch,
+    Single(usize),
+    Many(Box<[usize]>),
+}
+
+impl HighlightCapture {
+    fn from_regex(regex: &Regex) -> Self {
+        let indices: Vec<usize> = regex
+            .capture_names()
+            .enumerate()
+            .filter_map(|(idx, name)| {
+                name.is_some_and(|n| n == "hl" || n.starts_with("hl_"))
+                    .then_some(idx)
+            })
+            .collect();
+        match indices.as_slice() {
+            [] => Self::WholeMatch,
+            &[idx] => Self::Single(idx),
+            _ => Self::Many(indices.into_boxed_slice()),
+        }
+    }
+
+    #[inline]
+    fn resolve(&self, locs: &regex::CaptureLocations) -> Option<(usize, usize)> {
+        match self {
+            Self::WholeMatch => None,
+            Self::Single(idx) => locs.get(*idx),
+            Self::Many(indices) => indices.iter().find_map(|&idx| locs.get(idx)),
+        }
+    }
+}
+
 struct CompiledRegexRule {
     regex: Regex,
+    /// Optional capture group(s) named `hl` or `hl_*`. When present, only the matched capture's
+    /// byte span is highlighted and scanning resumes at `span_end` so adjacent tokens sharing a
+    /// single delimiter (e.g. `10.0.0.1,10.0.0.2`) both match cleanly.
+    hl_capture: HighlightCapture,
     style: HighlightStyle,
     priority: u16,
+}
+
+impl CompiledRegexRule {
+    #[inline]
+    fn scan(&self, row_text: &str, col_map: Option<&[u16]>, out: &mut Vec<HighlightSpan>) {
+        if matches!(self.hl_capture, HighlightCapture::WholeMatch) {
+            for mat in self.regex.find_iter(row_text) {
+                if mat.start() < mat.end() {
+                    push_byte_span(
+                        row_text,
+                        col_map,
+                        mat.start(),
+                        mat.end(),
+                        self.style,
+                        self.priority,
+                        out,
+                    );
+                }
+            }
+        } else {
+            let mut locs = self.regex.capture_locations();
+            let mut search_pos = 0usize;
+            while search_pos < row_text.len() {
+                let Some(whole) = self.regex.captures_read_at(&mut locs, row_text, search_pos)
+                else {
+                    break;
+                };
+                let (span_start, span_end) = self
+                    .hl_capture
+                    .resolve(&locs)
+                    .unwrap_or_else(|| (whole.start(), whole.end()));
+                if span_start < span_end {
+                    push_byte_span(
+                        row_text,
+                        col_map,
+                        span_start,
+                        span_end,
+                        self.style,
+                        self.priority,
+                        out,
+                    );
+                }
+                let next_pos = if span_end > search_pos {
+                    span_end
+                } else if whole.end() > search_pos {
+                    whole.end()
+                } else {
+                    match row_text[search_pos..].chars().next() {
+                        Some(ch) => search_pos + ch.len_utf8(),
+                        None => break,
+                    }
+                };
+                search_pos = next_pos;
+            }
+        }
+    }
 }
 
 /// Immutable compiled matcher snapshot swapped atomically via [`ArcSwap`].
@@ -716,9 +1231,11 @@ impl CompiledRuleSet {
                 .build()
             {
                 Ok(regex) => {
+                    let hl_capture = HighlightCapture::from_regex(&regex);
                     valid_patterns.push(effective);
                     regex_rules.push(CompiledRegexRule {
                         regex,
+                        hl_capture,
                         style,
                         priority,
                     });
@@ -839,43 +1356,18 @@ impl CompiledRuleSet {
             }
         }
 
-        // 3. Single-pass RegexSet prefilter -> targeted Regex::find_iter only for matched rules.
+        // 3. Single-pass RegexSet prefilter -> targeted regex scan only for matched rules.
         if !self.regex_rules.is_empty() {
             if let Some(set) = self.regex_set.as_ref() {
                 // `is_match` performs zero heap allocations on non-matching rows.
                 if set.is_match(row_text) {
                     for rule_idx in &set.matches(row_text) {
-                        let compiled = &self.regex_rules[rule_idx];
-                        for mat in compiled.regex.find_iter(row_text) {
-                            if mat.start() < mat.end() {
-                                push_byte_span(
-                                    row_text,
-                                    col_map,
-                                    mat.start(),
-                                    mat.end(),
-                                    compiled.style,
-                                    compiled.priority,
-                                    out,
-                                );
-                            }
-                        }
+                        self.regex_rules[rule_idx].scan(row_text, col_map, out);
                     }
                 }
             } else {
                 for compiled in &self.regex_rules {
-                    for mat in compiled.regex.find_iter(row_text) {
-                        if mat.start() < mat.end() {
-                            push_byte_span(
-                                row_text,
-                                col_map,
-                                mat.start(),
-                                mat.end(),
-                                compiled.style,
-                                compiled.priority,
-                                out,
-                            );
-                        }
-                    }
+                    compiled.scan(row_text, col_map, out);
                 }
             }
         }
@@ -1571,41 +2063,843 @@ mod tests {
         assert_eq!(rules.len(), count_after_add);
     }
 
-    #[test]
-    fn all_four_builtin_preset_groups_match_expected_tokens() {
-        let engine = HighlighterEngine::new(true, &default_preset_rules());
+    fn matched_slices<'a>(engine: &HighlighterEngine, line: &'a str) -> Vec<&'a str> {
         let mut out = Vec::new();
+        engine.highlight_row(line, None, &mut out);
+        out.into_iter()
+            .map(|s| &line[usize::from(s.start_col)..usize::from(s.end_col)])
+            .collect()
+    }
+
+    fn single_rule_engine(group: PresetGroup, rule_id: &str) -> HighlighterEngine {
+        let rule = preset_rules(group)
+            .into_iter()
+            .find(|r| r.id == rule_id)
+            .unwrap_or_else(|| panic!("missing preset rule {rule_id}"));
+        HighlighterEngine::new(true, &[rule])
+    }
+
+    #[test]
+    fn all_builtin_preset_groups_compile_cleanly_with_regex_set() {
+        let mut all_enabled = default_preset_rules();
+        for rule in &mut all_enabled {
+            rule.enabled = true;
+        }
+        let compiled = CompiledRuleSet::compile(true, &all_enabled);
+        assert!(
+            compiled.errors().is_empty(),
+            "preset compilation errors: {:?}",
+            compiled.errors()
+        );
+        assert!(
+            compiled.regex_set.is_some(),
+            "all built-in regex rules must compile into a single RegexSet prefilter"
+        );
+        assert!(!compiled.matches_whitespace_only);
+    }
+
+    #[test]
+    fn all_builtin_preset_groups_match_expected_tokens() {
+        let mut rules = default_preset_rules();
+        assert!(!is_preset_group_active(&rules, PresetGroup::GitDiff));
+        let engine = HighlighterEngine::new(true, &rules);
 
         // Log levels + HTTP status + IPv4 + URL + ISO timestamp
         let line = "2026-06-15T12:34:56Z ERROR 502 10.0.4.21 https://example.com/status";
-        engine.highlight_row(line, None, &mut out);
-        assert_eq!(out.len(), 5, "expected timestamp, ERROR, 502, IPv4, URL");
-
-        // UUID + HTTP 2xx + WARN
-        out.clear();
-        let line2 = "WARN req=550e8400-e29b-41d4-a716-446655440000 200";
-        engine.highlight_row(line2, None, &mut out);
-        assert_eq!(out.len(), 3, "expected WARN, UUID, 200");
-
-        // Git diff hunk, added, removed
-        out.clear();
-        let hunk = "@@ -10,4 +10,5 @@ fn main()";
-        engine.highlight_row(hunk, None, &mut out);
-        assert_eq!(out.len(), 1);
         assert_eq!(
-            (out[0].start_col, out[0].end_col),
-            (0, u16::try_from(hunk.len()).unwrap())
+            matched_slices(&engine, line),
+            vec![
+                "2026-06-15T12:34:56Z",
+                "ERROR",
+                "502",
+                "10.0.4.21",
+                "https://example.com/status",
+            ]
         );
 
-        out.clear();
-        engine.highlight_row("+let fast = true;", None, &mut out);
-        assert_eq!(out.len(), 1);
-        assert_eq!((out[0].start_col, out[0].end_col), (0, 17));
+        // UUID + HTTP 2xx + WARN
+        let line2 = "WARN req=550e8400-e29b-41d4-a716-446655440000 200";
+        assert_eq!(
+            matched_slices(&engine, line2),
+            vec!["WARN", "550e8400-e29b-41d4-a716-446655440000", "200"]
+        );
 
-        out.clear();
-        engine.highlight_row("-let slow = true;", None, &mut out);
-        assert_eq!(out.len(), 1);
-        assert_eq!((out[0].start_col, out[0].end_col), (0, 17));
+        // Git diff preset is opt-in; once enabled, hunk/added/removed match cleanly
+        toggle_preset_group(&mut rules, PresetGroup::GitDiff);
+        assert!(is_preset_group_active(&rules, PresetGroup::GitDiff));
+        let git_engine = HighlighterEngine::new(true, &rules);
+
+        let hunk = "@@ -10,4 +10,5 @@ fn main()";
+        assert_eq!(matched_slices(&git_engine, hunk), vec![hunk]);
+        assert_eq!(
+            matched_slices(&git_engine, "+let fast = true;"),
+            vec!["+let fast = true;"]
+        );
+        assert_eq!(
+            matched_slices(&git_engine, "-let slow = true;"),
+            vec!["-let slow = true;"]
+        );
+        // Even with Git Diff enabled, file modes, Unix permissions, and ASCII tables do NOT trigger diff colors
+        assert_eq!(
+            matched_slices(
+                &git_engine,
+                "-a----         2025/02/24     10:30  notes.txt"
+            ),
+            vec!["-a----", "2025/02/24"]
+        );
+        assert_eq!(
+            matched_slices(
+                &git_engine,
+                "-rw-r--r-- 1 root root 1024 Dec 28 20:45 box.sh"
+            ),
+            vec!["-rw-r--r--", "Dec 28 20:45"]
+        );
+        assert_eq!(
+            matched_slices(&git_engine, "+------+------+"),
+            [] as [&str; 0]
+        );
+    }
+
+    #[test]
+    fn screenshot_regressions_fixed_with_accurate_highlighting() {
+        let engine = HighlighterEngine::new(true, &default_preset_rules());
+        let perm_orange = Some(RgbColor::new(251, 146, 60));
+        let date_violet = Some(RgbColor::new(167, 139, 250));
+        let ip_teal = Some(RgbColor::new(45, 212, 191));
+
+        // Screenshot 1: PowerShell Get-ChildItem modes (`-a----` must be orange mode, NOT pink/red!)
+        for mode in ["d-r---", "d-----", "dar--l", "-a----", "-a-h--", "l-----"] {
+            let mut spans = Vec::new();
+            engine.highlight_row(mode, None, &mut spans);
+            assert_eq!(spans.len(), 1, "expected 1 span for PowerShell mode {mode}");
+            assert_eq!(
+                (spans[0].start_col, spans[0].end_col),
+                (0, u16::try_from(mode.len()).unwrap())
+            );
+            assert_eq!(
+                spans[0].style.fg, perm_orange,
+                "mode {mode} should use permission color, not Git Diff Removed pink/red"
+            );
+        }
+
+        // Screenshot 2 line 1: `5.10.234-1` must NOT partially highlight `.234`, while `2025-02-24` IS colored
+        let motd = "Linux localhost 5.10.0-34-amd64 #1 SMP Debian 5.10.234-1 (2025-02-24) x86_64";
+        let mut spans = Vec::new();
+        engine.highlight_row(motd, None, &mut spans);
+        assert_eq!(matched_slices(&engine, motd), vec!["2025-02-24"]);
+        assert_eq!(spans[0].style.fg, date_violet);
+
+        // Screenshot 2 line 2: `Mon Dec 28 20:45:09 2026` highlighted as one date span,
+        // and `142.249.36.198` highlighted as ONE unbroken IPv4 span (no green `249` override!)
+        let login = "Last login: Mon Dec 28 20:45:09 2026 from 142.249.36.198";
+        spans.clear();
+        engine.highlight_row(login, None, &mut spans);
+        assert_eq!(
+            matched_slices(&engine, login),
+            vec!["Mon Dec 28 20:45:09 2026", "142.249.36.198"]
+        );
+        assert_eq!(spans[0].style.fg, date_violet);
+        assert_eq!(spans[1].style.fg, ip_teal);
+
+        // Screenshot 2 shell message: `-bash: ll: command not found` is NOT falsely matched as git diff removed
+        assert_eq!(
+            matched_slices(&engine, "-bash: ll: command not found"),
+            [] as [&str; 0]
+        );
+    }
+
+    #[test]
+    fn ipv4_positive_and_negative_matches() {
+        let engine = single_rule_engine(PresetGroup::NetworkAndIds, "preset.net.ipv4");
+
+        // Positive matches (bare, CIDR, port, punctuation, adjacent)
+        let positives = [
+            ("142.249.36.198", vec!["142.249.36.198"]),
+            ("0.0.0.0", vec!["0.0.0.0"]),
+            ("255.255.255.255", vec!["255.255.255.255"]),
+            ("127.0.0.1:8080", vec!["127.0.0.1:8080"]),
+            ("0.0.0.0:0", vec!["0.0.0.0:0"]),
+            ("192.168.1.1:65535", vec!["192.168.1.1:65535"]),
+            ("10.0.0.0/8", vec!["10.0.0.0/8"]),
+            ("192.168.0.0/16", vec!["192.168.0.0/16"]),
+            ("172.16.0.1/32", vec!["172.16.0.1/32"]),
+            ("0.0.0.0/0", vec!["0.0.0.0/0"]),
+            ("10.0.0.1: connection refused", vec!["10.0.0.1"]),
+            ("peers=10.0.0.1,10.0.0.2", vec!["10.0.0.1", "10.0.0.2"]),
+            (
+                "(192.168.1.10:443) -> [10.20.30.40/24]",
+                vec!["192.168.1.10:443", "10.20.30.40/24"],
+            ),
+        ];
+        for (input, expected) in positives {
+            assert_eq!(
+                matched_slices(&engine, input),
+                expected,
+                "IPv4 positive case failed for `{input}`"
+            );
+        }
+
+        // Negative non-matches (versions, extra octets, out-of-range octets/CIDR/ports, leading zeros)
+        let negatives = [
+            "5.10.234-1",
+            "5.10.0-34-amd64",
+            "1.2.3.4.5",
+            "0.1.2.3.4",
+            "10.0.0.1.2",
+            "256.1.1.1",
+            "1.2.3.256",
+            "999.999.999.999",
+            "01.2.3.4",
+            "10.01.0.1",
+            "v1.2.3.4",
+            "10.0.0.1a",
+            "10.0.0.1/33",
+            "10.0.0.1/08",
+            "10.0.0.1:65536",
+            "10.0.0.1:99999",
+            "10.0.0.1:080",
+            "10.0.0.1/24/32",
+            "10.0.0.1:80:90",
+        ];
+        for input in negatives {
+            assert!(
+                matched_slices(&engine, input).is_empty(),
+                "IPv4 should NOT match `{input}`, got {:?}",
+                matched_slices(&engine, input)
+            );
+        }
+    }
+
+    #[test]
+    fn ipv6_positive_and_negative_matches() {
+        let engine = single_rule_engine(PresetGroup::NetworkAndIds, "preset.net.ipv6");
+
+        let positives = [
+            (
+                "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+                vec!["2001:0db8:85a3:0000:0000:8a2e:0370:7334"],
+            ),
+            ("from ::1", vec!["::1"]),
+            ("fe80::1", vec!["fe80::1"]),
+            ("fe80::", vec!["fe80::"]),
+            ("2001:db8::1", vec!["2001:db8::1"]),
+            ("2001:db8::8a2e:370:7334", vec!["2001:db8::8a2e:370:7334"]),
+            ("1:2:3:4:5:6:7::", vec!["1:2:3:4:5:6:7::"]),
+            ("::ffff:192.0.2.128", vec!["::ffff:192.0.2.128"]),
+            (
+                "0:0:0:0:0:ffff:192.0.2.128",
+                vec!["0:0:0:0:0:ffff:192.0.2.128"],
+            ),
+            ("64:ff9b::192.0.2.33", vec!["64:ff9b::192.0.2.33"]),
+            ("[::1]", vec!["[::1]"]),
+            ("[::1]:8080", vec!["[::1]:8080"]),
+            ("[::]", vec!["[::]"]),
+            ("[::]:80", vec!["[::]:80"]),
+            ("[2001:db8::1]:443", vec!["[2001:db8::1]:443"]),
+            ("[fe80::1%eth0]:22", vec!["[fe80::1%eth0]:22"]),
+            ("fe80::1%eth0", vec!["fe80::1%eth0"]),
+            (
+                "fe80::a00:27ff:fe4e:66a1%en0",
+                vec!["fe80::a00:27ff:fe4e:66a1%en0"],
+            ),
+            ("fe80::1%12", vec!["fe80::1%12"]),
+            ("2001:DB8::ABCD", vec!["2001:DB8::ABCD"]),
+            ("FE80::1%eth0", vec!["FE80::1%eth0"]),
+            ("fe80::1%eth0/64", vec!["fe80::1%eth0/64"]),
+            ("2001:db8::/32", vec!["2001:db8::/32"]),
+            ("fe80::/10", vec!["fe80::/10"]),
+            ("::1/128", vec!["::1/128"]),
+            ("::/0", vec!["::/0"]),
+            ("fe80::1: unreachable", vec!["fe80::1"]),
+            ("[::1],[2001:db8::2]", vec!["[::1]", "[2001:db8::2]"]),
+        ];
+        for (input, expected) in positives {
+            assert_eq!(
+                matched_slices(&engine, input),
+                expected,
+                "IPv6 positive case failed for `{input}`"
+            );
+        }
+
+        let negatives = [
+            "20:45:09",
+            "12:34:56",
+            "00:00:00",
+            "23:59:59.123",
+            "std::vec::Vec",
+            "crate::engine::CompiledRuleSet",
+            "foo::bar",
+            "foo::1",
+            "::1foo",
+            "x :: Int",
+            "arr[::1]",
+            "items[::2]",
+            "arr[2001:db8::1]",
+            "aa:bb:cc:dd:ee:ff",
+            "00:1A:2B:3C:4D:5E",
+            "1:2:3:4",
+            "1:2:3:4:5:6:7:8:9",
+            "2001::db8::1",
+            "1:2:3:4:5:6::7:8",
+            "2001:db8::1/129",
+            "2001:db8::1/08",
+            "[::1]:99999",
+            "[2001:db8::1]:65536",
+            "localhost:8080",
+        ];
+        for input in negatives {
+            assert!(
+                matched_slices(&engine, input).is_empty(),
+                "IPv6 should NOT match `{input}`, got {:?}",
+                matched_slices(&engine, input)
+            );
+        }
+    }
+
+    #[test]
+    fn mac_address_positive_and_negative_matches() {
+        let engine = single_rule_engine(PresetGroup::NetworkAndIds, "preset.net.mac");
+
+        assert_eq!(
+            matched_slices(
+                &engine,
+                "link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff"
+            ),
+            vec!["52:54:00:12:34:56", "ff:ff:ff:ff:ff:ff"]
+        );
+        for neg in [
+            "20:45:09",
+            "00:1a:2b:3c:4d:5e:6f",
+            "aa:00:1a:2b:3c:4d:5e",
+            "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+        ] {
+            assert!(
+                matched_slices(&engine, neg).is_empty(),
+                "MAC should NOT match `{neg}`"
+            );
+        }
+    }
+
+    #[test]
+    fn unix_and_powershell_permissions_positive_and_negative_matches() {
+        let unix = single_rule_engine(PresetGroup::FilePermissions, "preset.perm.unix");
+        let ps = single_rule_engine(PresetGroup::FilePermissions, "preset.perm.powershell");
+
+        let unix_positives = [
+            "drwxr-xr-x 2 root root 4096 Dec 28 20:45 data",
+            "-rw-r--r-- 1 root root 1024 Dec 28 20:45 box.sh",
+            "lrwxrwxrwx 1 root root 11 Dec 28 20:45 python -> python3",
+            "crw-rw---- 1 root dialout 4, 64 Dec 28 20:45 ttyS0",
+            "brw-rw---- 1 root disk 8, 0 Dec 28 20:45 sda",
+            "prw-r--r-- 1 user user 0 Dec 28 20:45 fifo",
+            "srwxrwxrwx 1 root root 0 Dec 28 20:45 docker.sock",
+            "drwsr-sr-t 2 root root 4096 Dec 28 20:45 tmp",
+            "-rwsr-xr-x 1 root root 54096 Dec 28 20:45 sudo",
+            "-rwS------ 1 root root 64 Dec 28 20:45 setuid_noexec",
+            "drwxr-xr-T 2 root root 4096 Dec 28 20:45 sticky_noexec",
+            "drwxr-xr-x@ 5 user staff 160 Dec 28 20:45 Desktop",
+            "drwxr-xr-x+ 5 user staff 160 Dec 28 20:45 shared",
+            "-rw-r--r--. 1 root root 100 Dec 28 20:45 selinux.conf",
+            "---------x 1 root root 0 Dec 28 20:45 exec_only",
+        ];
+        for line in unix_positives {
+            let expected = line.split_whitespace().next().unwrap();
+            assert_eq!(
+                matched_slices(&unix, line),
+                vec![expected],
+                "Unix perm should match `{expected}` in `{line}`"
+            );
+        }
+
+        for neg in [
+            "----------",
+            "---------- 1 root root",
+            "-----------",
+            "foo-rw-r--r--",
+            "-rw-r--r--bar",
+            "drwxr-xr-x-",
+            "xrw-r--r--",
+            "drwxr-xr-z",
+        ] {
+            assert!(
+                matched_slices(&unix, neg).is_empty(),
+                "Unix perm should NOT match `{neg}`, got {:?}",
+                matched_slices(&unix, neg)
+            );
+        }
+
+        let ps_positives = [
+            "d-----         2025/2/24     10:30                Documents",
+            "d-r---         2025/2/24     10:30                Desktop",
+            "dar--l         2025/2/24     10:30                Links",
+            "-a----         2025/2/24     10:30           1024 notes.txt",
+            "-a-h--         2025/2/24     10:30            256 .gitignore",
+            "l-----         2025/2/24     10:30                symlink",
+            "lar--l",
+            "-arhs-",
+            "--r---",
+            "---h--",
+            "----s-",
+            "-----l",
+        ];
+        for line in ps_positives {
+            let expected = line.split_whitespace().next().unwrap();
+            assert_eq!(
+                matched_slices(&ps, line),
+                vec![expected],
+                "PowerShell mode should match `{expected}` in `{line}`"
+            );
+        }
+
+        for neg in [
+            "------",
+            "----                 -------------         ------ ----",
+            "D-----",
+            "d------",
+            "foo-a----",
+            "-a----bar",
+            "--a---",
+            "d-x---",
+        ] {
+            assert!(
+                matched_slices(&ps, neg).is_empty(),
+                "PowerShell mode should NOT match `{neg}`, got {:?}",
+                matched_slices(&ps, neg)
+            );
+        }
+    }
+
+    #[test]
+    fn date_and_timestamp_formats_positive_and_negative_matches() {
+        let dates_engine = HighlighterEngine::new(true, &preset_rules(PresetGroup::DatesAndTimes));
+
+        // 1. ISO-8601 timestamps
+        let iso_positives = [
+            "2026-06-15T12:34:56Z",
+            "2026-06-15T12:34:56.123456Z",
+            "2026-06-15T12:34:56+08:00",
+            "2026-06-15T12:34:56-0500",
+            "2026-06-15 12:34:56",
+            "2026-06-15 12:34:56,789",
+            "2026/06/15 12:34:56",
+            "2026/6/5 09:05:01",
+        ];
+        for ts in iso_positives {
+            assert_eq!(
+                matched_slices(&dates_engine, ts),
+                vec![ts],
+                "ISO timestamp should match `{ts}` as one span"
+            );
+        }
+
+        // 2. Numeric dates (`yyyy-MM-dd` and `yyyy/MM/dd`)
+        for (input, expected) in [
+            ("2025-02-24", vec!["2025-02-24"]),
+            ("(2025-02-24)", vec!["2025-02-24"]),
+            ("2026/12/28", vec!["2026/12/28"]),
+            ("2025/2/24", vec!["2025/2/24"]),
+            ("backup-2026-12-28.tar.gz", vec!["2026-12-28"]),
+            ("1999-12-31", vec!["1999-12-31"]),
+        ] {
+            assert_eq!(
+                matched_slices(&dates_engine, input),
+                expected,
+                "Numeric date failed for `{input}`"
+            );
+        }
+
+        // 3. Compact dates (`yyyyMMdd`)
+        for (input, expected) in [
+            ("20261228", vec!["20261228"]),
+            ("20250224", vec!["20250224"]),
+            ("19991231", vec!["19991231"]),
+            ("20000229", vec!["20000229"]),
+            ("backup_20261228.tar.gz", vec!["20261228"]),
+            ("app-20260101.log", vec!["20260101"]),
+            ("20260101,20260102", vec!["20260101", "20260102"]),
+        ] {
+            assert_eq!(
+                matched_slices(&dates_engine, input),
+                expected,
+                "Compact date failed for `{input}`"
+            );
+        }
+
+        // 4. Month-name dates (all 12 months, 3-letter & full, case-insensitive, weekday/time/year forms)
+        let month_positives = [
+            "Mon Dec 28 20:45:09 2026",
+            "Mon Dec  8 20:45:09 2026",
+            "Mon Dec 28 20:45:09 UTC 2026",
+            "Mon Dec 28 20:45:09 +0800 2026",
+            "Mon Dec 28 20:45:09 2026 +0800",
+            "28 Dec, 2026",
+            "Dec 28 20:45:09",
+            "Dec 28 20:45",
+            "Dec 28  2025",
+            "Dec 28, 2026",
+            "December 28, 2026",
+            "Monday, December 28, 2026",
+            "Dec 28",
+            "28 Dec 2026",
+            "28 December 2026",
+            "Mon, 28 Dec 2026 20:45:09 GMT",
+            "Mon, 28 Dec 2026 20:45:09 +0800",
+            "MAR 15",
+            "JUN 04",
+            "15-Mar-2026",
+            "15-MAR-2026 12:34:56",
+            "28/Dec/2026:20:45:09 +0000",
+            "Dec-28-2026",
+            "jan 1",
+            "January 01",
+            "feb 14",
+            "February 28",
+            "mar 3",
+            "March 31",
+            "apr 10",
+            "April 30",
+            "May 5",
+            "may 20",
+            "jun 4",
+            "June 15",
+            "jul 7",
+            "July 4",
+            "aug 8",
+            "August 19",
+            "sep 9",
+            "Sept 10",
+            "September 30",
+            "oct 31",
+            "October 12",
+            "nov 11",
+            "November 25",
+            "dec 25",
+        ];
+        for sample in month_positives {
+            assert_eq!(
+                matched_slices(&dates_engine, sample),
+                vec![sample],
+                "Month-name date should match `{sample}` as a single span"
+            );
+        }
+
+        // Month-name date does NOT swallow log level keyword after time
+        assert_eq!(
+            matched_slices(&dates_engine, "Dec 28 20:45:09 INFO starting"),
+            vec!["Dec 28 20:45:09"]
+        );
+
+        // 5. Negative non-matches across all date rules
+        let negatives = [
+            "12345678",
+            "99991231",
+            "00000101",
+            "20260001",
+            "20261301",
+            "20260100",
+            "20260132",
+            "20260230",
+            "20260431",
+            "202612281",
+            "120261228",
+            "0x20261228",
+            "dead20261228",
+            "20261228beef",
+            "a29f788aab53",
+            "2025-13-01",
+            "2025-02-30",
+            "2025-04-31",
+            "1234-05-06",
+            "12025-02-24",
+            "2025-02-240",
+            "2026-06-15T25:00:00Z",
+            "5.10.234-1",
+            "may be",
+            "step 3 may fail",
+            "exit code 1 may indicate error",
+            "Dec 32",
+            "Jun 00",
+            "Mar 15px",
+            "myDec 28",
+            "feature-may-1",
+            "Dec 2026",
+            "20:45:09",
+        ];
+        for neg in negatives {
+            assert!(
+                matched_slices(&dates_engine, neg).is_empty(),
+                "Date rules should NOT match `{neg}`, got {:?}",
+                matched_slices(&dates_engine, neg)
+            );
+        }
+    }
+
+    #[test]
+    fn http_status_strict_boundaries_prevent_false_positives() {
+        let engine = HighlighterEngine::new(true, &preset_rules(PresetGroup::HttpStatus));
+
+        for (input, expected) in [
+            ("HTTP/1.1 200 OK", vec!["200"]),
+            ("HTTP/2 204", vec!["204"]),
+            ("status=404", vec!["404"]),
+            ("status: 429", vec!["429"]),
+            ("ERROR: upstream 502", vec!["502"]),
+            ("[500] (503)", vec!["500", "503"]),
+            ("200 201 204", vec!["200", "201", "204"]),
+        ] {
+            assert_eq!(
+                matched_slices(&engine, input),
+                expected,
+                "HTTP status positive failed for `{input}`"
+            );
+        }
+
+        for neg in [
+            "5.10.234-1",
+            "5.10.200-1",
+            "142.249.36.198",
+            "10.0.200.1",
+            "src/main.rs:204",
+            "app.py:404",
+            "server.go:500",
+            "512 MB",
+            "443",
+            "234",
+            "256",
+            "0.200",
+            "200%",
+            "500ms",
+            "/api/404",
+            "sha-512",
+            "404.html",
+        ] {
+            assert!(
+                matched_slices(&engine, neg).is_empty(),
+                "HTTP status should NOT match `{neg}`, got {:?}",
+                matched_slices(&engine, neg)
+            );
+        }
+    }
+
+    #[test]
+    fn priority_overlaps_preserve_composite_tokens_and_cjk_capture_offsets() {
+        let engine = HighlighterEngine::new(true, &default_preset_rules());
+
+        // URL beats embedded IPv4, port, date, and HTTP status
+        assert_eq!(
+            matched_slices(&engine, "See https://10.0.0.1:8080/logs/2026-06-15/404."),
+            vec!["https://10.0.0.1:8080/logs/2026-06-15/404"]
+        );
+
+        // Bracketed IPv6 URL stays one single URL span
+        assert_eq!(
+            matched_slices(&engine, "curl https://[2001:db8::1]:8443/health"),
+            vec!["https://[2001:db8::1]:8443/health"]
+        );
+
+        // IPv6 beats IPv4 inside IPv4-mapped IPv6
+        assert_eq!(
+            matched_slices(&engine, "peer ::ffff:192.0.2.128 connected"),
+            vec!["::ffff:192.0.2.128"]
+        );
+
+        // UUID beats compact yyyyMMdd date in its first 8 hex digits
+        assert_eq!(
+            matched_slices(&engine, "id=20261228-e29b-41d4-a716-446655440000"),
+            vec!["20261228-e29b-41d4-a716-446655440000"]
+        );
+
+        // IPv4:port beats HTTP status on port 404/500/200
+        assert_eq!(
+            matched_slices(&engine, "dial 10.0.200.1:404 failed"),
+            vec!["10.0.200.1:404"]
+        );
+
+        // CJK multi-byte row with `(?P<hl>...)` capture rules maps terminal columns accurately
+        let cjk = "日期2026-12-28地址10.0.0.1完毕";
+        // 日(0..2) 期(2..4) 2026-12-28(4..14) 地(14..16) 址(16..18) 10.0.0.1(18..26) 完(26..28) 毕(28..30)
+        let col_map = build_col_map(cjk);
+        let mut spans = Vec::new();
+        engine.highlight_row(cjk, Some(&col_map), &mut spans);
+        assert_eq!(spans.len(), 2);
+        assert_eq!((spans[0].start_col, spans[0].end_col), (4, 14));
+        assert_eq!((spans[1].start_col, spans[1].end_col), (18, 26));
+    }
+
+    #[test]
+    fn legacy_saved_config_migrates_cleanly_without_clobbering_user_edits() {
+        // Simulate a v2.0.2 (legacy v1) saved config without `builtin_version`
+        let legacy_json = serde_json::json!({
+            "enabled": true,
+            "rules": [
+                {
+                    "id": "preset.http.2xx",
+                    "name": "HTTP 2xx",
+                    "pattern": LEGACY_HTTP_2XX_PATTERN,
+                    "kind": "regex",
+                    "case_insensitive": false,
+                    "whole_word": false,
+                    "fg": { "r": 52, "g": 211, "b": 153 },
+                    "bg": null,
+                    "bold": false,
+                    "italic": false,
+                    "underline": false,
+                    "priority": 70,
+                    "enabled": true
+                },
+                {
+                    "id": "preset.http.4xx",
+                    "name": "HTTP 4xx",
+                    "pattern": r"\b404\b",
+                    "kind": "regex",
+                    "case_insensitive": false,
+                    "whole_word": false,
+                    "fg": { "r": 251, "g": 191, "b": 36 },
+                    "bg": null,
+                    "bold": true,
+                    "italic": false,
+                    "underline": false,
+                    "priority": 65,
+                    "enabled": false
+                },
+                {
+                    "id": "preset.net.ipv4",
+                    "name": "IPv4",
+                    "pattern": LEGACY_IPV4_PATTERN,
+                    "kind": "regex",
+                    "case_insensitive": false,
+                    "whole_word": false,
+                    "fg": { "r": 45, "g": 212, "b": 191 },
+                    "bg": null,
+                    "bold": false,
+                    "italic": false,
+                    "underline": false,
+                    "priority": 85,
+                    "enabled": true
+                },
+                {
+                    "id": "preset.net.timestamp",
+                    "name": "ISO Timestamp",
+                    "pattern": LEGACY_TIMESTAMP_PATTERN,
+                    "kind": "regex",
+                    "case_insensitive": false,
+                    "whole_word": false,
+                    "fg": { "r": 148, "g": 163, "b": 184 },
+                    "bg": null,
+                    "bold": false,
+                    "italic": false,
+                    "underline": false,
+                    "priority": 95,
+                    "enabled": true
+                },
+                {
+                    "id": "preset.git.removed",
+                    "name": "Git Diff Removed",
+                    "pattern": LEGACY_GIT_REMOVED_PATTERN,
+                    "kind": "regex",
+                    "case_insensitive": false,
+                    "whole_word": false,
+                    "fg": { "r": 251, "g": 113, "b": 133 },
+                    "bg": null,
+                    "bold": false,
+                    "italic": false,
+                    "underline": false,
+                    "priority": 115,
+                    "enabled": true
+                },
+                {
+                    "id": "custom.rule.1",
+                    "name": "My Custom",
+                    "pattern": "DEPLOY_OK",
+                    "kind": "keyword",
+                    "case_insensitive": true,
+                    "whole_word": true,
+                    "fg": { "r": 96, "g": 165, "b": 250 },
+                    "bg": null,
+                    "bold": true,
+                    "italic": false,
+                    "underline": false,
+                    "priority": 12,
+                    "enabled": true
+                }
+            ]
+        })
+        .to_string();
+
+        let mut table = toml::map::Map::new();
+        table.insert("enabled".to_string(), toml::Value::Boolean(true));
+        table.insert("config_json".to_string(), toml::Value::String(legacy_json));
+        let migrated = HighlighterConfig::from_toml(Some(&toml::Value::Table(table)));
+
+        assert_eq!(migrated.builtin_version, CURRENT_BUILTIN_VERSION);
+
+        // Unmodified legacy HTTP 2xx upgraded and reprioritized
+        let http2 = migrated
+            .rules
+            .iter()
+            .find(|r| r.id == "preset.http.2xx")
+            .unwrap();
+        assert_eq!(http2.pattern, HTTP_2XX_PATTERN);
+        assert_eq!(http2.priority, 84);
+
+        // User-customized HTTP 4xx pattern AND disabled state preserved untouched
+        let http4 = migrated
+            .rules
+            .iter()
+            .find(|r| r.id == "preset.http.4xx")
+            .unwrap();
+        assert_eq!(http4.pattern, r"\b404\b");
+        assert!(!http4.enabled);
+
+        // Unmodified legacy IPv4 upgraded
+        let ipv4 = migrated
+            .rules
+            .iter()
+            .find(|r| r.id == "preset.net.ipv4")
+            .unwrap();
+        assert_eq!(ipv4.pattern, IPV4_PATTERN);
+        assert_eq!(ipv4.priority, 62);
+
+        // Unmodified legacy Git Diff Removed hardened and disabled by default
+        let git_rem = migrated
+            .rules
+            .iter()
+            .find(|r| r.id == "preset.git.removed")
+            .unwrap();
+        assert_eq!(git_rem.pattern, GIT_REMOVED_PATTERN);
+        assert!(!git_rem.enabled);
+
+        // Custom user rule preserved intact
+        assert!(migrated.rules.iter().any(|r| r.id == "custom.rule.1"));
+
+        // Newly added built-in rules appended cleanly
+        for new_id in [
+            "preset.net.ipv6",
+            "preset.net.mac",
+            "preset.date.month_name",
+            "preset.date.numeric",
+            "preset.date.compact",
+            "preset.perm.unix",
+            "preset.perm.powershell",
+        ] {
+            assert!(
+                migrated.rules.iter().any(|r| r.id == new_id && r.enabled),
+                "migrated config should include enabled {new_id}"
+            );
+        }
+
+        // Once migrated to v2, deleting a rule persists and is NOT resurrected on reload
+        let mut after_delete = migrated;
+        after_delete.rules.retain(|r| r.id != "preset.net.ipv6");
+        let saved = after_delete.to_toml();
+        let reloaded = HighlighterConfig::from_toml(Some(&saved));
+        assert!(!reloaded.rules.iter().any(|r| r.id == "preset.net.ipv6"));
+
+        // An intentionally empty legacy config stays empty
+        let empty_legacy = r#"{"enabled":true,"rules":[]}"#;
+        let restored_empty = HighlighterConfig::from_json_str(empty_legacy).unwrap();
+        assert_eq!(restored_empty.rules, [] as [HighlightRule; 0]);
+        assert_eq!(restored_empty.builtin_version, CURRENT_BUILTIN_VERSION);
     }
 
     #[test]
