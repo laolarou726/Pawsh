@@ -7467,7 +7467,7 @@ dependencies = [
  "gpui-kit",
  "hex",
  "md-5 0.11.0",
- "num-bigint 0.4.8",
+ "num-bigint 0.5.1",
  "parking_lot 0.13.0",
  "pawsh-core",
  "pawsh-plugin-api",
