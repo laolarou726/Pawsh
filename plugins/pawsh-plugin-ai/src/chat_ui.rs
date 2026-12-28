@@ -717,50 +717,58 @@ fn render_conversation_timeline(
     let list_sink = Rc::clone(sink);
     let item_gap = m.form_field_gap + 4.0;
 
-    DynamicList::new("ai-chat-messages-scroll", total_items, move |idx, _, _| {
-        let is_last = idx + 1 == total_items;
-        let inner = if let Some(turn) = turns_rc.get(idx) {
-            render_chat_turn_bubble(
-                idx,
-                turn,
-                &expanded_rc,
-                &bubble_ctx,
-                &comp_copy,
-                motion,
-                &list_sink,
-            )
-        } else if let Some(ref stream_data) = stream_rc {
-            render_streaming_assistant_bubble(
-                &stream_data.0,
-                stream_data.1.as_ref(),
-                &expanded_rc,
-                &bubble_ctx,
-                &comp_copy,
-                motion,
-                &list_sink,
-            )
-        } else {
-            return div().into_any_element();
-        };
+    // Wrap the scrollable `DynamicList` in a non-scroll container so Taffy's
+    // `flex_col` intrinsic sizing honors `max_h(380)` instead of inflating the
+    // surrounding chat section with blank space.
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .child(
+            DynamicList::new("ai-chat-messages-scroll", total_items, move |idx, _, _| {
+                let is_last = idx + 1 == total_items;
+                let inner = if let Some(turn) = turns_rc.get(idx) {
+                    render_chat_turn_bubble(
+                        idx,
+                        turn,
+                        &expanded_rc,
+                        &bubble_ctx,
+                        &comp_copy,
+                        motion,
+                        &list_sink,
+                    )
+                } else if let Some(ref stream_data) = stream_rc {
+                    render_streaming_assistant_bubble(
+                        &stream_data.0,
+                        stream_data.1.as_ref(),
+                        &expanded_rc,
+                        &bubble_ctx,
+                        &comp_copy,
+                        motion,
+                        &list_sink,
+                    )
+                } else {
+                    return div().into_any_element();
+                };
 
-        let mut wrap = div().w_full().min_w(ui_rem(0.0)).child(inner);
-        if !is_last {
-            wrap = wrap.pb(ui_rem(item_gap));
-        }
-        wrap.into_any_element()
-    })
-    .alignment(ListAlignment::Bottom)
-    .follow_mode(FollowMode::Tail)
-    .append_only(true)
-    .sizing_behavior(ListSizingBehavior::Infer)
-    .estimated_item_height(ui_rem(104.0))
-    .reset_key(conv_reset_key)
-    .layout_key(layout_key)
-    .tail_key(tail_key)
-    .w_full()
-    .min_w(ui_rem(0.0))
-    .max_h(ui_rem(380.0))
-    .into_any_element()
+                let mut wrap = div().w_full().min_w(ui_rem(0.0)).child(inner);
+                if !is_last {
+                    wrap = wrap.pb(ui_rem(item_gap));
+                }
+                wrap.into_any_element()
+            })
+            .alignment(ListAlignment::Bottom)
+            .follow_mode(FollowMode::Tail)
+            .append_only(true)
+            .sizing_behavior(ListSizingBehavior::Infer)
+            .estimated_item_height(ui_rem(104.0))
+            .reset_key(conv_reset_key)
+            .layout_key(layout_key)
+            .tail_key(tail_key)
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .max_h(ui_rem(380.0)),
+        )
+        .into_any_element()
 }
 
 fn render_chat_turn_bubble(

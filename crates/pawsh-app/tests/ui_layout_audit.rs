@@ -14863,4 +14863,297 @@ mod p61_audit {
             }
         }
     }
+
+    #[cfg(feature = "plugin-ai")]
+    #[gpui_kit::test]
+    fn ai_settings_pricing_and_scroll_cards_do_not_inflate_blank_space(cx: &mut TestAppContext) {
+        use gpui_kit::{InteractiveElement, Size, StatefulInteractiveElement};
+        use pawsh_core::PluginId;
+        use pawsh_plugin_ai::{
+            AiConfig, AiOverlayMode, AiProviderKind, AiUiState, ModelInfo, ModelPricing, PLUGIN_ID,
+            agent::{AgentAuditEntry, AgentAuditEntrySpec, AgentStepKind, AgentUserDecision},
+            overlay::{AiOverlaySnapshot, render_ai_drawer},
+            safety::CommandHazardLevel,
+            settings_tab::{AiSettingsSnapshot, render_settings_tab},
+        };
+
+        struct AiSettingsScrollHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            ui_scale: f32,
+            snap: AiSettingsSnapshot,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            tab_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for AiSettingsScrollHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0 * self.ui_scale));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(900.0), px(720.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: true,
+                    active_settings_tab: Some(pawsh_plugin_ai::TAB_AI),
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let tb = Rc::clone(&self.tab_bounds);
+                div()
+                    .id("ai-settings-audit-scroll")
+                    .w(px(760.0))
+                    .h(px(700.0))
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .min_w(px(0.0))
+                            .child(render_settings_tab(&self.snap, &view, &sink))
+                            .child(
+                                canvas(move |b, _, _| *tb.borrow_mut() = Some(b), |_, (), _, _| {})
+                                    .absolute()
+                                    .inset_0(),
+                            ),
+                    )
+            }
+        }
+
+        struct AiAgentDrawerAuditHarness {
+            locale: Locale,
+            theme: Arc<ResolvedTheme>,
+            snap: AiOverlaySnapshot,
+            commands: CommandRegistry,
+            services: ServiceRegistry,
+            content_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+        }
+
+        impl Render for AiAgentDrawerAuditHarness {
+            fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                window.set_rem_size(px(16.0));
+                let i18n = make_i18n(self.locale);
+                let motion = MotionPolicy::instant();
+                let term_cfg = TerminalSettings::default();
+                let sink = host_action_sink(|_, _, _| {});
+
+                let view = WorkspaceRenderView {
+                    window_id: WindowId::new(),
+                    theme: &self.theme,
+                    i18n: &i18n,
+                    motion: &motion,
+                    system_tone: ThemeTone::Dark,
+                    system_accent: Some(RgbColor::from_u32(0x38BDF8)),
+                    terminal_settings: &term_cfg,
+                    active_sessions_display: pawsh_config::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: size(px(460.0), px(720.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &self.commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &self.services,
+                };
+
+                let cb = Rc::clone(&self.content_bounds);
+                div().w(px(460.0)).h(px(720.0)).child(
+                    div()
+                        .relative()
+                        .h(px(720.0))
+                        .child(render_ai_drawer(&self.snap, 1.0, &view, &sink))
+                        .child(
+                            canvas(move |b, _, _| *cb.borrow_mut() = Some(b), |_, (), _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        ),
+                )
+            }
+        }
+
+        global_i18n().register_bundles(&PluginId::from(PLUGIN_ID), pawsh_plugin_ai::i18n::BUNDLES);
+
+        let measure_tab = |cx: &mut TestAppContext,
+                           locale: Locale,
+                           ui_scale: f32,
+                           extra_prices: usize,
+                           fetched_model_count: usize|
+         -> Size<Pixels> {
+            let mut cfg = AiConfig::default();
+            for i in 0..extra_prices {
+                cfg.model_prices
+                    .insert(format!("custom-model-{i:03}"), ModelPricing::new(1.0, 2.0));
+            }
+            let mut ui = AiUiState::default();
+            if fetched_model_count > 0 {
+                ui.fetched_models.insert(
+                    AiProviderKind::OpenAi,
+                    (0..fetched_model_count)
+                        .map(|i| ModelInfo {
+                            id: format!("model-{i:03}"),
+                            display_name: None,
+                        })
+                        .collect(),
+                );
+            }
+            let snap = AiSettingsSnapshot::capture(&cfg, &ui);
+            let theme = Arc::new(
+                (*make_dark_acrylic_theme())
+                    .clone()
+                    .with_ui_preferences(ui_scale, false),
+            );
+            let tab_bounds = Rc::new(RefCell::new(None));
+            let win = cx.open_window(size(px(900.0), px(720.0)), {
+                let tab_bounds = Rc::clone(&tab_bounds);
+                move |_, _| AiSettingsScrollHarness {
+                    locale,
+                    theme,
+                    ui_scale,
+                    snap,
+                    commands: CommandRegistry::new(),
+                    services: ServiceRegistry::new(),
+                    tab_bounds,
+                }
+            });
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+            })
+            .expect("draw ai settings scroll harness");
+            tab_bounds.borrow().expect("tab bounds measured").size
+        };
+
+        for (locale, ui_scale) in [
+            (Locale::ZhCn, 1.0_f32),
+            (Locale::En, 1.0_f32),
+            (Locale::ZhCn, 1.5_f32),
+        ] {
+            // 1. Default pricing table (22 entries) vs +40 extra custom pricing entries:
+            //    pricing list is capped at max_h(196), so adding 40 rows must NOT inflate card height!
+            let base = measure_tab(cx, locale, ui_scale, 0, 0);
+            let many_prices = measure_tab(cx, locale, ui_scale, 40, 0);
+            let base_h = f32::from(base.height);
+            let many_prices_h = f32::from(many_prices.height);
+            assert!(
+                (many_prices_h - base_h).abs() <= 1.0,
+                "[{locale:?} scale={ui_scale}] pricing card inflated with extra rows: base={base_h:.1}px many={many_prices_h:.1}px"
+            );
+            assert!(
+                f32::from(base.width) <= 761.0,
+                "[{locale:?} scale={ui_scale}] settings tab overflowed width: {:.1}px",
+                f32::from(base.width)
+            );
+            // Sanity bound: without the Taffy VirtualList blank-block bug (~600px+ extra),
+            // the full AI settings page height at 1.0x scale stays compact (< 2600px).
+            if (ui_scale - 1.0).abs() < 0.01 {
+                assert!(
+                    base_h < 2600.0,
+                    "[{locale:?}] AI settings tab height unexpectedly inflated: {base_h:.1}px"
+                );
+            }
+
+            // 2. Fetched models picker: 2 models shrink-wrap smaller than 16/60 models,
+            //    and 16 vs 60 models must produce identical clamped height (max_h(148))!
+            let two_models = f32::from(measure_tab(cx, locale, ui_scale, 0, 2).height);
+            let sixteen_models = f32::from(measure_tab(cx, locale, ui_scale, 0, 16).height);
+            let sixty_models = f32::from(measure_tab(cx, locale, ui_scale, 0, 60).height);
+            assert!(
+                two_models < sixteen_models,
+                "[{locale:?} scale={ui_scale}] 2-model picker should shrink-wrap smaller than 16-model picker: {two_models:.1} vs {sixteen_models:.1}"
+            );
+            assert!(
+                (sixty_models - sixteen_models).abs() <= 1.0,
+                "[{locale:?} scale={ui_scale}] fetched models card inflated beyond max_h: 16={sixteen_models:.1}px 60={sixty_models:.1}px"
+            );
+        }
+
+        // 3. Agent audit log drawer renders cleanly with 30 entries expanded (no overflow/panic)
+        let cfg = AiConfig::default();
+        let redactor = cfg.build_redactor();
+        let mut ui = AiUiState {
+            drawer_open: true,
+            mode: AiOverlayMode::Agent,
+            audit_expanded: true,
+            ..AiUiState::default()
+        };
+        for idx in 1..=30 {
+            ui.audit_entries.push(AgentAuditEntry::new_redacted(
+                AgentAuditEntrySpec {
+                    run_id: "run-scroll-audit",
+                    step_index: idx,
+                    step_kind: AgentStepKind::RunCommand,
+                    target: "echo ok",
+                    rationale: "Check status",
+                    hazard_level: CommandHazardLevel::Safe,
+                    env_tag: "LOCAL",
+                    decision: AgentUserDecision::Approved,
+                    outcome: "ok (exit 0)",
+                    exit_code: Some(0),
+                    extra_redacted_count: 0,
+                },
+                &redactor,
+            ));
+        }
+        let drawer_snap = AiOverlaySnapshot::capture(&cfg, &ui);
+        let content_bounds = Rc::new(RefCell::new(None));
+        let win = cx.open_window(size(px(460.0), px(720.0)), {
+            let content_bounds = Rc::clone(&content_bounds);
+            move |_, _| AiAgentDrawerAuditHarness {
+                locale: Locale::ZhCn,
+                theme: make_dark_acrylic_theme(),
+                snap: drawer_snap,
+                commands: CommandRegistry::new(),
+                services: ServiceRegistry::new(),
+                content_bounds,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .expect("draw agent drawer audit harness");
+        let db = content_bounds.borrow().expect("drawer bounds measured");
+        assert!(f32::from(db.size.height) <= 721.0);
+    }
 }

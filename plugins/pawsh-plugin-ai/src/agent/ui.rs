@@ -1018,73 +1018,78 @@ fn render_audit_log_card(
         );
         let comp_copy = *ct;
         let radius_sm = m.radius_sm;
+        // Wrap the scrollable `VirtualList` in a non-scroll container so Taffy's
+        // `flex_col` intrinsic sizing honors `max_h(160)` instead of inflating the
+        // audit disclosure card with blank space.
         content = content.child(
-            VirtualList::uniform_measured_item(
-                "ai-audit-list-scroll",
-                rows.len(),
-                move |idx, _, _| {
-                    let Some(entry) = rows.get(idx) else {
-                        return div().into_any_element();
-                    };
-                    div()
-                        .id(("ai-audit-row", idx))
-                        .w_full()
-                        .min_w(ui_rem(0.0))
-                        .px(ui_rem(6.0))
-                        .py(ui_rem(4.0))
-                        .rounded(ui_rem(radius_sm))
-                        .bg(comp_copy.control_bg)
-                        .border_1()
-                        .border_color(border_col)
-                        .flex()
-                        .flex_col()
-                        .gap(ui_rem(2.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .overflow_hidden()
-                                .flex()
-                                .items_center()
-                                .gap(ui_rem(4.0))
-                                .child(
-                                    Badge::new(entry.decision_label.clone(), &comp_copy)
-                                        .tone(entry.decision_tone)
-                                        .size(ControlSize::Xs),
-                                )
-                                .child(
-                                    Badge::new(entry.hazard_label.clone(), &comp_copy)
-                                        .tone(entry.hazard_tone)
-                                        .size(ControlSize::Xs),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(ui_rem(0.0))
-                                        .text_size(ui_rem(10.0))
-                                        .text_color(muted_color)
-                                        .truncate()
-                                        .child(entry.meta.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w(ui_rem(0.0))
-                                .text_size(ui_rem(10.5))
-                                .font_family("monospace")
-                                .text_color(comp_copy.text)
-                                .truncate()
-                                .child(entry.target.clone()),
-                        )
-                        .into_any_element()
-                },
-            )
-            .sizing_behavior(ListSizingBehavior::Infer)
-            .row_gap(ui_rem(4.0))
-            .motion(motion)
-            .w_full()
-            .min_w(ui_rem(0.0))
-            .max_h(ui_rem(160.0)),
+            div().w_full().min_w(ui_rem(0.0)).child(
+                VirtualList::uniform_measured_item(
+                    "ai-audit-list-scroll",
+                    rows.len(),
+                    move |idx, _, _| {
+                        let Some(entry) = rows.get(idx) else {
+                            return div().into_any_element();
+                        };
+                        div()
+                            .id(("ai-audit-row", idx))
+                            .w_full()
+                            .min_w(ui_rem(0.0))
+                            .px(ui_rem(6.0))
+                            .py(ui_rem(4.0))
+                            .rounded(ui_rem(radius_sm))
+                            .bg(comp_copy.control_bg)
+                            .border_1()
+                            .border_color(border_col)
+                            .flex()
+                            .flex_col()
+                            .gap(ui_rem(2.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .gap(ui_rem(4.0))
+                                    .child(
+                                        Badge::new(entry.decision_label.clone(), &comp_copy)
+                                            .tone(entry.decision_tone)
+                                            .size(ControlSize::Xs),
+                                    )
+                                    .child(
+                                        Badge::new(entry.hazard_label.clone(), &comp_copy)
+                                            .tone(entry.hazard_tone)
+                                            .size(ControlSize::Xs),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(ui_rem(0.0))
+                                            .text_size(ui_rem(10.0))
+                                            .text_color(muted_color)
+                                            .truncate()
+                                            .child(entry.meta.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w(ui_rem(0.0))
+                                    .text_size(ui_rem(10.5))
+                                    .font_family("monospace")
+                                    .text_color(comp_copy.text)
+                                    .truncate()
+                                    .child(entry.target.clone()),
+                            )
+                            .into_any_element()
+                    },
+                )
+                .sizing_behavior(ListSizingBehavior::Infer)
+                .row_gap(ui_rem(4.0))
+                .motion(motion)
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .max_h(ui_rem(160.0)),
+            ),
         );
     }
 

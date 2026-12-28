@@ -18,7 +18,7 @@ use crate::providers::model_omits_temperature;
 use crate::state::{AiFeedback, AiInputFocus, AiInputs, AiMessage, AiOverlayMode, AiUiState};
 use gpui_kit::{
     AnyElement, FontWeight, IntoElement, ListSizingBehavior, ParentElement, SharedString, Styled,
-    div, px,
+    div,
 };
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
@@ -85,65 +85,90 @@ fn dispatch(
     }
 }
 
+fn settings_section(header: impl IntoElement, body: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(6.0))
+        .child(header)
+        .child(body)
+        .into_any_element()
+}
+
 pub fn render_settings_tab(
     snap: &AiSettingsSnapshot,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let ct = &view.theme.components;
+    let m = view.density();
     let motion = view.effective_motion();
     let cfg = &snap.config;
     let provider = cfg.provider;
     let shortcut = platform_ai_shortcut();
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
+    };
 
-    let mut root = div().w_full().flex().flex_col().gap(px(14.0)).child(
-        Card::new(ct).gap(8.0).motion(motion).child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(ui_rem(180.0))
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(px(6.0))
-                        .child(
-                            Badge::new(shortcut, ct)
-                                .tone(Tone::Accent)
-                                .size(ControlSize::Xs),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(ui_rem(120.0))
-                                .text_size(ui_rem(11.5))
-                                .text_color(ct.text_muted)
-                                .child(view.fmt(AiKey::settings_quick_tip(shortcut))),
-                        ),
-                )
-                .child(
-                    Button::new(
-                        "ai-settings-open-assistant",
-                        view.msg(AiKey::ActionOpenAssistant),
-                        ct,
+    let mut root = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .flex_col()
+        .gap(ui_rem(14.0))
+        .child(
+            Card::new(ct).gap(8.0).motion(motion).child(
+                div()
+                    .w_full()
+                    .min_w(ui_rem(0.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .gap(ui_rem(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(ui_rem(180.0))
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(ui_rem(6.0))
+                            .child(
+                                Badge::new(shortcut, ct)
+                                    .tone(Tone::Accent)
+                                    .size(ControlSize::Xs),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(ui_rem(120.0))
+                                    .text_size(ui_rem(11.5))
+                                    .text_color(muted_color)
+                                    .child(view.fmt(AiKey::settings_quick_tip(shortcut))),
+                            ),
                     )
-                    .variant(ButtonVariant::Primary)
-                    .size(ControlSize::Sm)
-                    .icon(IconName::Sparkles)
-                    .motion(motion)
-                    .on_click(dispatch(
-                        sink,
-                        AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
-                    )),
-                ),
-        ),
-    );
+                    .child(
+                        Button::new(
+                            "ai-settings-open-assistant",
+                            view.msg(AiKey::ActionOpenAssistant),
+                            ct,
+                        )
+                        .variant(ButtonVariant::Primary)
+                        .size(ControlSize::Sm)
+                        .icon(IconName::Sparkles)
+                        .motion(motion)
+                        .on_click(dispatch(
+                            sink,
+                            AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
+                        )),
+                    ),
+            ),
+        );
 
     if let Some(fb) = &snap.feedback {
         let (msg, tone) = match fb {
@@ -162,10 +187,11 @@ pub fn render_settings_tab(
     // Section 1: Provider Profile
     let mut provider_chips = div()
         .w_full()
+        .min_w(ui_rem(0.0))
         .flex()
         .items_center()
         .flex_wrap()
-        .gap(px(6.0));
+        .gap(ui_rem(6.0));
     for (pidx, &p) in AiProviderKind::ALL.iter().enumerate() {
         provider_chips = provider_chips.child(
             Chip::new(
@@ -233,12 +259,6 @@ pub fn render_settings_tab(
             })
     };
 
-    let m = view.density();
-    let muted_color = if ct.high_contrast {
-        ct.text
-    } else {
-        ct.text_muted
-    };
     let fetch_label = if snap.fetching_models {
         view.msg(AiKey::StatusFetchingModels)
     } else {
@@ -294,6 +314,8 @@ pub fn render_settings_tab(
     if provider == AiProviderKind::OpenAiCompatible {
         provider_card = provider_card.child(
             div()
+                .w_full()
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(11.0))
                 .text_color(muted_color)
                 .child(view.msg(AiKey::HintOpenAiCompatUrl)),
@@ -301,10 +323,14 @@ pub fn render_settings_tab(
     }
 
     root = root
-        .child(SectionHeader::new(view.msg(AiKey::SectionProvider), ct))
-        .child(provider_card)
-        .child(SectionHeader::new(view.msg(AiKey::SectionLimits), ct))
-        .child(render_limits_settings_card(snap, view, m, ct, motion, sink));
+        .child(settings_section(
+            SectionHeader::new(view.msg(AiKey::SectionProvider), ct),
+            provider_card,
+        ))
+        .child(settings_section(
+            SectionHeader::new(view.msg(AiKey::SectionLimits), ct),
+            render_limits_settings_card(snap, view, m, ct, motion, sink),
+        ));
 
     // Section 2: OS Keychain Credentials (Set / Test / Clear)
     let (key_badge_label, key_badge_tone) = if !provider.supports_api_key() {
@@ -325,11 +351,12 @@ pub fn render_settings_tab(
     let mut cred_card = Card::new(ct).gap(10.0).motion(motion).child(
         div()
             .w_full()
+            .min_w(ui_rem(0.0))
             .flex()
             .items_center()
             .justify_between()
             .flex_wrap()
-            .gap(px(6.0))
+            .gap(ui_rem(6.0))
             .child(
                 Badge::new(key_badge_label, ct)
                     .tone(key_badge_tone)
@@ -383,7 +410,13 @@ pub fn render_settings_tab(
         view.msg(AiKey::ActionTestKey)
     };
 
-    let mut key_actions = div().flex().items_center().flex_wrap().gap(px(6.0));
+    let mut key_actions = div()
+        .w_full()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(ui_rem(6.0));
     if provider.supports_api_key() {
         key_actions = key_actions.child(
             Button::new("ai-btn-set-key", view.msg(AiKey::ActionSetKey), ct)
@@ -417,14 +450,15 @@ pub fn render_settings_tab(
 
     cred_card = cred_card.child(key_actions);
 
-    root = root
-        .child(SectionHeader::new(view.msg(AiKey::SectionCredentials), ct))
-        .child(cred_card);
+    root = root.child(settings_section(
+        SectionHeader::new(view.msg(AiKey::SectionCredentials), ct),
+        cred_card,
+    ));
 
     // Section 3: Context & Safety Preferences
     root = root
-        .child(SectionHeader::new(view.msg(AiKey::SectionContext), ct))
-        .child(
+        .child(settings_section(
+            SectionHeader::new(view.msg(AiKey::SectionContext), ct),
             SettingsGroup::new(ct)
                 .motion(motion)
                 .child(
@@ -469,17 +503,23 @@ pub fn render_settings_tab(
                     .motion(motion)
                     .on_toggle(dispatch(sink, AiMessage::ToggleAllowHttp)),
                 ),
-        )
-        .child(SectionHeader::new(view.msg(AiKey::SectionPricing), ct))
-        .child(render_pricing_settings_card(
-            snap, view, m, ct, motion, sink,
         ))
-        .child(SectionHeader::new(view.msg(AiKey::SectionRedaction), ct))
-        .child(render_redaction_settings_card(snap, view, ct, motion, sink))
-        .child(SectionHeader::new(view.msg(AiAgentKey::SectionAgent), ct))
-        .child(render_agent_settings_card(snap, view, m, ct, motion, sink))
-        .child(SectionHeader::new(view.msg(AiAgentKey::SectionMcp), ct))
-        .child(render_mcp_settings_card(snap, view, m, ct, motion, sink))
+        .child(settings_section(
+            SectionHeader::new(view.msg(AiKey::SectionPricing), ct),
+            render_pricing_settings_card(snap, view, m, ct, motion, sink),
+        ))
+        .child(settings_section(
+            SectionHeader::new(view.msg(AiKey::SectionRedaction), ct),
+            render_redaction_settings_card(snap, view, ct, motion, sink),
+        ))
+        .child(settings_section(
+            SectionHeader::new(view.msg(AiAgentKey::SectionAgent), ct),
+            render_agent_settings_card(snap, view, m, ct, motion, sink),
+        ))
+        .child(settings_section(
+            SectionHeader::new(view.msg(AiAgentKey::SectionMcp), ct),
+            render_mcp_settings_card(snap, view, m, ct, motion, sink),
+        ))
         .child(
             div().w_full().flex().justify_end().child(
                 Button::new("ai-btn-reset", view.msg(AiKey::ActionResetDefaults), ct)
@@ -834,11 +874,16 @@ fn render_fetched_models_picker(
         .gap(ui_rem(m.form_field_gap))
         .child(
             div()
+                .w_full()
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(10.5))
                 .text_color(muted_color)
                 .child(view.fmt(AiKey::models_available_count(snap.fetched_models.len()))),
         )
-        .child(models_list)
+        // Wrap the scrollable `VirtualList` in a non-scroll container so Taffy's
+        // `flex_col` intrinsic sizing honors `max_h` instead of inflating parent
+        // cards with unclamped `flex_basis` blank space.
+        .child(div().w_full().min_w(ui_rem(0.0)).child(models_list))
         .into_any_element()
 }
 
@@ -980,6 +1025,8 @@ fn render_limits_settings_card(
     if model_omits_temperature(provider, &profile.model) {
         temp_col = temp_col.child(
             div()
+                .w_full()
+                .min_w(ui_rem(0.0))
                 .text_size(ui_rem(10.5))
                 .text_color(muted_color)
                 .child(view.msg(AiKey::HintReasoningTempOmitted)),
@@ -1230,7 +1277,10 @@ fn render_pricing_settings_card(
                 .child(view.msg(AiKey::PricingOverview)),
         )
         .child(editor_form)
-        .child(pricing_list)
+        // Wrap the scrollable `VirtualList` in a non-scroll container so Taffy's
+        // `flex_col` intrinsic sizing honors `max_h(196)` instead of adding the full
+        // unclamped 22+ row `flex_basis` as empty blank space below the reset button.
+        .child(div().w_full().min_w(ui_rem(0.0)).child(pricing_list))
         .child(
             div().w_full().flex().justify_end().child(
                 Button::new(
