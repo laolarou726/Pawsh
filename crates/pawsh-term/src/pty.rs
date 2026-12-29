@@ -575,22 +575,45 @@ impl SessionTransport for LocalPtyTransport {
             return Err(TransportError::Closed);
         }
 
-        let tx = {
+        // Fast single-hop FIFO enqueue without touching Tokio's blocking pool, without cloning
+        // `SyncSender` on the common non-full path, and without heap allocation for small (<= 64 B)
+        // interactive writes.
+        let chunk = PtyWriteChunk::from_slice(data);
+        let (tx, payload) = {
             let guard = self.write_tx.lock();
-            guard.clone().ok_or(TransportError::Closed)?
+            let Some(tx) = guard.as_ref() else {
+                return Err(TransportError::Closed);
+            };
+            match tx.try_send(chunk) {
+                Ok(()) => return Ok(()),
+                Err(std_mpsc::TrySendError::Disconnected(_)) => return Err(TransportError::Closed),
+                Err(std_mpsc::TrySendError::Full(payload)) => (tx.clone(), payload),
+            }
         };
 
-        // Fast single-hop FIFO enqueue without touching Tokio's blocking pool
-        // and without heap allocation for small (<= 64 B) interactive writes.
+        tokio::task::spawn_blocking(move || tx.send(payload).map_err(|_| TransportError::Closed))
+            .await
+            .map_err(|err| TransportError::Other(format!("PTY write task failed: {err}")))?
+    }
+
+    fn try_write_fast(&self, data: &[u8]) -> Option<Result<(), TransportError>> {
+        if data.is_empty() {
+            return Some(Ok(()));
+        }
+        if self.closed.load(Ordering::Acquire) {
+            return Some(Err(TransportError::Closed));
+        }
+
+        let guard = self.write_tx.try_lock()?;
+        let Some(tx) = guard.as_ref() else {
+            return Some(Err(TransportError::Closed));
+        };
+
         let chunk = PtyWriteChunk::from_slice(data);
         match tx.try_send(chunk) {
-            Ok(()) => Ok(()),
-            Err(std_mpsc::TrySendError::Disconnected(_)) => Err(TransportError::Closed),
-            Err(std_mpsc::TrySendError::Full(payload)) => tokio::task::spawn_blocking(move || {
-                tx.send(payload).map_err(|_| TransportError::Closed)
-            })
-            .await
-            .map_err(|err| TransportError::Other(format!("PTY write task failed: {err}")))?,
+            Ok(()) => Some(Ok(())),
+            Err(std_mpsc::TrySendError::Disconnected(_)) => Some(Err(TransportError::Closed)),
+            Err(std_mpsc::TrySendError::Full(_)) => None,
         }
     }
 

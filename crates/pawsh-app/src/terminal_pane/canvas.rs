@@ -989,9 +989,17 @@ impl Element for TerminalCanvas {
                 size(px(metrics.cell_width), px(metrics.line_height)),
             );
             let prev_rect = cursor_cell.replace(next_rect);
+            // On Windows, `gpui_platform_windows` synchronously queries `bounds_for_range` (which
+            // reads `cursor_cell`) on `WM_IME_STARTCOMPOSITION`, and active preedit updates call
+            // `invalidate_character_coordinates` in `replace_and_mark_text_in_range`. Avoiding
+            // `invalidate_character_coordinates()` on non-IME cursor movement eliminates per-key
+            // Win32 IMM/TSF IPC and redundant GPUI next-frame wakes during 30-60 Hz `j`/`k` scroll.
+            #[cfg(not(target_os = "windows"))]
             if self.focused && next_rect != prev_rect {
                 window.invalidate_character_coordinates();
             }
+            #[cfg(target_os = "windows")]
+            let _ = prev_rect;
         }
 
         let (cursor_quad, mut cursor_glyph) = if let Some((vi_col, vi_row)) = self.vi_cursor {
@@ -1500,6 +1508,89 @@ fn paint_row_bg(
 
 #[allow(
     clippy::too_many_arguments,
+    reason = "direct ASCII glyph & decoration painter threads precomputed font metrics and window"
+)]
+#[inline]
+fn paint_ascii_glyphs_and_decorations(
+    glyphs: &[super::prep::AsciiGlyphDraw],
+    decorations: &[super::prep::DecorationSpan],
+    grid_left: f32,
+    row_y: f32,
+    cell_width: f32,
+    font_size_px: Pixels,
+    baseline_offset_y: Pixels,
+    underline_y_offset: Pixels,
+    strikethrough_y_offset: Pixels,
+    font_bundle: &ResolvedFontBundle,
+    window: &mut Window,
+) {
+    let row_y_px = px(row_y);
+    for draw in glyphs {
+        if let Some(entry) = font_bundle.ascii_glyph(draw.style_idx, draw.byte) {
+            let gx = grid_left + f32::from(draw.col) * cell_width;
+            let _ = window.paint_glyph(
+                point(px(gx), row_y_px + baseline_offset_y + entry.y_offset),
+                entry.font_id,
+                entry.glyph_id,
+                font_size_px,
+                draw.fg,
+            );
+        }
+    }
+
+    for dec in decorations {
+        let dx = grid_left + f32::from(dec.start_col) * cell_width;
+        let dw = px(f32::from(dec.end_col - dec.start_col) * cell_width);
+        match dec.kind {
+            DecorationKind::Underline => {
+                window.paint_underline(
+                    point(px(dx), row_y_px + underline_y_offset),
+                    dw,
+                    &UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(dec.color),
+                        wavy: false,
+                    },
+                );
+            }
+            DecorationKind::DoubleUnderline => {
+                window.paint_underline(
+                    point(px(dx), row_y_px + underline_y_offset),
+                    dw,
+                    &UnderlineStyle {
+                        thickness: px(2.0),
+                        color: Some(dec.color),
+                        wavy: false,
+                    },
+                );
+            }
+            DecorationKind::Undercurl => {
+                window.paint_underline(
+                    point(px(dx), row_y_px + underline_y_offset),
+                    dw,
+                    &UnderlineStyle {
+                        thickness: px(1.5),
+                        color: Some(dec.color),
+                        wavy: true,
+                    },
+                );
+            }
+            DecorationKind::Strikeout => {
+                window.paint_strikethrough(
+                    point(px(dx), row_y_px + strikethrough_y_offset),
+                    dw,
+                    &StrikethroughStyle {
+                        thickness: px(1.0),
+                        color: Some(dec.color),
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
     reason = "hot-path row foreground painter threads precomputed font metrics, scratch buffer, and window"
 )]
 #[inline]
@@ -1525,75 +1616,42 @@ fn paint_row_foreground(
             decorations,
             ..
         } => {
-            let row_y_px = px(row_y);
-            for draw in glyphs {
-                if let Some(entry) = font_bundle.ascii_glyph(draw.style_idx, draw.byte) {
-                    let gx = grid_left + f32::from(draw.col) * cell_width;
-                    let _ = window.paint_glyph(
-                        point(px(gx), row_y_px + baseline_offset_y + entry.y_offset),
-                        entry.font_id,
-                        entry.glyph_id,
-                        font_size_px,
-                        draw.fg,
-                    );
-                }
-            }
-
-            for dec in decorations {
-                let dx = grid_left + f32::from(dec.start_col) * cell_width;
-                let dw = px(f32::from(dec.end_col - dec.start_col) * cell_width);
-                match dec.kind {
-                    DecorationKind::Underline => {
-                        window.paint_underline(
-                            point(px(dx), row_y_px + underline_y_offset),
-                            dw,
-                            &UnderlineStyle {
-                                thickness: px(1.0),
-                                color: Some(dec.color),
-                                wavy: false,
-                            },
-                        );
-                    }
-                    DecorationKind::DoubleUnderline => {
-                        window.paint_underline(
-                            point(px(dx), row_y_px + underline_y_offset),
-                            dw,
-                            &UnderlineStyle {
-                                thickness: px(2.0),
-                                color: Some(dec.color),
-                                wavy: false,
-                            },
-                        );
-                    }
-                    DecorationKind::Undercurl => {
-                        window.paint_underline(
-                            point(px(dx), row_y_px + underline_y_offset),
-                            dw,
-                            &UnderlineStyle {
-                                thickness: px(1.5),
-                                color: Some(dec.color),
-                                wavy: true,
-                            },
-                        );
-                    }
-                    DecorationKind::Strikeout => {
-                        window.paint_strikethrough(
-                            point(px(dx), row_y_px + strikethrough_y_offset),
-                            dw,
-                            &StrikethroughStyle {
-                                thickness: px(1.0),
-                                color: Some(dec.color),
-                            },
-                        );
-                    }
-                }
-            }
+            paint_ascii_glyphs_and_decorations(
+                glyphs,
+                decorations,
+                grid_left,
+                row_y,
+                cell_width,
+                font_size_px,
+                baseline_offset_y,
+                underline_y_offset,
+                strikethrough_y_offset,
+                font_bundle,
+                window,
+            );
         }
         CachedRowVisual::Shaped {
+            ascii_glyphs,
+            decorations,
             segments,
             vector_glyphs,
             ..
         } => {
+            if !ascii_glyphs.is_empty() || !decorations.is_empty() {
+                paint_ascii_glyphs_and_decorations(
+                    ascii_glyphs,
+                    decorations,
+                    grid_left,
+                    row_y,
+                    cell_width,
+                    font_size_px,
+                    baseline_offset_y,
+                    underline_y_offset,
+                    strikethrough_y_offset,
+                    font_bundle,
+                    window,
+                );
+            }
             for seg in segments {
                 let sx = grid_left + f32::from(seg.start_col) * cell_width;
                 seg.line

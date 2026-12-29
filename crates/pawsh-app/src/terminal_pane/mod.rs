@@ -1702,6 +1702,67 @@ impl TerminalPaneView {
         }
     }
 
+    /// Zero-allocation fast path for committed keyboard/IME text (`j`/`k` repeat, normal typing).
+    ///
+    /// Preserves paste-guard, hints, Vi-mode, Kitty `REPORT_ALL_KEYS_AS_ESC`, and scrollback
+    /// snap-to-bottom semantics while avoiding `String` / `Vec<u8>` / `Bytes` allocations and
+    /// Tokio write-pump hops on standard UTF-8 terminal typing.
+    pub fn send_committed_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        self.pending_click_cursor_move = None;
+        if self.pending_paste.is_some() || self.hint_session.is_some() || self.is_vi_mode() {
+            let ev = TerminalInputEvent::Text(text.to_string());
+            self.send_input(&ev, cx);
+            return;
+        }
+        let Some(worker) = self.worker.clone() else {
+            return;
+        };
+        if worker
+            .kitty_keyboard_flags()
+            .contains(KittyKeyboardFlags::REPORT_ALL_KEYS_AS_ESC)
+        {
+            let ev = TerminalInputEvent::Text(text.to_string());
+            self.send_input_raw(&ev, cx);
+            return;
+        }
+
+        let had_subpixel_scroll = self.scroll_axis.current > 0.0 || self.scroll_axis.target > 0.0;
+        let scrolled_back = if self.snapshot.display_offset > 0 || had_subpixel_scroll {
+            worker.with_engine(|engine| {
+                if engine.display_offset() > 0 {
+                    engine.scroll_to_bottom();
+                    true
+                } else {
+                    false
+                }
+            })
+        } else {
+            false
+        };
+
+        self.cursor_phase_start = Instant::now();
+        self.scroll_axis.snap(0.0);
+        self.scroll_last_step_at = None;
+        self.scroll_wake_task = None;
+        self.last_synced_display_offset = 0;
+        self.overscan_top_cache = None;
+        self.last_overlay_scroll_y = 0.0;
+
+        worker.write_slice(text.as_bytes());
+
+        if scrolled_back || had_subpixel_scroll {
+            if scrolled_back {
+                self.snapshot = worker.latest_snapshot();
+            }
+            self.snap_scroll_to_snapshot();
+            self.sync_workbench_overlays_if_changed(cx);
+            cx.notify();
+        }
+    }
+
     /// Pastes `text` into this pane honoring bracketed-paste mode and newline normalization.
     pub fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
         if text.is_empty() {

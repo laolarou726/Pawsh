@@ -1110,6 +1110,7 @@ impl PawshWorkbench {
                 && !m.platform
                 && key_lower.eq_ignore_ascii_case("c")
                 && self.state.config.terminal.smart_ctrl_c
+                && !pane.read(cx).is_vi_mode()
                 && pane.read(cx).has_selection()
                 && let Some(text) = pane.update(
                     cx,
@@ -1129,6 +1130,7 @@ impl PawshWorkbench {
                 && key_lower.eq_ignore_ascii_case("v")
                 && self.state.config.terminal.ctrl_v_paste
                 && !pane.read(cx).in_alt_screen()
+                && !pane.read(cx).is_vi_mode()
             {
                 cx.stop_propagation();
                 if let Some(item) = cx.read_from_clipboard()
@@ -1756,20 +1758,29 @@ impl PawshWorkbench {
                 return;
             }
             if let Some(pane) = self.sessions.pane_views.get(&pane_id).cloned() {
-                self.sessions
-                    .command_line_tracker
-                    .push_text(session_id, text);
-                let input_ev = TerminalInputEvent::Text(text.to_string());
+                let (pane_in_mode, in_alt_screen) = {
+                    let p = pane.read(cx);
+                    (
+                        p.has_pending_paste() || p.is_hints_mode() || p.is_vi_mode(),
+                        p.in_alt_screen(),
+                    )
+                };
+                if !pane_in_mode && !in_alt_screen {
+                    self.sessions
+                        .command_line_tracker
+                        .push_text(session_id, text);
+                }
                 pane.update(cx, |pane, cx| {
-                    pane.send_input(&input_ev, cx);
+                    pane.send_committed_text(text, cx);
                 });
-                window.invalidate_character_coordinates();
 
-                if self
-                    .services
-                    .plugin_host
-                    .hook_mask()
-                    .is_active(HookFlags::ON_INTELLISENSE)
+                if !pane_in_mode
+                    && !in_alt_screen
+                    && self
+                        .services
+                        .plugin_host
+                        .hook_mask()
+                        .is_active(HookFlags::ON_INTELLISENSE)
                 {
                     let mut follow = VecDeque::new();
                     self.broadcast_host_event(

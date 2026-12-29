@@ -49,6 +49,18 @@ pub trait SessionTransport: Send + Sync {
     /// Sends raw UTF-8/VT input bytes to the remote shell or local PTY.
     async fn write(&self, data: &[u8]) -> Result<(), TransportError>;
 
+    /// Optional non-blocking synchronous fast-path write for local transports (e.g., local PTY).
+    ///
+    /// Returns:
+    /// - `Some(Ok(()))` when `data` was accepted into the transport's FIFO queue immediately
+    ///   without blocking or scheduling async tasks,
+    /// - `Some(Err(err))` on immediate transport error (e.g., closed), or
+    /// - `None` when the caller should fall back to the asynchronous [`Self::write`] path
+    ///   (e.g., async network transports or temporarily contended/full local queues).
+    fn try_write_fast(&self, _data: &[u8]) -> Option<Result<(), TransportError>> {
+        None
+    }
+
     /// Notifies the PTY or remote channel of a terminal grid dimension change.
     async fn resize(&self, size: TerminalSize) -> Result<(), TransportError>;
 

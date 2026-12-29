@@ -34,7 +34,9 @@ pub use heuristics::{is_interactive_remote_command, is_interactive_subshell_comm
 pub(crate) use parser::{KeyboardProtocolState, NotificationAssembler};
 pub(crate) use reflow::{PreAltPrimaryState, ReflowAnchorSet};
 pub(crate) use scanner::OscScanner;
-pub(crate) use term_proxy::{AbsLineTracker, PromptCommandCaptureState, TermProxy};
+pub(crate) use term_proxy::{
+    AbsLineTracker, DIRTY_VIEWPORT_ROW, PromptCommandCaptureState, TermProxy,
+};
 pub use term_proxy::{char_display_width, is_ambiguous_wide_char};
 pub(crate) use tracker::{CommandBlockTracker, format_duration_compact};
 

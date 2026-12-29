@@ -87,6 +87,9 @@ enum CandidateKind {
 pub struct TransferDetector {
     kind: CandidateKind,
     buf: Vec<u8>,
+    /// Reusable scratch buffer for [`Self::reject_head_and_rescan`] so rejecting false-positive
+    /// candidate prefixes never frees and reallocates `self.buf`.
+    rescan_scratch: Vec<u8>,
     started_at: Option<Instant>,
     timeout: Duration,
 }
@@ -110,6 +113,7 @@ impl TransferDetector {
         Self {
             kind: CandidateKind::None,
             buf: Vec::new(),
+            rescan_scratch: Vec::new(),
             started_at: None,
             timeout,
         }
@@ -150,11 +154,45 @@ impl TransferDetector {
     }
 
     /// Fast-path check: returns `true` if `chunk` can bypass [`Self::feed`] completely with
-    /// zero allocations (detector is idle and `chunk` contains neither `*` nor `:`).
+    /// zero allocations.
+    ///
+    /// Uses SIMD `memchr2` to jump between `*` (`ZPAD`) and `:` bytes and verifies with bounded
+    /// 2-byte lookahead that no ZMODEM (`*\x18`, `**\x18`), trzsz (`::T...`), or trailing
+    /// chunk-boundary partial prefix (`*`, `**`, `:`, `::`) is present. Common terminal output
+    /// containing single `:` (timestamps, SGR subparams `\x1b[4:3m`, statuslines), `::foo` (Rust),
+    /// or `*` / `/** */` comments bypasses with zero copies!
     #[inline]
     #[must_use]
     pub fn can_bypass_fast(&self, chunk: &[u8]) -> bool {
-        self.is_idle() && memchr::memchr2(ZPAD, b':', chunk).is_none()
+        if !self.is_idle() {
+            return false;
+        }
+        let mut i = 0usize;
+        while let Some(rel) = memchr::memchr2(ZPAD, b':', &chunk[i..]) {
+            let pos = i + rel;
+            if chunk[pos] == ZPAD {
+                match chunk.get(pos + 1) {
+                    None | Some(&ZDLE) => return false,
+                    Some(&ZPAD) => match chunk.get(pos + 2) {
+                        None | Some(&ZDLE) => return false,
+                        Some(&ZPAD) => i = pos + 1,
+                        Some(_) => i = pos + 2,
+                    },
+                    Some(_) => i = pos + 1,
+                }
+            } else {
+                match chunk.get(pos + 1) {
+                    None => return false,
+                    Some(&b':') => match chunk.get(pos + 2) {
+                        None | Some(&b'T') => return false,
+                        Some(&b':') => i = pos + 1,
+                        Some(_) => i = pos + 2,
+                    },
+                    Some(_) => i = pos + 1,
+                }
+            }
+        }
+        true
     }
 
     /// Processes `chunk` at timestamp `now`, returning safe `passthrough` bytes and any
@@ -279,25 +317,27 @@ impl TransferDetector {
     /// any remaining buffered bytes so overlapping prefixes (e.g., `***\x18B00...` or
     /// `:::TRZSZ:TRANSFER:...`) are never skipped.
     fn reject_head_and_rescan(&mut self, passthrough: &mut Vec<u8>, now: Instant) {
-        let leftover = std::mem::take(&mut self.buf);
+        self.rescan_scratch.clear();
+        std::mem::swap(&mut self.buf, &mut self.rescan_scratch);
         self.kind = CandidateKind::None;
         self.started_at = None;
-        if leftover.is_empty() {
+        if self.rescan_scratch.is_empty() {
             return;
         }
-        passthrough.push(leftover[0]);
+        passthrough.push(self.rescan_scratch[0]);
         let mut idx = 1usize;
-        while idx < leftover.len() {
-            let slice = &leftover[idx..];
+        while idx < self.rescan_scratch.len() {
+            let slice = &self.rescan_scratch[idx..];
             let Some(rel) = memchr::memchr2(ZPAD, b':', slice) else {
                 passthrough.extend_from_slice(slice);
+                self.rescan_scratch.clear();
                 return;
             };
             if rel > 0 {
                 passthrough.extend_from_slice(&slice[..rel]);
             }
             idx += rel;
-            let candidate = &leftover[idx..];
+            let candidate = &self.rescan_scratch[idx..];
             let kind = if candidate[0] == ZPAD {
                 CandidateKind::Zmodem
             } else {
@@ -316,11 +356,13 @@ impl TransferDetector {
                 self.kind = kind;
                 self.buf.extend_from_slice(candidate);
                 self.started_at = Some(now);
+                self.rescan_scratch.clear();
                 return;
             }
-            passthrough.push(leftover[idx]);
+            passthrough.push(self.rescan_scratch[idx]);
             idx += 1;
         }
+        self.rescan_scratch.clear();
     }
 }
 
@@ -516,4 +558,55 @@ pub fn parse_trzsz_magic_tail(tail: &str) -> Option<TrzszMagic> {
         unique_id: unique_id.to_string(),
         is_windows,
     })
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn can_bypass_fast_skips_normal_colons_and_stars_but_catches_real_and_boundary_prefixes() {
+        let det = TransferDetector::new();
+
+        // Common Neovim / code / statusline / SGR bytes containing `:` and `*` must bypass with 0 copies!
+        assert!(det.can_bypass_fast(b"12:34:56 \x1b[4:3mstd::sync::Arc<T>\x1b[0m"));
+        assert!(det.can_bypass_fast(b"/* multi-line ** comment */ let x = a * b;"));
+        assert!(det.can_bypass_fast(b"::foo::bar::baz **not_zmodem** done"));
+        assert!(det.can_bypass_fast(b"fn main() -> Result<(), Box<dyn Error>> { Ok(()) }"));
+
+        // Genuine ZMODEM / trzsz introducers and overlapping prefixes must NOT bypass.
+        assert!(!det.can_bypass_fast(b"hello *\x18A00"));
+        assert!(!det.can_bypass_fast(b"hello **\x18B00000000000000"));
+        assert!(!det.can_bypass_fast(b"***\x18B00000000000000"));
+        assert!(!det.can_bypass_fast(b"::TRZSZ:TRANSFER:S:1.1.0:123456\n"));
+        assert!(!det.can_bypass_fast(b":::TRZSZ:TRANSFER:S:1.1.0:123456\n"));
+        assert!(!det.can_bypass_fast(b"::**\x18B00"));
+        assert!(!det.can_bypass_fast(b"**::TRZSZ:TRANSFER:S:1.1.0:1\n"));
+
+        // Trailing partial prefixes at chunk boundaries must NOT bypass (chunk-boundary safety).
+        assert!(!det.can_bypass_fast(b"statusline:"));
+        assert!(!det.can_bypass_fast(b"rust::"));
+        assert!(!det.can_bypass_fast(b"glob*"));
+        assert!(!det.can_bypass_fast(b"bold**"));
+    }
+
+    #[test]
+    fn rescan_scratch_preserves_exact_passthrough_across_false_positives_and_real_triggers() {
+        let mut det = TransferDetector::new();
+        let now = Instant::now();
+
+        // Feed overlapping false positives `::T` and `**` followed by a real trzsz trigger split mid-prefix.
+        let r1 = det.feed(b"a::Test b**x c:::TRZSZ:TRANS", now);
+        assert_eq!(r1.passthrough, b"a::Test b**x c:");
+        assert!(r1.detected.is_none());
+        assert!(!det.is_idle());
+
+        let r2 = det.feed(b"FER:S:1.1.0:1234567890110\ntrail", now);
+        assert_eq!(r2.passthrough, b"");
+        let detected = r2.detected.expect("expected trzsz trigger");
+        assert_eq!(detected.protocol, TransferProtocol::Trzsz);
+        assert_eq!(detected.direction, TransferDirection::Download);
+        assert_eq!(detected.initial_wire_bytes, b"trail");
+        assert!(det.is_idle());
+    }
 }

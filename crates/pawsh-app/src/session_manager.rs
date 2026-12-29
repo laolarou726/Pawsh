@@ -27,9 +27,14 @@ use tokio::runtime::{Builder as RuntimeBuilder, Runtime};
 use tokio::sync::{Notify, mpsc};
 
 /// Builds Pawsh's shared dedicated `"pawsh-io"` Tokio multi-threaded runtime.
+///
+/// Scales between 2 and 4 worker threads based on available CPU parallelism so concurrent
+/// PTY read/write pumps, VTE workers, and background services (history, observers, power
+/// monitor, plugins) never starve interactive terminal output or OSC query replies.
 pub fn create_shared_io_runtime() -> anyhow::Result<Arc<Runtime>> {
+    let worker_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4));
     let runtime = RuntimeBuilder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(worker_threads)
         .thread_name("pawsh-io")
         .enable_all()
         .build()?;

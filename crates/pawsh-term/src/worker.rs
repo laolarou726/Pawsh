@@ -48,6 +48,21 @@ pub const DEFAULT_COMMAND_CHANNEL_CAPACITY: usize = 128;
 /// Maximum write slice size (16 KiB) pushed through the bounded command channel.
 pub const MAX_WRITE_CHUNK_BYTES: usize = 16 * 1024;
 
+/// Maximum small interactive write / terminal query reply eligible for the zero-hop
+/// [`SessionTransport::try_write_fast`] path when the FIFO command pipeline is idle.
+const PTY_FAST_WRITE_MAX_BYTES: usize = 256;
+
+/// Minimum chunk count or byte volume on the primary screen before Phase 2 adaptive
+/// coalescing engages. Interactive single-frame redraws and small bursts bypass coalescing
+/// completely so Windows' default 15.6 ms system timer granularity never adds tail latency.
+const COALESCE_MIN_CHUNKS: usize = 8;
+const COALESCE_MIN_BYTES: usize = 32 * 1024;
+
+/// Minimum interval between worker-side background minimap samples while in alternate screen
+/// (where `reusable_prev` is disabled). Content generation is still mirrored atomically on
+/// every chunk so on-demand minimap rendering stays fresh without burning CPU inside `engine.lock()`.
+const ALT_SCREEN_MINIMAP_SYNC_MIN_INTERVAL_MS: u64 = 100;
+
 /// Hard upper bound (32 MiB) on non-blocking overflow paste bytes queued ahead of the bounded
 /// command channel so pathological paste floods can never OOM the application.
 pub const MAX_PENDING_COMMAND_BYTES: usize = 32 * 1024 * 1024;
@@ -188,9 +203,17 @@ struct WorkerShared {
     cmd_tx: mpsc::Sender<TransportCommand>,
     cmd_capacity: usize,
     pending_cmds: Mutex<PendingCommandQueue>,
+    /// Number of commands currently queued in `cmd_tx`/`cmd_rx` or actively executing inside
+    /// `run_transport_io_pump`. When `0` (and `pending_cmds` is idle), small interactive writes
+    /// and OSC replies can safely use [`SessionTransport::try_write_fast`] without violating FIFO.
+    in_flight_cmds: AtomicUsize,
     pending_cmd_notify: Notify,
     pending_space_notify: Notify,
     control_tx: mpsc::UnboundedSender<(SessionId, SessionControlEvent)>,
+    /// Monotonic worker startup timestamp used for lock-free alt-screen minimap throttling.
+    worker_started_at: Instant,
+    /// Last worker-side alt-screen minimap sync timestamp in milliseconds since `worker_started_at`.
+    last_alt_minimap_sync_ms: AtomicU64,
     /// Lazily materialized per-session chunked search cache (`None` when search is closed).
     search_index: Mutex<Option<SearchIndex>>,
 
@@ -293,6 +316,20 @@ impl WorkerShared {
         {
             return;
         }
+        let in_alt_screen = engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN);
+        if in_alt_screen && self.latest_minimap.load().is_some() {
+            let now_ms = u64::try_from(self.worker_started_at.elapsed().as_millis())
+                .unwrap_or(u64::MAX)
+                .max(1);
+            let prev_ms = self.last_alt_minimap_sync_ms.load(Ordering::Relaxed);
+            if prev_ms != 0
+                && now_ms.saturating_sub(prev_ms) < ALT_SCREEN_MINIMAP_SYNC_MIN_INTERVAL_MS
+            {
+                return;
+            }
+            self.last_alt_minimap_sync_ms
+                .store(now_ms, Ordering::Relaxed);
+        }
         let snap = engine.sample_minimap(req_buckets);
         self.latest_minimap.store(Arc::new(Some(PublishedMinimap {
             max_buckets: req_buckets,
@@ -352,10 +389,43 @@ impl WorkerShared {
         }
     }
 
-    /// Non-blocking, strictly FIFO write enqueue. Small interactive writes take a lock-free
-    /// `try_send` fast path onto the bounded command channel; huge pastes and backpressured writes
-    /// stream asynchronously in `MAX_WRITE_CHUNK_BYTES` slices via the dedicated drainer task
-    /// without ever blocking the GPUI UI thread or VTE engine worker.
+    /// Zero-hop FIFO fast path for small interactive writes and terminal query replies when no
+    /// prior command is queued or in-flight on the async transport pump.
+    ///
+    /// Caller MUST hold `self.pending_cmds.lock()` while invoking this method so no concurrent
+    /// `cmd_tx` enqueue or drainer push can race ahead of `try_write_fast`.
+    #[inline]
+    fn try_enqueue_write_fast_locked(&self, q: &PendingCommandQueue, data: &[u8]) -> bool {
+        if !q.items.is_empty()
+            || q.draining
+            || data.len() > PTY_FAST_WRITE_MAX_BYTES
+            || self.in_flight_cmds.load(Ordering::Acquire) != 0
+        {
+            return false;
+        }
+        let Some(guard) = self.transport.try_read() else {
+            return false;
+        };
+        let Some(transport) = guard.as_ref() else {
+            return false;
+        };
+        let Some(res) = transport.try_write_fast(data) else {
+            return false;
+        };
+        if let Err(err) = res
+            && !matches!(err, TransportError::Closed)
+            && !self.closed.load(Ordering::Acquire)
+        {
+            tracing::warn!(session_id = %self.session_id, %err, "fast transport write failed");
+        }
+        true
+    }
+
+    /// Non-blocking, strictly FIFO write enqueue. Small interactive writes take a zero-hop
+    /// `try_write_fast` path (for local PTYs when idle) or a lock-free `try_send` fast path onto
+    /// the bounded command channel; huge pastes and backpressured writes stream asynchronously in
+    /// `MAX_WRITE_CHUNK_BYTES` slices via the dedicated drainer task without ever blocking the
+    /// GPUI UI thread or VTE engine worker.
     ///
     /// Suppressed while an in-band ZMODEM/trzsz transfer owns the byte stream so stray keystrokes
     /// cannot corrupt active binary frames.
@@ -366,19 +436,42 @@ impl WorkerShared {
         self.enqueue_write_raw(data);
     }
 
+    /// Zero-allocation slice variant of [`Self::enqueue_write`] for interactive single-keystroke
+    /// text and terminal query replies (OSC 4/10/11/12, DSR, DA).
+    fn enqueue_write_slice(&self, data: &[u8]) {
+        if data.is_empty()
+            || self.closed.load(Ordering::Acquire)
+            || self.transfer_active.load(Ordering::Acquire)
+        {
+            return;
+        }
+        {
+            let q = self.pending_cmds.lock();
+            if self.try_enqueue_write_fast_locked(&q, data) {
+                return;
+            }
+        }
+        self.enqueue_write_raw(data.to_vec());
+    }
+
     /// Raw FIFO write enqueue used by both interactive input and active in-band file transfers.
     fn enqueue_write_raw(&self, data: Vec<u8>) {
         if data.is_empty() || self.closed.load(Ordering::Acquire) {
             return;
         }
-        let bytes = Bytes::from(data);
         let mut notify_drainer = false;
         let mut overflow_exceeded = false;
         {
             let mut q = self.pending_cmds.lock();
+            if self.try_enqueue_write_fast_locked(&q, &data) {
+                return;
+            }
+            let bytes = Bytes::from(data);
             if q.items.is_empty() && !q.draining && bytes.len() <= MAX_WRITE_CHUNK_BYTES {
+                self.in_flight_cmds.fetch_add(1, Ordering::AcqRel);
                 match self.cmd_tx.try_send(TransportCommand::Write(bytes)) {
                     Err(mpsc::error::TrySendError::Full(TransportCommand::Write(full_bytes))) => {
+                        self.in_flight_cmds.fetch_sub(1, Ordering::AcqRel);
                         q.queued_bytes = q.queued_bytes.saturating_add(full_bytes.len());
                         q.items.push_back(PendingCommandItem::Write {
                             data: full_bytes,
@@ -386,11 +479,14 @@ impl WorkerShared {
                         });
                         notify_drainer = true;
                     }
-                    Ok(())
-                    | Err(
+                    Ok(()) => return,
+                    Err(
                         mpsc::error::TrySendError::Closed(_)
                         | mpsc::error::TrySendError::Full(TransportCommand::Resize(_)),
-                    ) => return,
+                    ) => {
+                        self.in_flight_cmds.fetch_sub(1, Ordering::AcqRel);
+                        return;
+                    }
                 }
             } else if q.queued_bytes.saturating_add(bytes.len()) > MAX_PENDING_COMMAND_BYTES {
                 overflow_exceeded = true;
@@ -432,9 +528,15 @@ impl WorkerShared {
         {
             let mut q = self.pending_cmds.lock();
             if q.items.is_empty() && !q.draining {
+                self.in_flight_cmds.fetch_add(1, Ordering::AcqRel);
                 match self.cmd_tx.try_send(TransportCommand::Resize(size)) {
-                    Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => return,
+                    Ok(()) => return,
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        self.in_flight_cmds.fetch_sub(1, Ordering::AcqRel);
+                        return;
+                    }
                     Err(mpsc::error::TrySendError::Full(_)) => {
+                        self.in_flight_cmds.fetch_sub(1, Ordering::AcqRel);
                         q.items.push_back(PendingCommandItem::Resize(size));
                         notify_drainer = true;
                     }
@@ -471,6 +573,45 @@ impl Drop for UiWaitGuard<'_> {
     #[inline]
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// RAII accounting guard for `WorkerShared::in_flight_cmds` ensuring cancellations, early
+/// returns, or task aborts never leak an in-flight command count.
+struct InFlightCmdGuard<'a> {
+    counter: &'a AtomicUsize,
+    count: usize,
+}
+
+impl<'a> InFlightCmdGuard<'a> {
+    #[inline]
+    fn enter(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::AcqRel);
+        Self { counter, count: 1 }
+    }
+
+    #[inline]
+    const fn adopt(counter: &'a AtomicUsize) -> Self {
+        Self { counter, count: 1 }
+    }
+
+    #[inline]
+    fn add_adopted(&mut self, extra: usize) {
+        self.count = self.count.saturating_add(extra);
+    }
+
+    #[inline]
+    fn disarm(mut self) {
+        self.count = 0;
+    }
+}
+
+impl Drop for InFlightCmdGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if self.count > 0 {
+            self.counter.fetch_sub(self.count, Ordering::AcqRel);
+        }
     }
 }
 
@@ -561,9 +702,12 @@ impl SessionWorkerHandle {
             cmd_tx,
             cmd_capacity,
             pending_cmds: Mutex::new(PendingCommandQueue::default()),
+            in_flight_cmds: AtomicUsize::new(0),
             pending_cmd_notify: Notify::new(),
             pending_space_notify: Notify::new(),
             control_tx: control_tx.clone(),
+            worker_started_at: Instant::now(),
+            last_alt_minimap_sync_ms: AtomicU64::new(0),
             search_index: Mutex::new(None),
             transfer_active: AtomicBool::new(false),
             next_transfer_id: AtomicU64::new(1),
@@ -1562,6 +1706,13 @@ impl SessionWorkerHandle {
         self.shared.enqueue_write(data);
     }
 
+    /// Zero-allocation slice write for small interactive keystrokes and control replies,
+    /// taking the zero-hop local PTY fast path when no prior commands are queued or in-flight.
+    #[inline]
+    pub fn write_slice(&self, data: &[u8]) {
+        self.shared.enqueue_write_slice(data);
+    }
+
     /// Streams raw wire bytes in bounded [`MAX_WRITE_CHUNK_BYTES`] slices with direct async
     /// backpressure when the bounded command channel is saturated, preserving strict FIFO order
     /// with concurrent [`Self::write_bytes`] calls.
@@ -1598,6 +1749,7 @@ impl SessionWorkerHandle {
                     let end = (offset + MAX_WRITE_CHUNK_BYTES).min(bytes.len());
                     let chunk = bytes.slice(offset..end);
                     if q.items.is_empty() && !q.draining {
+                        self.shared.in_flight_cmds.fetch_add(1, Ordering::AcqRel);
                         match self.shared.cmd_tx.try_send(TransportCommand::Write(chunk)) {
                             Ok(()) => {
                                 offset = end;
@@ -1606,6 +1758,7 @@ impl SessionWorkerHandle {
                             Err(mpsc::error::TrySendError::Full(TransportCommand::Write(
                                 full_chunk,
                             ))) => {
+                                self.shared.in_flight_cmds.fetch_sub(1, Ordering::AcqRel);
                                 q.queued_bytes = q.queued_bytes.saturating_add(full_chunk.len());
                                 q.items.push_back(PendingCommandItem::Write {
                                     data: full_chunk,
@@ -1619,6 +1772,7 @@ impl SessionWorkerHandle {
                                 mpsc::error::TrySendError::Closed(_)
                                 | mpsc::error::TrySendError::Full(TransportCommand::Resize(_)),
                             ) => {
+                                self.shared.in_flight_cmds.fetch_sub(1, Ordering::AcqRel);
                                 return Err(TransportError::Closed);
                             }
                         }
@@ -1854,20 +2008,31 @@ async fn run_command_overflow_drainer(
             let mut q = shared.pending_cmds.lock();
             if let Some(cmd) = q.pop_next_chunk(MAX_WRITE_CHUNK_BYTES) {
                 q.draining = true;
-                Some(cmd)
+                Some((cmd, InFlightCmdGuard::enter(&shared.in_flight_cmds)))
             } else {
                 q.draining = false;
                 None
             }
         };
 
-        if let Some(cmd) = next_cmd {
-            let aborted = tokio::select! {
-                biased;
-                _ = close_rx.changed() => *close_rx.borrow(),
-                res = shared.cmd_tx.send(cmd) => res.is_err(),
+        if let Some((cmd, in_flight_guard)) = next_cmd {
+            let permit = loop {
+                tokio::select! {
+                    biased;
+                    _ = close_rx.changed() => {
+                        if *close_rx.borrow() {
+                            break None;
+                        }
+                    }
+                    res = shared.cmd_tx.reserve() => break res.ok(),
+                }
             };
-            if aborted {
+            if let Some(permit) = permit {
+                permit.send(cmd);
+                // Ownership of the in-flight slot transfers to `run_transport_io_pump`.
+                in_flight_guard.disarm();
+            } else {
+                drop(in_flight_guard);
                 shared.clear_pending_commands();
                 break;
             }
@@ -1914,6 +2079,7 @@ async fn run_transport_io_pump(
                 None => break,
             }
         };
+        let mut in_flight_guard = InFlightCmdGuard::adopt(&shared.in_flight_cmds);
 
         // Track bounded command channel high-water mark (current item + remaining queued items).
         let queued = cmd_rx.len().saturating_add(1).min(shared.cmd_capacity);
@@ -1944,6 +2110,7 @@ async fn run_transport_io_pump(
                 } {
                     match cmd_rx.try_recv() {
                         Ok(TransportCommand::Write(more)) => {
+                            in_flight_guard.add_adopted(1);
                             if !coalesced {
                                 write_buf.clear();
                                 write_buf.extend_from_slice(&first);
@@ -1952,6 +2119,7 @@ async fn run_transport_io_pump(
                             write_buf.extend_from_slice(&more);
                         }
                         Ok(TransportCommand::Resize(sz)) => {
+                            in_flight_guard.add_adopted(1);
                             pending_resize = Some(sz);
                             break;
                         }
@@ -2001,6 +2169,7 @@ async fn run_transport_io_pump(
                 // Coalesce rapid back-to-back resize requests to the most recent size.
                 let mut pending_write: Option<Bytes> = None;
                 while let Ok(next) = cmd_rx.try_recv() {
+                    in_flight_guard.add_adopted(1);
                     match next {
                         TransportCommand::Resize(sz) => latest = sz,
                         TransportCommand::Write(bytes) => {
@@ -2359,11 +2528,19 @@ async fn run_engine_worker_loop(
                     }
                 }
 
-                // Phase 2: Adaptive coalescing — ONLY wait up to `max_coalesce_us` when we are
-                // already in a multi-chunk/high-volume stream (never penalizing single-keystroke echoes).
-                if (burst.len() >= 2 || burst_bytes >= 4 * 1024)
+                // Phase 2: Adaptive coalescing — ONLY wait up to `max_coalesce_us` during genuine
+                // primary-screen bulk output floods without pending terminal queries or frame
+                // boundaries. Never delay alternate-screen TUI redraws (e.g. Neovim `j`/`k` scroll
+                // + OSC 10 queries), where a `tokio::time::timeout(1.5ms)` on Windows' default
+                // 15.625 ms timer tick causes 6–15.6 ms tail latency and VSync frame misses!
+                let in_alt_screen = (shared.mode_flags.load(Ordering::Acquire)
+                    & TerminalModeFlags::ALT_SCREEN.bits())
+                    != 0;
+                if !in_alt_screen
+                    && (burst.len() >= COALESCE_MIN_CHUNKS || burst_bytes >= COALESCE_MIN_BYTES)
                     && burst_bytes < max_burst
                     && !coalesce_dur.is_zero()
+                    && !burst_needs_immediate_flush(&burst)
                 {
                     let deadline = Instant::now() + coalesce_dur;
                     while burst_bytes < max_burst {
@@ -2508,10 +2685,90 @@ async fn run_engine_worker_loop(
     WorkerLoopOutcome::StreamsEnded
 }
 
+/// Returns `true` when any chunk in `burst` contains an interactive terminal query or
+/// frame-completion escape sequence that must be parsed and answered immediately rather than
+/// waiting in Phase 2 adaptive coalescing (OSC 4/10/11/12/52 queries `ESC ] ...;?`, CSI
+/// DA/DSR/DECRQM/XTWINOPS/Kitty-keyboard queries, Kitty APC / DCS queries, DEC 2026 ESU
+/// `\x1b[?2026l`, or alt-screen enter `\x1b[?1049h` / `\x1b[?1047h` / `\x1b[?47h`).
+fn burst_needs_immediate_flush(burst: &[Bytes]) -> bool {
+    burst.iter().any(|chunk| chunk_needs_immediate_flush(chunk))
+}
+
+fn chunk_needs_immediate_flush(chunk: &[u8]) -> bool {
+    let mut i = 0usize;
+    while let Some(rel) = memchr::memchr(0x1b, &chunk[i..]) {
+        let esc = i + rel;
+        let Some(&next) = chunk.get(esc + 1) else {
+            // Trailing ESC may introduce a query split across pipe reads; flush immediately.
+            return true;
+        };
+        match next {
+            b']' => {
+                // OSC: inspect up to BEL / ST terminator for `;?` queries (OSC 4/10/11/12/52).
+                let rest = &chunk[esc + 2..];
+                let mut j = 0usize;
+                let mut saw_terminator = false;
+                while j < rest.len() {
+                    let b = rest[j];
+                    if b == 0x07 {
+                        saw_terminator = true;
+                        break;
+                    }
+                    if b == 0x1b && rest.get(j + 1) == Some(&b'\\') {
+                        saw_terminator = true;
+                        break;
+                    }
+                    if b == b';' && rest.get(j + 1) == Some(&b'?') {
+                        return true;
+                    }
+                    j += 1;
+                }
+                if !saw_terminator && rest.len() <= 32 {
+                    return true;
+                }
+                i = esc + 2 + j;
+            }
+            b'_' | b'P' => {
+                // Kitty graphics APC (`ESC _`) or DCS (`ESC P`, e.g. XTGETTCAP / DECRQSS).
+                return true;
+            }
+            b'[' => {
+                // CSI: scan parameter bytes (0x30..=0x3f) and intermediate bytes (0x20..=0x2f)
+                // until final byte (0x40..=0x7e). Standard SGR (`\x1b[38;2;...m`) and cursor moves
+                // fall straight through so primary-screen colored log floods still coalesce cleanly.
+                let rest = &chunk[esc + 2..];
+                let mut j = 0usize;
+                while j < rest.len() && (0x20..=0x3f).contains(&rest[j]) {
+                    j += 1;
+                }
+                let Some(&final_byte) = rest.get(j) else {
+                    return true;
+                };
+                let params = &rest[..j];
+                let is_query_or_boundary = match final_byte {
+                    b'c' | b'n' | b't' | b'u' => true,
+                    b'p' => params.ends_with(b"$"),
+                    b'm' => params.starts_with(b"?"),
+                    b'l' => params == b"?2026",
+                    b'h' => matches!(params, b"?1049" | b"?1047" | b"?47"),
+                    _ => false,
+                };
+                if is_query_or_boundary {
+                    return true;
+                }
+                i = esc + 2 + j + 1;
+            }
+            _ => {
+                i = esc + 2;
+            }
+        }
+    }
+    false
+}
+
 struct FlushedEngineState {
     snap: Option<Arc<TerminalSnapshot>>,
     sync_deadline: Option<Instant>,
-    pty_writes: Vec<Vec<u8>>,
     #[allow(
         clippy::option_option,
         reason = "tri-state: None = unchanged, Some(None) = title cleared, Some(Some(t)) = new title"
@@ -2537,8 +2794,15 @@ fn drain_and_sync_engine_locked(
     } else if eng.is_sync_update_active() {
         let _ = eng.flush_expired_sync_update(Instant::now());
     }
-    let sync_deadline = eng.sync_update_deadline();
+    // Dispatch synchronous terminal query replies (OSC 4/10/11/12, DSR/CPR, DA1/DA2, DECRQM,
+    // XTWINOPS, Kitty queries) IMMEDIATELY before prompt/image/minimap/snapshot materialization
+    // so TUI roundtrips (like Neovim's OSC 10 redraw probe) never wait behind render-prep work.
     let pty_writes = eng.take_pty_writes();
+    for reply in &pty_writes {
+        shared.enqueue_write_slice(reply);
+    }
+
+    let sync_deadline = eng.sync_update_deadline();
     let title_change = eng.take_title_change();
     let bell = eng.take_bell();
     let cwd_change = eng.take_cwd_change();
@@ -2568,7 +2832,6 @@ fn drain_and_sync_engine_locked(
     FlushedEngineState {
         snap,
         sync_deadline,
-        pty_writes,
         title_change,
         bell,
         cwd_change,
@@ -2592,9 +2855,6 @@ fn dispatch_flushed_engine_state(
         shared.publish_and_maybe_notify(snap);
     }
 
-    for reply in flushed.pty_writes {
-        shared.enqueue_write(reply);
-    }
     if let Some(Some(new_title)) = flushed.title_change {
         let _ = control_tx.send((session_id, SessionControlEvent::TitleChanged(new_title)));
     }
@@ -2684,6 +2944,12 @@ async fn parse_burst_and_flush(
                 // Final slice: drain side-effects and sync snapshot under the exact same lock!
                 Some(drain_and_sync_engine_locked(&mut eng, shared, false))
             } else {
+                // Intermediate slice of a large burst: flush any synchronous query replies
+                // immediately so OSC/DSR/DA probes never wait for subsequent yield slices.
+                let interim_replies = eng.take_pty_writes();
+                for reply in &interim_replies {
+                    shared.enqueue_write_slice(reply);
+                }
                 shared.sync_mode_atomics(&eng);
                 None
             }
@@ -4376,6 +4642,284 @@ mod tests {
         }
         let restored = worker.latest_snapshot();
         assert_eq!(restored.rows[0].timestamp_unix_ms, saved_ts0);
+        worker.close();
+    }
+
+    #[test]
+    fn burst_immediate_flush_detects_queries_and_frame_boundaries_without_disabling_sgr_coalescing()
+    {
+        // Plain text, heavy truecolor SGR, and cursor moves must keep coalescing enabled on primary screen.
+        assert!(!chunk_needs_immediate_flush(b"plain ascii log output\r\n"));
+        assert!(!chunk_needs_immediate_flush(
+            b"\x1b[1;38;2;255;128;0;48;5;236mfn render()\x1b[0m\x1b[12;4H\x1b[K\r\n"
+        ));
+        assert!(!chunk_needs_immediate_flush(b"\x1b]0;Window Title\x07"));
+
+        // OSC color/clipboard queries (`;?`), CSI queries, Kitty APC, DCS, DEC 2026 ESU, and
+        // alt-screen entry must flush immediately without Phase 2 sleep.
+        assert!(chunk_needs_immediate_flush(b"redraw\x1b]10;?\x07"));
+        assert!(chunk_needs_immediate_flush(b"redraw\x1b]11;?\x1b\\"));
+        assert!(chunk_needs_immediate_flush(b"\x1b]4;1;?\x07"));
+        assert!(chunk_needs_immediate_flush(b"\x1b]52;c;?\x07"));
+        assert!(chunk_needs_immediate_flush(b"\x1b[c"));
+        assert!(chunk_needs_immediate_flush(b"\x1b[6n"));
+        assert!(chunk_needs_immediate_flush(b"\x1b[?2026$p"));
+        assert!(chunk_needs_immediate_flush(b"\x1b[16t"));
+        assert!(chunk_needs_immediate_flush(b"\x1b[?u"));
+        assert!(chunk_needs_immediate_flush(b"\x1b[?4m"));
+        assert!(chunk_needs_immediate_flush(b"\x1b_Ga=q,i=1;\x1b\\"));
+        assert!(chunk_needs_immediate_flush(b"\x1bP+q544e\x1b\\"));
+        assert!(chunk_needs_immediate_flush(b"frame\x1b[?2026l"));
+        assert!(chunk_needs_immediate_flush(b"\x1b[?1049h"));
+    }
+
+    struct FastMockTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+        write_tx: mpsc::UnboundedSender<(bool, Vec<u8>)>,
+        events: Arc<Mutex<Vec<String>>>,
+        async_write_delay: Duration,
+    }
+
+    #[async_trait]
+    impl SessionTransport for FastMockTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+
+        async fn start(
+            &mut self,
+            _initial_size: TerminalSize,
+        ) -> Result<TransportStreams, TransportError> {
+            Ok(TransportStreams {
+                output_rx: self.out_rx.lock().take().expect("output_rx once"),
+                control_rx: self.ctrl_rx.lock().take().expect("control_rx once"),
+            })
+        }
+
+        async fn write(&self, data: &[u8]) -> Result<(), TransportError> {
+            if !self.async_write_delay.is_zero() {
+                tokio::time::sleep(self.async_write_delay).await;
+            }
+            self.events
+                .lock()
+                .push(format!("async:{}", String::from_utf8_lossy(data)));
+            let _ = self.write_tx.send((false, data.to_vec()));
+            Ok(())
+        }
+
+        fn try_write_fast(&self, data: &[u8]) -> Option<Result<(), TransportError>> {
+            self.events
+                .lock()
+                .push(format!("fast:{}", String::from_utf8_lossy(data)));
+            let _ = self.write_tx.send((true, data.to_vec()));
+            Some(Ok(()))
+        }
+
+        async fn resize(&self, size: TerminalSize) -> Result<(), TransportError> {
+            self.events
+                .lock()
+                .push(format!("resize:{}x{}", size.cols, size.rows));
+            Ok(())
+        }
+
+        async fn close(&self) -> Result<(), TransportError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_alt_screen_osc10_query_answers_immediately_with_default_coalescing_and_fast_path()
+     {
+        let sid = SessionId::new();
+        let (out_tx, out_rx) = mpsc::channel(64);
+        let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+        let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let transport = Box::new(FastMockTransport {
+            session_id: sid,
+            target: SessionTarget::local(&LocalShellConfig::default()),
+            out_rx: Mutex::new(Some(out_rx)),
+            ctrl_rx: Mutex::new(Some(ctrl_rx)),
+            write_tx: reply_tx,
+            events: Arc::clone(&events),
+            async_write_delay: Duration::ZERO,
+        });
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        // Deliberately use `WorkerConfig::default()` (`max_coalesce_us = 1_500`) to guard against
+        // Windows 15.6 ms timer tick regressions on multi-chunk / >= 4 KiB alt-screen redraws!
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(160, 50),
+                ..WorkerConfig::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            event_tx,
+        );
+        worker.set_visible(true);
+
+        // Enter alternate screen (Neovim) and wait for lock-free mode atomic to reflect ALT_SCREEN.
+        out_tx
+            .send(Bytes::from_static(b"\x1b[?1049h\x1b[2;48r"))
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if worker.mode_flags().contains(TerminalModeFlags::ALT_SCREEN) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(worker.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+
+        // Send 12 simulated Neovim `j` redraw frames, each split into 2 chunks totaling > 4 KiB
+        // plus an OSC 10 foreground query (`\x1b]10;?\x07`).
+        let mut chunk_a = String::with_capacity(3072);
+        chunk_a.push_str("\x1b[48;1H\n\x1b[48;1H");
+        for i in 0..45 {
+            chunk_a.push_str("\x1b[38;2;180;210;240mfn step_");
+            chunk_a.push_str(&i.to_string());
+            chunk_a.push_str("() -> usize { 42 } // ");
+        }
+        let chunk_a = Bytes::from(chunk_a);
+        let chunk_b = Bytes::from(format!(
+            "\x1b[49;1H{}\x1b]10;?\x07",
+            "statusline:12:34:56 | main.rs | ".repeat(64)
+        ));
+        assert!(chunk_a.len() + chunk_b.len() > 4 * 1024);
+
+        let started = Instant::now();
+        for _ in 0..12 {
+            out_tx.send(chunk_a.clone()).await.unwrap();
+            out_tx.send(chunk_b.clone()).await.unwrap();
+            let (used_fast, reply) = tokio::time::timeout(Duration::from_secs(2), reply_rx.recv())
+                .await
+                .expect("OSC 10 reply must not time out")
+                .expect("reply channel open");
+            assert!(
+                used_fast,
+                "OSC 10 reply should take zero-hop try_write_fast path when idle"
+            );
+            assert!(
+                reply.starts_with(b"\x1b]10;rgb:"),
+                "unexpected OSC 10 reply: {:?}",
+                String::from_utf8_lossy(&reply)
+            );
+        }
+        let total = started.elapsed();
+        // If Phase 2 coalescing (1.5 ms, or ~15.6 ms per tick on Windows) fired on these
+        // 12 multi-chunk >= 4 KiB frames, total would exceed 18 ms (Linux/macOS) or ~180 ms (Windows).
+        assert!(
+            total < Duration::from_millis(120),
+            "12 multi-chunk alt-screen OSC 10 roundtrips took {total:?} (Phase 2 coalescing stall?)"
+        );
+
+        worker.close();
+    }
+
+    #[tokio::test]
+    async fn worker_try_write_fast_preserves_strict_fifo_with_inflight_async_write_and_resize() {
+        let sid = SessionId::new();
+        let (_out_tx, out_rx) = mpsc::channel(16);
+        let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+        let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let transport = Box::new(FastMockTransport {
+            session_id: sid,
+            target: SessionTarget::local(&LocalShellConfig::default()),
+            out_rx: Mutex::new(Some(out_rx)),
+            ctrl_rx: Mutex::new(Some(ctrl_rx)),
+            write_tx: reply_tx,
+            events: Arc::clone(&events),
+            async_write_delay: Duration::from_millis(25),
+        });
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            transport,
+            WorkerConfig::default(),
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            event_tx,
+        );
+
+        // Wait until transport is attached.
+        for _ in 0..100 {
+            if worker.shared.transport.read().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert!(worker.shared.transport.read().is_some());
+
+        // 1. When idle, a small `write_slice` takes the zero-hop fast path immediately.
+        worker.write_slice(b"j");
+        let (used_fast, bytes) = reply_rx.recv().await.unwrap();
+        assert!(used_fast);
+        assert_eq!(bytes, b"j");
+
+        // 2. Enqueue a large (> PTY_FAST_WRITE_MAX_BYTES) async write followed immediately by a
+        //    resize and a small `write_slice("k")`. The small write MUST NOT overtake the large
+        //    in-flight write or the resize!
+        let large_payload = vec![b'X'; PTY_FAST_WRITE_MAX_BYTES + 64];
+        worker.write_bytes(large_payload.clone());
+        worker.resize(TerminalSize::new(100, 35));
+        worker.write_slice(b"k");
+
+        // Drain until `k` arrives on the transport.
+        let mut received_all = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Ok(Some((_, chunk))) =
+                tokio::time::timeout(Duration::from_millis(100), reply_rx.recv()).await
+            {
+                received_all.extend_from_slice(&chunk);
+                if received_all.ends_with(b"k") {
+                    break;
+                }
+            }
+        }
+        let log = events.lock().clone();
+        let large_idx = log
+            .iter()
+            .position(|e| e.starts_with("async:XXXX"))
+            .expect("large write recorded");
+        let resize_idx = log
+            .iter()
+            .position(|e| e == "resize:100x35")
+            .expect("resize recorded");
+        let k_idx = log
+            .iter()
+            .position(|e| e.ends_with(":k"))
+            .expect("trailing 'k' recorded");
+        assert!(
+            large_idx < resize_idx && resize_idx < k_idx,
+            "FIFO ordering violated: {log:?}"
+        );
+
+        // 3. Once the async pump drains to idle (`in_flight_cmds == 0`), subsequent small writes
+        //    resume taking the zero-hop fast path cleanly.
+        for _ in 0..100 {
+            if worker.shared.in_flight_cmds.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        worker.write_slice(b"z");
+        let (used_fast_after, bytes_after) = reply_rx.recv().await.unwrap();
+        assert!(used_fast_after);
+        assert_eq!(bytes_after, b"z");
+
         worker.close();
     }
 }

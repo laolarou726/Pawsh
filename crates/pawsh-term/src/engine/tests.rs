@@ -3099,3 +3099,273 @@ fn osc133_without_c_marker_finalizes_finished_block_with_start_timestamp_and_ign
     assert_eq!(snap.visible_blocks[0].started_at_unix_ms, t0 + 5_000);
     assert_eq!(snap.visible_blocks[1].started_at_unix_ms, t0 + 12_000);
 }
+
+#[test]
+fn alt_screen_decstbm_jk_scroll_reuses_unchanged_row_arcs_and_matches_full_grid() {
+    use std::fmt::Write as _;
+
+    let size = TerminalSize::new(100, 30);
+    let mut eng = TerminalEngine::new(size, 500);
+    let mut ref_eng = TerminalEngine::new(size, 500);
+
+    let init = {
+        let mut s = String::from("\x1b[?1049h\x1b[1;1HTABLINE: main.rs");
+        for r in 2..=28 {
+            let _ = write!(
+                s,
+                "\x1b[{r};1Hline_{r:03}: fn work_{r}() -> usize {{ {r} }}"
+            );
+        }
+        s.push_str("\x1b[29;1HSTATUS: line 28");
+        s.push_str("\x1b[30;1H-- NORMAL --");
+        // Set Neovim-style scrolling region covering rows 2..=28 (1-based).
+        s.push_str("\x1b[2;28r");
+        s.into_bytes()
+    };
+    eng.process_bytes(&init);
+    ref_eng.process_bytes(&init);
+    let snap0 = eng.sync_snapshot();
+    ref_eng.force_full_damage = true;
+    let ref0 = ref_eng.sync_snapshot();
+    assert_snapshots_cells_equal(&snap0, &ref0);
+
+    // 1. Scroll DOWN (`j`): cursor to bottom of scroll region (row 28), LF scrolls 2..=28 up by 1,
+    //    redraw new bottom row (28) and statusline (29).
+    let step_j = b"\x1b[28;1H\n\x1b[28;1H\x1b[2Kline_029: fn work_29() -> usize { 29 }\x1b[29;1H\x1b[2KSTATUS: line 29";
+    eng.process_bytes(step_j);
+    ref_eng.process_bytes(step_j);
+    let snap_j = eng.sync_snapshot();
+    ref_eng.force_full_damage = true;
+    let ref_j = ref_eng.sync_snapshot();
+    assert_snapshots_cells_equal(&snap_j, &ref_j);
+
+    // Row 0 (tabline) and row 29 (cmdline) stayed in place with identical Arc pointers!
+    assert!(Arc::ptr_eq(&snap_j.rows[0], &snap0.rows[0]));
+    assert!(Arc::ptr_eq(&snap_j.rows[29], &snap0.rows[29]));
+    // Rows 1..27 shifted up by 1 from snap0.rows[2..28] with identical Arc pointers!
+    for r in 1..27 {
+        assert!(
+            Arc::ptr_eq(&snap_j.rows[r], &snap0.rows[r + 1]),
+            "row {r} should reuse Arc from previous row {}",
+            r + 1
+        );
+    }
+
+    // 2. Scroll UP (`k`): cursor to top of scroll region (row 2), ESC M (`reverse_index`) scrolls
+    //    2..=28 down by 1, redraw new top row (2) and statusline (29).
+    let step_k =
+        b"\x1b[2;1H\x1bM\x1b[2;1H\x1b[2Kline_002: restored top\x1b[29;1H\x1b[2KSTATUS: line 28";
+    eng.process_bytes(step_k);
+    ref_eng.process_bytes(step_k);
+    let snap_k = eng.sync_snapshot();
+    ref_eng.force_full_damage = true;
+    let ref_k = ref_eng.sync_snapshot();
+    assert_snapshots_cells_equal(&snap_k, &ref_k);
+
+    assert!(Arc::ptr_eq(&snap_k.rows[0], &snap_j.rows[0]));
+    assert!(Arc::ptr_eq(&snap_k.rows[29], &snap_j.rows[29]));
+    for r in 2..28 {
+        assert!(
+            Arc::ptr_eq(&snap_k.rows[r], &snap_j.rows[r - 1]),
+            "row {r} should reuse Arc from previous row {}",
+            r - 1
+        );
+    }
+
+    // 3. CSI SU (`1S`), SD (`1T`), IL (`1L`), DL (`1M`) also reuse unchanged rows cleanly.
+    for seq in [
+        b"\x1b[1S\x1b[28;1Hnew_su".as_slice(),
+        b"\x1b[1T\x1b[2;1Hnew_sd".as_slice(),
+        b"\x1b[10;1H\x1b[2L\x1b[10;1Hinserted".as_slice(),
+        b"\x1b[10;1H\x1b[2M".as_slice(),
+    ] {
+        let prev = eng.sync_snapshot();
+        eng.process_bytes(seq);
+        ref_eng.process_bytes(seq);
+        let cur = eng.sync_snapshot();
+        ref_eng.force_full_damage = true;
+        let expected = ref_eng.sync_snapshot();
+        assert_snapshots_cells_equal(&cur, &expected);
+        assert!(Arc::ptr_eq(&cur.rows[0], &prev.rows[0]));
+        assert!(Arc::ptr_eq(&cur.rows[29], &prev.rows[29]));
+    }
+}
+
+fn assert_snapshots_cells_equal(actual: &TerminalSnapshot, expected: &TerminalSnapshot) {
+    assert_eq!(actual.size, expected.size);
+    assert_eq!(actual.rows.len(), expected.rows.len());
+    for (r, (a, e)) in actual.rows.iter().zip(expected.rows.iter()).enumerate() {
+        assert_eq!(
+            a.cells.as_ref(),
+            e.cells.as_ref(),
+            "cell mismatch at row {r}"
+        );
+        assert_eq!(a.extras, e.extras, "extra mismatch at row {r}");
+        assert_eq!(
+            a.last_visible_col, e.last_visible_col,
+            "last_visible_col mismatch at row {r}"
+        );
+        assert_eq!(a.row_flags, e.row_flags, "row_flags mismatch at row {r}");
+        assert_eq!(
+            a.content_hash, e.content_hash,
+            "content_hash mismatch at row {r}"
+        );
+        assert_eq!(
+            a.timestamp_unix_ms, e.timestamp_unix_ms,
+            "timestamp mismatch at row {r}"
+        );
+    }
+}
+
+#[test]
+fn viewport_scroll_tracker_randomized_parity_against_full_rebuild() {
+    use std::fmt::Write as _;
+
+    let size = TerminalSize::new(24, 12);
+    let mut eng = TerminalEngine::new(size, 200);
+    let mut ref_eng = TerminalEngine::new(size, 200);
+
+    // Deterministic xorshift64 PRNG so failures are 100% reproducible.
+    let mut state = 0x5EED_CAFE_BABE_1337u64;
+    let mut next_u64 = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut next_mod = |bound: u64| usize::try_from(next_u64() % bound).unwrap_or(0);
+
+    let init = b"\x1b[?1049h\x1b[1;1Hinit_alt\r\n";
+    eng.process_bytes_with_timestamp(init, 1_700_000_000_000);
+    ref_eng.process_bytes_with_timestamp(init, 1_700_000_000_000);
+    let _ = eng.sync_snapshot();
+    let _ = ref_eng.sync_snapshot();
+
+    for step in 0..500usize {
+        let mut seq = String::new();
+        let ops_in_step = 1 + next_mod(5);
+        for _ in 0..ops_in_step {
+            match next_mod(18) {
+                0 => {
+                    // Set DECSTBM scrolling region
+                    let top = 1 + next_mod(8);
+                    let bottom = (top + 1 + next_mod(6)).min(12);
+                    let _ = write!(seq, "\x1b[{top};{bottom}r");
+                }
+                1 => {
+                    // Cursor goto + ASCII write
+                    let r = 1 + next_mod(12);
+                    let c = 1 + next_mod(24);
+                    let _ = write!(seq, "\x1b[{r};{c}Hs{step:03}");
+                }
+                2 => {
+                    // Linefeed / scroll up at bottom of region
+                    let n = 1 + next_mod(3);
+                    for _ in 0..n {
+                        seq.push('\n');
+                    }
+                }
+                3 => {
+                    // Reverse index (`ESC M`)
+                    seq.push_str("\x1bM");
+                }
+                4 => {
+                    // CSI SU (`scroll_up`)
+                    let n = 1 + next_mod(4);
+                    let _ = write!(seq, "\x1b[{n}S");
+                }
+                5 => {
+                    // CSI SD (`scroll_down`)
+                    let n = 1 + next_mod(4);
+                    let _ = write!(seq, "\x1b[{n}T");
+                }
+                6 => {
+                    // Insert blank lines (`IL`)
+                    let r = 1 + next_mod(12);
+                    let n = 1 + next_mod(3);
+                    let _ = write!(seq, "\x1b[{r};1H\x1b[{n}L");
+                }
+                7 => {
+                    // Delete lines (`DL`)
+                    let r = 1 + next_mod(12);
+                    let n = 1 + next_mod(3);
+                    let _ = write!(seq, "\x1b[{r};1H\x1b[{n}M");
+                }
+                8 => {
+                    // Wide CJK near right edge (triggers LEADING_WIDE_CHAR_SPACER + wrap)
+                    let r = 1 + next_mod(12);
+                    let c = 22 + next_mod(3);
+                    let _ = write!(seq, "\x1b[{r};{c}H中文测试");
+                }
+                9 => {
+                    // Overwrite col 0/1 (tests LEADING_WIDE_CHAR_SPACER cleanup on line - 1!)
+                    let r = 1 + next_mod(12);
+                    let c = 1 + next_mod(2);
+                    let _ = write!(seq, "\x1b[{r};{c}HZ");
+                }
+                10 => {
+                    // Put tab (including when `input_needs_wrap` may be set)
+                    seq.push('\t');
+                }
+                11 => {
+                    // Insert/delete/erase chars on current line
+                    let r = 1 + next_mod(12);
+                    let c = 1 + next_mod(20);
+                    let sub = match next_mod(3) {
+                        0 => "@",
+                        1 => "P",
+                        _ => "X",
+                    };
+                    let _ = write!(seq, "\x1b[{r};{c}H\x1b[2{sub}");
+                }
+                12 => {
+                    // Clear line (`EL`)
+                    let r = 1 + next_mod(12);
+                    let c = 1 + next_mod(24);
+                    let m = next_mod(3);
+                    let _ = write!(seq, "\x1b[{r};{c}H\x1b[{m}K");
+                }
+                13 => {
+                    // Clear screen (`ED` 0=Below, 1=Above, 2=All)
+                    let r = 1 + next_mod(12);
+                    let c = 1 + next_mod(24);
+                    let m = next_mod(3);
+                    let _ = write!(seq, "\x1b[{r};{c}H\x1b[{m}J");
+                }
+                14 => {
+                    // Long wrapping line across multiple rows
+                    seq.push_str("0123456789abcdefghijklmnopqrstuvwxyz");
+                }
+                15 => {
+                    // Toggle Insert mode (unset triggers `mark_fully_damaged()` in alacritty)
+                    seq.push_str(if next_mod(2) == 0 {
+                        "\x1b[4h"
+                    } else {
+                        "\x1b[4l"
+                    });
+                }
+                16 => {
+                    // Swap alt-screen / primary screen periodically
+                    seq.push_str(if next_mod(2) == 0 {
+                        "\x1b[?1049h"
+                    } else {
+                        "\x1b[?1049l"
+                    });
+                }
+                _ => {
+                    // SGR color + combining mark
+                    let fg = 31 + next_mod(7);
+                    let _ = write!(seq, "\x1b[{fg}me\u{0301}\x1b[0m");
+                }
+            }
+        }
+
+        let ts = 1_700_000_001_000 + step as u64 * 10;
+        eng.process_bytes_with_timestamp(seq.as_bytes(), ts);
+        ref_eng.process_bytes_with_timestamp(seq.as_bytes(), ts);
+        let actual = eng.sync_snapshot();
+        ref_eng.force_full_damage = true;
+        let expected = ref_eng.sync_snapshot();
+        assert_snapshots_cells_equal(&actual, &expected);
+    }
+}

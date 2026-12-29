@@ -282,8 +282,141 @@ impl PromptCommandCaptureState {
     }
 }
 
+/// Sentinel origin value in [`ViewportScrollTracker::row_origin`] indicating a viewport row
+/// was mutated or newly blanked since the last synchronized snapshot and must be rebuilt.
+pub(crate) const DIRTY_VIEWPORT_ROW: u16 = u16::MAX;
+
+/// Exact per-row origin & dirty tracker for `display_offset == 0` live viewports (including
+/// alternate-screen TUI scrolling via `DECSTBM`, `scroll_up`, `scroll_down`, `reverse_index`,
+/// `insert_blank_lines`, and `delete_lines`).
+///
+/// Each slot `row_origin[r]` stores either:
+/// - `src < rows`: live row `r` is byte-for-byte identical to row `src` from the previous
+///   synchronized snapshot and its `Arc<TerminalRow>` can be reused verbatim, or
+/// - [`DIRTY_VIEWPORT_ROW`]: row `r` was mutated or freshly blanked and must be rebuilt.
+#[derive(Clone, Debug)]
+pub(crate) struct ViewportScrollTracker {
+    pub(crate) row_origin: Vec<u16>,
+    pub(crate) valid: bool,
+    pub(crate) any_shifted: bool,
+}
+
+impl ViewportScrollTracker {
+    pub(crate) fn new(screen_lines: usize) -> Self {
+        Self {
+            row_origin: Vec::with_capacity(screen_lines),
+            valid: false,
+            any_shifted: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn is_valid_for(&self, rows: usize) -> bool {
+        self.valid && self.row_origin.len() == rows
+    }
+
+    #[inline]
+    pub(crate) fn invalidate(&mut self) {
+        self.valid = false;
+        self.any_shifted = false;
+    }
+
+    #[inline]
+    pub(crate) fn reset(&mut self, rows: usize) {
+        if rows >= usize::from(DIRTY_VIEWPORT_ROW) {
+            self.row_origin.clear();
+            self.valid = false;
+            self.any_shifted = false;
+            return;
+        }
+        self.row_origin.clear();
+        self.row_origin.reserve(rows);
+        for r in 0..rows {
+            self.row_origin
+                .push(u16::try_from(r).unwrap_or(DIRTY_VIEWPORT_ROW));
+        }
+        self.valid = true;
+        self.any_shifted = false;
+    }
+
+    #[inline(always)]
+    pub(crate) fn mark_row_dirty(&mut self, line: i32) {
+        if !self.valid {
+            return;
+        }
+        if let Ok(r) = usize::try_from(line)
+            && let Some(slot) = self.row_origin.get_mut(r)
+        {
+            *slot = DIRTY_VIEWPORT_ROW;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn mark_range_dirty(&mut self, start: i32, end_excl: i32) {
+        if !self.valid {
+            return;
+        }
+        let len = self.row_origin.len();
+        let s = usize::try_from(start.max(0)).unwrap_or(0).min(len);
+        let e = usize::try_from(end_excl.max(0)).unwrap_or(0).min(len);
+        if s < e {
+            self.row_origin[s..e].fill(DIRTY_VIEWPORT_ROW);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn scroll_region_up(&mut self, top: i32, bottom: i32, count: usize) {
+        if !self.valid || count == 0 {
+            return;
+        }
+        let len = self.row_origin.len();
+        let (Ok(t), Ok(b)) = (usize::try_from(top), usize::try_from(bottom)) else {
+            self.invalidate();
+            return;
+        };
+        if t >= b || b > len {
+            self.invalidate();
+            return;
+        }
+        let region_len = b - t;
+        let shift = count.min(region_len);
+        self.any_shifted = true;
+        if shift == region_len {
+            self.row_origin[t..b].fill(DIRTY_VIEWPORT_ROW);
+            return;
+        }
+        self.row_origin[t..b].rotate_left(shift);
+        self.row_origin[(b - shift)..b].fill(DIRTY_VIEWPORT_ROW);
+    }
+
+    #[inline]
+    pub(crate) fn scroll_region_down(&mut self, top: i32, bottom: i32, count: usize) {
+        if !self.valid || count == 0 {
+            return;
+        }
+        let len = self.row_origin.len();
+        let (Ok(t), Ok(b)) = (usize::try_from(top), usize::try_from(bottom)) else {
+            self.invalidate();
+            return;
+        };
+        if t >= b || b > len {
+            self.invalidate();
+            return;
+        }
+        let region_len = b - t;
+        let shift = count.min(region_len);
+        self.any_shifted = true;
+        if shift == region_len {
+            self.row_origin[t..b].fill(DIRTY_VIEWPORT_ROW);
+            return;
+        }
+        self.row_origin[t..b].rotate_right(shift);
+        self.row_origin[t..(t + shift)].fill(DIRTY_VIEWPORT_ROW);
+    }
+}
+
 /// Exact scroll-region and scroll-off tracking state synchronized with `alacritty_terminal::Term`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct AbsLineTracker {
     /// Monotonic absolute line coordinate of grid `Line(0)` (top of active viewport).
     pub(crate) abs_line_zero: u64,
@@ -306,6 +439,9 @@ pub(crate) struct AbsLineTracker {
     /// `reverse_index`, `insert_blank_lines`, `delete_lines`, `clear_screen`, `decaln`,
     /// alt-screen swap, reset, or resize) prevents safe live scroll-up row rotation.
     pub(crate) live_scroll_invalidated: bool,
+    /// Exact row-permutation and dirty tracker covering both primary and alternate screens
+    /// (including `DECSTBM` scroll regions, `scroll_down`, `reverse_index`, `IL`, and `DL`).
+    pub(crate) viewport: ViewportScrollTracker,
 }
 
 impl AbsLineTracker {
@@ -320,6 +456,7 @@ impl AbsLineTracker {
             saw_alt_clear_all: false,
             min_dirty_abs_line: 0,
             live_scroll_invalidated: true,
+            viewport: ViewportScrollTracker::new(screen_lines),
         }
     }
 
@@ -341,6 +478,7 @@ impl AbsLineTracker {
         self.scroll_region_top = 0;
         self.scroll_region_bottom = super::super::usize_to_i32_sat(new_rows);
         self.live_scroll_invalidated = true;
+        self.viewport.invalidate();
     }
 
     #[inline]
@@ -348,6 +486,7 @@ impl AbsLineTracker {
         self.scroll_region_top = 0;
         self.scroll_region_bottom = super::super::usize_to_i32_sat(new_screen_lines);
         self.live_scroll_invalidated = true;
+        self.viewport.invalidate();
     }
 
     #[inline]
@@ -361,6 +500,7 @@ impl AbsLineTracker {
         self.saw_alt_clear_all = false;
         self.min_dirty_abs_line = 0;
         self.live_scroll_invalidated = true;
+        self.viewport.invalidate();
     }
 
     #[inline]
@@ -737,19 +877,37 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
         }
     }
 
+    #[inline(always)]
+    fn mark_input_cursor_dirty(&mut self, may_be_wide: bool) {
+        if !self.tracker.viewport.valid {
+            return;
+        }
+        let point = self.term.grid().cursor.point;
+        let line = point.line.0;
+        self.tracker.viewport.mark_row_dirty(line);
+        // `alacritty_terminal::Term::write_at_cursor` clears `LEADING_WIDE_CHAR_SPACER` on
+        // `(line - 1, last_col)` when overwriting a wide char or spacer at column 0 or 1.
+        if point.column.0 <= 1 && line > 0 {
+            let row = &self.term.grid()[point.line];
+            let overwrites_wide = row[point.column]
+                .flags
+                .intersects(AlacFlags::WIDE_CHAR | AlacFlags::WIDE_CHAR_SPACER)
+                || (may_be_wide
+                    && point.column.0 == 0
+                    && self.cols > 1
+                    && row[Column(1)]
+                        .flags
+                        .intersects(AlacFlags::WIDE_CHAR | AlacFlags::WIDE_CHAR_SPACER));
+            if overwrites_wide {
+                self.tracker.viewport.mark_row_dirty(line - 1);
+            }
+        }
+    }
+
     #[inline(never)]
     fn input_slow(&mut self, c: char) {
         let in_primary = !self.term.mode().contains(TermMode::ALT_SCREEN);
-        let at_scroll_bottom = in_primary
-            && self.tracker.scroll_region_top == 0
-            && self.term.grid().cursor.point.line.0 + 1 == self.tracker.scroll_region_bottom;
-
-        if !at_scroll_bottom {
-            self.term.input(c);
-            self.stamp_cursor_line();
-            return;
-        }
-
+        let prev_line = self.term.grid().cursor.point.line.0;
         let prev_hist = self.term.grid().history_size();
         let prev_needs_wrap = self.term.grid().cursor.input_needs_wrap;
         let prev_col = self.term.grid().cursor.point.column.0;
@@ -758,18 +916,50 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
         let will_wrap = line_wrap
             && char_width > 0
             && (prev_needs_wrap || (char_width == 2 && prev_col + 1 >= self.cols));
+        let region_will_scroll = will_wrap && prev_line + 1 == self.tracker.scroll_region_bottom;
+        let at_primary_scroll_bottom = in_primary
+            && self.tracker.scroll_region_top == 0
+            && prev_line + 1 == self.tracker.scroll_region_bottom;
+
+        if will_wrap {
+            self.tracker.viewport.mark_row_dirty(prev_line);
+            if region_will_scroll {
+                self.tracker.viewport.scroll_region_up(
+                    self.tracker.scroll_region_top,
+                    self.tracker.scroll_region_bottom,
+                    1,
+                );
+            } else if prev_line > 0
+                && prev_line + 1 >= super::super::usize_to_i32_sat(self.term.screen_lines())
+            {
+                // Cursor wrapped at the last screen line below a scroll region, resetting col to 0
+                // on the same row; overwriting a wide char at col 0/1 clears `prev_line - 1`'s
+                // `LEADING_WIDE_CHAR_SPACER`.
+                self.tracker.viewport.mark_row_dirty(prev_line - 1);
+            }
+        } else {
+            self.mark_input_cursor_dirty(char_width > 1);
+        }
 
         self.term.input(c);
 
-        let new_hist = self.term.grid().history_size();
-        if new_hist > prev_hist {
-            self.tracker.abs_line_zero = self
-                .tracker
-                .abs_line_zero
-                .saturating_add((new_hist - prev_hist) as u64);
-        } else if will_wrap {
-            // Scrollback ring is at capacity (or max_scroll_limit == 0): advance directly on wrap.
-            self.tracker.abs_line_zero = self.tracker.abs_line_zero.saturating_add(1);
+        let post_line = self.term.grid().cursor.point.line.0;
+        self.tracker.viewport.mark_row_dirty(post_line);
+        if !will_wrap && post_line != prev_line {
+            self.tracker.viewport.invalidate();
+        }
+
+        if at_primary_scroll_bottom {
+            let new_hist = self.term.grid().history_size();
+            if new_hist > prev_hist {
+                self.tracker.abs_line_zero = self
+                    .tracker
+                    .abs_line_zero
+                    .saturating_add((new_hist - prev_hist) as u64);
+            } else if will_wrap {
+                // Scrollback ring is at capacity (or max_scroll_limit == 0): advance directly on wrap.
+                self.tracker.abs_line_zero = self.tracker.abs_line_zero.saturating_add(1);
+            }
         }
         self.stamp_cursor_line();
     }
@@ -807,6 +997,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 self.input_slow(c);
                 return;
             }
+            self.mark_input_cursor_dirty(false);
             self.term.input(c);
             self.stamp_cursor_line();
             return;
@@ -820,6 +1011,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             self.input_slow(c);
             return;
         }
+        self.mark_input_cursor_dirty(true);
         self.term.input(c);
         self.stamp_cursor_line();
     }
@@ -845,6 +1037,9 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn insert_blank(&mut self, count: usize) {
+        self.tracker
+            .viewport
+            .mark_row_dirty(self.term.grid().cursor.point.line.0);
         self.term.insert_blank(count);
     }
 
@@ -894,7 +1089,21 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn put_tab(&mut self, count: u16) {
+        let prev_line = self.term.grid().cursor.point.line.0;
+        let prev_needs_wrap = self.term.grid().cursor.input_needs_wrap;
+        let line_wrap = self.term.mode().contains(TermMode::LINE_WRAP);
+        self.tracker.viewport.mark_row_dirty(prev_line);
+        if prev_needs_wrap && line_wrap && prev_line + 1 == self.tracker.scroll_region_bottom {
+            self.tracker.viewport.scroll_region_up(
+                self.tracker.scroll_region_top,
+                self.tracker.scroll_region_bottom,
+                1,
+            );
+        }
         self.term.put_tab(count);
+        self.tracker
+            .viewport
+            .mark_row_dirty(self.term.grid().cursor.point.line.0);
     }
 
     #[inline(always)]
@@ -916,9 +1125,16 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         let cursor_line = self.term.grid().cursor.point.line;
         let prev_abs = self.tracker.line_to_abs(cursor_line);
         self.stamp_line_if_unset(prev_abs);
-        let will_scroll = self.tracker.scroll_region_top == 0
-            && cursor_line.0 + 1 == self.tracker.scroll_region_bottom;
+        let region_will_scroll = cursor_line.0 + 1 == self.tracker.scroll_region_bottom;
+        let will_scroll = self.tracker.scroll_region_top == 0 && region_will_scroll;
         self.term.linefeed();
+        if region_will_scroll {
+            self.tracker.viewport.scroll_region_up(
+                self.tracker.scroll_region_top,
+                self.tracker.scroll_region_bottom,
+                1,
+            );
+        }
         if will_scroll {
             self.record_primary_scroll_up(1);
         }
@@ -943,9 +1159,16 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         let cursor_line = self.term.grid().cursor.point.line;
         let prev_abs = self.tracker.line_to_abs(cursor_line);
         self.stamp_line_if_unset(prev_abs);
-        let will_scroll = self.tracker.scroll_region_top == 0
-            && cursor_line.0 + 1 == self.tracker.scroll_region_bottom;
+        let region_will_scroll = cursor_line.0 + 1 == self.tracker.scroll_region_bottom;
+        let will_scroll = self.tracker.scroll_region_top == 0 && region_will_scroll;
         self.term.newline();
+        if region_will_scroll {
+            self.tracker.viewport.scroll_region_up(
+                self.tracker.scroll_region_top,
+                self.tracker.scroll_region_bottom,
+                1,
+            );
+        }
         if will_scroll {
             self.record_primary_scroll_up(1);
         }
@@ -967,6 +1190,11 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             0
         };
         self.term.scroll_up(lines);
+        self.tracker.viewport.scroll_region_up(
+            self.tracker.scroll_region_top,
+            self.tracker.scroll_region_bottom,
+            lines,
+        );
         if positions > 0 {
             self.record_primary_scroll_up(positions);
         } else if !self.in_alt_screen && lines > 0 && self.tracker.scroll_region_top > 0 {
@@ -985,6 +1213,11 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     fn scroll_down(&mut self, lines: usize) {
         self.tracker.live_scroll_invalidated = true;
         self.term.scroll_down(lines);
+        self.tracker.viewport.scroll_region_down(
+            self.tracker.scroll_region_top,
+            self.tracker.scroll_region_bottom,
+            lines,
+        );
         if !self.in_alt_screen && lines > 0 {
             let top = self
                 .tracker
@@ -1002,17 +1235,23 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         self.tracker.live_scroll_invalidated = true;
         let origin = self.term.grid().cursor.point.line.0;
         self.term.insert_blank_lines(lines);
-        if !self.in_alt_screen
-            && lines > 0
+        if lines > 0
             && origin >= self.tracker.scroll_region_top
             && origin < self.tracker.scroll_region_bottom
         {
-            let top = self.tracker.line_to_abs(Line(origin));
-            let bottom = self
-                .tracker
-                .line_to_abs(Line(self.tracker.scroll_region_bottom));
-            self.line_timestamps.shift_region_down(top, bottom, lines);
-            self.last_stamped_abs = u64::MAX;
+            self.tracker.viewport.scroll_region_down(
+                origin,
+                self.tracker.scroll_region_bottom,
+                lines,
+            );
+            if !self.in_alt_screen {
+                let top = self.tracker.line_to_abs(Line(origin));
+                let bottom = self
+                    .tracker
+                    .line_to_abs(Line(self.tracker.scroll_region_bottom));
+                self.line_timestamps.shift_region_down(top, bottom, lines);
+                self.last_stamped_abs = u64::MAX;
+            }
         }
     }
 
@@ -1033,6 +1272,16 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             0
         };
         self.term.delete_lines(lines);
+        if lines > 0
+            && origin >= self.tracker.scroll_region_top
+            && origin < self.tracker.scroll_region_bottom
+        {
+            self.tracker.viewport.scroll_region_up(
+                origin,
+                self.tracker.scroll_region_bottom,
+                lines,
+            );
+        }
         if positions > 0 {
             self.record_primary_scroll_up(positions);
         } else if !self.in_alt_screen
@@ -1051,11 +1300,17 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn erase_chars(&mut self, count: usize) {
+        self.tracker
+            .viewport
+            .mark_row_dirty(self.term.grid().cursor.point.line.0);
         self.term.erase_chars(count);
     }
 
     #[inline(always)]
     fn delete_chars(&mut self, count: usize) {
+        self.tracker
+            .viewport
+            .mark_row_dirty(self.term.grid().cursor.point.line.0);
         self.term.delete_chars(count);
     }
 
@@ -1084,6 +1339,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn clear_line(&mut self, mode: LineClearMode) {
         let cursor = self.term.grid().cursor.point;
+        self.tracker.viewport.mark_row_dirty(cursor.line.0);
         let full_row_cleared = !self.in_alt_screen
             && (matches!(mode, LineClearMode::All)
                 || (matches!(mode, LineClearMode::Right) && cursor.column.0 == 0)
@@ -1103,6 +1359,24 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     fn clear_screen(&mut self, mode: ClearMode) {
         self.tracker.live_scroll_invalidated = true;
         let in_primary = !self.term.mode().contains(TermMode::ALT_SCREEN);
+        match mode {
+            ClearMode::All | ClearMode::Saved => {
+                self.tracker.viewport.invalidate();
+            }
+            ClearMode::Above => {
+                let cursor_line = self.term.grid().cursor.point.line.0;
+                self.tracker
+                    .viewport
+                    .mark_range_dirty(0, cursor_line.saturating_add(1));
+            }
+            ClearMode::Below => {
+                let cursor_line = self.term.grid().cursor.point.line.0;
+                let screen_i32 = super::super::usize_to_i32_sat(self.term.screen_lines());
+                self.tracker
+                    .viewport
+                    .mark_range_dirty(cursor_line, screen_i32);
+            }
+        }
         match mode {
             ClearMode::All if in_primary => {
                 if self.prompt_capture.is_armed() {
@@ -1221,15 +1495,22 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         self.tracker.live_scroll_invalidated = true;
         let at_region_top = self.term.grid().cursor.point.line.0 == self.tracker.scroll_region_top;
         self.term.reverse_index();
-        if !self.in_alt_screen && at_region_top {
-            let top = self
-                .tracker
-                .line_to_abs(Line(self.tracker.scroll_region_top));
-            let bottom = self
-                .tracker
-                .line_to_abs(Line(self.tracker.scroll_region_bottom));
-            self.line_timestamps.shift_region_down(top, bottom, 1);
-            self.last_stamped_abs = u64::MAX;
+        if at_region_top {
+            self.tracker.viewport.scroll_region_down(
+                self.tracker.scroll_region_top,
+                self.tracker.scroll_region_bottom,
+                1,
+            );
+            if !self.in_alt_screen {
+                let top = self
+                    .tracker
+                    .line_to_abs(Line(self.tracker.scroll_region_top));
+                let bottom = self
+                    .tracker
+                    .line_to_abs(Line(self.tracker.scroll_region_bottom));
+                self.line_timestamps.shift_region_down(top, bottom, 1);
+                self.last_stamped_abs = u64::MAX;
+            }
         }
     }
 
@@ -1262,6 +1543,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 self.tracker.scroll_region_bottom =
                     super::super::usize_to_i32_sat(self.term.screen_lines());
                 self.tracker.live_scroll_invalidated = true;
+                self.tracker.viewport.invalidate();
                 self.term.set_private_mode(mode);
                 if in_primary {
                     self.blocks.on_clear_below(self.tracker.abs_line_zero);
@@ -1287,6 +1569,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 }
                 self.kbd.set_alt_screen(true);
                 self.tracker.live_scroll_invalidated = true;
+                self.tracker.viewport.invalidate();
             }
             PrivateMode::Named(NamedPrivateMode::Origin) => {
                 self.tracker.live_scroll_invalidated = true;
@@ -1325,6 +1608,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 self.tracker.scroll_region_bottom =
                     super::super::usize_to_i32_sat(self.term.screen_lines());
                 self.tracker.live_scroll_invalidated = true;
+                self.tracker.viewport.invalidate();
                 self.term.unset_private_mode(mode);
                 if in_primary {
                     self.blocks.on_clear_below(self.tracker.abs_line_zero);
@@ -1337,6 +1621,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 let leaving_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
                 self.kbd.set_alt_screen(false);
                 self.tracker.live_scroll_invalidated = true;
+                self.tracker.viewport.invalidate();
                 self.term.unset_private_mode(mode);
                 self.in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
                 self.last_stamped_abs = u64::MAX;
@@ -1394,7 +1679,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         let resolved_bottom = bottom.unwrap_or(screen_lines);
         if top < resolved_bottom {
             let screen_i32 = super::super::usize_to_i32_sat(screen_lines);
-            let start = (super::super::usize_to_i32_sat(top) - 1).min(screen_i32);
+            let start = super::super::usize_to_i32_sat(top.saturating_sub(1)).min(screen_i32);
             let end = super::super::usize_to_i32_sat(resolved_bottom).min(screen_i32);
             self.tracker.scroll_region_top = start;
             self.tracker.scroll_region_bottom = end;
@@ -1424,6 +1709,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn set_color(&mut self, index: usize, color: Rgb) {
+        self.tracker.viewport.invalidate();
         self.term.set_color(index, color);
     }
 
@@ -1434,6 +1720,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
 
     #[inline(always)]
     fn reset_color(&mut self, index: usize) {
+        self.tracker.viewport.invalidate();
         self.term.reset_color(index);
     }
 
@@ -1450,6 +1737,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
     #[inline(always)]
     fn decaln(&mut self) {
         self.tracker.live_scroll_invalidated = true;
+        self.tracker.viewport.invalidate();
         self.term.decaln();
     }
 

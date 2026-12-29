@@ -496,6 +496,44 @@ fn bench_suite_b_snapshots(c: &mut Criterion) {
         });
     }
 
+    // Neovim-style alt-screen DECSTBM 1-line `j`/`k` scroll + statusline update snapshot cost.
+    {
+        let size = TerminalSize::new(160, 50);
+        let mut engine = TerminalEngine::new(size, 1_000);
+        let mut init = String::from("\x1b[?1049h\x1b[1;1HTABLINE: main.rs | canvas.rs | prep.rs");
+        for r in 2..=48 {
+            let _ = write!(
+                init,
+                "\x1b[{r};1H\x1b[38;2;140;180;240m{r:4}\x1b[0m │ fn process_row_{r:03}(ctx: &mut RenderCtx) -> usize {{ ctx.rows[{r}].len() }}"
+            );
+        }
+        init.push_str("\x1b[49;1H\x1b[7m NORMAL  crates/pawsh-app/src/terminal_pane/canvas.rs  utf-8  48:1 \x1b[0m");
+        init.push_str("\x1b[2;48r");
+        engine.process_bytes(init.as_bytes());
+        black_box(engine.sync_snapshot());
+
+        let step_a = b"\x1b[48;1H\n\x1b[48;1H\x1b[2K\x1b[38;2;140;180;240m 101\x1b[0m | fn scrolled_line_a(x: usize) -> usize { x + 1 }\x1b[49;1H\x1b[2K\x1b[7m NORMAL  canvas.rs  101:1 \x1b[0m";
+        let step_b = b"\x1b[48;1H\n\x1b[48;1H\x1b[2K\x1b[38;2;140;180;240m 102\x1b[0m | fn scrolled_line_b(x: usize) -> usize { x + 2 }\x1b[49;1H\x1b[2K\x1b[7m NORMAL  canvas.rs  102:1 \x1b[0m";
+
+        group.bench_function("alt_screen_decstbm_jk_scroll_50x160", |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for i in 0..iters {
+                    engine.process_bytes(if (i & 1) == 0 {
+                        step_a.as_slice()
+                    } else {
+                        step_b.as_slice()
+                    });
+                    let start = Instant::now();
+                    let snap = black_box(engine.sync_snapshot());
+                    total += start.elapsed();
+                    drop(snap);
+                }
+                total
+            });
+        });
+    }
+
     group.finish();
 }
 

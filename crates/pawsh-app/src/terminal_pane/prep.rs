@@ -232,8 +232,14 @@ pub enum CachedRowVisual<TLine> {
         decorations: Box<[DecorationSpan]>,
     },
     /// Tier 2 shaped row for non-ASCII, CJK wide, icon, combining, vector geometry, or ligature content.
+    ///
+    /// When `allow_tier1` is enabled and the row is not BiDi-reordered, printable ASCII cells on
+    /// mixed rows (e.g. Neovim splits `│`, indent guides, git signs `▎`, Nerd Font icons, or CJK
+    /// comments) are emitted directly into `ascii_glyphs` + `decorations` with ZERO text shaping!
     Shaped {
         bg_spans: Box<[BgSpan]>,
+        ascii_glyphs: Box<[AsciiGlyphDraw]>,
+        decorations: Box<[DecorationSpan]>,
         segments: Box<[CachedShapedSegment<TLine>]>,
         vector_glyphs: Box<[VectorGlyphDraw]>,
     },
@@ -1121,6 +1127,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                     fonts,
                     font_gen,
                     bold_as_bright,
+                    allow_tier1,
                     active_highlighter,
                     shaper,
                     &mut stats,
@@ -1243,6 +1250,7 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 fonts,
                 font_gen,
                 bold_as_bright,
+                allow_tier1,
                 active_highlighter,
                 shaper,
                 &mut stats,
@@ -1547,6 +1555,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
     /// Single-pass Tier 2 row builder for CJK, emoji, Nerd Font icons, combining clusters,
     /// non-ASCII UTF-8, or ligature-enabled rows.
     ///
+    /// - When `allow_tier1 && !bidi_reordered`, emits printable ASCII cells directly into
+    ///   `ascii_glyphs` + `decorations` with ZERO shaping calls (eliminating DirectWrite/CoreText
+    ///   shaping overhead on Neovim rows containing box-drawing splits `│`, indent guides, git
+    ///   signs `▎`, icons, or CJK comments!).
     /// - Coalesces `RunStyleKey`s BEFORE cloning `Font`s into `TextRun`s.
     /// - Batches contiguous `WIDE_CHAR` CJK cells into one `SegmentStride::Wide` segment.
     /// - Caches isolated PUA icons & combining/ZWJ graphemes in `grapheme_lru` (cap 1024).
@@ -1562,11 +1574,14 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         fonts: &[gpui_kit::Font; 4],
         font_gen: u64,
         bold_as_bright: bool,
+        allow_tier1: bool,
         highlighter: Option<&dyn RowHighlighter>,
         shaper: &mut S,
         stats: &mut FramePrepStats,
     ) -> CachedRowVisual<TLine> {
         self.scratch_bg.clear();
+        self.scratch_glyphs.clear();
+        self.scratch_decs.clear();
         self.scratch_segments.clear();
         self.scratch_vector_glyphs.clear();
         self.scratch_text.clear();
@@ -1580,8 +1595,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 None
             };
         let bidi_reordered = reordered_bidi.is_some();
+        let use_hybrid_ascii = allow_tier1 && !bidi_reordered;
         let cells: &[CompactCell] = reordered_bidi.as_deref().unwrap_or(&row.cells);
         let has_explicit_bg = row.row_flags.contains(RowFlags::HAS_EXPLICIT_BG);
+        let has_decorations = row.row_flags.contains(RowFlags::HAS_DECORATIONS);
         let last_vis = if bidi_reordered {
             cells
                 .iter()
@@ -1598,7 +1615,9 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 .scratch_resolved_hl
                 .iter()
                 .any(|s| s.style.bg.is_some());
+        let hl_has_ul = has_hl && self.scratch_resolved_hl.iter().any(|s| s.style.underline);
         let track_bg = has_explicit_bg || hl_has_bg;
+        let track_hybrid_decs = use_hybrid_ascii && (has_decorations || hl_has_ul);
 
         if !track_bg && let Some((s, e)) = sel_range {
             self.scratch_bg.push(BgSpan {
@@ -1618,6 +1637,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         }
 
         let mut active_bg: Option<BgSpan> = None;
+        let mut active_ul: Option<DecorationSpan> = None;
+        let mut active_strike: Option<DecorationSpan> = None;
         let mut style_memo: Option<LastCellStyle> = None;
         let mut hl_cursor = 0usize;
 
@@ -1670,6 +1691,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             // Kitty `U=1` Unicode placeholder cells render the projected inline image without
             // painting a visible private-use replacement glyph on top of it.
             if cell.ch == pawsh_term::UNICODE_PLACEHOLDER_CHAR {
+                if track_hybrid_decs {
+                    push_decoration_cell(&mut self.scratch_decs, &mut active_ul, col_u16, None);
+                    push_decoration_cell(&mut self.scratch_decs, &mut active_strike, col_u16, None);
+                }
                 flush_active_segment(
                     &mut active_seg,
                     &mut self.scratch_text,
@@ -1689,6 +1714,10 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
                 .flags
                 .intersects(CellFlags::WIDE_CHAR_SPACER | CellFlags::LEADING_WIDE_CHAR_SPACER)
             {
+                if track_hybrid_decs {
+                    push_decoration_cell(&mut self.scratch_decs, &mut active_ul, col_u16, None);
+                    push_decoration_cell(&mut self.scratch_decs, &mut active_strike, col_u16, None);
+                }
                 if matches!(active_seg, Some((_, SegmentStride::Narrow))) {
                     flush_active_segment(
                         &mut active_seg,
@@ -1711,8 +1740,93 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
             };
 
             let has_zw = cell.flags.contains(CellFlags::HAS_ZEROWIDTH);
-            let is_icon = is_pua_or_icon_glyph(ch);
             let is_wide = cell.flags.contains(CellFlags::WIDE_CHAR);
+
+            // Hybrid Tier 1+2 direct ASCII fast path: emit printable ASCII cells directly into
+            // `ascii_glyphs` + `decorations` without invoking OS text shaping!
+            if use_hybrid_ascii && !has_zw && !is_wide {
+                let code = ch as u32;
+                if code >= u32::from(ASCII_ATLAS_START) && code <= u32::from(ASCII_ATLAS_END) {
+                    if active_seg.is_some() {
+                        flush_active_segment(
+                            &mut active_seg,
+                            &mut self.scratch_text,
+                            &mut self.scratch_run_plans,
+                            &mut self.scratch_text_runs,
+                            &mut self.scratch_segments,
+                            fonts,
+                            shaper,
+                            stats,
+                        );
+                    }
+                    if code > u32::from(ASCII_ATLAS_START)
+                        && !cell.flags.contains(CellFlags::HIDDEN)
+                        && let Ok(byte) = u8::try_from(code)
+                    {
+                        let bold = cell.flags.contains(CellFlags::BOLD)
+                            || hl_style.is_some_and(|s| s.bold);
+                        let italic = cell.flags.contains(CellFlags::ITALIC)
+                            || hl_style.is_some_and(|s| s.italic);
+                        let style_idx = ResolvedFontBundle::style_index(bold, italic);
+                        self.scratch_glyphs.push(AsciiGlyphDraw {
+                            col: col_u16,
+                            byte,
+                            style_idx,
+                            fg,
+                        });
+                    }
+                    if track_hybrid_decs {
+                        let ul_kind = if cell.flags.contains(CellFlags::UNDERCURL) {
+                            Some(DecorationKind::Undercurl)
+                        } else if cell.flags.contains(CellFlags::DOUBLE_UNDERLINE) {
+                            Some(DecorationKind::DoubleUnderline)
+                        } else if cell.flags.contains(CellFlags::UNDERLINE)
+                            || hl_style.is_some_and(|s| s.underline)
+                        {
+                            Some(DecorationKind::Underline)
+                        } else {
+                            None
+                        };
+                        let ul_entry = ul_kind.map(|kind| {
+                            let color = if cell.flags.contains(CellFlags::HAS_UNDERLINE_COLOR)
+                                && hl_style.is_none_or(|s| s.fg.is_none())
+                            {
+                                row.extra(cell.extra_idx)
+                                    .and_then(|e| e.underline_color)
+                                    .map_or(fg, |u| theme.resolve_cell_color(u, true, false, false))
+                            } else {
+                                fg
+                            };
+                            (kind, color)
+                        });
+                        push_decoration_cell(
+                            &mut self.scratch_decs,
+                            &mut active_ul,
+                            col_u16,
+                            ul_entry,
+                        );
+
+                        let strike_entry = cell
+                            .flags
+                            .contains(CellFlags::STRIKEOUT)
+                            .then_some((DecorationKind::Strikeout, fg));
+                        push_decoration_cell(
+                            &mut self.scratch_decs,
+                            &mut active_strike,
+                            col_u16,
+                            strike_entry,
+                        );
+                    }
+                    continue;
+                }
+            }
+
+            if track_hybrid_decs {
+                push_decoration_cell(&mut self.scratch_decs, &mut active_ul, col_u16, None);
+                push_decoration_cell(&mut self.scratch_decs, &mut active_strike, col_u16, None);
+            }
+
+            let is_icon = is_pua_or_icon_glyph(ch);
             let is_plain_blank = ch == ' '
                 && !has_zw
                 && !cell.flags.intersects(DECORATION_FLAG_MASK)
@@ -1870,8 +1984,16 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
         if let Some(span) = active_bg {
             self.scratch_bg.push(span);
         }
+        if let Some(dec) = active_ul {
+            self.scratch_decs.push(dec);
+        }
+        if let Some(dec) = active_strike {
+            self.scratch_decs.push(dec);
+        }
 
         if self.scratch_bg.is_empty()
+            && self.scratch_glyphs.is_empty()
+            && self.scratch_decs.is_empty()
             && self.scratch_segments.is_empty()
             && self.scratch_vector_glyphs.is_empty()
         {
@@ -1880,6 +2002,8 @@ impl<TLine: Clone> TerminalCanvasCache<TLine> {
 
         CachedRowVisual::Shaped {
             bg_spans: self.scratch_bg.as_slice().into(),
+            ascii_glyphs: self.scratch_glyphs.as_slice().into(),
+            decorations: self.scratch_decs.as_slice().into(),
             segments: self.scratch_segments.as_slice().into(),
             vector_glyphs: self.scratch_vector_glyphs.as_slice().into(),
         }
@@ -2033,8 +2157,13 @@ fn accumulate_cached_counts<TLine>(visual: &CachedRowVisual<TLine>, stats: &mut 
             stats.bg_quads += bg_spans.len();
             stats.ascii_glyphs += glyphs.len();
         }
-        CachedRowVisual::Shaped { bg_spans, .. } => {
+        CachedRowVisual::Shaped {
+            bg_spans,
+            ascii_glyphs,
+            ..
+        } => {
             stats.bg_quads += bg_spans.len();
+            stats.ascii_glyphs += ascii_glyphs.len();
         }
     }
 }
@@ -2652,10 +2781,16 @@ mod tests {
                 }
             }
             CachedRowVisual::Shaped {
+                ascii_glyphs,
                 segments,
                 vector_glyphs,
                 ..
             } => {
+                for g in ascii_glyphs {
+                    if let Some(slot) = buf.get_mut(g.col as usize) {
+                        *slot = g.byte as char;
+                    }
+                }
                 for seg in segments {
                     for (col, ch) in (seg.start_col as usize..).zip(seg.line.as_ref().chars()) {
                         if col >= cols {
@@ -3016,10 +3151,12 @@ mod tests {
 
         let stats = prep.prepare_frame(&snap, &theme, true);
         assert_eq!(stats.tier2_builds, 2);
-        // Only the "hi" text span in Row 1 is shaped!
-        assert_eq!(stats.shape_calls, 1);
+        // Hybrid Tier 1+2 emits both box-drawing geometry AND surrounding ASCII ("hi") with ZERO
+        // OS text shaping calls!
+        assert_eq!(stats.shape_calls, 0);
 
         let CachedRowVisual::Shaped {
+            ascii_glyphs: ag0,
             segments: s0,
             vector_glyphs: vg0,
             ..
@@ -3027,10 +3164,12 @@ mod tests {
         else {
             panic!("expected Shaped row 0");
         };
-        assert!(s0.is_empty());
+        assert_eq!(ag0.len(), 0);
+        assert_eq!(s0.len(), 0);
         assert_eq!(vg0.len(), pure_chars.len());
 
         let CachedRowVisual::Shaped {
+            ascii_glyphs: ag1,
             segments: s1,
             vector_glyphs: vg1,
             ..
@@ -3038,11 +3177,43 @@ mod tests {
         else {
             panic!("expected Shaped row 1");
         };
-        assert_eq!(s1.len(), 1);
-        assert_eq!(s1[0].start_col, 1);
+        assert_eq!(s1.len(), 0);
+        assert_eq!(ag1.len(), 2);
+        assert_eq!((ag1[0].col, ag1[0].byte), (1, b'h'));
+        assert_eq!((ag1[1].col, ag1[1].byte), (2, b'i'));
         assert_eq!(vg1.len(), 2);
         assert_eq!((vg1[0].col, vg1[0].ch), (0, '│'));
         assert_eq!((vg1[1].col, vg1[1].ch), (3, '│'));
+
+        // With ligatures enabled (`allow_tier1 = false`), ASCII between box-drawing chars still
+        // goes through Tier 2 shaping cleanly while box-drawing chars stay direct vector geometry.
+        let mut lig_shaper = bench_prep::HeadlessShaper;
+        let lig_stats = prep.cache.prepare_frame(
+            &snap,
+            snap.size.rows as usize,
+            &theme,
+            &prep.fonts,
+            prep.font_gen,
+            true,
+            false,
+            None,
+            &mut lig_shaper,
+        );
+        assert_eq!(lig_stats.tier2_builds, 2);
+        assert_eq!(lig_stats.shape_calls, 1);
+        let CachedRowVisual::Shaped {
+            ascii_glyphs: lig_ag1,
+            segments: lig_s1,
+            vector_glyphs: lig_vg1,
+            ..
+        } = prep.cache.prepared_rows()[1].as_ref()
+        else {
+            panic!("expected Shaped row 1 in ligatures mode");
+        };
+        assert_eq!(lig_ag1.len(), 0);
+        assert_eq!(lig_s1.len(), 1);
+        assert_eq!(lig_s1[0].start_col, 1);
+        assert_eq!(lig_vg1.len(), 2);
     }
 
     #[test]
@@ -3170,5 +3341,118 @@ mod tests {
         let hc_dark = ResolvedTheme::core_high_contrast_dark_default();
         let untouched = apply_minimum_contrast_hsla(hc_dark.term_fg, hc_dark.term_bg, 7.0);
         assert_eq!(untouched, hc_dark.term_fg);
+    }
+
+    #[test]
+    fn hybrid_tier1_tier2_emits_direct_ascii_on_neovim_split_indent_icon_cjk_rows() {
+        let theme = ResolvedTheme::core_default();
+        let mut cache: TerminalCanvasCache<String> = TerminalCanvasCache::new();
+        let prep = HeadlessPanePrep::new();
+        let mut shaper = RecordingShaper;
+
+        // Row 0: Neovim git sign `▎`, indent guide `│`, ASCII Rust code with undercurl + strikeout,
+        // and vertical split `│` -> ZERO OS text shaping calls!
+        let mut r0 = vec![CompactCell::blank(); 32];
+        r0[0].ch = '▎';
+        r0[2].ch = '│';
+        for (idx, ch) in "fn ok()".chars().enumerate() {
+            r0[4 + idx].ch = ch;
+            if idx < 2 {
+                r0[4 + idx].flags = CellFlags::UNDERCURL;
+            } else if (3..5).contains(&idx) {
+                r0[4 + idx].flags = CellFlags::STRIKEOUT;
+            }
+        }
+        r0[12].ch = '│';
+
+        // Row 1: Nerd Font Rust icon (`\u{e7a8}`) + ASCII path + CJK comment -> ONLY 2 shape calls
+        // (1 icon + 1 CJK wide segment; 0 for the ASCII text between them!).
+        let mut r1 = vec![CompactCell::blank(); 32];
+        r1[0].ch = '\u{e7a8}';
+        for (idx, ch) in " main.rs ".chars().enumerate() {
+            r1[1 + idx].ch = ch;
+        }
+        r1[10].ch = '中';
+        r1[10].flags = CellFlags::WIDE_CHAR;
+        r1[11].ch = ' ';
+        r1[11].flags = CellFlags::WIDE_CHAR_SPACER;
+        r1[12].ch = '文';
+        r1[12].flags = CellFlags::WIDE_CHAR;
+        r1[13].ch = ' ';
+        r1[13].flags = CellFlags::WIDE_CHAR_SPACER;
+        r1[14].ch = '!';
+
+        let snap = TerminalSnapshot {
+            size: TerminalSize::new(32, 2),
+            rows: vec![make_row_from_cells(r0, 1), make_row_from_cells(r1, 1)].into(),
+            cursor: CursorState::default(),
+            mode: TerminalModeFlags::ALT_SCREEN,
+            display_offset: 0,
+            history_size: 0,
+            title: None,
+            selection: None,
+            generation: 1,
+            damaged_rows_hint: 0b11,
+            abs_top_line: 0,
+            cwd: None,
+            visible_blocks: pawsh_core::empty_visible_blocks(),
+            prompt_marks: pawsh_core::empty_prompt_marks(),
+        };
+
+        let stats = cache.prepare_frame(
+            &snap,
+            2,
+            &theme,
+            &prep.fonts,
+            prep.font_gen,
+            true,
+            true,
+            None,
+            &mut shaper,
+        );
+        assert_eq!(stats.tier2_builds, 2);
+        // Row 0 = 0 shape calls; Row 1 = 2 shape calls (Nerd Font icon + batched "中文" CJK).
+        assert_eq!(stats.shape_calls, 2);
+        assert!(stats.ascii_glyphs >= 14);
+
+        let CachedRowVisual::Shaped {
+            ascii_glyphs: ag0,
+            decorations: dec0,
+            segments: seg0,
+            vector_glyphs: vg0,
+            ..
+        } = cache.prepared_rows()[0].as_ref()
+        else {
+            panic!("expected Shaped row 0");
+        };
+        assert_eq!(seg0.len(), 0);
+        assert_eq!(vg0.len(), 3);
+        assert_eq!(ag0.len(), 6); // "fn" + "ok()" (space skipped)
+        assert!(
+            dec0.iter()
+                .any(|d| d.kind == DecorationKind::Undercurl && d.start_col == 4 && d.end_col == 6)
+        );
+        assert!(
+            dec0.iter()
+                .any(|d| d.kind == DecorationKind::Strikeout && d.start_col == 7 && d.end_col == 9)
+        );
+        assert_eq!(
+            visual_row_text(cache.prepared_rows()[0].as_ref(), 32),
+            "▎ │ fn ok() │"
+        );
+
+        let CachedRowVisual::Shaped {
+            ascii_glyphs: ag1,
+            segments: seg1,
+            ..
+        } = cache.prepared_rows()[1].as_ref()
+        else {
+            panic!("expected Shaped row 1");
+        };
+        assert_eq!(seg1.len(), 2);
+        assert_eq!((seg1[0].start_col, seg1[0].line.as_str()), (0, "\u{e7a8}"));
+        assert_eq!((seg1[1].start_col, seg1[1].line.as_str()), (10, "中文"));
+        assert_eq!(ag1.len(), 8); // "main.rs" (7) + "!" (1)
+        assert_eq!(ag1.last().map(|g| (g.col, g.byte)), Some((14, b'!')));
     }
 }

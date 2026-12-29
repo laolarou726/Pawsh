@@ -177,6 +177,23 @@ impl TerminalEngine {
             None
         };
 
+        // Exact row-permutation & dirty-row remap fast path for `display_offset == 0` viewports
+        // (especially alternate-screen TUI scrolling via `DECSTBM`, `scroll_up`, `scroll_down`,
+        // `reverse_index`, `insert_blank_lines`, and `delete_lines`, where `alacritty_terminal`
+        // reports `TermDamage::Full`). Reuses retained `Arc<TerminalRow>` pointers verbatim for
+        // shifted and untouched rows and calls `build_terminal_row` ONLY for mutated/newly-exposed
+        // rows!
+        let can_viewport_remap = !can_scroll_shift
+            && live_scroll_plan.is_none()
+            && !self.force_full_damage
+            && display_offset == 0
+            && self.last_display_offset == 0
+            && self.cached_rows.len() == rows
+            && self.last_dims == (cols, rows)
+            && self.abs_tracker.viewport.is_valid_for(rows)
+            && (self.abs_tracker.viewport.any_shifted
+                || matches!(self.term.damage(), TermDamage::Full));
+
         let display_offset_i32 = super::usize_to_i32_sat(display_offset);
         let shared_rows: Arc<[Arc<TerminalRow>]> = if can_scroll_shift {
             let grid = self.term.grid();
@@ -234,6 +251,61 @@ impl TerminalEngine {
             // All viewport row indices shifted up by `shift`; downstream canvas hits retained rows via `content_hash` LRU.
             damaged_rows_hint = u64::MAX;
             Arc::from(self.cached_rows.as_slice())
+        } else if can_viewport_remap {
+            let grid = self.term.grid();
+            let any_shifted = self.abs_tracker.viewport.any_shifted;
+            let mut next_rows: Vec<Arc<TerminalRow>> = Vec::with_capacity(rows);
+            let mut rebuilt_mask: u64 = 0;
+            let mut rebuilt_high = false;
+
+            for row_idx in 0..rows {
+                let origin = self.abs_tracker.viewport.row_origin[row_idx];
+                if origin != super::osc133::DIRTY_VIEWPORT_ROW
+                    && let Some(prev_row) = self.cached_rows.get(usize::from(origin))
+                {
+                    if in_alt_screen {
+                        next_rows.push(Arc::clone(prev_row));
+                    } else {
+                        let line = Line(super::usize_to_i32_sat(row_idx));
+                        let expected_ts =
+                            self.line_timestamps.get(self.abs_tracker.line_to_abs(line));
+                        if prev_row.timestamp_unix_ms == expected_ts {
+                            next_rows.push(Arc::clone(prev_row));
+                        } else {
+                            let mut updated = (**prev_row).clone();
+                            updated.generation = row_gen;
+                            updated.timestamp_unix_ms = expected_ts;
+                            next_rows.push(Arc::new(updated));
+                            if row_idx < 64 {
+                                rebuilt_mask |= 1u64 << row_idx;
+                            } else {
+                                rebuilt_high = true;
+                            }
+                        }
+                    }
+                } else {
+                    let line = Line(super::usize_to_i32_sat(row_idx));
+                    let ts = if in_alt_screen {
+                        0
+                    } else {
+                        self.line_timestamps.get(self.abs_tracker.line_to_abs(line))
+                    };
+                    next_rows.push(build_terminal_row(&grid[line], cols, row_gen, ts));
+                    if row_idx < 64 {
+                        rebuilt_mask |= 1u64 << row_idx;
+                    } else {
+                        rebuilt_high = true;
+                    }
+                }
+            }
+
+            self.cached_rows = next_rows;
+            damaged_rows_hint = if any_shifted || rebuilt_high {
+                u64::MAX
+            } else {
+                rebuilt_mask
+            };
+            Arc::from(self.cached_rows.as_slice())
         } else {
             let mut full_rebuild = self.force_full_damage
                 || self.cached_rows.len() != rows
@@ -264,6 +336,23 @@ impl TerminalEngine {
                                     damaged_bits[r >> 6] |= 1u64 << (r & 63);
                                 } else {
                                     overflow_damaged.push(r);
+                                }
+                            }
+                        }
+                        // Union any cell-mutating rows tracked by `ViewportScrollTracker` that
+                        // `alacritty_terminal`'s partial damage omits (e.g. clearing
+                        // `LEADING_WIDE_CHAR_SPACER` on `line - 1`, combining marks, `put_tab`).
+                        if display_offset == 0 && self.abs_tracker.viewport.is_valid_for(rows) {
+                            for (r, &origin) in
+                                self.abs_tracker.viewport.row_origin.iter().enumerate()
+                            {
+                                if origin == super::osc133::DIRTY_VIEWPORT_ROW {
+                                    any_damaged = true;
+                                    if r < 512 {
+                                        damaged_bits[r >> 6] |= 1u64 << (r & 63);
+                                    } else {
+                                        overflow_damaged.push(r);
+                                    }
                                 }
                             }
                         }
@@ -400,6 +489,11 @@ impl TerminalEngine {
         let cursor_abs_line = self.abs_tracker.line_to_abs(raw_cursor.point.line);
         self.abs_tracker
             .reset_live_scroll_tracking(cursor_abs_line, rows);
+        if display_offset == 0 {
+            self.abs_tracker.viewport.reset(rows);
+        } else {
+            self.abs_tracker.viewport.invalidate();
+        }
         let (cursor_col, cursor_row, cursor_visible) =
             match point_to_viewport(display_offset, raw_cursor.point) {
                 Some(vp) if vp.line < rows && (display_offset == 0 || in_vi_mode) => {
@@ -499,6 +593,7 @@ impl TerminalEngine {
         let cursor_point = self.term.grid().cursor.point;
         let cursor_abs_line = self.abs_tracker.line_to_abs(cursor_point.line);
         self.abs_tracker.live_scroll_invalidated = true;
+        self.abs_tracker.viewport.invalidate();
         let oldest_retained = self.abs_tracker.oldest_retained_abs_line(history_size);
         let bottom_physical = self
             .abs_tracker
