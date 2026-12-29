@@ -9,8 +9,8 @@
 //!   confirmation), and **Copy**.
 //! - Elevated `PROD` (red) / `STAGING` (amber) environments require an explicit review checkbox
 //!   before Insert or Run.
-//! - First-time users see an inline setup banner when an API key is missing, mode-specific
-//!   onboarding tips, and one-click example prompts.
+//! - Keeps chrome minimal and terminal-native: single-line context strip, inline unconfigured-key
+//!   notice, and crisp input/preview workflows with zero onboarding filler.
 
 use crate::PLUGIN_ID;
 use crate::agent::AiAgentKey;
@@ -39,9 +39,9 @@ use gpui_kit::{
 use pawsh_core::{CoreKey, RedactionCategory};
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, CollapsibleSection, ComponentTheme,
+    Badge, Banner, Button, ButtonVariant, Card, Checkbox, CollapsibleSection, ComponentTheme,
     ControlSize, Divider, DrawerContainer, DrawerDock, EmptyState, IconButton, Modal,
-    SegmentedControl, SegmentedItem, TextInput, Tone,
+    SegmentedControl, SegmentedItem, TextInput, Tone, TooltipView,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::ui_rem;
@@ -292,7 +292,11 @@ pub fn render_ai_drawer(
                 .flex()
                 .items_center()
                 .gap(px(7.0))
-                .child(render_icon(IconName::Sparkles, ICON_TOOLBAR, theme.accent))
+                .child(render_icon(
+                    IconName::SquareTerminal,
+                    ICON_TOOLBAR,
+                    theme.accent,
+                ))
                 .child(
                     div()
                         .min_w(px(0.0))
@@ -302,11 +306,6 @@ pub fn render_ai_drawer(
                         .whitespace_nowrap()
                         .truncate()
                         .child(view.msg(AiKey::DrawerTitle)),
-                )
-                .child(
-                    Badge::new(platform_ai_shortcut(), ct)
-                        .tone(Tone::Neutral)
-                        .size(ControlSize::Xs),
                 ),
         )
         .child(
@@ -377,7 +376,7 @@ pub fn render_ai_overlay(
         .max_height(modal_max_h)
         .scrollable(true)
         .title(view.msg(AiKey::OverlayTitle))
-        .icon(IconName::Sparkles)
+        .icon(IconName::SquareTerminal)
         .close_icon(IconName::Close)
         .close_tooltip(view.msg(CoreKey::CommonClose))
         .motion(motion)
@@ -429,77 +428,116 @@ fn render_ai_panel_body(
         sink_mode(ACTIONS.message(AiMessage::SetMode(mode)), window, cx);
     });
 
-    // Active provider/model chip (clickable to jump to settings) + live shell/OS/env context pills
-    let env_tone = match ElevatedWarningBanner::for_tier(snap.context.env_tier) {
-        ElevatedWarningBanner::ProductionRed => Tone::Danger,
-        ElevatedWarningBanner::StagingAmber => Tone::Warning,
-        ElevatedWarningBanner::None => Tone::Neutral,
+    // Compact single-line model + session context bar (elevated env / redaction badges only when relevant)
+    let muted_color = if ct.high_contrast {
+        ct.text
+    } else {
+        ct.text_muted
     };
-    let provider_chip = Chip::new(
-        "ai-drawer-provider-chip",
-        format!("{} · {}", view.msg(snap.provider.key()), snap.model),
-        ct,
-    )
-    .active(true)
-    .bordered(true)
-    .tone(Tone::Accent)
-    .size(ControlSize::Xs)
-    .max_width(220.0)
-    .tooltip(view.msg(AiKey::TooltipOpenSettings))
-    .motion(motion)
-    .on_click(dispatch(sink, AiMessage::OpenSettings));
-
-    let mut ctx_bar = div()
-        .w_full()
-        .min_w(px(0.0))
+    let provider_label = format!("{} · {}", view.msg(snap.provider.key()), snap.model);
+    let open_settings_click = dispatch(sink, AiMessage::OpenSettings);
+    let provider_btn = div()
+        .id("ai-drawer-provider-chip")
+        .flex_shrink_0()
+        .max_w(ui_rem(180.0))
+        .px(ui_rem(5.0))
+        .py(ui_rem(2.0))
+        .rounded(ui_rem(ct.radius_xs))
+        .cursor_pointer()
+        .hover(|s| s.bg(ct.control_hover))
+        .tooltip(TooltipView::for_text(
+            format!(
+                "{provider_label} — {}",
+                view.msg(AiKey::TooltipOpenSettings)
+            ),
+            ct,
+            motion,
+        ))
+        .on_click(move |_, window, cx| {
+            open_settings_click(window, cx);
+        })
         .flex()
         .items_center()
-        .flex_wrap()
-        .gap(px(5.0))
-        .child(provider_chip)
+        .gap(ui_rem(4.0))
         .child(
-            Badge::new(
-                view.fmt(AiKey::context_shell(snap.context.shell.as_prompt_str())),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(AiKey::context_os(snap.context.os.as_prompt_str())),
-                ct,
-            )
-            .tone(Tone::Neutral)
-            .size(ControlSize::Xs),
-        )
-        .child(
-            Badge::new(
-                view.fmt(AiKey::context_env(snap.context.env_tier.label())),
-                ct,
-            )
-            .tone(env_tone)
-            .size(ControlSize::Xs),
+            div()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text)
+                .whitespace_nowrap()
+                .truncate()
+                .child(snap.model.clone()),
         );
+
+    let mut ctx_parts = vec![
+        snap.context.shell.as_prompt_str().to_string(),
+        snap.context.os.as_prompt_str().to_string(),
+    ];
     if let Some(cwd) = snap.context.cwd.as_deref().filter(|s| !s.is_empty()) {
-        let short_cwd = truncate_cwd_tail(cwd, 28);
-        ctx_bar = ctx_bar.child(
-            Badge::new(view.fmt(AiKey::context_cwd(&short_cwd)), ct)
-                .tone(Tone::Neutral)
-                .size(ControlSize::Xs),
+        ctx_parts.push(truncate_cwd_tail(cwd, 20));
+    }
+    let ctx_summary = ctx_parts.join(" · ");
+
+    let mut ctx_right = div()
+        .flex_1()
+        .min_w(ui_rem(0.0))
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(ui_rem(5.0))
+        .child(
+            div()
+                .min_w(ui_rem(0.0))
+                .text_size(ui_rem(10.5))
+                .font_family("monospace")
+                .text_color(muted_color)
+                .whitespace_nowrap()
+                .truncate()
+                .child(ctx_summary),
         );
+
+    match ElevatedWarningBanner::for_tier(snap.context.env_tier) {
+        ElevatedWarningBanner::ProductionRed => {
+            ctx_right = ctx_right.child(
+                Badge::new(snap.context.env_tier.label(), ct)
+                    .tone(Tone::Danger)
+                    .size(ControlSize::Xs),
+            );
+        }
+        ElevatedWarningBanner::StagingAmber => {
+            ctx_right = ctx_right.child(
+                Badge::new(snap.context.env_tier.label(), ct)
+                    .tone(Tone::Warning)
+                    .size(ControlSize::Xs),
+            );
+        }
+        ElevatedWarningBanner::None => {}
     }
     if let Some(preview) = snap
         .outbound_preview
         .as_ref()
         .filter(|p| p.redacted_count > 0)
     {
-        ctx_bar = ctx_bar.child(
+        ctx_right = ctx_right.child(
             Badge::new(format_redacted_count(preview.redacted_count, view), ct)
                 .tone(Tone::Success)
                 .size(ControlSize::Xs),
         );
     }
+
+    let ctx_bar = div()
+        .w_full()
+        .min_w(px(0.0))
+        .pb(ui_rem(4.0))
+        .border_b_1()
+        .border_color(ct.border_divider)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(ui_rem(8.0))
+        .child(provider_btn)
+        .child(ctx_right);
 
     let mut body = div()
         .w_full()
@@ -512,20 +550,58 @@ fn render_ai_panel_body(
         .child(ctx_bar);
 
     if snap.needs_key_setup {
+        let (warn_bg, warn_fg, warn_border) = ct.tone_colors(Tone::Warning);
+        let border_col = if ct.high_contrast {
+            ct.border_overlay
+        } else {
+            warn_border
+        };
+        let fg_col = if ct.high_contrast { ct.text } else { warn_fg };
         body = body.child(
-            Banner::new(
-                "ai-setup-required-banner",
-                view.msg(AiKey::SetupRequiredBody),
-                ct,
-            )
-            .title(view.msg(AiKey::SetupRequiredTitle))
-            .icon(IconName::Key)
-            .tone(Tone::Warning)
-            .action(
-                view.msg(AiKey::ActionConfigureAi),
-                dispatch(sink, AiMessage::OpenSettings),
-            )
-            .motion(motion),
+            div()
+                .id("ai-setup-required-banner")
+                .w_full()
+                .min_w(ui_rem(0.0))
+                .px(ui_rem(8.0))
+                .py(ui_rem(5.0))
+                .rounded(ui_rem(ct.radius_sm))
+                .bg(warn_bg)
+                .border_1()
+                .border_color(border_col)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(ui_rem(6.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(6.0))
+                        .child(render_icon(IconName::Key, 12.0, fg_col))
+                        .child(
+                            div()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ct.text)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(view.msg(AiKey::SetupRequiredTitle)),
+                        ),
+                )
+                .child(
+                    Button::new(
+                        "ai-setup-configure-btn",
+                        view.msg(AiKey::ActionConfigureAi),
+                        ct,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(dispatch(sink, AiMessage::OpenSettings)),
+                ),
         );
     }
 
@@ -590,8 +666,6 @@ fn render_ai_panel_body(
                     motion,
                     sink,
                 ));
-            } else {
-                body = body.child(render_generate_onboarding(view, ct, motion, sink));
             }
         }
         AiOverlayMode::ExplainFailed => {
@@ -684,8 +758,6 @@ fn render_ai_panel_body(
                 ));
             } else if let Some(summary) = &snap.summary {
                 body = body.child(render_summary_card(summary, view, ct, motion));
-            } else {
-                body = body.child(render_summarize_onboarding(view, ct, motion));
             }
         }
         AiOverlayMode::Chat => {
@@ -899,7 +971,7 @@ fn render_generate_section(
         Button::new("ai-btn-generate", view.msg(AiKey::ActionGenerate), ct)
             .variant(ButtonVariant::Primary)
             .size(ControlSize::Sm)
-            .icon(IconName::Sparkles)
+            .icon(IconName::CornerDownLeft)
             .motion(motion)
             .on_click(dispatch(sink, AiMessage::SubmitGenerate))
             .into_any_element()
@@ -936,59 +1008,6 @@ fn render_generate_section(
             ),
         )
         .child(action_btn)
-        .into_any_element()
-}
-
-fn render_generate_onboarding(
-    view: &WorkspaceRenderView<'_>,
-    ct: &ComponentTheme,
-    motion: MotionPolicy,
-    sink: &HostActionSink,
-) -> AnyElement {
-    let examples = [
-        AiKey::ExamplePort,
-        AiKey::ExampleRecentFiles,
-        AiKey::ExampleDiskUsage,
-        AiKey::ExampleGitLog,
-    ];
-
-    let mut examples_col = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(5.0));
-    for (idx, key) in examples.iter().enumerate() {
-        let prompt_str = view.msg(*key);
-        let prompt_owned = prompt_str.to_string();
-        examples_col = examples_col.child(
-            Button::new(
-                SharedString::from(format!("ai-example-prompt-{idx}")),
-                prompt_str,
-                ct,
-            )
-            .variant(ButtonVariant::Secondary)
-            .size(ControlSize::Sm)
-            .icon(IconName::Wand2)
-            .full_width()
-            .motion(motion)
-            .on_click(dispatch(sink, AiMessage::UseExamplePrompt(prompt_owned))),
-        );
-    }
-
-    Card::new(ct)
-        .gap(8.0)
-        .motion(motion)
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .text_color(ct.text_muted)
-                .child(view.msg(AiKey::GuideGenerate)),
-        )
-        .child(Divider::horizontal(ct))
-        .child(
-            div()
-                .text_size(ui_rem(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ct.text)
-                .child(view.msg(AiKey::QuickExamplesHeading)),
-        )
-        .child(examples_col)
         .into_any_element()
 }
 
@@ -1030,29 +1049,36 @@ fn render_explain_failed_section(
                         div()
                             .w_full()
                             .min_w(px(0.0))
-                            .text_size(ui_rem(12.0))
-                            .font_family("monospace")
-                            .text_color(ct.text)
-                            .truncate()
+                            .flex()
+                            .items_center()
+                            .gap(ui_rem(6.0))
                             .child(
-                                view.fmt(AiKey::failed_last_command(rec.exit_code, &rec.command)),
+                                Badge::new(view.fmt(AiKey::chip_exit_code(rec.exit_code)), ct)
+                                    .tone(Tone::Danger)
+                                    .size(ControlSize::Xs),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .text_size(ui_rem(12.0))
+                                    .font_family("monospace")
+                                    .text_color(ct.text)
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child(rec.command.clone()),
                             ),
                     )
                     .child(div().w_full().flex().justify_end().child(action_btn)),
             )
             .into_any_element()
     } else {
-        Card::new(ct)
-            .padding(14.0)
-            .motion(motion)
+        div()
+            .w_full()
+            .py(ui_rem(16.0))
             .child(
                 EmptyState::new(view.msg(AiKey::FailedNone), ct)
-                    .description(view.msg(AiKey::GuideExplain))
-                    .icon(IconName::Bug)
-                    .action(
-                        view.msg(AiKey::ActionSwitchToGenerate),
-                        dispatch(sink, AiMessage::SetMode(AiOverlayMode::GenerateCommand)),
-                    )
+                    .icon(IconName::Check)
                     .motion(motion),
             )
             .into_any_element()
@@ -1120,36 +1146,20 @@ fn render_summarize_section(
         );
 
     if snap.recent_output_lines > 0 {
+        let muted_color = if ct.high_contrast {
+            ct.text
+        } else {
+            ct.text_muted
+        };
         wrap = wrap.child(
-            div().flex().items_center().child(
-                Badge::new(
-                    view.fmt(AiKey::captured_lines_hint(snap.recent_output_lines)),
-                    ct,
-                )
-                .tone(Tone::Accent)
-                .size(ControlSize::Xs),
-            ),
+            div()
+                .text_size(ui_rem(10.5))
+                .text_color(muted_color)
+                .child(view.fmt(AiKey::captured_lines_hint(snap.recent_output_lines))),
         );
     }
 
     wrap.into_any_element()
-}
-
-fn render_summarize_onboarding(
-    view: &WorkspaceRenderView<'_>,
-    ct: &ComponentTheme,
-    motion: MotionPolicy,
-) -> AnyElement {
-    Card::new(ct)
-        .gap(6.0)
-        .motion(motion)
-        .child(
-            div()
-                .text_size(ui_rem(11.5))
-                .text_color(ct.text_muted)
-                .child(view.msg(AiKey::GuideSummarize)),
-        )
-        .into_any_element()
 }
 
 fn render_command_preview_card(

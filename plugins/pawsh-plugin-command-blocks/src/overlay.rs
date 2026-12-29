@@ -891,13 +891,13 @@ fn render_block_action_pill(
                 Button::new(explain_id, explain_label, ct)
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Xs)
-                    .icon(IconName::Sparkles)
+                    .icon(IconName::Bug)
                     .motion(motion)
                     .on_click(on_explain),
             );
         } else {
             pill = pill.child(
-                IconButton::new(explain_id, IconName::Sparkles, ct)
+                IconButton::new(explain_id, IconName::Bug, ct)
                     .variant(ButtonVariant::Ghost)
                     .box_size(icon_btn_box)
                     .icon_size((icon_glyph_sz - 1.0).max(9.0))

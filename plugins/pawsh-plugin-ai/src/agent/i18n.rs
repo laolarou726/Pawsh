@@ -16,8 +16,6 @@ pawsh_core::define_catalog! {
         AgentTimeoutChipTooltip => "agent.timeout_chip_tooltip",
         AgentMcpToolsSummary => "agent.mcp_summary" (fn agent_mcp_summary(servers, tools)),
         AgentMcpNone => "agent.mcp_none",
-        AgentEmptyTitle => "agent.empty.title",
-        AgentEmptyDesc => "agent.empty.desc",
         AgentStatusPlanning => "agent.status.planning",
         AgentStatusExecuting => "agent.status.executing",
         AgentStatusAwaitingApproval => "agent.status.awaiting_approval",

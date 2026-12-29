@@ -292,7 +292,7 @@ pub fn register_core_commands(registry: &mut CommandRegistry) {
         CommandSpec::new("core.open_oobe", owner.clone(), "Run Setup Wizard…")
             .with_description("Run the initial setup wizard again")
             .with_category("Preferences")
-            .with_icon(IconName::Wand2.asset_path()),
+            .with_icon(IconName::Sliders.asset_path()),
         CommandSpec::new("core.open_about", owner.clone(), "About Pawsh")
             .with_description(
                 if crate::updater::is_current_platform_auto_updater_supported() {

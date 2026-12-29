@@ -460,7 +460,6 @@ pub fn render_history_search_overlay(
             .p(ui_rem(dm.card_pad))
             .child(
                 EmptyState::new(i18n.msg_shared(WorkbenchKey::HistoryEmptyTitle), ct)
-                    .description(i18n.msg_shared(WorkbenchKey::HistoryEmptySubtitle))
                     .icon(IconName::History)
                     .motion(motion),
             )

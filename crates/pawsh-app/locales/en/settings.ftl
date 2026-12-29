@@ -43,7 +43,7 @@ core-ws-cat-interface = Interface & Chrome
 core-ws-cat-window = Window & Sessions
 core-ws-cat-quake = Quake Visor
 core-ws-cat-integrations = Integrations
-core-ws-quake-disabled_hint = Enable Quake Drop-Down above to configure screen edge, size, monitor, and visor layout presets.
+core-ws-quake-disabled_hint = Enable Quake Drop-Down above to configure visor options.
 core-about-cat-all = All
 core-about-cat-updates = Updates & Notes
 core-about-cat-backup = Backup & Reset
@@ -98,17 +98,17 @@ core-shell_integration-mode-label = Injection Mode
 core-shell_integration-mode-auto = Auto
 core-shell_integration-mode-manual = Manual
 core-shell_integration-mode-off = Off
-core-shell_integration-mode-desc-auto = Automatically injects OSC 133, OSC 7, and OSC 1337 hooks for zsh, bash, fish, pwsh, and nu at spawn time without modifying ~/.zshrc or ~/.bashrc. Applies to new tabs.
-core-shell_integration-mode-desc-manual = Skips automatic injection; use manual rc-file configuration (such as the Command Blocks plugin).
-core-shell_integration-mode-desc-off = Disables automatic shell-integration injection for new local terminal tabs.
+core-shell_integration-mode-desc-auto = Injects OSC 133/7/1337 at spawn without editing rc files (new tabs)
+core-shell_integration-mode-desc-manual = Skip automatic injection; configure shell rc files manually
+core-shell_integration-mode-desc-off = Disable shell integration for new local tabs
 core-shell_integration-legacy-label = Legacy RC-File Patches
-core-shell_integration-legacy-subtitle = Safely detect and remove old Pawsh OSC 133 blocks from ~/.zshrc, ~/.bashrc, fish, and PowerShell profiles without touching any other settings.
+core-shell_integration-legacy-subtitle = Detect and remove old Pawsh OSC 133 blocks from shell rc files
 core-shell_integration-legacy-scan_btn = Scan RC Files
 core-shell_integration-legacy-rescan_btn = Rescan
 core-shell_integration-legacy-scanning = Scanning…
 core-shell_integration-legacy-remove_btn = Remove Old RC Patches
 core-shell_integration-legacy-removing = Removing…
-core-shell_integration-legacy-none_found = No old Pawsh rc-file patches found. Your shell profiles are already clean.
+core-shell_integration-legacy-none_found = No legacy Pawsh rc-file patches found.
 core-shell_integration-legacy-found_summary =
     { $count ->
         [one] Found { $count } rc file with an old Pawsh patch ready for safe removal.
@@ -258,7 +258,7 @@ core-logging-dir_fallback_warning = Configured log directory "{ $path }" is unav
 
 # Setup wizard (OOBE launcher) & quick links
 core-oobe-section = SETUP WIZARD
-core-oobe-desc = Re-open the guided onboarding wizard to pick theme, font, default shell, and plugins
+core-oobe-desc = Choose theme, font, default shell, and plugins
 core-oobe-run_btn = Run Setup Wizard
 core-quick_link-backup-title = Settings Backup & Reset
 core-quick_link-backup-desc = Export or import settings bundles (.zip), or restore defaults in About → Backup & Reset
@@ -425,7 +425,7 @@ core-workspace-section-titlebar_buttons = TITLEBAR BUTTONS
 core-workspace-titlebar_buttons-search_title = Titlebar Buttons
 core-workspace-titlebar_buttons-left_title = Left Area
 core-workspace-titlebar_buttons-right_title = Right Area
-core-workspace-titlebar_buttons-desc = Click to show or hide individual titlebar buttons. The Preferences button always stays visible.
+core-workspace-titlebar_buttons-desc = Toggle individual titlebar buttons (Preferences stays visible)
 core-workspace-titlebar_buttons-show_all = Show All
 core-workspace-titlebar_buttons-hide_tip = Shown in titlebar — click to hide
 core-workspace-titlebar_buttons-show_tip = Hidden from titlebar — click to show
@@ -474,7 +474,7 @@ core-workspace-quake-monitor-custom = Custom
 core-workspace-quake-hide_on_blur-title = Hide on Focus Loss
 core-workspace-section-mcp_server = MCP SERVER (EXTERNAL AGENTS)
 core-workspace-mcp_server-enabled-title = Enable Pawsh MCP Server (pawsh mcp)
-core-workspace-mcp_server-enabled-desc = Opt-in local IPC bridge for external MCP clients (list_sessions, redacted read_scrollback, send_text). Every tool call requires explicit in-app approval.
+core-workspace-mcp_server-enabled-desc = Local IPC bridge for external MCP clients (every call requires approval)
 core-workspace-section-quake_layout = QUAKE UI LAYOUT
 core-workspace-quake-preset-label = Layout Preset
 core-workspace-quake-preset-standard = Standard
@@ -578,7 +578,7 @@ core-workspace-encrypt_scrollback-desc = Encrypt saved scrollback with AES-256-G
 # Workspace Side Panel Positions (Left / Right) (P5.7)
 core-workspace-section-panel_positions = PANEL POSITIONS (LEFT / RIGHT)
 core-workspace-panel_positions-search_title = Plugin Side-Panel Dock Positions
-core-workspace-panel_positions-desc = Choose whether each active side-panel plugin docks on the left or right edge of the workspace
+core-workspace-panel_positions-desc = Dock each active side-panel plugin on the left or right edge
 core-workspace-panel_positions-reset = Reset Defaults
 core-workspace-panel_positions-empty = No side-panel plugins are currently active
 core-workspace-panel_positions-left = Left
@@ -587,7 +587,7 @@ core-workspace-panel_positions-right = Right
 # About / Advanced: Settings Export, Import Preview Diff, and Reset All Settings (P6.4)
 core-about-settings_bundle-section = BACKUP & RESET
 core-about-settings_bundle-title = Settings Backup & Portability
-core-about-settings_bundle-desc = Export or import settings bundles (.zip) with secrets excluded, or reset config.toml to defaults with automatic backup.
+core-about-settings_bundle-desc = Export or import settings (.zip, secrets excluded), or reset to defaults.
 core-about-settings_bundle-export = Export Settings…
 core-about-settings_bundle-import = Import Settings…
 core-about-settings_bundle-reset = Reset All Settings…
@@ -617,5 +617,5 @@ core-about-settings_bundle-import_modal-warn_redacted =
        *[other] { $count } redacted placeholders
     } where secrets were excluded on export.
 core-about-settings_bundle-reset_modal-title = Reset All Settings?
-core-about-settings_bundle-reset_modal-body = This restores config.toml to clean Pawsh defaults (schema v2). A timestamped backup of your current config.toml will be created automatically before resetting.
+core-about-settings_bundle-reset_modal-body = Restores config.toml to defaults. A timestamped backup will be saved first.
 core-about-settings_bundle-reset_modal-confirm = Reset to Defaults

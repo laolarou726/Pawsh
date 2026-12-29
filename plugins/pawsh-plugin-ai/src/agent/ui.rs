@@ -24,7 +24,7 @@ use pawsh_core::CoreKey;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, CollapsibleSection, ComponentTheme,
-    ControlSize, Divider, EmptyState, TextInput, Tone, VirtualList,
+    ControlSize, Divider, TextInput, Tone, VirtualList,
 };
 use pawsh_ui::motion::SmoothScrollExt;
 use pawsh_ui::{
@@ -238,16 +238,6 @@ pub fn render_agent_section(
     }
 
     match &snap.run.status {
-        AgentRunStatus::Idle => {
-            col = col.child(
-                Card::new(ct).padding(14.0).motion(motion).child(
-                    EmptyState::new(view.msg(AiAgentKey::AgentEmptyTitle), ct)
-                        .description(view.msg(AiAgentKey::AgentEmptyDesc))
-                        .icon(IconName::ShieldCheck)
-                        .motion(motion),
-                ),
-            );
-        }
         AgentRunStatus::Planning => {
             col = col.child(
                 Banner::new(
@@ -255,7 +245,7 @@ pub fn render_agent_section(
                     view.msg(AiAgentKey::AgentStatusPlanning),
                     ct,
                 )
-                .icon(IconName::Sparkles)
+                .icon(IconName::Activity)
                 .tone(Tone::Accent)
                 .motion(motion),
             );
@@ -339,7 +329,7 @@ pub fn render_agent_section(
                 .motion(motion),
             );
         }
-        AgentRunStatus::StoppedPluginDisabled => {}
+        AgentRunStatus::Idle | AgentRunStatus::StoppedPluginDisabled => {}
     }
 
     if !snap.run.steps.is_empty() {

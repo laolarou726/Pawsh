@@ -119,56 +119,7 @@ pub fn render_settings_tab(
         .min_w(ui_rem(0.0))
         .flex()
         .flex_col()
-        .gap(ui_rem(14.0))
-        .child(
-            Card::new(ct).gap(8.0).motion(motion).child(
-                div()
-                    .w_full()
-                    .min_w(ui_rem(0.0))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap(ui_rem(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(ui_rem(180.0))
-                            .flex()
-                            .items_center()
-                            .flex_wrap()
-                            .gap(ui_rem(6.0))
-                            .child(
-                                Badge::new(shortcut, ct)
-                                    .tone(Tone::Accent)
-                                    .size(ControlSize::Xs),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(ui_rem(120.0))
-                                    .text_size(ui_rem(11.5))
-                                    .text_color(muted_color)
-                                    .child(view.fmt(AiKey::settings_quick_tip(shortcut))),
-                            ),
-                    )
-                    .child(
-                        Button::new(
-                            "ai-settings-open-assistant",
-                            view.msg(AiKey::ActionOpenAssistant),
-                            ct,
-                        )
-                        .variant(ButtonVariant::Primary)
-                        .size(ControlSize::Sm)
-                        .icon(IconName::Sparkles)
-                        .motion(motion)
-                        .on_click(dispatch(
-                            sink,
-                            AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
-                        )),
-                    ),
-            ),
-        );
+        .gap(ui_rem(14.0));
 
     if let Some(fb) = &snap.feedback {
         let (msg, tone) = match fb {
@@ -322,9 +273,25 @@ pub fn render_settings_tab(
         );
     }
 
+    let open_assistant_btn = Button::new(
+        "ai-settings-open-assistant",
+        view.msg(AiKey::ActionOpenAssistant),
+        ct,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Xs)
+    .icon(IconName::SquareTerminal)
+    .tooltip_with_shortcut(view.msg(AiKey::TooltipToggleAssistant), shortcut)
+    .motion(motion)
+    .on_click(dispatch(
+        sink,
+        AiMessage::OpenDrawer(AiOverlayMode::GenerateCommand),
+    ));
+
     root = root
         .child(settings_section(
-            SectionHeader::new(view.msg(AiKey::SectionProvider), ct),
+            SectionHeader::new(view.msg(AiKey::SectionProvider), ct)
+                .trailing_element(open_assistant_btn),
             provider_card,
         ))
         .child(settings_section(

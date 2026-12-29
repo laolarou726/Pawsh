@@ -407,7 +407,6 @@ pub fn render_history_panel(
     // 5. Scrollable history list
     let list_body: AnyElement = if results.is_empty() {
         let mut empty = EmptyState::new(view.msg(HistoryPanelKey::EmptyTitle), ct)
-            .description(view.msg(HistoryPanelKey::EmptyDesc))
             .icon(IconName::History)
             .motion(motion);
         if active_ctx.can_fetch_remote

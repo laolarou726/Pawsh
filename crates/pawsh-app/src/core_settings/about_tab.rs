@@ -1241,7 +1241,7 @@ fn render_current_release_notes_section(
         format!("v{}", snapshot.current_version)
     };
     let header = SectionHeader::new(i18n.msg_shared(AppSettingsKey::AboutWhatsNewSection), comp)
-        .icon(IconName::Sparkles)
+        .icon(IconName::FileText)
         .badge(Badge::new(badge_label, comp).tone(Tone::Accent))
         .trailing_element(
             Button::new(

@@ -186,7 +186,6 @@ core-history-filter-date-today = Today
 core-history-filter-date-7d = Last 7 days
 core-history-filter-date-30d = Last 30 days
 core-history-empty-title = No matching commands
-core-history-empty-subtitle = Run commands in any shell or adjust your active filters.
 core-history-detail-command = COMMAND
 core-history-detail-exit_ok = Exit 0
 core-history-detail-exit_code = Exit { $code }
@@ -207,7 +206,7 @@ core-history-ctrl_r_mode-off_toast = Ctrl+R now passes directly to the shell
 
 # External Pawsh MCP Server approval modal (P3.4)
 core-mcp-approval-title = External MCP Tool Request
-core-mcp-approval-subtitle = An external MCP client connected via `pawsh mcp` is requesting access to your terminal. Review carefully — unattended requests automatically expire to Deny.
+core-mcp-approval-subtitle = External MCP client requesting terminal access. Unattended requests auto-deny.
 core-mcp-approval-target_session = Target Session
 core-mcp-approval-params = Parameters / Exact Payload Preview
 core-mcp-approval-send_enter_warn = Warning: This request includes Enter (CR) and will submit the command to the terminal.
@@ -268,7 +267,7 @@ core-launch-tabs_panes_summary =
        *[other] { $panes } panes
     }
 core-launch-save-title = Save Current Layout as Launch Config
-core-launch-save-subtitle = Capture all open tabs, split-pane ratios, working folders, and SSH host targets for one-click or `pawsh cli launch` reuse.
+core-launch-save-subtitle = Save open tabs, split panes, working folders, and SSH targets.
 core-launch-save-name_label = Configuration Name
 core-launch-save-name_placeholder = e.g. dev, ops-cluster, backend
 core-launch-save-desc_label = Description (Optional)
@@ -280,8 +279,8 @@ core-launch-save-cancel = Cancel
 core-launch-save-submit = Save Launch Config
 core-launch-save-success_toast = Saved launch config '{ $name }'
 core-launch-manage-title = Launch Configs & Project Workspaces
-core-launch-manage-subtitle = Open named multi-tab layouts, save your current layout, or revoke trust for `.pawsh/workspace.toml` repositories.
-core-launch-manage-empty = No launch configs saved yet. Click Save Layout to capture your current tabs and splits.
+core-launch-manage-subtitle = Launch saved layouts or manage trusted project workspaces.
+core-launch-manage-empty = No saved launch configs.
 core-launch-manage-trusted_title = Trusted Project Workspaces
 core-launch-manage-no_trusted = No repositories have been trusted yet.
 core-launch-manage-open_btn = Launch

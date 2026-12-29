@@ -115,7 +115,6 @@ define_catalog! {
         SidebarProviderEmptyTitle => "sidebar.provider_empty_title" (fn provider_empty_title(name)),
         SidebarProviderEmptyAction => "sidebar.provider_empty_action" (fn provider_empty_action(name)),
         SidebarConnectionsEmptyTitle => "sidebar.connections_empty_title",
-        SidebarConnectionsEmptySubtitle => "sidebar.connections_empty_subtitle",
         SidebarNewConnectionBtn => "sidebar.new_connection_btn",
 
         // Host Editor modal

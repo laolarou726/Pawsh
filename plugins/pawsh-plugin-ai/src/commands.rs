@@ -51,7 +51,7 @@ pub fn register_ai_commands(ctx: &mut PluginActivateContext<'_>) -> PluginResult
                 "Chat interactively with terminal context chips, Markdown code blocks, and encrypted history",
             )
             .with_category("Tools")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::SquareTerminal.asset_path()),
     )?;
 
     ctx.register_command(
@@ -73,7 +73,7 @@ pub fn register_ai_commands(ctx: &mut PluginActivateContext<'_>) -> PluginResult
             "Synthesize a shell command from natural language with active shell/OS/CWD context (never auto-executes)",
         )
         .with_category("Tools")
-        .with_icon(IconName::Sparkles.asset_path())
+        .with_icon(IconName::Terminal.asset_path())
         .with_keybinding(KeybindingSpec::new("cmd-alt-i", "ctrl-alt-i"))
         .with_shortcut_hints("⌘⌥I", "Ctrl+Alt+I"),
     )?;
@@ -113,7 +113,7 @@ pub fn register_ai_commands(ctx: &mut PluginActivateContext<'_>) -> PluginResult
             "Configure BYOK provider profiles, OS Keychain API keys, and safety controls",
         )
         .with_category("Preferences")
-        .with_icon(IconName::Sparkles.asset_path()),
+        .with_icon(IconName::Settings.asset_path()),
     )?;
 
     Ok(())

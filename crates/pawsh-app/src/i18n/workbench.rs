@@ -174,7 +174,6 @@ pawsh_core::define_catalog! {
         HistoryFilterDate7d => "history.filter.date.7d",
         HistoryFilterDate30d => "history.filter.date.30d",
         HistoryEmptyTitle => "history.empty.title",
-        HistoryEmptySubtitle => "history.empty.subtitle",
         HistoryDetailCommand => "history.detail.command",
         HistoryDetailExitOk => "history.detail.exit_ok",
         HistoryDetailExitCode => "history.detail.exit_code" (fn history_detail_exit_code(code)),

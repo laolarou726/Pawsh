@@ -314,19 +314,6 @@ fn drawer_lifecycle_insert_focus_handoff_and_missing_session_guard() {
             .any(|a| matches!(a, HostAction::NotifyPluginUi))
     );
     assert_eq!(coordinator.ui.read().inputs.focused, None);
-
-    // 6. UseExamplePrompt populates the prompt cleanly even before API key is configured.
-    let _ = ui_plugin.process_message(AiMessage::UseExamplePrompt(
-        "Find process on port 8080".to_string(),
-    ));
-    assert_eq!(
-        coordinator.ui.read().inputs.prompt.text(),
-        "Find process on port 8080"
-    );
-    assert_eq!(
-        coordinator.ui.read().inputs.focused,
-        Some(AiInputFocus::Prompt)
-    );
 }
 
 #[tokio::test]

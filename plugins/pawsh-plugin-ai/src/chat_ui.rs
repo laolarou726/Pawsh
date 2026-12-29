@@ -39,7 +39,7 @@ use pawsh_core::CoreKey;
 use pawsh_plugin_api::PluginActions;
 use pawsh_ui::components::{
     Badge, Banner, Button, ButtonVariant, Card, Checkbox, Chip, ComponentTheme, ControlSize,
-    Divider, DynamicList, EmptyState, IconButton, SegmentedControl, SegmentedItem, TextInput, Tone,
+    Divider, DynamicList, IconButton, SegmentedControl, SegmentedItem, TextInput, Tone,
 };
 use pawsh_ui::{
     DensityMetrics, HostActionSink, ICON_SM, IconName, MotionPolicy, WorkspaceRenderView,
@@ -165,12 +165,14 @@ pub fn render_chat_section(
     // 7. Scrollable multi-turn conversation timeline (Markdown + per-message reasoning + live stream)
     root = root.child(render_conversation_timeline(snap, view, ct, motion, sink));
 
-    // 8. Interactive attachable context chips bar (Selection, Last Cmd, CWD, Git, Errors)
+    // 8. Interactive attachable context chips strip (Selection, Last Cmd, CWD, Git, Errors)
     root = root.child(
-        Card::new(ct)
-            .padding(m.card_pad.min(10.0))
-            .gap(m.form_field_gap)
-            .motion(motion)
+        div()
+            .w_full()
+            .min_w(ui_rem(0.0))
+            .pt(ui_rem(4.0))
+            .border_t_1()
+            .border_color(ct.border_divider)
             .child(render_context_chips_bar(
                 &snap.context_chips,
                 &snap.context_snapshot,
@@ -657,16 +659,7 @@ fn render_conversation_timeline(
         && snap.streaming_conversation_id.as_deref() == active_conv_id;
 
     if messages.is_empty() && !is_streaming_chat {
-        return Card::new(ct)
-            .padding(14.0)
-            .motion(motion)
-            .child(
-                EmptyState::new(view.msg(AiKey::ChatEmptyTitle), ct)
-                    .description(view.msg(AiKey::ChatEmptyDesc))
-                    .icon(IconName::Sparkles)
-                    .motion(motion),
-            )
-            .into_any_element();
+        return div().into_any_element();
     }
 
     let total_items = messages.len() + usize::from(is_streaming_chat);
@@ -790,7 +783,7 @@ fn render_chat_turn_bubble(
     let icon = if is_user {
         IconName::Terminal
     } else {
-        IconName::Sparkles
+        IconName::SquareTerminal
     };
 
     let mut header = div()
@@ -945,7 +938,7 @@ fn render_streaming_assistant_bubble(
                 .items_center()
                 .gap(ui_rem(5.0))
                 .child(render_icon(
-                    IconName::Sparkles,
+                    IconName::SquareTerminal,
                     ICON_SM,
                     if is_retrying { ct.warning } else { ct.accent },
                 ))

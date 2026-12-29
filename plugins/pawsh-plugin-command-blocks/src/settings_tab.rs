@@ -126,7 +126,7 @@ fn render_auto_configure_card(
         )
         .variant(ButtonVariant::Subtle)
         .size(ControlSize::Sm)
-        .icon(IconName::Wand2)
+        .icon(IconName::Terminal)
         .motion(motion)
         .on_click(dispatch_msg(
             sink,
@@ -166,7 +166,7 @@ fn render_auto_configure_card(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(Icon::new(IconName::Sparkles, ICON_SM + 1.0, ct.accent)),
+                                .child(Icon::new(IconName::Terminal, ICON_SM + 1.0, ct.accent)),
                         )
                         .child(
                             div()
@@ -319,7 +319,7 @@ pub fn render_settings_tab(
                 )
                 .variant(ButtonVariant::Subtle)
                 .size(ControlSize::Sm)
-                .icon(IconName::Wand2)
+                .icon(IconName::Terminal)
                 .motion(motion)
                 .on_click(dispatch_msg(
                     sink,
@@ -714,7 +714,7 @@ pub fn render_settings_tab(
                 ct,
             )
             .tone(Tone::Accent)
-            .icon(IconName::Sparkles)
+            .icon(IconName::Terminal)
             .motion(motion),
         );
     }

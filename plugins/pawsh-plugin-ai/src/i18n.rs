@@ -7,7 +7,6 @@ pawsh_core::define_catalog! {
     pub catalog AiKey (namespace = "ai", catalog = "ai") {
         TabLabel => "tab.label",
         SettingsTitle => "settings.title",
-        SettingsQuickTip => "settings.quick_tip" (fn settings_quick_tip(shortcut)),
         HintOpenAiCompatUrl => "hint.openai_compat_url",
         SectionProvider => "section.provider",
         SectionCredentials => "section.credentials",
@@ -115,7 +114,6 @@ pawsh_core::define_catalog! {
         ActionCancel => "action.cancel",
         ActionClose => "action.close",
         ActionResetDefaults => "action.reset_defaults",
-        ActionSwitchToGenerate => "action.switch_to_generate",
         TooltipToggleAssistant => "tooltip.toggle_assistant",
         TooltipOpenSettings => "tooltip.open_settings",
         TooltipInsertPrompt => "tooltip.insert_prompt",
@@ -130,26 +128,13 @@ pawsh_core::define_catalog! {
         OverlayTitle => "overlay.title",
         DrawerTitle => "drawer.title",
         SetupRequiredTitle => "setup.required_title",
-        SetupRequiredBody => "setup.required_body",
-        GuideGenerate => "guide.generate",
-        GuideExplain => "guide.explain",
-        GuideSummarize => "guide.summarize",
         CapturedLinesHint => "guide.captured_lines" (fn captured_lines_hint(count)),
-        QuickExamplesHeading => "examples.heading",
-        ExamplePort => "examples.port",
-        ExampleRecentFiles => "examples.recent_files",
-        ExampleDiskUsage => "examples.disk_usage",
-        ExampleGitLog => "examples.git_log",
         ModeChat => "mode.chat",
         ModeGenerate => "mode.generate",
         ModeExplain => "mode.explain",
         ModeSummarize => "mode.summarize",
         PlaceholderPrompt => "placeholder.prompt",
         PlaceholderOutput => "placeholder.output",
-        ContextShell => "context.shell" (fn context_shell(shell)),
-        ContextOs => "context.os" (fn context_os(os)),
-        ContextCwd => "context.cwd" (fn context_cwd(cwd)),
-        ContextEnv => "context.env" (fn context_env(env)),
         StatusIdle => "status.idle",
         StatusBusy => "status.busy",
         StatusTesting => "status.testing",
@@ -173,7 +158,6 @@ pawsh_core::define_catalog! {
         SafetyStagingBody => "safety.staging_body",
         SafetyConfirmElevated => "safety.confirm_elevated",
         FailedBadge => "failed.badge" (fn failed_badge(code)),
-        FailedLastCommand => "failed.last_command" (fn failed_last_command(code, cmd)),
         FailedNone => "failed.none",
         SummaryHeading => "summary.heading",
         SummaryRootCauses => "summary.root_causes",
@@ -204,8 +188,6 @@ pawsh_core::define_catalog! {
         ChatDeleteConfirmBtn => "chat.delete.confirm_btn",
         ChatDefaultTitle => "chat.default_title",
         ChatTurnCount => "chat.turn_count" (fn chat_turn_count(count)),
-        ChatEmptyTitle => "chat.empty.title",
-        ChatEmptyDesc => "chat.empty.desc",
         ChatInputPlaceholder => "chat.input.placeholder",
         ActionSend => "action.send",
         ChatRoleUser => "chat.role.user",
@@ -289,5 +271,21 @@ mod tests {
     fn en_and_zh_cn_translations_have_strict_key_parity_and_no_empty_values() {
         pawsh_core::assert_catalog_valid!(AiKey);
         pawsh_core::assert_catalog_valid!(AiCmdKey);
+    }
+
+    #[test]
+    fn ai_catalogs_stay_free_of_decorative_emojis_and_onboarding_filler() {
+        for bundle in BUNDLES {
+            if let Some(src) = bundle.ftl_source {
+                assert!(
+                    !src.contains('✨') && !src.contains('🪄'),
+                    "AI FTL catalog must stay free of decorative sparkle/wand emojis"
+                );
+                assert!(
+                    !src.contains("ai-examples-") && !src.contains("快速示例"),
+                    "AI FTL catalog must not contain quick-example filler"
+                );
+            }
+        }
     }
 }

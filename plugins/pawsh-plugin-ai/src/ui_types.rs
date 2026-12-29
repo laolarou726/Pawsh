@@ -175,7 +175,6 @@ pub enum AiMessage {
     OpenSettings,
     SetMode(AiOverlayMode),
     TogglePayloadPreview,
-    UseExamplePrompt(String),
     SubmitGenerate,
     SubmitExplainFailed,
     SubmitSummarize,

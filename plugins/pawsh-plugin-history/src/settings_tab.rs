@@ -129,7 +129,6 @@ pub fn render_settings_tab(
                 view.msg(HistoryPanelKey::SettingsDockSideTitle),
                 ct,
             )
-            .subtitle(view.msg(HistoryPanelKey::SettingsDockSideDesc))
             .control(dock_seg)
             .motion(motion),
         )
@@ -139,7 +138,6 @@ pub fn render_settings_tab(
                 view.msg(HistoryPanelKey::SettingsDefaultScopeTitle),
                 ct,
             )
-            .subtitle(view.msg(HistoryPanelKey::SettingsDefaultScopeDesc))
             .stacked(true)
             .control(scope_seg)
             .motion(motion),
@@ -150,7 +148,6 @@ pub fn render_settings_tab(
                 view.msg(HistoryPanelKey::SettingsMaxRowsTitle),
                 ct,
             )
-            .subtitle(view.msg(HistoryPanelKey::SettingsMaxRowsDesc))
             .control(rows_seg)
             .motion(motion),
         );
@@ -215,7 +212,6 @@ pub fn build_settings_search_items() -> Vec<SettingsSearchItem> {
             HistoryPanelKey::SettingsDockSideTitle.key(),
         )
         .with_section(HistoryPanelKey::SettingsSectionLayout.key())
-        .with_description(HistoryPanelKey::SettingsDockSideDesc.key())
         .with_keywords([
             HistoryPanelKey::DockLeft.key(),
             HistoryPanelKey::DockRight.key(),
@@ -230,7 +226,6 @@ pub fn build_settings_search_items() -> Vec<SettingsSearchItem> {
             HistoryPanelKey::SettingsDefaultScopeTitle.key(),
         )
         .with_section(HistoryPanelKey::SettingsSectionLayout.key())
-        .with_description(HistoryPanelKey::SettingsDefaultScopeDesc.key())
         .with_keywords([
             HistoryPanelKey::ScopeLocal.key(),
             HistoryPanelKey::ScopeRemote.key(),

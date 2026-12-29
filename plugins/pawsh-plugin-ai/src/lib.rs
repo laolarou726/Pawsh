@@ -917,22 +917,6 @@ impl AiUiPlugin {
                 ui.preview_payload_open = !ui.preview_payload_open;
                 vec![HostAction::NotifyPluginUi]
             }
-            AiMessage::UseExamplePrompt(example) => {
-                let should_submit = {
-                    let cfg = self.coordinator.config.read();
-                    let mut ui = self.coordinator.ui.write();
-                    ui.mode = AiOverlayMode::GenerateCommand;
-                    ui.inputs.prompt.set_text(example);
-                    ui.inputs.focused = Some(AiInputFocus::Prompt);
-                    ui.feedback = None;
-                    !ui.needs_api_key_setup(&cfg)
-                };
-                if should_submit {
-                    self.coordinator.submit_generate_async()
-                } else {
-                    vec![HostAction::NotifyPluginUi]
-                }
-            }
             AiMessage::SubmitGenerate => self.coordinator.submit_generate_async(),
             AiMessage::SubmitExplainFailed => self.coordinator.submit_explain_failed_async(),
             AiMessage::SubmitSummarize => self.coordinator.submit_summarize_async(),

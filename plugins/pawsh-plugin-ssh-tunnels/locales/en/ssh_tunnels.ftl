@@ -108,7 +108,7 @@ ssh_tunnels-tooltip-close = Close
 
 # Quick DB / Generic Port Forward Templates via SSH Host
 ssh_tunnels-quick-section_title = QUICK FORWARD VIA SSH HOST
-ssh_tunnels-quick-section_subtitle = One-click ephemeral 127.0.0.1 local forwards (auto-copied to clipboard)
+ssh_tunnels-quick-section_subtitle = Ephemeral 127.0.0.1 local forwards
 ssh_tunnels-quick-via_ssh_host = Via SSH Host
 ssh_tunnels-quick-ssh_disabled = SSH plugin is disabled — enable SSH in Preferences → Plugins to launch quick forwards.
 ssh_tunnels-quick-no_hosts = No saved SSH hosts found — add one in the SSH sidebar.

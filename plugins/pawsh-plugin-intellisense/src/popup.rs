@@ -1075,7 +1075,7 @@ fn render_signature_pill_v2(
         let lead_icon = if param.flag_label.is_some() {
             IconName::Sliders
         } else {
-            IconName::Sparkles
+            IconName::Terminal
         };
         content = content.child(render_icon(lead_icon, 12.0, ct.accent));
 

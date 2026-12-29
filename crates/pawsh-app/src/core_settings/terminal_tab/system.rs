@@ -396,7 +396,7 @@ pub(super) fn render_setup_wizard_section(
             )
             .variant(ButtonVariant::Subtle)
             .size(ControlSize::Sm)
-            .icon(IconName::Wand2)
+            .icon(IconName::Sliders)
             .motion(*motion)
             .on_click(move |window, cx| {
                 cb_open(CoreTerminalAction::OpenSetupWizard, window, cx);
@@ -453,7 +453,7 @@ pub(super) fn render_setup_wizard_section(
         .gap(ui_rem(6.0))
         .child(
             SectionHeader::new(i18n.msg_shared(AppSettingsKey::OobeSection), comp)
-                .icon(IconName::Wand2),
+                .icon(IconName::Sliders),
         )
         .child(group)
         .into_any_element()

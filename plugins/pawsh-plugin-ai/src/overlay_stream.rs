@@ -275,7 +275,11 @@ pub fn render_streaming_response_card(
                 .items_center()
                 .gap(ui_rem(5.0))
                 .child(render_icon(
-                    IconName::Sparkles,
+                    if is_streaming {
+                        IconName::Activity
+                    } else {
+                        IconName::Square
+                    },
                     ICON_SM,
                     if is_streaming { ct.accent } else { ct.warning },
                 ))

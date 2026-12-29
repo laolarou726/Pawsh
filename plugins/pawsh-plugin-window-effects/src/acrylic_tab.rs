@@ -659,7 +659,7 @@ fn render_shader_section(
         .gap(px(8.0))
         .child(
             SectionHeader::new(i18n.msg_shared(WindowEffectsKey::SectionShaders), ct)
-                .icon(IconName::Wand2),
+                .icon(IconName::Blend),
         )
         .child(card)
         .into_any_element()

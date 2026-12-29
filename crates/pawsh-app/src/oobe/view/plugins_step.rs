@@ -55,7 +55,7 @@ impl OobeWindowView {
         let profile_order = [
             (
                 OobePresetBundle::Recommended,
-                IconName::Wand2,
+                IconName::Sliders,
                 OobeKey::PluginsPresetRecommendedDesc,
             ),
             (

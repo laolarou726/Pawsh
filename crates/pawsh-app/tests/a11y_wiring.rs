@@ -2160,7 +2160,7 @@ mod tests {
         );
         assert_eq!(
             reg.msg(NotificationsKey::SettingsPushSecurityBadge),
-            "OS Keychain Only · P1.5 Redacted"
+            "OS Keychain Only · Secret Redaction"
         );
         assert_eq!(reg.msg(NotificationsKey::SettingsPushChannelNtfy), "ntfy");
         assert_eq!(
@@ -2197,7 +2197,7 @@ mod tests {
         );
         assert_eq!(
             reg.msg(NotificationsKey::SettingsPushSecurityBadge),
-            "仅存系统钥匙串 · P1.5 自动脱敏"
+            "仅存系统钥匙串 · 自动脱敏"
         );
         assert_eq!(
             reg.msg(NotificationsKey::SettingsPushSendTest),

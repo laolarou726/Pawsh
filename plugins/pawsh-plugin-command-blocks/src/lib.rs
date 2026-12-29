@@ -113,7 +113,7 @@ impl PawshPlugin for CommandBlocksPlugin {
                 "Detect local shells and install Pawsh's OSC 133 command block integration automatically",
             )
             .with_category("Terminal")
-            .with_icon(IconName::Sparkles.asset_path()),
+            .with_icon(IconName::Terminal.asset_path()),
         )?;
         Ok(())
     }
