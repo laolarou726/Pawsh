@@ -8,6 +8,37 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-29
+
+### 亮点
+
+面向终端操作体验、SFTP 文件管理效率、渲染性能与界面专业度的重磅功能版本：将 `Ctrl+Shift+Space` **Vi / 复制模式**全面升级为全量滚动缓冲区导航、软换行感知逻辑行搜索（带画布与滚动条实时高亮）及抗实时输出漂移的多屏可视化选区与复制（#37）；为 **SFTP 文件浏览器**新增 Windows 资源管理器风格的多选、鼠标框选（Marquee 拖拽选框）、多选右键菜单与递归批量删除（#35）；深度优化 **Neovim `j`/`k` 滚动与 OSC 10/11 响应延迟**——彻底消除 Windows 15.6 ms 定时器卡顿，引入零跳直写 PTY、精确 `DECSTBM` 行复用与混合行 Tier 1+2 ASCII 直绘快路径（#38）；在输出高亮插件中引入通用**正则捕获组 / 分段着色引擎**与可视化配置界面，升级 Linux 与 PowerShell 文件权限语义分段高亮；彻底清理 **AI 助手面板**及 12 个内置插件中的冗余说明文字与装饰图标（#36）；并将全工作区 **Cargo 依赖**升级至最新稳定版（含 `smallvec 2.0.0` 与 `gpui-kit 1.2.0`）。
+
+### 新增
+
+- **全量滚动缓冲区 Vi / 复制模式（`pawsh-term`、`pawsh-app`，#37）**：将 `Ctrl+Shift+Space` Vi 模式从仅限当前视口升级为覆盖完整历史回滚与活动屏幕的全缓冲导航，支持自动视口跟随滚动、完整 Vim 移动与操作（`gg`/`[N]gg`、`G`/`[N]G`、`ge`/`gE`、`{`/`}`、`%`、`f`/`F`/`t`/`T` + `;`/`,`、`Ctrl+u`/`d`/`b`/`f`/`y`/`e`、`PageUp`/`PageDown`、`zz`/`zt`/`zb`、`H`/`M`/`L`、`yy`/`Y`、`o`/`O`）、跨软换行拼接的全缓冲逻辑行搜索（`/`、`?`、`n`、`N`、`*`、`#`）及带缓存 `SearchMatchSnapshot` 的画布与滚动条高亮、基于单调绝对行号 `abs_line` 锚定的可视化选择（`v`、`V`、`Ctrl+v`，后台持续输出时选区不漂移）、进入时自动清理已有鼠标选区、Vi 期间临时展开折叠的 OSC 133 命令块、鼠标滚轮与点击定位，以及展示 1-based 行号/总行数/百分比、待执行操作符与匹配序号的精简状态 HUD。
+- **SFTP 多选、框选拖拽与批量删除（`pawsh.sftp`，#35）**：在远程与本地双栏文件列表中实现 Windows 资源管理器风格的多选交互（单击、`Ctrl/Cmd+单击`、`Shift+单击`、`Ctrl+Shift+单击`、`Ctrl/Cmd+A`、`Escape` 以及远程聚焦时的 `Delete` / macOS `Cmd+Backspace`）；新增支持边缘自动滚动与 `Ctrl/Cmd` 增量框选的橡皮筋框选组件（`MarqueeFileListElement`），同时完整保留双击进入、右键菜单与多选文件拖出传输；右键菜单支持视口边界防溢出与门户浮层定位并保留多选状态；顶部工具栏新增简洁的 `{count} selected` 计数提示；加入非活动标签页删除弹窗隔离与外部点击失焦守卫；新增带目录递归警告、可滚动条目预览、部分失败继续执行及双语结果横幅的批量删除确认弹窗。
+- **输出高亮捕获组 / 分段着色引擎与设置界面（`pawsh.highlighter`）**：新增通用的 `CaptureGroupStyle` 与 `HighlightRule::group_styles` 捕获组着色引擎（向后兼容配置序列化，未配置分组的规则保持零开销快路径，支持 `RegexSet` 预过滤、嵌套/重叠捕获解析、UTF-8/CJK `col_map` 精确映射以及无损 `v2 → v3` 内置规则自动迁移）；升级内置 Unix（`preset.perm.unix`）与 PowerShell（`preset.perm.powershell`）文件权限规则为按权限位语义分段着色并完整保留防误匹配守卫；在 **偏好设置 → 输出高亮** 中新增**捕获组**可视化编辑器，提供规则卡多色圆点预览、实时正则分组校验、检测分组一键选择芯片、防溢出选择器胶囊以及正则切换关键词时的隐藏焦点清理。
+
+### 性能优化
+
+- **备用屏 Neovim `j`/`k` 滚动与 OSC 查询延迟优化（`pawsh-core`、`pawsh-term`、`pawsh-app`，#38）**：
+  - 在 `ALT_SCREEN` 备用屏下无条件绕过第二阶段自适应输出合并，并新增基于 SIMD 的立即刷新检测（覆盖 OSC/CSI/APC/DCS 查询与 DEC 2026 同步结束 `?2026l`），彻底消除 Windows 15.6 ms 系统时钟粒度导致的 OSC 10/11 延迟毛刺与掉帧阶梯卡顿。
+  - 在 VTE 解析完成后立即派发 `pty_writes`，新增零跳直写接口 `LocalPtyTransport::try_write_fast`（`<= 64 B` 零堆分配）配合 RAII `in_flight_cmds` 严格 FIFO 追踪，并将 `pawsh-io` 运行时线程扩展至 `available_parallelism().clamp(2, 4)`。
+  - 在 `AbsLineTracker` 中新增精确的 `ViewportScrollTracker`，在备用屏 `DECSTBM`、`scroll_up`/`scroll_down`、`reverse_index`、`insert_blank_lines` 与 `delete_lines` 时按行来源直接复用 `Arc<TerminalRow>` 指针（160×50 备用屏 `DECSTBM` 滚动 + 状态栏快照基准达 ~2.59 µs）。
+  - 为 `TransferDetector::can_bypass_fast` 增加跨分块安全的 2 字节前瞻与复用缓冲区，消除状态栏、SGR 冒号子参数及 Rust `::` 等包含 `:`/`*` 输出时的频繁堆分配。
+  - 为 `CachedRowVisual::Shaped` 增加混合行 Tier 1+2 ASCII 直绘快路径，使包含竖线分屏符、缩进线、图标或中文的 Neovim 行中的 ASCII 字符免于调用系统文字整形（同时完整保留连字与 BiDi 排序）。
+  - 新增零分配按键文本快路径 `TerminalPaneView::send_committed_text`，在备用屏跳过命令行追踪与无关事件，收紧 Windows 非 IME 组合时的冗余坐标失效调用，并将后台备用屏小地图同步节流至 100 ms。
+
+### 变更
+
+- **AI 助手面板与全应用界面专业度清理（`pawsh.ai`、`pawsh-app`、12 个内置插件，#36）**：移除 AI 助手抽屉与 AI 设置中的快速示例引导卡片、魔棒按钮、大块多行 API 密钥警告横幅及冗余的双行多胶囊元数据栏，替换为克制的单行模型/上下文底栏与紧凑行内密钥提示；同步审计并清理 `pawsh-app` 与 12 个内置插件（`command-blocks`、`cloud-sync`、`history`、`intellisense`、`notifications`、`quick-launch`、`runbooks`、`snippets`、`ssh`、`ssh-tunnels`、`triggers`、`window-effects`）中泄露的内部阶段标签 `(P1.5)`、非 AI 界面的装饰性星芒/魔棒图标、冗长说明文案与废弃 FTL 翻译键。
+- **工作区 Cargo 依赖升级与 `smallvec 2.0.0` 迁移（`Cargo.toml`、`Cargo.lock`、`deny.toml`、`pawsh-components`、`pawsh-app`、`pawsh.rdp`）**：将工作区依赖升级至最新兼容稳定版本——包括 `smallvec 2.0.0`（全工作区迁移至 const 泛型 `SmallVec<T, N>` 与零分配 `RenderImage::new([Frame::new(...)])`）、`gpui-kit 1.2.0`、`bitflags 2.13.3`、`lru 0.19.3`、`reqwest 0.13.6`、`thiserror 2.0.27` 以及 29 个锁定传递依赖（`zbus 5.19.2`/`6.10.0`、`async-compression 0.4.56`、`hyper-util 0.1.23` 等）；并移除 `deny.toml` 中已由新版 `zbus` 修复的过时 `RUSTSEC-2026-0724` 忽略条目。
+
+### 修复
+
+- **Vi 模式 Win/Linux `Ctrl+C`/`Ctrl+V` 路由与 CI `--no-default-features` 修复（`pawsh-app`、`pawsh-components`、`pawsh-ui`）**：在 `workbench/input.rs` 中为 Windows/Linux 智能 `Ctrl+C` 与 `Ctrl+V` 粘贴增加 Vi 模式守卫；格式化 6 个历史遗留未格式化 UI 文件，并为 `ui_layout_audit_settings_polish` 补齐插件特性 `cfg` 守卫以使 `--no-default-features` Clippy 与测试全量通过。
+
 ## [2.0.3] - 2026-12-29
 
 ### 亮点

@@ -8,6 +8,37 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-29
+
+### Highlights
+
+A major terminal ergonomics, SFTP productivity, rendering performance, and visual polish release for Pawsh: upgrades `Ctrl+Shift+Space` **Vi / Copy Mode** to full-scrollback buffer navigation, soft-wrap-aware logical-line search with live canvas/scrollbar highlights, and live-output-safe multi-screen visual selection and yank (#37); adds Windows Explorer-style **SFTP multi-select**, rubber-band marquee drag-box selection, multi-item context menus, and recursive batch delete (#35); delivers deep **Neovim `j`/`k` scrolling and OSC 10/11 query latency optimizations**—eliminating Windows 15.6 ms timer stalls, adding zero-hop fast PTY writes, exact `DECSTBM` row reuse, and hybrid Tier 1+2 direct ASCII shaping on mixed TUI rows (#38); introduces a general **capture-group / section coloring engine** and Settings editor in the Highlighter plugin with semantic per-section Linux and PowerShell file permission coloring; strips verbose onboarding clutter and decorative icons from the **AI Assistant panel** and across 12 built-in plugins (#36); and upgrades workspace **Cargo dependencies** to their latest stable releases including `smallvec 2.0.0` and `gpui-kit 1.2.0`.
+
+### Added
+
+- **Full-Scrollback Vi / Copy Mode (`pawsh-term`, `pawsh-app`, #37)**: Upgraded `Ctrl+Shift+Space` Vi mode from viewport-only stepping to full scrollback + active screen navigation with automatic viewport scrolling, expanded Vim motions (`gg`/`[N]gg`, `G`/`[N]G`, `ge`/`gE`, `{`/`}`, `%`, `f`/`F`/`t`/`T` + `;`/`,`, `Ctrl+u`/`d`/`b`/`f`/`y`/`e`, `PageUp`/`PageDown`, `zz`/`zt`/`zb`, `H`/`M`/`L`, `yy`/`Y`, `o`/`O`), soft-wrap-aware full-buffer logical-line search (`/`, `?`, `n`, `N`, `*`, `#`) with cached `SearchMatchSnapshot` canvas and scrollbar highlights, monotonic `abs_line`-anchored visual selection (`v`, `V`, `Ctrl+v`) pinned across live PTY output, automatic pre-existing mouse selection cleanup, collapsed OSC 133 block suspension during Vi mode, mouse wheel/click scrollback integration, and a 1-based line/total/percent HUD with pending operator and match-position indicators.
+- **SFTP Multi-Select, Marquee Drag Box & Batch Delete (`pawsh.sftp`, #35)**: Added Windows Explorer-style multi-selection across both remote and local panes (single click, `Ctrl/Cmd+Click`, `Shift+Click`, `Ctrl+Shift+Click`, `Ctrl/Cmd+A`, `Escape`, and remote-focused `Delete` / macOS `Cmd+Backspace`), rubber-band marquee box selection (`MarqueeFileListElement`) with edge auto-scroll and `Ctrl/Cmd` additive drag while preserving double-click, right-click, and multi-item drag-out transfers, portaled viewport-clamped context menus preserving multi-selection, concise `{count} selected` badges, inactive-tab delete-modal gating and outside-click blur guards, and modal-confirmed recursive batch delete with directory warnings, scrollable item previews, partial-failure continuation, and localized status banners.
+- **Highlighter Capture-Group / Section Coloring Engine & Settings UI (`pawsh.highlighter`)**: Added general `CaptureGroupStyle` / `HighlightRule::group_styles` support (backward-compatible serde with zero-overhead fast path for non-grouped rules, `RegexSet` prefiltering, nested/overlapping capture resolution, UTF-8/CJK `col_map` projection, and non-destructive `v2 → v3` built-in rule migration), upgraded built-in Unix (`preset.perm.unix`) and PowerShell (`preset.perm.powershell`) file permission rules with semantic per-section coloring while preserving false-positive guards, and added an interactive **Capture Groups** editor in **Preferences → Highlighter** featuring multi-color dot previews, live regex group validation, quick-pick detected-group chips, bounded selector pills, and hidden-group focus cleanup on Regex → Keyword switches.
+
+### Performance
+
+- **Alt-Screen Neovim `j`/`k` Scrolling & OSC Query Latency (`pawsh-core`, `pawsh-term`, `pawsh-app`, #38)**:
+  - Bypassed Phase 2 adaptive output coalescing in `ALT_SCREEN` and added SIMD immediate-flush detection for OSC/CSI/APC/DCS queries and DEC 2026 end-of-sync (`?2026l`), eliminating Windows 15.6 ms timer stalls behind OSC 10/11 latency spikes and stepped VSync frame misses.
+  - Dispatched `pty_writes` immediately after VTE parsing via a new zero-hop `LocalPtyTransport::try_write_fast` path (zero heap allocation `<= 64 B`) with RAII FIFO `in_flight_cmds` tracking, and scaled the `pawsh-io` runtime to `available_parallelism().clamp(2, 4)`.
+  - Added exact `ViewportScrollTracker` row-origin `Arc<TerminalRow>` reuse across alt-screen `DECSTBM`, `scroll_up`/`scroll_down`, `reverse_index`, `insert_blank_lines`, and `delete_lines` (reaching ~2.59 µs per 160×50 alt-screen `DECSTBM` scroll + statusline snapshot).
+  - Added chunk-boundary-safe 2-byte lookahead and scratch buffer reuse in `TransferDetector::can_bypass_fast` to eliminate heap churn on `:`/`*` output (statuslines, SGR colon subparams, Rust `::`).
+  - Extended `CachedRowVisual::Shaped` with a hybrid Tier 1+2 direct ASCII fast path for mixed Neovim rows (box-drawing splits, indent guides, icons, CJK) while preserving ligatures and BiDi ordering.
+  - Added zero-allocation `TerminalPaneView::send_committed_text`, skipped non-alt-screen input trackers in `ALT_SCREEN`, gated redundant Windows non-IME coordinate invalidations, and throttled worker-side alt-screen minimap syncs to 100 ms.
+
+### Changed
+
+- **AI Assistant Panel & App-Wide UI Professionalism Cleanup (`pawsh.ai`, `pawsh-app`, 12 built-in plugins, #36)**: Removed verbose onboarding quick-example cards, magic-wand buttons, bulky multi-line API-key warning banners, and redundant 2-row metadata pills from the AI Assistant drawer and AI Settings—replacing them with a crisp single-line model/context bar and compact inline API-key notice; stripped leaked internal phase tags `(P1.5)`, non-AI decorative `Sparkles`/`Wand2` icons, verbose subtitles/empty-state prose, and dead FTL keys across `pawsh-app` and 12 built-in plugins (`command-blocks`, `cloud-sync`, `history`, `intellisense`, `notifications`, `quick-launch`, `runbooks`, `snippets`, `ssh`, `ssh-tunnels`, `triggers`, `window-effects`).
+- **Workspace Cargo Dependency Upgrades & `smallvec 2.0.0` Migration (`Cargo.toml`, `Cargo.lock`, `deny.toml`, `pawsh-components`, `pawsh-app`, `pawsh.rdp`)**: Upgraded workspace dependencies to their latest compatible stable versions—including `smallvec 2.0.0` (migrated workspace code to const-generic `SmallVec<T, N>` and zero-alloc `RenderImage::new([Frame::new(...)])`), `gpui-kit 1.2.0`, `bitflags 2.13.3`, `lru 0.19.3`, `reqwest 0.13.6`, `thiserror 2.0.27`, and 29 locked transitive crates (`zbus 5.19.2`/`6.10.0`, `async-compression 0.4.56`, `hyper-util 0.1.23`, etc.)—and removed the obsolete `RUSTSEC-2026-0724` ignore from `deny.toml`.
+
+### Fixed
+
+- **Vi-Mode Win/Linux `Ctrl+C`/`Ctrl+V` Routing & CI `--no-default-features` Hygiene (`pawsh-app`, `pawsh-components`, `pawsh-ui`)**: Guarded Windows/Linux smart `Ctrl+C` and `Ctrl+V` paste handlers in `workbench/input.rs` when Vi mode is active, formatted 6 pre-existing unformatted UI files, and added feature `cfg` guards to `ui_layout_audit_settings_polish` so `--no-default-features` clippy and tests pass cleanly.
+
 ## [2.0.3] - 2026-12-29
 
 ### Highlights
