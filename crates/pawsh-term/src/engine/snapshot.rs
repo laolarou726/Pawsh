@@ -91,7 +91,8 @@ impl TerminalEngine {
         };
 
         let in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
-        let has_collapsed = !in_alt_screen && self.blocks.collapsed_count() > 0;
+        let in_vi_mode = self.term.mode().contains(TermMode::VI);
+        let has_collapsed = !in_alt_screen && !in_vi_mode && self.blocks.collapsed_count() > 0;
         let abs_top_line = self
             .abs_tracker
             .abs_line_zero
@@ -761,7 +762,9 @@ impl TerminalEngine {
     /// Returns `None` in the alternate screen, when any OSC 133 command block is collapsed,
     /// or when `display_offset >= history_size` (already pinned at the oldest history line).
     pub fn overscan_top_row(&self) -> Option<Arc<TerminalRow>> {
-        if self.term.mode().contains(TermMode::ALT_SCREEN) || self.blocks.collapsed_count() > 0 {
+        if self.term.mode().contains(TermMode::ALT_SCREEN)
+            || (!self.term.mode().contains(TermMode::VI) && self.blocks.collapsed_count() > 0)
+        {
             return None;
         }
         let grid = self.term.grid();

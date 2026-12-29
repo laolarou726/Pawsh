@@ -67,6 +67,26 @@ pub const fn vi_mode_pill_label(mode: ViSelectionMode) -> &'static str {
     }
 }
 
+/// Formats the 1-based full-buffer cursor position and scrollback indicator for the Vi HUD
+/// (e.g. `"Ln 42/524, Col 5 · 8%"`, `"Top"`, `"Bot"`, `"All"`), never showing negative lines.
+#[must_use]
+pub fn format_vi_position_label(state: &ViModeState) -> String {
+    let total = state.total_lines.max(1);
+    let line = state.buffer_line.clamp(1, total);
+    let col = state.cursor.col.saturating_add(1);
+    let scroll_tag = if state.history_size == 0 {
+        "All".to_string()
+    } else if state.display_offset >= state.history_size {
+        "Top".to_string()
+    } else if state.display_offset == 0 {
+        "Bot".to_string()
+    } else {
+        let pct = ((state.history_size - state.display_offset) * 100) / state.history_size;
+        format!("{pct}%")
+    };
+    format!("Ln {line}/{total}, Col {col} · {scroll_tag}")
+}
+
 /// Returns the bilingual key-legend caption for Vi / Copy Mode.
 #[must_use]
 pub fn vi_mode_help_text(locale: Locale) -> &'static str {
@@ -169,13 +189,54 @@ mod tests {
         let state = ViModeState {
             active: true,
             cursor: SelectionPoint { line: -5, col: 12 },
+            buffer_line: 96,
+            total_lines: 124,
+            history_size: 100,
+            display_offset: 10,
             selection_mode: ViSelectionMode::Char,
             search_input_active: false,
             search_direction: ViSearchDirection::Forward,
             search_query: String::new(),
+            search_match_index: None,
+            search_match_count: 0,
+            search_wrapped: false,
             count_prefix: None,
+            pending_operator: None,
         };
         assert_eq!(vi_cursor_viewport_pos(&state, &snap), Some((12, 5)));
+        assert_eq!(format_vi_position_label(&state), "Ln 96/124, Col 13 · 90%");
+
+        let top_state = ViModeState {
+            buffer_line: 1,
+            display_offset: 100,
+            ..state.clone()
+        };
+        assert_eq!(
+            format_vi_position_label(&top_state),
+            "Ln 1/124, Col 13 · Top"
+        );
+
+        let bot_state = ViModeState {
+            buffer_line: 124,
+            display_offset: 0,
+            ..state.clone()
+        };
+        assert_eq!(
+            format_vi_position_label(&bot_state),
+            "Ln 124/124, Col 13 · Bot"
+        );
+
+        let alt_state = ViModeState {
+            buffer_line: 5,
+            total_lines: 24,
+            history_size: 0,
+            display_offset: 0,
+            ..state.clone()
+        };
+        assert_eq!(
+            format_vi_position_label(&alt_state),
+            "Ln 5/24, Col 13 · All"
+        );
 
         let offscreen = ViModeState {
             cursor: SelectionPoint { line: -15, col: 0 },

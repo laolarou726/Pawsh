@@ -135,7 +135,9 @@ pawsh_core::define_catalog! {
         PaneViMenuLabel => "pane.vi.menu_label",
         PaneViYankedBanner => "pane.vi.yanked_banner",
         PaneViSearchMatches => "pane.vi.search_matches" (fn pane_vi_search_matches(query, count)),
+        PaneViSearchPosition => "pane.vi.search_position" (fn pane_vi_search_position(prefix, query, index, total)),
         PaneViSearchNotFound => "pane.vi.search_not_found" (fn pane_vi_search_not_found(query)),
+        PaneViSearchNotFoundDir => "pane.vi.search_not_found_dir" (fn pane_vi_search_not_found_dir(prefix, query)),
         PaneHintsBadge => "pane.hints.badge",
         PaneHintsHelp => "pane.hints.help",
         PaneHintsMenuLabel => "pane.hints.menu_label",
@@ -369,6 +371,15 @@ mod tests {
         assert_eq!(
             WorkbenchKey::pane_vi_search_matches("err", 3usize).format_static(Locale::ZhCn),
             "/err (3 项匹配)"
+        );
+        assert_eq!(
+            WorkbenchKey::pane_vi_search_position("?", "err", 2usize, 5usize)
+                .format_static(Locale::En),
+            "?err (2/5)"
+        );
+        assert_eq!(
+            WorkbenchKey::pane_vi_search_not_found_dir("?", "err").format_static(Locale::ZhCn),
+            "?err (未找到)"
         );
     }
 }

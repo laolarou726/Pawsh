@@ -131,7 +131,7 @@ core-pane-link-copy = Copy Link
 core-pane-link-open_failed = Cannot open link: { $error }
 
 # Terminal pane Vi / Copy Mode & Quick Select Hints (absorbed from terminal_pane/modes.rs & mod.rs)
-core-pane-vi-help = hjkl move · v/V/Ctrl+v select · / search · y yank · Esc/q exit
+core-pane-vi-help = hjkl/gg/G move · v/V/Ctrl+v select · /? search · y yank · Esc/q exit
 core-pane-vi-menu_label = Vi / Copy Mode
 core-pane-vi-yanked_banner = Copied selection
 core-pane-vi-search_matches =
@@ -139,7 +139,9 @@ core-pane-vi-search_matches =
         [one] { $count } match
        *[other] { $count } matches
     })
+core-pane-vi-search_position = { $prefix }{ $query } ({ $index }/{ $total })
 core-pane-vi-search_not_found = /{ $query } (not found)
+core-pane-vi-search_not_found_dir = { $prefix }{ $query } (not found)
 core-pane-hints-badge = HINTS
 core-pane-hints-help = Type label to copy · Shift+label to open · Esc cancel
 core-pane-hints-menu_label = Quick Select Hints

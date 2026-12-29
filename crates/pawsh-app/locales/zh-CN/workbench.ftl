@@ -127,11 +127,13 @@ core-pane-link-copy = 复制链接地址
 core-pane-link-open_failed = 无法打开链接：{ $error }
 
 # Terminal pane Vi / Copy Mode & Quick Select Hints (absorbed from terminal_pane/modes.rs & mod.rs)
-core-pane-vi-help = hjkl 移动 · v/V/Ctrl+v 选择 · / 搜索 · y 复制 · Esc/q 退出
+core-pane-vi-help = hjkl/gg/G 移动 · v/V/Ctrl+v 选择 · /? 搜索 · y 复制 · Esc/q 退出
 core-pane-vi-menu_label = Vi / 复制模式
 core-pane-vi-yanked_banner = 已复制选区
 core-pane-vi-search_matches = /{ $query } ({ $count } 项匹配)
+core-pane-vi-search_position = { $prefix }{ $query } ({ $index }/{ $total })
 core-pane-vi-search_not_found = /{ $query } (未找到)
+core-pane-vi-search_not_found_dir = { $prefix }{ $query } (未找到)
 core-pane-hints-badge = 快速选择
 core-pane-hints-help = 输入标签复制 · Shift+标签打开链接 · Esc 退出
 core-pane-hints-menu_label = 快速选择提示

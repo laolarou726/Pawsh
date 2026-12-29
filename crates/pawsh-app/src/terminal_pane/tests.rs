@@ -530,7 +530,8 @@ fn pane_handles_key_event_paste_modal_editing_and_vi_shifted_punctuation(
             assert!(pane.toggle_vi_mode(cx));
             assert!(pane.is_vi_mode());
 
-            // Jump to top line and column 0
+            // Jump to top line (`gg`) and column 0
+            assert!(pane.send_key_down(&key_down("g", Some("g"), false, false), cx));
             assert!(pane.send_key_down(&key_down("g", Some("g"), false, false), cx));
             assert!(pane.send_key_down(&key_down("0", Some("0"), false, false), cx));
             assert_eq!(pane.vi_state.as_ref().map(|s| s.cursor.col), Some(0));
@@ -2619,6 +2620,273 @@ fn timestamp_gutter_updates_cursor_rect_hit_testing_and_suppresses_in_alt_screen
             assert_eq!(pane.snapshot.rows[0].timestamp_unix_ms, primary_row0_ts);
         })
         .unwrap();
+
+    worker.close();
+    drop(rt);
+}
+
+#[gpui_kit::test]
+fn pane_vi_mode_full_scrollback_navigation_search_highlights_and_multi_screen_yank(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::size;
+    use parking_lot::Mutex;
+    use pawsh_core::{
+        LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TransportError,
+        TransportStreams,
+    };
+    use pawsh_term::worker::WorkerConfig;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::AtomicU64;
+    use tokio::sync::mpsc;
+
+    struct DummyTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+        writes: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl SessionTransport for DummyTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+        fn start<'life0, 'async_trait>(
+            &'life0 mut self,
+            _initial_size: TerminalSize,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            let out_rx = self.out_rx.lock().take();
+            let ctrl_rx = self.ctrl_rx.lock().take();
+            Box::pin(async move {
+                Ok(TransportStreams {
+                    output_rx: out_rx.ok_or(TransportError::Closed)?,
+                    control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                })
+            })
+        }
+        fn write<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            data: &'life1 [u8],
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            self.writes.lock().push(data.to_vec());
+            Box::pin(async { Ok(()) })
+        }
+        fn resize<'life0, 'async_trait>(
+            &'life0 self,
+            _size: TerminalSize,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn close<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let sid = SessionId::new();
+    let pid = PaneId::new();
+    let (_out_tx, out_rx) = mpsc::channel(16);
+    let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+    let writes: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    let transport = Box::new(DummyTransport {
+        session_id: sid,
+        target: SessionTarget::local(&LocalShellConfig::default()),
+        out_rx: Mutex::new(Some(out_rx)),
+        ctrl_rx: Mutex::new(Some(ctrl_rx)),
+        writes: Arc::clone(&writes),
+    });
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let dirty_notify = Arc::new(Notify::new());
+    let dn_clone = Arc::clone(&dirty_notify);
+    let worker = SessionWorkerHandle::spawn(
+        rt.handle(),
+        sid,
+        transport,
+        WorkerConfig {
+            initial_size: TerminalSize::new(30, 6),
+            scrollback_lines: 500,
+            ..WorkerConfig::default()
+        },
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(move || dn_clone.notify_one()),
+        event_tx,
+    );
+
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+    let theme = Arc::new(ResolvedTheme::core_default());
+    let worker_for_pane = worker.clone();
+    let notify_for_pane = Arc::clone(&dirty_notify);
+    let pane_window = cx.open_window(size(px(320.0), px(180.0)), move |_win, cx| {
+        let mut pane = TerminalPaneView::new(
+            pid,
+            sid,
+            TerminalSize::new(30, 6),
+            Arc::clone(&theme),
+            TerminalSettings::default(),
+            true,
+            MotionPolicy::instant(),
+            true,
+            true,
+            sink,
+            None,
+            cx,
+        );
+        pane.bind_worker(worker_for_pane, notify_for_pane, cx);
+        pane
+    });
+    cx.run_until_parked();
+
+    // Seed 65 lines of agent-like scrollback output AFTER initial window layout resize,
+    // including a 120-char line guaranteed to soft-wrap across multiple physical rows.
+    let wrapped_header = "HEADER_LONG_WRAPPED_AGENT_LINE_ALPHA_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_WRAPPED_END_MARKER";
+    worker.with_engine(|eng| {
+        eng.process_bytes(format!("{wrapped_header}\r\n").as_bytes());
+        for i in 1..=30 {
+            eng.process_bytes(format!("agent_out_{i:02}\r\n").as_bytes());
+        }
+        eng.process_bytes(b"diagnostic: MATCH_TOKEN mid\r\n");
+        for i in 31..=60 {
+            eng.process_bytes(format!("agent_out_{i:02}\r\n").as_bytes());
+        }
+        eng.process_bytes(b"final: MATCH_TOKEN end\r\n");
+        // Simulate an app that enabled mouse click reporting (like Codex/Claude/tmux).
+        eng.process_bytes(b"\x1b[?1000h");
+    });
+
+    pane_window
+        .update(cx, |pane, _win, cx| {
+            pane.refresh_snapshot_from_worker(cx);
+            let rows = usize::from(pane.snapshot.size.rows);
+            assert!(
+                pane.snapshot.history_size >= 40,
+                "expected >=40 scrollback lines, got {}",
+                pane.snapshot.history_size
+            );
+
+            // Enter Vi mode via Ctrl+Shift+Space
+            pane.send_input(
+                &TerminalInputEvent::Key {
+                    code: KeyCode::Char(' '),
+                    modifiers: TermModifiers::CTRL | TermModifiers::SHIFT,
+                },
+                cx,
+            );
+            assert!(pane.is_vi_mode());
+            assert_eq!(pane.snapshot.display_offset, 0);
+
+            // Stepping `k` past top viewport boundary auto-scrolls into scrollback
+            for _ in 0..(rows + 12) {
+                pane.send_input(&TerminalInputEvent::Text("k".to_string()), cx);
+            }
+            assert!(
+                pane.snapshot.display_offset >= 10,
+                "expected k past top viewport edge to auto-scroll (rows={rows}, offset={})",
+                pane.snapshot.display_offset
+            );
+            let st_after_k = pane.vi_state.as_ref().expect("vi_state after k");
+            assert!(st_after_k.cursor.line < 0);
+            assert!(vi_cursor_viewport_pos(st_after_k, &pane.snapshot).is_some());
+
+            // Stepping `j` past bottom viewport edge auto-scrolls back downward
+            let offset_before_j = pane.snapshot.display_offset;
+            for _ in 0..(rows + 4) {
+                pane.send_input(&TerminalInputEvent::Text("j".to_string()), cx);
+            }
+            assert!(
+                pane.snapshot.display_offset < offset_before_j,
+                "expected j past bottom viewport edge to auto-scroll down"
+            );
+
+            // `?` full-buffer backward search finds off-screen scrollback match & populates highlights
+            pane.send_input(&TerminalInputEvent::Text("?MATCH_TOKEN".to_string()), cx);
+            pane.send_input(
+                &TerminalInputEvent::Key {
+                    code: KeyCode::Enter,
+                    modifiers: TermModifiers::empty(),
+                },
+                cx,
+            );
+            assert_eq!(pane.vi_search_status, Some((true, 2)));
+            let hl = pane
+                .vi_search_matches
+                .as_ref()
+                .expect("expected live Vi search highlights");
+            assert_eq!(hl.matches.len(), 2);
+            assert_eq!(hl.active_index, Some(0));
+            assert!(pane.snapshot.display_offset > 15);
+
+            // `n` wraps backward from match 0 to match 1 at the bottom of the buffer
+            pane.send_input(&TerminalInputEvent::Text("n".to_string()), cx);
+            let hl_next = pane
+                .vi_search_matches
+                .as_ref()
+                .expect("expected updated highlight active index");
+            assert_eq!(hl_next.active_index, Some(1));
+            assert!(pane.vi_state.as_ref().expect("state").search_wrapped);
+
+            // `gg` jumps to top of scrollback, `V` + `10j` + `y` yanks multi-line wrapped output
+            pane.send_input(&TerminalInputEvent::Text("gg".to_string()), cx);
+            assert_eq!(
+                pane.snapshot.display_offset, pane.snapshot.history_size,
+                "gg must scroll to top of scrollback"
+            );
+            pane.send_input(&TerminalInputEvent::Text("V10jy".to_string()), cx);
+            assert!(!pane.is_vi_mode());
+            assert!(pane.vi_search_matches.is_none());
+            assert_eq!(
+                pane.snapshot.display_offset, 0,
+                "exiting Vi mode from live-bottom entry restores display_offset == 0"
+            );
+        })
+        .expect("pane update");
+
+    let copied = cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .expect("yanked text in clipboard");
+    assert!(
+        copied.starts_with(&format!("{wrapped_header}\nagent_out_01\n")),
+        "expected unwrapped header + scrollback lines, got: {copied:?}"
+    );
+    assert!(copied.contains("agent_out_05\n"), "got: {copied:?}");
+    // Nothing should have leaked into the PTY transport while navigating in Vi mode!
+    assert!(
+        writes.lock().is_empty(),
+        "Vi mode keys must not leak to PTY"
+    );
 
     worker.close();
     drop(rt);

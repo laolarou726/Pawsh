@@ -324,6 +324,9 @@ impl TerminalPaneView {
         if self.snapshot.display_offset != base {
             self.scroll_axis.snap(self.snapshot.display_offset as f32);
         }
+        if self.is_vi_mode() {
+            self.refresh_vi_state_from_worker();
+        }
 
         self.evaluate_overlay_sync_dirty()
     }
@@ -568,6 +571,9 @@ impl TerminalPaneView {
             worker.with_engine(|engine| engine.scroll_lines(delta));
             self.snapshot = worker.latest_snapshot();
             self.snap_scroll_to_snapshot();
+            if self.is_vi_mode() {
+                self.refresh_vi_state_from_worker();
+            }
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();
         }
@@ -639,11 +645,17 @@ impl TerminalPaneView {
         let mode = worker.mode_flags();
         let metrics = self.current_metrics();
 
-        if mode.intersects(
-            TerminalModeFlags::MOUSE_REPORT_CLICK
-                | TerminalModeFlags::MOUSE_DRAG
-                | TerminalModeFlags::MOUSE_MOTION,
-        ) || mode.contains(TerminalModeFlags::ALT_SCREEN)
+        let in_vi = self.is_vi_mode();
+        if in_vi && mode.contains(TerminalModeFlags::ALT_SCREEN) {
+            return;
+        }
+
+        if !in_vi
+            && (mode.intersects(
+                TerminalModeFlags::MOUSE_REPORT_CLICK
+                    | TerminalModeFlags::MOUSE_DRAG
+                    | TerminalModeFlags::MOUSE_MOTION,
+            ) || mode.contains(TerminalModeFlags::ALT_SCREEN))
         {
             let delta_lines = self.scroll_acc.consume(
                 event.delta,
@@ -689,6 +701,9 @@ impl TerminalPaneView {
             worker.with_engine(|engine| engine.scroll_lines(delta_lines));
             self.snapshot = worker.latest_snapshot();
             self.snap_scroll_to_snapshot();
+            if in_vi {
+                self.refresh_vi_state_from_worker();
+            }
             self.wake_scrollbar(cx);
             self.sync_workbench_overlays_if_changed(cx);
             cx.notify();

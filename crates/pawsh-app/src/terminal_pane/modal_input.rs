@@ -7,7 +7,7 @@
 
 use super::a11y_sync::PaneA11yEvent;
 use super::hyperlinks::{HoveredLink, open_link_target};
-use super::modes::{hint_match_to_openable_target, vi_mode_pill_label};
+use super::modes::{format_vi_position_label, hint_match_to_openable_target, vi_mode_pill_label};
 use super::paste_guard::PendingPastePrompt;
 use super::{MAX_PENDING_CLIPBOARD_LOADS, TerminalPaneView};
 use crate::i18n::WorkbenchKey;
@@ -25,7 +25,7 @@ use pawsh_motion::SmoothScrollExt;
 use pawsh_term::worker::SessionWorkerHandle;
 use pawsh_term::{
     HintInputOutcome, HintMatch, HintScanConfig, HintSession, ViKeyOutcome, ViModeState,
-    ViSearchDirection, ViSelectionMode, scan_viewport_hints,
+    ViSelectionMode, scan_viewport_hints,
 };
 use pawsh_ui::{I18nUiExt, IconName, WhenExt, render_icon, rgb_to_hsla, ui_rem};
 
@@ -248,11 +248,16 @@ impl TerminalPaneView {
         };
         self.hint_session = None;
         let _ = self.close_context_menu(cx);
-        worker.enter_vi_mode();
+        let state = worker.with_engine(|engine| {
+            engine.enter_vi_mode();
+            engine.vi_state()
+        });
         self.snapshot = worker.latest_snapshot();
-        self.vi_state = Some(worker.vi_state());
+        self.vi_state = Some(state);
         self.vi_search_status = None;
+        self.vi_search_matches = None;
         self.snap_scroll_to_snapshot();
+        self.wake_scrollbar(cx);
         self.last_a11y_sync_fp = 0;
         self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
         self.sync_workbench_overlays_if_changed(cx);
@@ -267,11 +272,39 @@ impl TerminalPaneView {
         }
         self.vi_state = None;
         self.vi_search_status = None;
+        self.vi_search_matches = None;
         self.snap_scroll_to_snapshot();
         self.last_a11y_sync_fp = 0;
         self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
         self.sync_workbench_overlays_if_changed(cx);
         cx.notify();
+    }
+
+    /// Refreshes cached Vi cursor, selection, and search highlight state atomically from the
+    /// engine (used after external scrollback moves or live background PTY output).
+    pub(super) fn refresh_vi_state_from_worker(&mut self) {
+        let Some(worker) = self.worker.as_ref() else {
+            return;
+        };
+        if !self.is_vi_mode() {
+            return;
+        }
+        let (state, matches) =
+            worker.with_engine(|engine| (engine.vi_state(), engine.vi_search_matches_snapshot()));
+        if state.active {
+            self.vi_search_matches = matches;
+            if state.search_query.is_empty() {
+                self.vi_search_status = None;
+            } else if self.vi_search_status.is_some() {
+                self.vi_search_status =
+                    Some((state.search_match_count > 0, state.search_match_count));
+            }
+            self.vi_state = Some(state);
+        } else {
+            self.vi_state = None;
+            self.vi_search_status = None;
+            self.vi_search_matches = None;
+        }
     }
 
     /// Toggles Vi / Copy Mode and returns the resulting active state.
@@ -380,15 +413,27 @@ impl TerminalPaneView {
         let Some(worker) = self.worker.clone() else {
             return;
         };
-        let outcome = worker.vi_handle_key(code, mods);
+        let (outcome, state, search_matches) = worker.with_engine(|engine| {
+            let outcome = engine.vi_handle_key(code, mods);
+            let state = engine.vi_state();
+            let matches = engine.vi_search_matches_snapshot();
+            (outcome, state, matches)
+        });
+        let prev_offset = self.snapshot.display_offset;
         self.snapshot = worker.latest_snapshot();
+        let scrolled = self.snapshot.display_offset != prev_offset;
         self.snap_scroll_to_snapshot();
+        if scrolled {
+            self.wake_scrollbar(cx);
+        }
         match outcome {
             ViKeyOutcome::Yanked(text) => {
                 self.vi_state = None;
                 self.vi_search_status = None;
+                self.vi_search_matches = None;
                 self.last_a11y_sync_fp = 0;
                 self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
+                self.sync_workbench_overlays_if_changed(cx);
                 if text.is_empty() {
                     cx.notify();
                 } else {
@@ -402,25 +447,41 @@ impl TerminalPaneView {
             ViKeyOutcome::Exited => {
                 self.vi_state = None;
                 self.vi_search_status = None;
+                self.vi_search_matches = None;
                 self.last_a11y_sync_fp = 0;
                 self.emit_a11y_event(PaneA11yEvent::ModeTransition, cx);
+                self.sync_workbench_overlays_if_changed(cx);
                 cx.notify();
             }
             ViKeyOutcome::SearchPromptOpened(_) => {
-                self.vi_state = Some(worker.vi_state());
+                self.vi_state = Some(state);
                 self.vi_search_status = None;
+                self.vi_search_matches = search_matches;
+                self.sync_workbench_overlays_if_changed(cx);
                 self.emit_a11y_snapshot_if_active(cx);
                 cx.notify();
             }
             ViKeyOutcome::SearchExecuted { found, match_count } => {
-                self.vi_state = Some(worker.vi_state());
+                self.vi_state = Some(state);
                 self.vi_search_status = Some((found, match_count));
+                self.vi_search_matches = search_matches;
+                self.sync_workbench_overlays_if_changed(cx);
                 self.emit_a11y_snapshot_if_active(cx);
                 cx.notify();
             }
             ViKeyOutcome::Handled | ViKeyOutcome::Ignored => {
-                let state = worker.vi_state();
-                self.vi_state = state.active.then_some(state);
+                if state.active {
+                    self.vi_search_matches = search_matches;
+                    if state.search_query.is_empty() {
+                        self.vi_search_status = None;
+                    }
+                    self.vi_state = Some(state);
+                } else {
+                    self.vi_state = None;
+                    self.vi_search_status = None;
+                    self.vi_search_matches = None;
+                }
+                self.sync_workbench_overlays_if_changed(cx);
                 self.emit_a11y_snapshot_if_active(cx);
                 cx.notify();
             }
@@ -1077,10 +1138,7 @@ impl TerminalPaneView {
             .child(Badge::new(pill_label, ct).tone(pill_tone));
 
         if state.search_input_active {
-            let prefix = match state.search_direction {
-                ViSearchDirection::Forward => "/",
-                ViSearchDirection::Backward => "?",
-            };
+            let prefix = state.search_direction.prefix_char();
             left = left.child(
                 div()
                     .flex_1()
@@ -1097,20 +1155,46 @@ impl TerminalPaneView {
                     .truncate()
                     .child(format!("{prefix}{}▏", state.search_query)),
             );
+            if !state.search_query.is_empty() {
+                let live_tone = if state.search_match_count > 0 {
+                    Tone::Accent
+                } else {
+                    Tone::Danger
+                };
+                left = left
+                    .child(Badge::new(format!("{}", state.search_match_count), ct).tone(live_tone));
+            }
         } else {
-            if let Some(count) = state.count_prefix {
-                left = left.child(Badge::new(format!("{count}"), ct).tone(Tone::Neutral));
+            let pending_seq = match (state.count_prefix, state.pending_operator) {
+                (Some(count), Some(op)) => Some(format!("{count}{op}")),
+                (Some(count), None) => Some(format!("{count}")),
+                (None, Some(op)) => Some(op.to_string()),
+                (None, None) => None,
+            };
+            if let Some(seq) = pending_seq {
+                left = left.child(Badge::new(seq, ct).tone(Tone::Neutral));
             }
             if let Some((found, match_count)) = self.vi_search_status
                 && !state.search_query.is_empty()
             {
+                let prefix_str = state.search_direction.prefix_char().to_string();
                 let status_str = if found {
-                    i18n.fmt_shared(WorkbenchKey::pane_vi_search_matches(
-                        state.search_query.as_str(),
-                        match_count,
-                    ))
+                    if let Some(idx) = state.search_match_index {
+                        i18n.fmt_shared(WorkbenchKey::pane_vi_search_position(
+                            prefix_str.as_str(),
+                            state.search_query.as_str(),
+                            idx.saturating_add(1),
+                            match_count,
+                        ))
+                    } else {
+                        i18n.fmt_shared(WorkbenchKey::pane_vi_search_matches(
+                            state.search_query.as_str(),
+                            match_count,
+                        ))
+                    }
                 } else {
-                    i18n.fmt_shared(WorkbenchKey::pane_vi_search_not_found(
+                    i18n.fmt_shared(WorkbenchKey::pane_vi_search_not_found_dir(
+                        prefix_str.as_str(),
                         state.search_query.as_str(),
                     ))
                 };
@@ -1138,7 +1222,7 @@ impl TerminalPaneView {
             }
         }
 
-        let coords = format!("Ln {}, Col {}", state.cursor.line + 1, state.cursor.col + 1);
+        let coords = format_vi_position_label(state);
         bar = bar.child(left).child(
             div()
                 .flex_shrink_0()

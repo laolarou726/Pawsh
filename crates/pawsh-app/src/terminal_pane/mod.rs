@@ -286,6 +286,7 @@ pub struct TerminalPaneView {
     explicit_protected_env: bool,
     vi_state: Option<ViModeState>,
     vi_search_status: Option<(bool, usize)>,
+    vi_search_matches: Option<Arc<pawsh_core::SearchMatchSnapshot>>,
     hint_session: Option<HintSession>,
     pane_feedback_banner: Option<SharedString>,
     feedback_clear_task: Option<Task<()>>,
@@ -424,6 +425,7 @@ impl TerminalPaneView {
             explicit_protected_env: false,
             vi_state: None,
             vi_search_status: None,
+            vi_search_matches: None,
             hint_session: None,
             pane_feedback_banner: None,
             feedback_clear_task: None,
@@ -997,6 +999,7 @@ impl TerminalPaneView {
         let had_pending_paste = self.pending_paste.take().is_some();
         self.vi_state = None;
         self.vi_search_status = None;
+        self.vi_search_matches = None;
         self.hint_session = None;
         self.last_a11y_sync_fp = 0;
         self.cache.borrow_mut().clear();
@@ -1020,6 +1023,9 @@ impl TerminalPaneView {
                             pane.sync_kitty_animation_timer(pane.reduce_motion, cx);
                             pane.record_cursor_trail_if_active(cx);
                             pane.reconcile_external_snapshot_scroll();
+                            if pane.is_vi_mode() {
+                                pane.refresh_vi_state_from_worker();
+                            }
                             pane.sync_workbench_overlays_if_changed(cx);
                             pane.emit_a11y_snapshot_if_active(cx);
                             cx.notify();
@@ -2130,10 +2136,11 @@ impl Render for TerminalPaneView {
         let watermark = self.resolved_watermark.clone();
         let watermark_scale = self.resolved_watermark_scale;
 
-        let search_matches = self
-            .search_overlay_store
-            .as_ref()
-            .and_then(|store| store.get(self.session_id));
+        let search_matches = self.vi_search_matches.clone().or_else(|| {
+            self.search_overlay_store
+                .as_ref()
+                .and_then(|store| store.get(self.session_id))
+        });
 
         let scrollbar_right_inset = self.scrollbar_right_inset();
 

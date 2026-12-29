@@ -163,13 +163,16 @@ impl TerminalPaneView {
             return;
         }
 
-        // Lock-free atomic read of terminal mouse reporting flags!
+        // Lock-free atomic read of terminal mouse reporting flags (suppressed in Vi mode)!
+        let in_vi = self.is_vi_mode();
         let mode = worker.mode_flags();
-        let mouse_reporting = mode.intersects(
-            TerminalModeFlags::MOUSE_REPORT_CLICK
-                | TerminalModeFlags::MOUSE_DRAG
-                | TerminalModeFlags::MOUSE_MOTION,
-        ) && !event.modifiers.shift;
+        let mouse_reporting = !in_vi
+            && mode.intersects(
+                TerminalModeFlags::MOUSE_REPORT_CLICK
+                    | TerminalModeFlags::MOUSE_DRAG
+                    | TerminalModeFlags::MOUSE_MOTION,
+            )
+            && !event.modifiers.shift;
 
         // Grabbing the right-edge overlay scrollbar drags scrollback directly without starting
         // a terminal text selection.
@@ -187,6 +190,19 @@ impl TerminalPaneView {
             self.scroll_axis.snap(self.scroll_axis.current);
             self.scroll_wake_task = None;
             self.scroll_last_step_at = None;
+        }
+
+        if in_vi {
+            let (state, matches) = worker.with_engine(|engine| {
+                engine.vi_goto_viewport(col as usize, row as usize);
+                (engine.vi_state(), engine.vi_search_matches_snapshot())
+            });
+            self.snapshot = worker.latest_snapshot();
+            self.vi_state = state.active.then_some(state);
+            self.vi_search_matches = matches;
+            self.emit_a11y_snapshot_if_active(cx);
+            cx.notify();
+            return;
         }
 
         if mouse_reporting {
@@ -282,11 +298,13 @@ impl TerminalPaneView {
         };
 
         let mode = worker.mode_flags();
-        let mouse_reporting = mode.intersects(
-            TerminalModeFlags::MOUSE_REPORT_CLICK
-                | TerminalModeFlags::MOUSE_DRAG
-                | TerminalModeFlags::MOUSE_MOTION,
-        ) && !event.modifiers.shift;
+        let mouse_reporting = !self.is_vi_mode()
+            && mode.intersects(
+                TerminalModeFlags::MOUSE_REPORT_CLICK
+                    | TerminalModeFlags::MOUSE_DRAG
+                    | TerminalModeFlags::MOUSE_MOTION,
+            )
+            && !event.modifiers.shift;
 
         if mouse_reporting {
             let _ = self.close_context_menu(cx);
@@ -353,11 +371,13 @@ impl TerminalPaneView {
         };
 
         let mode = worker.mode_flags();
-        let mouse_reporting = mode.intersects(
-            TerminalModeFlags::MOUSE_REPORT_CLICK
-                | TerminalModeFlags::MOUSE_DRAG
-                | TerminalModeFlags::MOUSE_MOTION,
-        ) && !event.modifiers.shift;
+        let mouse_reporting = !self.is_vi_mode()
+            && mode.intersects(
+                TerminalModeFlags::MOUSE_REPORT_CLICK
+                    | TerminalModeFlags::MOUSE_DRAG
+                    | TerminalModeFlags::MOUSE_MOTION,
+            )
+            && !event.modifiers.shift;
 
         if mouse_reporting {
             let _ = self.close_context_menu(cx);
@@ -444,6 +464,7 @@ impl TerminalPaneView {
                 return;
             }
             if !self.dragging_selection
+                && !self.is_vi_mode()
                 && !event.modifiers.shift
                 && mode.contains(TerminalModeFlags::MOUSE_MOTION)
             {
