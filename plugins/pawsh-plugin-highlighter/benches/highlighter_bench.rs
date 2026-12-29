@@ -75,6 +75,7 @@ fn build_50_keyword_rules() -> Vec<HighlightRule> {
             underline: false,
             priority: u16::try_from(i + 1).unwrap_or(u16::MAX),
             enabled: true,
+            group_styles: Vec::new(),
         })
         .collect()
 }
@@ -119,6 +120,7 @@ fn build_20_regex_rules() -> Vec<HighlightRule> {
             underline: false,
             priority: u16::try_from(50 + i).unwrap_or(u16::MAX),
             enabled: true,
+            group_styles: Vec::new(),
         })
         .collect()
 }
@@ -206,7 +208,37 @@ fn bench_highlighter(c: &mut Criterion) {
         });
     });
 
-    // 4. Rule compilation cost for 50 rules (30 keywords + 20 regexes)
+    // 4. Section-colored Linux & PowerShell permission listings (1,000 lines)
+    let perm_rules = pawsh_plugin_highlighter::preset_rules(
+        pawsh_plugin_highlighter::PresetGroup::FilePermissions,
+    );
+    let perm_engine = HighlighterEngine::new(true, &perm_rules);
+    let perm_templates = [
+        "drwxr-xr-x+ 4 root root 4096 Dec 28 20:45 release_20261228.tar.gz",
+        "-rw-r--r-- 1 root root 1024 Dec 28 20:45 config.toml",
+        "lrwxrwxrwx 1 root root 11 Dec 28 20:45 python -> python3",
+        "dar--l         2025/02/24     10:30                Links",
+        "-a-h--         2025/02/24     10:30            256 .gitignore",
+        "normal stdout line without file permissions or mode columns at all",
+    ];
+    let perm_lines_1000: Vec<String> = (0..1000)
+        .map(|i| perm_templates[i % perm_templates.len()].to_string())
+        .collect();
+
+    group.throughput(Throughput::Elements(perm_lines_1000.len() as u64));
+    group.bench_function("section_colored_permissions_1000_lines", |b| {
+        b.iter(|| {
+            let mut total_spans = 0usize;
+            for line in &perm_lines_1000 {
+                out_buf.clear();
+                perm_engine.highlight_row(black_box(line.as_str()), None, black_box(&mut out_buf));
+                total_spans += out_buf.len();
+            }
+            black_box(total_spans)
+        });
+    });
+
+    // 5. Rule compilation cost for 50 rules (30 keywords + 20 regexes)
     let mut rules_50 = build_50_keyword_rules();
     rules_50.truncate(30);
     rules_50.extend(build_20_regex_rules());

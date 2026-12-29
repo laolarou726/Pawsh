@@ -52,6 +52,111 @@ pub enum RuleKind {
     Regex,
 }
 
+fn deserialize_group_selector<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct GroupSelectorVisitor;
+
+    impl serde::de::Visitor<'_> for GroupSelectorVisitor {
+        type Value = String;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a capture group name or 1-based index")
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(v.to_string())
+        }
+
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+            if v >= 0 {
+                Ok(v.to_string())
+            } else {
+                Ok(String::new())
+            }
+        }
+    }
+
+    deserializer.deserialize_any(GroupSelectorVisitor)
+}
+
+/// Per-capture-group style override for [`RuleKind::Regex`] rules.
+///
+/// Enables section coloring where different capture groups within a single regex match
+/// receive distinct colors and text attributes (for example, Linux `drwxr-xr-x` or
+/// PowerShell `dar--l` permission flags).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptureGroupStyle {
+    /// Capture group selector:
+    /// - A named capture group (e.g. `"owner"`, `"dir"`), which also automatically matches
+    ///   alternation variants named `"<name>_<digits>"` (e.g. `"owner_2"`).
+    /// - A 1-based capture group index (e.g. `"1"`, `"2"`).
+    /// - A comma-separated list of names and/or indices sharing this style (e.g. `"1,4"`).
+    #[serde(deserialize_with = "deserialize_group_selector")]
+    pub group: String,
+    pub fg: Option<RgbColor>,
+    pub bg: Option<RgbColor>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+impl Default for CaptureGroupStyle {
+    fn default() -> Self {
+        Self {
+            group: "1".to_string(),
+            fg: Some(RgbColor::new(56, 189, 248)),
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+        }
+    }
+}
+
+impl CaptureGroupStyle {
+    /// Creates a new capture-group style targeting `group`.
+    pub fn new(
+        group: impl Into<String>,
+        fg: Option<RgbColor>,
+        bg: Option<RgbColor>,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+    ) -> Self {
+        Self {
+            group: group.into(),
+            fg,
+            bg,
+            bold,
+            italic,
+            underline,
+        }
+    }
+
+    /// Extracts the compact [`HighlightStyle`] applied to this capture group's matched span.
+    #[inline]
+    pub const fn style(&self) -> HighlightStyle {
+        HighlightStyle {
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+        }
+    }
+}
+
 /// User-configurable terminal output highlight rule.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -70,6 +175,14 @@ pub struct HighlightRule {
     /// Lower numeric value = higher precedence when spans overlap (`0` is highest).
     pub priority: u16,
     pub enabled: bool,
+    /// Optional per-capture-group style overrides for [`RuleKind::Regex`] rules.
+    ///
+    /// When empty, the entire match (or `(?P<hl>...)` span) uses the rule's base style with
+    /// zero capture-group overhead. When non-empty, each configured capture group emits its own
+    /// non-overlapping [`HighlightSpan`], while unmatched bytes inside the overall match fall
+    /// back to the rule's base style (or remain unstyled if the base style is empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_styles: Vec<CaptureGroupStyle>,
 }
 
 impl Default for HighlightRule {
@@ -88,6 +201,7 @@ impl Default for HighlightRule {
             underline: false,
             priority: 50,
             enabled: true,
+            group_styles: Vec::new(),
         }
     }
 }
@@ -104,10 +218,21 @@ impl HighlightRule {
             underline: self.underline,
         }
     }
+
+    /// Returns `true` when this regex rule has at least one capture-group entry with a
+    /// non-empty visual style.
+    #[inline]
+    pub fn has_active_group_styles(&self) -> bool {
+        self.kind == RuleKind::Regex
+            && self
+                .group_styles
+                .iter()
+                .any(|gs| !gs.group.trim().is_empty() && !gs.style().is_empty())
+    }
 }
 
 /// Current built-in preset schema version used to migrate legacy saved user configs cleanly.
-pub const CURRENT_BUILTIN_VERSION: u32 = 2;
+pub const CURRENT_BUILTIN_VERSION: u32 = 3;
 
 const fn legacy_builtin_version() -> u32 {
     0
@@ -236,7 +361,7 @@ const MONTH_NAME_DATE_PATTERN: &str = concat!(
     r")(?:$|[^0-9A-Za-z])",
 );
 
-const UNIX_PERM_PATTERN: &str = concat!(
+const LEGACY_V2_UNIX_PERM_PATTERN: &str = concat!(
     r"(?:^|[\s(\[\x22'|,:;=])(?P<hl>(?:",
     r"[dlcbpsD][r-][w-][xsS-][r-][w-][xsS-][r-][w-][xtT-]",
     r"|-(?:r[w-][xsS-]|-w[xsS-]|--[xsS])[r-][w-][xsS-][r-][w-][xtT-]",
@@ -245,7 +370,7 @@ const UNIX_PERM_PATTERN: &str = concat!(
     r")[@+.]?)(?:$|[\s)\]\x22'|,;])",
 );
 
-const POWERSHELL_MODE_PATTERN: &str = concat!(
+const LEGACY_V2_POWERSHELL_MODE_PATTERN: &str = concat!(
     r"(?:^|[\s(\[\x22'|,:;=])(?P<hl>(?:",
     r"[dl][a-][r-][h-][s-][l-]",
     r"|-a[r-][h-][s-][l-]",
@@ -255,6 +380,150 @@ const POWERSHELL_MODE_PATTERN: &str = concat!(
     r"|-----l",
     r"))(?:$|[\s)\]\x22'|,;])",
 );
+
+const LEGACY_V2_PERM_ORANGE: RgbColor = RgbColor::new(251, 146, 60);
+const PERM_DASH_SLATE: RgbColor = RgbColor::new(148, 163, 184);
+
+// Section-colored Unix / Linux `ls -l` permissions:
+// - `dir` (`d`), `link` (`l`), `special` (`c`/`b`/`p`/`s`/`D`) file-type indicators
+// - `owner`, `group`, `other` active permission triads (empty `---` triads & `-` type fall back to muted slate)
+// - optional `acl` (`@`, `+`, `.`) extended-attribute / ACL / SELinux indicator
+const UNIX_PERM_PATTERN: &str = concat!(
+    r"(?:^|[\s(\[\x22'|,:;=])(?P<hl>(?:",
+    r"(?:(?P<dir>d)|(?P<link>l)|(?P<special>[cbpsD]))(?:(?P<owner>r[w-][xsS-]|-w[xsS-]|--[xsS])|---)(?:(?P<group>r[w-][xsS-]|-w[xsS-]|--[xsS])|---)(?:(?P<other>r[w-][xtT-]|-w[xtT-]|--[xtT])|---)",
+    r"|-(?P<owner_2>r[w-][xsS-]|-w[xsS-]|--[xsS])(?:(?P<group_2>r[w-][xsS-]|-w[xsS-]|--[xsS])|---)(?:(?P<other_2>r[w-][xtT-]|-w[xtT-]|--[xtT])|---)",
+    r"|----(?P<group_3>r[w-][xsS-]|-w[xsS-]|--[xsS])(?:(?P<other_3>r[w-][xtT-]|-w[xtT-]|--[xtT])|---)",
+    r"|-------(?P<other_4>r[w-][xtT-]|-w[xtT-]|--[xtT])",
+    r")(?P<acl>[@+.])?)(?:$|[\s)\]\x22'|,;])",
+);
+
+// Section-colored PowerShell `Get-ChildItem` 6-flag mode (`[dl-][a-][r-][h-][s-][l-]`):
+// - `dir` (`d`), `link` (`l` in slot 1 or 6), `arc` (`a`), `ro` (`r`), `hid` (`h`), `sys` (`s`)
+// - unset `-` slots fall back to the rule's muted slate base color
+const POWERSHELL_MODE_PATTERN: &str = concat!(
+    r"(?:^|[\s(\[\x22'|,:;=])(?P<hl>(?:",
+    r"(?:(?P<dir>d)|(?P<link>l))(?:(?P<arc>a)|-)(?:(?P<ro>r)|-)(?:(?P<hid>h)|-)(?:(?P<sys>s)|-)(?:(?P<link_2>l)|-)",
+    r"|-(?P<arc_2>a)(?:(?P<ro_2>r)|-)(?:(?P<hid_2>h)|-)(?:(?P<sys_2>s)|-)(?:(?P<link_3>l)|-)",
+    r"|--(?P<ro_3>r)(?:(?P<hid_3>h)|-)(?:(?P<sys_3>s)|-)(?:(?P<link_4>l)|-)",
+    r"|---(?P<hid_4>h)(?:(?P<sys_4>s)|-)(?:(?P<link_5>l)|-)",
+    r"|----(?P<sys_5>s)(?:(?P<link_6>l)|-)",
+    r"|-----(?P<link_7>l)",
+    r"))(?:$|[\s)\]\x22'|,;])",
+);
+
+fn unix_perm_group_styles() -> Vec<CaptureGroupStyle> {
+    vec![
+        CaptureGroupStyle::new(
+            "dir",
+            Some(RgbColor::new(56, 189, 248)),
+            None,
+            true,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "link",
+            Some(RgbColor::new(34, 211, 238)),
+            None,
+            true,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "special",
+            Some(RgbColor::new(244, 114, 182)),
+            None,
+            true,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "owner",
+            Some(RgbColor::new(74, 222, 128)),
+            None,
+            false,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "group",
+            Some(RgbColor::new(251, 191, 36)),
+            None,
+            false,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "other",
+            Some(RgbColor::new(251, 146, 60)),
+            None,
+            false,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "acl",
+            Some(RgbColor::new(167, 139, 250)),
+            None,
+            true,
+            false,
+            false,
+        ),
+    ]
+}
+
+fn powershell_mode_group_styles() -> Vec<CaptureGroupStyle> {
+    vec![
+        CaptureGroupStyle::new(
+            "dir",
+            Some(RgbColor::new(56, 189, 248)),
+            None,
+            true,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "link",
+            Some(RgbColor::new(34, 211, 238)),
+            None,
+            true,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "arc",
+            Some(RgbColor::new(74, 222, 128)),
+            None,
+            false,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "ro",
+            Some(RgbColor::new(251, 191, 36)),
+            None,
+            false,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "hid",
+            Some(RgbColor::new(167, 139, 250)),
+            None,
+            false,
+            false,
+            false,
+        ),
+        CaptureGroupStyle::new(
+            "sys",
+            Some(RgbColor::new(248, 113, 113)),
+            None,
+            true,
+            false,
+            false,
+        ),
+    ]
+}
 
 const GIT_ADDED_PATTERN: &str = r"^\+(?:[^+\-=].*|[\-=][^\-=+].*)$";
 const GIT_REMOVED_PATTERN: &str =
@@ -592,31 +861,33 @@ pub fn preset_rules(group: PresetGroup) -> Vec<HighlightRule> {
             ),
         ],
         PresetGroup::FilePermissions => vec![
-            re_rule(
+            re_rule_with_groups(
                 "preset.perm.unix",
                 "Unix Permissions",
                 UNIX_PERM_PATTERN,
                 false,
                 false,
-                Some(RgbColor::new(251, 146, 60)),
+                Some(PERM_DASH_SLATE),
                 None,
                 false,
                 false,
                 false,
                 58,
+                unix_perm_group_styles(),
             ),
-            re_rule(
+            re_rule_with_groups(
                 "preset.perm.powershell",
                 "PowerShell Mode",
                 POWERSHELL_MODE_PATTERN,
                 false,
                 false,
-                Some(RgbColor::new(251, 146, 60)),
+                Some(PERM_DASH_SLATE),
                 None,
                 false,
                 false,
                 false,
                 58,
+                powershell_mode_group_styles(),
             ),
         ],
         PresetGroup::GitDiff => vec![
@@ -737,6 +1008,7 @@ fn kw_rule(
         underline,
         priority,
         enabled: true,
+        group_styles: Vec::new(),
     }
 }
 
@@ -757,6 +1029,40 @@ fn re_rule(
     underline: bool,
     priority: u16,
 ) -> HighlightRule {
+    re_rule_with_groups(
+        id,
+        name,
+        pattern,
+        case_insensitive,
+        whole_word,
+        fg,
+        bg,
+        bold,
+        italic,
+        underline,
+        priority,
+        Vec::new(),
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compact preset helper constructs a Regex HighlightRule with capture-group styles inline"
+)]
+fn re_rule_with_groups(
+    id: &str,
+    name: &str,
+    pattern: &str,
+    case_insensitive: bool,
+    whole_word: bool,
+    fg: Option<RgbColor>,
+    bg: Option<RgbColor>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    priority: u16,
+    group_styles: Vec<CaptureGroupStyle>,
+) -> HighlightRule {
     HighlightRule {
         id: id.to_string(),
         name: name.to_string(),
@@ -771,6 +1077,7 @@ fn re_rule(
         underline,
         priority,
         enabled: true,
+        group_styles,
     }
 }
 
@@ -855,125 +1162,157 @@ impl HighlighterConfig {
             return;
         }
 
-        let legacy_net_rules: Vec<&HighlightRule> = self
-            .rules
-            .iter()
-            .filter(|r| {
-                matches!(
-                    r.id.as_str(),
-                    "preset.net.url" | "preset.net.ipv4" | "preset.net.uuid"
-                )
-            })
-            .collect();
-        let net_group_enabled =
-            legacy_net_rules.is_empty() || legacy_net_rules.iter().any(|r| r.enabled);
-        let date_group_enabled = self
-            .rules
-            .iter()
-            .find(|r| r.id == "preset.net.timestamp")
-            .is_none_or(|r| r.enabled);
-
-        let all_legacy_git_unmodified = [
-            ("preset.git.hunk", LEGACY_GIT_HUNK_PATTERN),
-            ("preset.git.added", LEGACY_GIT_ADDED_PATTERN),
-            ("preset.git.removed", LEGACY_GIT_REMOVED_PATTERN),
-        ]
-        .iter()
-        .all(|(id, pat)| {
-            self.rules
+        if self.builtin_version < 2 {
+            let legacy_net_rules: Vec<&HighlightRule> = self
+                .rules
                 .iter()
-                .find(|r| r.id == *id)
-                .is_none_or(|r| r.pattern == *pat)
-        });
+                .filter(|r| {
+                    matches!(
+                        r.id.as_str(),
+                        "preset.net.url" | "preset.net.ipv4" | "preset.net.uuid"
+                    )
+                })
+                .collect();
+            let net_group_enabled =
+                legacy_net_rules.is_empty() || legacy_net_rules.iter().any(|r| r.enabled);
+            let date_group_enabled = self
+                .rules
+                .iter()
+                .find(|r| r.id == "preset.net.timestamp")
+                .is_none_or(|r| r.enabled);
 
-        for rule in &mut self.rules {
-            match rule.id.as_str() {
-                "preset.http.5xx" if rule.pattern == LEGACY_HTTP_5XX_PATTERN => {
-                    rule.pattern = HTTP_5XX_PATTERN.to_string();
-                    if rule.priority == 60 {
-                        rule.priority = 80;
+            let all_legacy_git_unmodified = [
+                ("preset.git.hunk", LEGACY_GIT_HUNK_PATTERN),
+                ("preset.git.added", LEGACY_GIT_ADDED_PATTERN),
+                ("preset.git.removed", LEGACY_GIT_REMOVED_PATTERN),
+            ]
+            .iter()
+            .all(|(id, pat)| {
+                self.rules
+                    .iter()
+                    .find(|r| r.id == *id)
+                    .is_none_or(|r| r.pattern == *pat)
+            });
+
+            for rule in &mut self.rules {
+                match rule.id.as_str() {
+                    "preset.http.5xx" if rule.pattern == LEGACY_HTTP_5XX_PATTERN => {
+                        rule.pattern = HTTP_5XX_PATTERN.to_string();
+                        if rule.priority == 60 {
+                            rule.priority = 80;
+                        }
                     }
-                }
-                "preset.http.4xx" if rule.pattern == LEGACY_HTTP_4XX_PATTERN => {
-                    rule.pattern = HTTP_4XX_PATTERN.to_string();
-                    if rule.priority == 65 {
-                        rule.priority = 82;
+                    "preset.http.4xx" if rule.pattern == LEGACY_HTTP_4XX_PATTERN => {
+                        rule.pattern = HTTP_4XX_PATTERN.to_string();
+                        if rule.priority == 65 {
+                            rule.priority = 82;
+                        }
                     }
-                }
-                "preset.http.2xx" if rule.pattern == LEGACY_HTTP_2XX_PATTERN => {
-                    rule.pattern = HTTP_2XX_PATTERN.to_string();
-                    if rule.priority == 70 {
-                        rule.priority = 84;
+                    "preset.http.2xx" if rule.pattern == LEGACY_HTTP_2XX_PATTERN => {
+                        rule.pattern = HTTP_2XX_PATTERN.to_string();
+                        if rule.priority == 70 {
+                            rule.priority = 84;
+                        }
                     }
-                }
-                "preset.net.url" if rule.pattern == LEGACY_URL_PATTERN => {
-                    rule.pattern = URL_PATTERN.to_string();
-                    if rule.priority == 80 {
-                        rule.priority = 50;
+                    "preset.net.url" if rule.pattern == LEGACY_URL_PATTERN => {
+                        rule.pattern = URL_PATTERN.to_string();
+                        if rule.priority == 80 {
+                            rule.priority = 50;
+                        }
                     }
-                }
-                "preset.net.ipv4" if rule.pattern == LEGACY_IPV4_PATTERN => {
-                    rule.pattern = IPV4_PATTERN.to_string();
-                    if rule.priority == 85 {
-                        rule.priority = 62;
+                    "preset.net.ipv4" if rule.pattern == LEGACY_IPV4_PATTERN => {
+                        rule.pattern = IPV4_PATTERN.to_string();
+                        if rule.priority == 85 {
+                            rule.priority = 62;
+                        }
                     }
-                }
-                "preset.net.uuid" if rule.pattern == LEGACY_UUID_PATTERN => {
-                    if rule.priority == 90 {
-                        rule.priority = 55;
+                    "preset.net.uuid" if rule.pattern == LEGACY_UUID_PATTERN => {
+                        if rule.priority == 90 {
+                            rule.priority = 55;
+                        }
                     }
-                }
-                "preset.net.timestamp" if rule.pattern == LEGACY_TIMESTAMP_PATTERN => {
-                    rule.pattern = ISO_TIMESTAMP_PATTERN.to_string();
-                    if rule.priority == 95 {
-                        rule.priority = 70;
+                    "preset.net.timestamp" if rule.pattern == LEGACY_TIMESTAMP_PATTERN => {
+                        rule.pattern = ISO_TIMESTAMP_PATTERN.to_string();
+                        if rule.priority == 95 {
+                            rule.priority = 70;
+                        }
+                        if rule.fg == Some(RgbColor::new(148, 163, 184)) {
+                            rule.fg = Some(RgbColor::new(167, 139, 250));
+                        }
                     }
-                    if rule.fg == Some(RgbColor::new(148, 163, 184)) {
-                        rule.fg = Some(RgbColor::new(167, 139, 250));
+                    "preset.git.hunk" if rule.pattern == LEGACY_GIT_HUNK_PATTERN => {
+                        if all_legacy_git_unmodified {
+                            rule.enabled = false;
+                        }
                     }
-                }
-                "preset.git.hunk" if rule.pattern == LEGACY_GIT_HUNK_PATTERN => {
-                    if all_legacy_git_unmodified {
+                    "preset.git.added" if rule.pattern == LEGACY_GIT_ADDED_PATTERN => {
+                        rule.pattern = GIT_ADDED_PATTERN.to_string();
+                        if all_legacy_git_unmodified {
+                            rule.enabled = false;
+                        }
+                    }
+                    "preset.git.removed" if rule.pattern == LEGACY_GIT_REMOVED_PATTERN => {
+                        rule.pattern = GIT_REMOVED_PATTERN.to_string();
                         rule.enabled = false;
                     }
+                    _ => {}
                 }
-                "preset.git.added" if rule.pattern == LEGACY_GIT_ADDED_PATTERN => {
-                    rule.pattern = GIT_ADDED_PATTERN.to_string();
-                    if all_legacy_git_unmodified {
-                        rule.enabled = false;
+            }
+
+            // Insert newly introduced v2 built-in rules if not already present.
+            let existing_ids: HashSet<String> = self.rules.iter().map(|r| r.id.clone()).collect();
+            let new_groups = [
+                (PresetGroup::NetworkAndIds, net_group_enabled),
+                (PresetGroup::DatesAndTimes, date_group_enabled),
+                (PresetGroup::FilePermissions, true),
+            ];
+            for (group, group_enabled) in new_groups {
+                for mut candidate in preset_rules(group) {
+                    if !existing_ids.contains(&candidate.id)
+                        && matches!(
+                            candidate.id.as_str(),
+                            "preset.net.ipv6"
+                                | "preset.net.mac"
+                                | "preset.date.month_name"
+                                | "preset.date.numeric"
+                                | "preset.date.compact"
+                                | "preset.perm.unix"
+                                | "preset.perm.powershell"
+                        )
+                    {
+                        candidate.enabled = group_enabled;
+                        self.rules.push(candidate);
                     }
                 }
-                "preset.git.removed" if rule.pattern == LEGACY_GIT_REMOVED_PATTERN => {
-                    rule.pattern = GIT_REMOVED_PATTERN.to_string();
-                    rule.enabled = false;
-                }
-                _ => {}
             }
         }
 
-        // Insert newly introduced built-in rules if not already present.
-        let existing_ids: HashSet<String> = self.rules.iter().map(|r| r.id.clone()).collect();
-        let new_groups = [
-            (PresetGroup::NetworkAndIds, net_group_enabled),
-            (PresetGroup::DatesAndTimes, date_group_enabled),
-            (PresetGroup::FilePermissions, true),
-        ];
-        for (group, group_enabled) in new_groups {
-            for mut candidate in preset_rules(group) {
-                if !existing_ids.contains(&candidate.id)
-                    && matches!(
-                        candidate.id.as_str(),
-                        "preset.net.ipv6"
-                            | "preset.net.mac"
-                            | "preset.date.month_name"
-                            | "preset.date.numeric"
-                            | "preset.date.compact"
-                            | "preset.perm.unix"
-                            | "preset.perm.powershell"
-                    )
-                {
-                    candidate.enabled = group_enabled;
-                    self.rules.push(candidate);
+        // v2 -> v3: upgrade unmodified single-color Unix & PowerShell permission presets to
+        // capture-group section coloring without clobbering user edits or resurrecting deletions.
+        if self.builtin_version < 3 {
+            for rule in &mut self.rules {
+                match rule.id.as_str() {
+                    "preset.perm.unix"
+                        if rule.pattern == LEGACY_V2_UNIX_PERM_PATTERN
+                            && rule.group_styles.is_empty() =>
+                    {
+                        rule.pattern = UNIX_PERM_PATTERN.to_string();
+                        if rule.fg == Some(LEGACY_V2_PERM_ORANGE) {
+                            rule.fg = Some(PERM_DASH_SLATE);
+                        }
+                        rule.group_styles = unix_perm_group_styles();
+                    }
+                    "preset.perm.powershell"
+                        if rule.pattern == LEGACY_V2_POWERSHELL_MODE_PATTERN
+                            && rule.group_styles.is_empty() =>
+                    {
+                        rule.pattern = POWERSHELL_MODE_PATTERN.to_string();
+                        if rule.fg == Some(LEGACY_V2_PERM_ORANGE) {
+                            rule.fg = Some(PERM_DASH_SLATE);
+                        }
+                        rule.group_styles = powershell_mode_group_styles();
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1030,12 +1369,271 @@ impl HighlightCapture {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct CompiledGroupTarget {
+    /// 1-based capture group index in the compiled `regex::Regex`.
+    group_idx: usize,
+    /// Style applied to this capture group's span (an empty style intentionally leaves the
+    /// group unstyled even when the rule has a non-empty base fallback style).
+    style: HighlightStyle,
+    /// Declaration order in `HighlightRule::group_styles` for deterministic tie-breaking.
+    order: u16,
+}
+
+/// Returns `true` when `capture_name` is `<base>_<digits>` (e.g. `owner_2` for `owner`),
+/// enabling Rust's linear-time `regex` engine (which forbids duplicate named groups across
+/// alternation branches) to share one semantic group style cleanly.
+#[inline]
+fn is_alternation_variant(capture_name: &str, base: &str) -> bool {
+    let Some(rest) = capture_name.strip_prefix(base) else {
+        return false;
+    };
+    let Some(suffix) = rest.strip_prefix('_') else {
+        return false;
+    };
+    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Strips a trailing `_<digits>` alternation suffix from `name` (e.g. `owner_2` -> `owner`).
+#[inline]
+fn strip_alternation_suffix(name: &str) -> &str {
+    if let Some((prefix, suffix)) = name.rsplit_once('_')
+        && !prefix.is_empty()
+        && !suffix.is_empty()
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        return prefix;
+    }
+    name
+}
+
+fn compile_group_targets(
+    regex: &Regex,
+    group_styles: &[CaptureGroupStyle],
+) -> Box<[CompiledGroupTarget]> {
+    if group_styles.is_empty() {
+        return Box::new([]);
+    }
+
+    // Track exact named selectors so alternation-suffix matching (`owner` -> `owner_2`) never
+    // steals a capture group that another entry targets explicitly by exact name.
+    let mut exact_selectors: HashSet<&str> = HashSet::new();
+    for gs in group_styles {
+        for tok in gs.group.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if tok.parse::<usize>().is_err() {
+                exact_selectors.insert(tok);
+            }
+        }
+    }
+
+    let capture_names: Vec<Option<&str>> = regex.capture_names().collect();
+    let mut targets: Vec<CompiledGroupTarget> = Vec::new();
+    let mut seen_indices: HashSet<usize> = HashSet::new();
+
+    for (order_usize, gs) in group_styles.iter().enumerate() {
+        let order = u16::try_from(order_usize).unwrap_or(u16::MAX);
+        let style = gs.style();
+        for tok in gs.group.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(idx) = tok.parse::<usize>() {
+                if idx >= 1 && idx < capture_names.len() && seen_indices.insert(idx) {
+                    targets.push(CompiledGroupTarget {
+                        group_idx: idx,
+                        style,
+                        order,
+                    });
+                }
+            } else {
+                for (idx, name_opt) in capture_names.iter().enumerate().skip(1) {
+                    let Some(name) = *name_opt else {
+                        continue;
+                    };
+                    let matched = if name == tok {
+                        true
+                    } else if !exact_selectors.contains(name) {
+                        is_alternation_variant(name, tok)
+                    } else {
+                        false
+                    };
+                    if matched && seen_indices.insert(idx) {
+                        targets.push(CompiledGroupTarget {
+                            group_idx: idx,
+                            style,
+                            order,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Order by capture index so left-to-right regex patterns stay sorted without sorting per match.
+    targets.sort_unstable_by_key(|t| t.group_idx);
+    targets.into_boxed_slice()
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RawGroupSpan {
+    start: usize,
+    end: usize,
+    style: HighlightStyle,
+    order: u16,
+}
+
+const STACK_GROUP_CAP: usize = 16;
+
+struct StackGroupSpans {
+    inline: [RawGroupSpan; STACK_GROUP_CAP],
+    inline_len: usize,
+    spill: Vec<RawGroupSpan>,
+}
+
+impl StackGroupSpans {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            inline: [RawGroupSpan {
+                start: 0,
+                end: 0,
+                style: HighlightStyle::default(),
+                order: 0,
+            }; STACK_GROUP_CAP],
+            inline_len: 0,
+            spill: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        self.inline_len = 0;
+        self.spill.clear();
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[RawGroupSpan] {
+        if self.spill.is_empty() {
+            &self.inline[..self.inline_len]
+        } else {
+            &self.spill
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [RawGroupSpan] {
+        if self.spill.is_empty() {
+            &mut self.inline[..self.inline_len]
+        } else {
+            &mut self.spill
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, span: RawGroupSpan) {
+        if self.spill.is_empty() {
+            if self.inline_len < STACK_GROUP_CAP {
+                self.inline[self.inline_len] = span;
+                self.inline_len += 1;
+                return;
+            }
+            self.spill.reserve(STACK_GROUP_CAP * 2);
+            self.spill
+                .extend_from_slice(&self.inline[..self.inline_len]);
+        }
+        self.spill.push(span);
+    }
+
+    fn insert_sorted(&mut self, span: RawGroupSpan) {
+        let pos = self
+            .as_slice()
+            .partition_point(|existing| existing.start < span.start);
+        if self.spill.is_empty() {
+            if self.inline_len < STACK_GROUP_CAP {
+                self.inline.copy_within(pos..self.inline_len, pos + 1);
+                self.inline[pos] = span;
+                self.inline_len += 1;
+                return;
+            }
+            self.spill.reserve(STACK_GROUP_CAP * 2);
+            self.spill
+                .extend_from_slice(&self.inline[..self.inline_len]);
+        }
+        self.spill.insert(pos, span);
+    }
+}
+
+#[inline]
+fn is_group_slice_sorted_non_overlapping(spans: &[RawGroupSpan]) -> bool {
+    let mut i = 1;
+    while i < spans.len() {
+        if spans[i - 1].end > spans[i].start {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Resolves overlapping or nested capture-group spans within a single regex match into a sorted,
+/// strictly non-overlapping sequence. Narrower (more specific inner) groups take precedence over
+/// wrapping outer groups, with earlier declaration `order` breaking ties.
+fn resolve_nested_group_spans(raw: &mut StackGroupSpans, resolved: &mut StackGroupSpans) {
+    resolved.clear();
+    let slice = raw.as_mut_slice();
+    slice.sort_unstable_by(|a, b| {
+        (a.end - a.start)
+            .cmp(&(b.end - b.start))
+            .then_with(|| a.order.cmp(&b.order))
+            .then_with(|| a.start.cmp(&b.start))
+    });
+
+    let mut fragments = StackGroupSpans::new();
+    for &cand in slice.iter() {
+        fragments.clear();
+        let mut cur_start = cand.start;
+        let cur_end = cand.end;
+
+        for &occ in resolved.as_slice() {
+            if occ.end <= cur_start {
+                continue;
+            }
+            if occ.start >= cur_end {
+                break;
+            }
+            if cur_start < occ.start {
+                fragments.push(RawGroupSpan {
+                    start: cur_start,
+                    end: occ.start,
+                    style: cand.style,
+                    order: cand.order,
+                });
+            }
+            cur_start = cur_start.max(occ.end);
+            if cur_start >= cur_end {
+                break;
+            }
+        }
+        if cur_start < cur_end {
+            fragments.push(RawGroupSpan {
+                start: cur_start,
+                end: cur_end,
+                style: cand.style,
+                order: cand.order,
+            });
+        }
+        for &frag in fragments.as_slice() {
+            resolved.insert_sorted(frag);
+        }
+    }
+}
+
 struct CompiledRegexRule {
     regex: Regex,
     /// Optional capture group(s) named `hl` or `hl_*`. When present, only the matched capture's
     /// byte span is highlighted and scanning resumes at `span_end` so adjacent tokens sharing a
     /// single delimiter (e.g. `10.0.0.1,10.0.0.2`) both match cleanly.
     hl_capture: HighlightCapture,
+    /// Pre-resolved per-capture-group style targets. Empty on rules without section coloring so
+    /// the standard fast path incurs zero overhead.
+    group_targets: Box<[CompiledGroupTarget]>,
     style: HighlightStyle,
     priority: u16,
 }
@@ -1043,55 +1641,180 @@ struct CompiledRegexRule {
 impl CompiledRegexRule {
     #[inline]
     fn scan(&self, row_text: &str, col_map: Option<&[u16]>, out: &mut Vec<HighlightSpan>) {
-        if matches!(self.hl_capture, HighlightCapture::WholeMatch) {
-            for mat in self.regex.find_iter(row_text) {
-                if mat.start() < mat.end() {
-                    push_byte_span(
-                        row_text,
-                        col_map,
-                        mat.start(),
-                        mat.end(),
-                        self.style,
-                        self.priority,
-                        out,
-                    );
-                }
+        if self.group_targets.is_empty() {
+            if self.style.is_empty() {
+                return;
             }
-        } else {
-            let mut locs = self.regex.capture_locations();
-            let mut search_pos = 0usize;
-            while search_pos < row_text.len() {
-                let Some(whole) = self.regex.captures_read_at(&mut locs, row_text, search_pos)
-                else {
-                    break;
-                };
-                let (span_start, span_end) = self
-                    .hl_capture
-                    .resolve(&locs)
-                    .unwrap_or_else(|| (whole.start(), whole.end()));
-                if span_start < span_end {
-                    push_byte_span(
-                        row_text,
-                        col_map,
-                        span_start,
-                        span_end,
-                        self.style,
-                        self.priority,
-                        out,
-                    );
-                }
-                let next_pos = if span_end > search_pos {
-                    span_end
-                } else if whole.end() > search_pos {
-                    whole.end()
-                } else {
-                    match row_text[search_pos..].chars().next() {
-                        Some(ch) => search_pos + ch.len_utf8(),
-                        None => break,
+            if matches!(self.hl_capture, HighlightCapture::WholeMatch) {
+                for mat in self.regex.find_iter(row_text) {
+                    if mat.start() < mat.end() {
+                        push_byte_span(
+                            row_text,
+                            col_map,
+                            mat.start(),
+                            mat.end(),
+                            self.style,
+                            self.priority,
+                            out,
+                        );
                     }
-                };
-                search_pos = next_pos;
+                }
+            } else {
+                let mut locs = self.regex.capture_locations();
+                let mut search_pos = 0usize;
+                while search_pos < row_text.len() {
+                    let Some(whole) = self.regex.captures_read_at(&mut locs, row_text, search_pos)
+                    else {
+                        break;
+                    };
+                    let (span_start, span_end) = self
+                        .hl_capture
+                        .resolve(&locs)
+                        .unwrap_or_else(|| (whole.start(), whole.end()));
+                    if span_start < span_end {
+                        push_byte_span(
+                            row_text,
+                            col_map,
+                            span_start,
+                            span_end,
+                            self.style,
+                            self.priority,
+                            out,
+                        );
+                    }
+                    search_pos = advance_search_pos(row_text, search_pos, span_end, whole.end());
+                }
             }
+            return;
+        }
+
+        self.scan_with_group_styles(row_text, col_map, out);
+    }
+
+    fn scan_with_group_styles(
+        &self,
+        row_text: &str,
+        col_map: Option<&[u16]>,
+        out: &mut Vec<HighlightSpan>,
+    ) {
+        let mut locs = self.regex.capture_locations();
+        let mut raw_spans = StackGroupSpans::new();
+        let mut resolved_spans = StackGroupSpans::new();
+        let mut search_pos = 0usize;
+
+        while search_pos < row_text.len() {
+            let Some(whole) = self.regex.captures_read_at(&mut locs, row_text, search_pos) else {
+                break;
+            };
+            let (hl_start, hl_end) = self
+                .hl_capture
+                .resolve(&locs)
+                .unwrap_or_else(|| (whole.start(), whole.end()));
+
+            raw_spans.clear();
+            let mut max_end = hl_end;
+
+            for target in &self.group_targets {
+                if let Some((g_start, g_end)) = locs.get(target.group_idx)
+                    && g_start < g_end
+                {
+                    raw_spans.push(RawGroupSpan {
+                        start: g_start,
+                        end: g_end,
+                        style: target.style,
+                        order: target.order,
+                    });
+                    if g_end > max_end {
+                        max_end = g_end;
+                    }
+                }
+            }
+
+            let emitted_groups: &[RawGroupSpan] = if raw_spans.as_slice().len() <= 1
+                || is_group_slice_sorted_non_overlapping(raw_spans.as_slice())
+            {
+                raw_spans.as_slice()
+            } else {
+                raw_spans.as_mut_slice().sort_unstable_by(|a, b| {
+                    a.start
+                        .cmp(&b.start)
+                        .then_with(|| (a.end - a.start).cmp(&(b.end - b.start)))
+                        .then_with(|| a.order.cmp(&b.order))
+                });
+                if is_group_slice_sorted_non_overlapping(raw_spans.as_slice()) {
+                    raw_spans.as_slice()
+                } else {
+                    resolve_nested_group_spans(&mut raw_spans, &mut resolved_spans);
+                    resolved_spans.as_slice()
+                }
+            };
+
+            let has_base = !self.style.is_empty();
+            let mut base_cursor = hl_start;
+
+            for &group_span in emitted_groups {
+                if has_base && group_span.start > base_cursor && base_cursor < hl_end {
+                    let gap_end = group_span.start.min(hl_end);
+                    if gap_end > base_cursor {
+                        push_byte_span(
+                            row_text,
+                            col_map,
+                            base_cursor,
+                            gap_end,
+                            self.style,
+                            self.priority,
+                            out,
+                        );
+                    }
+                }
+                if !group_span.style.is_empty() {
+                    push_byte_span(
+                        row_text,
+                        col_map,
+                        group_span.start,
+                        group_span.end,
+                        group_span.style,
+                        self.priority,
+                        out,
+                    );
+                }
+                if group_span.end > base_cursor {
+                    base_cursor = base_cursor.max(group_span.end.min(hl_end));
+                }
+            }
+
+            if has_base && base_cursor < hl_end {
+                push_byte_span(
+                    row_text,
+                    col_map,
+                    base_cursor,
+                    hl_end,
+                    self.style,
+                    self.priority,
+                    out,
+                );
+            }
+
+            search_pos = advance_search_pos(row_text, search_pos, max_end, whole.end());
+        }
+    }
+}
+
+#[inline]
+fn advance_search_pos(
+    row_text: &str,
+    search_pos: usize,
+    primary_end: usize,
+    whole_end: usize,
+) -> usize {
+    if primary_end > search_pos {
+        primary_end
+    } else if whole_end > search_pos {
+        whole_end
+    } else {
+        match row_text[search_pos..].chars().next() {
+            Some(ch) => search_pos + ch.len_utf8(),
+            None => row_text.len(),
         }
     }
 }
@@ -1138,7 +1861,13 @@ impl CompiledRuleSet {
         // Collect keyword rules separately for case-sensitive and ASCII case-insensitive automata.
         let mut cs_entries: Vec<(String, KeywordMeta, usize)> = Vec::new();
         let mut ci_entries: Vec<(String, KeywordMeta, usize)> = Vec::new();
-        let mut regex_candidates: Vec<(String, HighlightStyle, u16, &HighlightRule)> = Vec::new();
+        let mut regex_candidates: Vec<(
+            String,
+            HighlightStyle,
+            u16,
+            &[CaptureGroupStyle],
+            &HighlightRule,
+        )> = Vec::new();
 
         for (idx, rule) in rules.iter().enumerate() {
             if !rule.enabled {
@@ -1153,7 +1882,7 @@ impl CompiledRuleSet {
                 continue;
             }
             let style = rule.style();
-            if style.is_empty() {
+            if style.is_empty() && !rule.has_active_group_styles() {
                 continue;
             }
             active_rule_count += 1;
@@ -1164,7 +1893,7 @@ impl CompiledRuleSet {
                         // Non-ASCII Unicode case folding is handled accurately via regex engine.
                         let escaped = regex::escape(&rule.pattern);
                         let effective = build_effective_regex(&escaped, true, rule.whole_word);
-                        regex_candidates.push((effective, style, rule.priority, rule));
+                        regex_candidates.push((effective, style, rule.priority, &[], rule));
                     } else if rule.case_insensitive {
                         ci_entries.push((
                             rule.pattern.clone(),
@@ -1193,7 +1922,13 @@ impl CompiledRuleSet {
                         rule.case_insensitive,
                         rule.whole_word,
                     );
-                    regex_candidates.push((effective, style, rule.priority, rule));
+                    regex_candidates.push((
+                        effective,
+                        style,
+                        rule.priority,
+                        rule.group_styles.as_slice(),
+                        rule,
+                    ));
                 }
             }
         }
@@ -1215,6 +1950,7 @@ impl CompiledRuleSet {
                     effective,
                     meta.style,
                     meta.priority,
+                    &[],
                     // Safe sentinel fallback only for synthetic overflow; never errors since re compiled.
                     &rules[0],
                 ));
@@ -1225,17 +1961,22 @@ impl CompiledRuleSet {
         // Validate and compile individual regexes + single prefilter RegexSet.
         let mut valid_patterns: Vec<String> = Vec::with_capacity(regex_candidates.len());
         let mut regex_rules: Vec<CompiledRegexRule> = Vec::with_capacity(regex_candidates.len());
-        for (effective, style, priority, rule) in regex_candidates {
+        for (effective, style, priority, group_styles, rule) in regex_candidates {
             match RegexBuilder::new(&effective)
                 .size_limit(4 * 1024 * 1024)
                 .build()
             {
                 Ok(regex) => {
                     let hl_capture = HighlightCapture::from_regex(&regex);
+                    let group_targets = compile_group_targets(&regex, group_styles);
+                    if style.is_empty() && !group_targets.iter().any(|t| !t.style.is_empty()) {
+                        continue;
+                    }
                     valid_patterns.push(effective);
                     regex_rules.push(CompiledRegexRule {
                         regex,
                         hl_capture,
+                        group_targets,
                         style,
                         priority,
                     });
@@ -1762,6 +2503,131 @@ impl RowHighlighter for HighlighterEngine {
     }
 }
 
+/// Metadata for a user-visible capture group extracted from a regex pattern.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegexCaptureGroupInfo {
+    /// 1-based capture index in the compiled regex.
+    pub index: usize,
+    /// Optional capture name (normalized without trailing `_<digits>` alternation suffixes).
+    pub name: Option<String>,
+}
+
+impl RegexCaptureGroupInfo {
+    /// Canonical selector string (`name` when named, otherwise 1-based decimal `index`).
+    pub fn selector(&self) -> String {
+        self.name.clone().unwrap_or_else(|| self.index.to_string())
+    }
+}
+
+/// Single-pass inspection result for a rule's pattern used by the Settings UI editor.
+#[derive(Clone, Debug, Default)]
+pub struct PatternInspection {
+    pub error: Option<String>,
+    pub capture_groups: Vec<RegexCaptureGroupInfo>,
+    all_capture_names: Vec<Option<String>>,
+}
+
+impl PatternInspection {
+    /// Returns `true` when `selector` resolves to at least one capture group in the pattern.
+    /// When the pattern is invalid or a keyword rule, returns `true` to avoid misleading errors.
+    pub fn matches_selector(&self, selector: &str) -> bool {
+        if self.error.is_some() || self.all_capture_names.is_empty() {
+            return true;
+        }
+        let mut any_token = false;
+        let mut all_matched = true;
+        for tok in selector.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            any_token = true;
+            let matched = if let Ok(idx) = tok.parse::<usize>() {
+                idx >= 1 && idx < self.all_capture_names.len()
+            } else {
+                self.all_capture_names
+                    .iter()
+                    .skip(1)
+                    .flatten()
+                    .any(|name| name == tok || is_alternation_variant(name, tok))
+            };
+            if !matched {
+                all_matched = false;
+                break;
+            }
+        }
+        any_token && all_matched
+    }
+}
+
+/// Validates `pattern` and, for valid `RuleKind::Regex` patterns, extracts deduplicated
+/// user-visible capture groups (excluding internal `hl` / `hl_*` wrappers and collapsing
+/// `<name>_<digits>` alternation variants).
+pub fn inspect_rule_pattern(
+    pattern: &str,
+    kind: RuleKind,
+    case_insensitive: bool,
+    whole_word: bool,
+) -> PatternInspection {
+    if pattern.is_empty() {
+        return PatternInspection {
+            error: Some("Pattern cannot be empty".to_string()),
+            ..PatternInspection::default()
+        };
+    }
+    if kind != RuleKind::Regex {
+        return PatternInspection::default();
+    }
+    let effective = build_effective_regex(pattern, case_insensitive, whole_word);
+    match RegexBuilder::new(&effective)
+        .size_limit(4 * 1024 * 1024)
+        .build()
+    {
+        Ok(regex) => {
+            let all_capture_names: Vec<Option<String>> = regex
+                .capture_names()
+                .map(|n| n.map(str::to_string))
+                .collect();
+            let mut capture_groups = Vec::new();
+            let mut seen_names: HashSet<String> = HashSet::new();
+            for (idx, name_opt) in all_capture_names.iter().enumerate().skip(1) {
+                match name_opt.as_deref() {
+                    Some(name) if name == "hl" || name.starts_with("hl_") => {}
+                    Some(name) => {
+                        let canonical = strip_alternation_suffix(name);
+                        if seen_names.insert(canonical.to_string()) {
+                            capture_groups.push(RegexCaptureGroupInfo {
+                                index: idx,
+                                name: Some(canonical.to_string()),
+                            });
+                        }
+                    }
+                    None => {
+                        capture_groups.push(RegexCaptureGroupInfo {
+                            index: idx,
+                            name: None,
+                        });
+                    }
+                }
+            }
+            PatternInspection {
+                error: None,
+                capture_groups,
+                all_capture_names,
+            }
+        }
+        Err(err) => PatternInspection {
+            error: Some(err.to_string()),
+            ..PatternInspection::default()
+        },
+    }
+}
+
+/// Extracts user-visible capture groups from a regex pattern (empty if invalid).
+pub fn inspect_regex_capture_groups(
+    pattern: &str,
+    case_insensitive: bool,
+    whole_word: bool,
+) -> Vec<RegexCaptureGroupInfo> {
+    inspect_rule_pattern(pattern, RuleKind::Regex, case_insensitive, whole_word).capture_groups
+}
+
 /// Validates a single pattern string against `kind`, returning `Err(message)` on invalid regex
 /// or empty pattern.
 pub fn validate_rule_pattern(
@@ -1770,15 +2636,8 @@ pub fn validate_rule_pattern(
     case_insensitive: bool,
     whole_word: bool,
 ) -> Result<(), String> {
-    if pattern.is_empty() {
-        return Err("Pattern cannot be empty".to_string());
-    }
-    if kind == RuleKind::Regex {
-        let effective = build_effective_regex(pattern, case_insensitive, whole_word);
-        RegexBuilder::new(&effective)
-            .size_limit(4 * 1024 * 1024)
-            .build()
-            .map_err(|e| e.to_string())?;
+    if let Some(err) = inspect_rule_pattern(pattern, kind, case_insensitive, whole_word).error {
+        return Err(err);
     }
     Ok(())
 }
@@ -1824,6 +2683,7 @@ mod tests {
             underline: false,
             priority,
             enabled: true,
+            group_styles: Vec::new(),
         }
     }
 
@@ -1849,6 +2709,7 @@ mod tests {
             underline: false,
             priority,
             enabled: true,
+            group_styles: Vec::new(),
         }
     }
 
@@ -2071,6 +2932,48 @@ mod tests {
             .collect()
     }
 
+    /// Merges adjacent (contiguous) highlight spans into whole matched token slices while
+    /// verifying spans are strictly sorted and non-overlapping.
+    fn coalesced_matched_slices<'a>(engine: &HighlighterEngine, line: &'a str) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        engine.highlight_row(line, None, &mut out);
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for span in out {
+            let s = usize::from(span.start_col);
+            let e = usize::from(span.end_col);
+            assert!(s < e, "emitted empty span ({s}..{e})");
+            if let Some(last) = ranges.last_mut() {
+                assert!(
+                    last.1 <= s,
+                    "overlapping or unsorted spans: {last:?} followed by ({s}..{e})"
+                );
+                if last.1 == s {
+                    last.1 = e;
+                    continue;
+                }
+            }
+            ranges.push((s, e));
+        }
+        ranges.into_iter().map(|(s, e)| &line[s..e]).collect()
+    }
+
+    fn matched_sections<'a>(
+        engine: &HighlighterEngine,
+        line: &'a str,
+    ) -> Vec<(&'a str, Option<RgbColor>, bool)> {
+        let mut out = Vec::new();
+        engine.highlight_row(line, None, &mut out);
+        out.into_iter()
+            .map(|s| {
+                (
+                    &line[usize::from(s.start_col)..usize::from(s.end_col)],
+                    s.style.fg,
+                    s.style.bold,
+                )
+            })
+            .collect()
+    }
+
     fn single_rule_engine(group: PresetGroup, rule_id: &str) -> HighlighterEngine {
         let rule = preset_rules(group)
             .into_iter()
@@ -2141,14 +3044,14 @@ mod tests {
         );
         // Even with Git Diff enabled, file modes, Unix permissions, and ASCII tables do NOT trigger diff colors
         assert_eq!(
-            matched_slices(
+            coalesced_matched_slices(
                 &git_engine,
                 "-a----         2025/02/24     10:30  notes.txt"
             ),
             vec!["-a----", "2025/02/24"]
         );
         assert_eq!(
-            matched_slices(
+            coalesced_matched_slices(
                 &git_engine,
                 "-rw-r--r-- 1 root root 1024 Dec 28 20:45 box.sh"
             ),
@@ -2163,22 +3066,26 @@ mod tests {
     #[test]
     fn screenshot_regressions_fixed_with_accurate_highlighting() {
         let engine = HighlighterEngine::new(true, &default_preset_rules());
-        let perm_orange = Some(RgbColor::new(251, 146, 60));
+        let git_removed_pink = Some(RgbColor::new(251, 113, 133));
         let date_violet = Some(RgbColor::new(167, 139, 250));
         let ip_teal = Some(RgbColor::new(45, 212, 191));
 
-        // Screenshot 1: PowerShell Get-ChildItem modes (`-a----` must be orange mode, NOT pink/red!)
+        // Screenshot 1: PowerShell Get-ChildItem modes (`-a----` uses section colors, NOT Git Diff pink/red!)
         for mode in ["d-r---", "d-----", "dar--l", "-a----", "-a-h--", "l-----"] {
             let mut spans = Vec::new();
             engine.highlight_row(mode, None, &mut spans);
-            assert_eq!(spans.len(), 1, "expected 1 span for PowerShell mode {mode}");
-            assert_eq!(
-                (spans[0].start_col, spans[0].end_col),
-                (0, u16::try_from(mode.len()).unwrap())
+            assert!(
+                spans.len() >= 2,
+                "expected multi-section spans for PowerShell mode {mode}, got {spans:?}"
             );
             assert_eq!(
-                spans[0].style.fg, perm_orange,
-                "mode {mode} should use permission color, not Git Diff Removed pink/red"
+                coalesced_matched_slices(&engine, mode),
+                vec![mode],
+                "section spans must cover entire PowerShell mode {mode} contiguously"
+            );
+            assert!(
+                spans.iter().all(|s| s.style.fg != git_removed_pink),
+                "mode {mode} should use permission section colors, not Git Diff Removed pink/red"
             );
         }
 
@@ -2405,7 +3312,7 @@ mod tests {
         for line in unix_positives {
             let expected = line.split_whitespace().next().unwrap();
             assert_eq!(
-                matched_slices(&unix, line),
+                coalesced_matched_slices(&unix, line),
                 vec![expected],
                 "Unix perm should match `{expected}` in `{line}`"
             );
@@ -2432,6 +3339,7 @@ mod tests {
             "d-----         2025/2/24     10:30                Documents",
             "d-r---         2025/2/24     10:30                Desktop",
             "dar--l         2025/2/24     10:30                Links",
+            "darhsl         2025/2/24     10:30                AllFlags",
             "-a----         2025/2/24     10:30           1024 notes.txt",
             "-a-h--         2025/2/24     10:30            256 .gitignore",
             "l-----         2025/2/24     10:30                symlink",
@@ -2445,7 +3353,7 @@ mod tests {
         for line in ps_positives {
             let expected = line.split_whitespace().next().unwrap();
             assert_eq!(
-                matched_slices(&ps, line),
+                coalesced_matched_slices(&ps, line),
                 vec![expected],
                 "PowerShell mode should match `{expected}` in `{line}`"
             );
@@ -2935,5 +3843,414 @@ mod tests {
         assert_eq!(out[0].style.fg, Some(red));
         assert_eq!((out[1].start_col, out[1].end_col), (6, 9));
         assert_eq!(out[1].style.fg, Some(amber));
+    }
+
+    #[test]
+    fn unix_permissions_section_coloring_emits_distinct_spans() {
+        let unix = single_rule_engine(PresetGroup::FilePermissions, "preset.perm.unix");
+        let dir_sky = Some(RgbColor::new(56, 189, 248));
+        let link_cyan = Some(RgbColor::new(34, 211, 238));
+        let special_pink = Some(RgbColor::new(244, 114, 182));
+        let owner_green = Some(RgbColor::new(74, 222, 128));
+        let group_amber = Some(RgbColor::new(251, 191, 36));
+        let other_orange = Some(RgbColor::new(251, 146, 60));
+        let acl_violet = Some(RgbColor::new(167, 139, 250));
+        let dash_slate = Some(PERM_DASH_SLATE);
+
+        assert_eq!(
+            matched_sections(&unix, "drwxr-xr-x 2 root root 4096 data"),
+            vec![
+                ("d", dir_sky, true),
+                ("rwx", owner_green, false),
+                ("r-x", group_amber, false),
+                ("r-x", other_orange, false),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&unix, "-rw-r--r-- 1 root root 1024 box.sh"),
+            vec![
+                ("-", dash_slate, false),
+                ("rw-", owner_green, false),
+                ("r--", group_amber, false),
+                ("r--", other_orange, false),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&unix, "-rw------- 1 user user 411 id_ed25519"),
+            vec![
+                ("-", dash_slate, false),
+                ("rw-", owner_green, false),
+                ("------", dash_slate, false),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&unix, "lrwxrwxrwx 1 root root 7 sh -> dash"),
+            vec![
+                ("l", link_cyan, true),
+                ("rwx", owner_green, false),
+                ("rwx", group_amber, false),
+                ("rwx", other_orange, false),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&unix, "crw-rw---- 1 root dialout 4, 64 ttyS0"),
+            vec![
+                ("c", special_pink, true),
+                ("rw-", owner_green, false),
+                ("rw-", group_amber, false),
+                ("---", dash_slate, false),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&unix, "-rwsr-sr-t+ 1 root root 1234 suid"),
+            vec![
+                ("-", dash_slate, false),
+                ("rws", owner_green, false),
+                ("r-s", group_amber, false),
+                ("r-t", other_orange, false),
+                ("+", acl_violet, true),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&unix, "---------x 1 root root 0 exec_only"),
+            vec![("-------", dash_slate, false), ("--x", other_orange, false)]
+        );
+        // Adjacent tokens sharing a comma delimiter both get full section coloring.
+        assert_eq!(
+            coalesced_matched_slices(&unix, "drwxr-xr-x,lrwxrwxrwx"),
+            vec!["drwxr-xr-x", "lrwxrwxrwx"]
+        );
+    }
+
+    #[test]
+    fn powershell_mode_section_coloring_emits_distinct_spans() {
+        let ps = single_rule_engine(PresetGroup::FilePermissions, "preset.perm.powershell");
+        let dir_sky = Some(RgbColor::new(56, 189, 248));
+        let link_cyan = Some(RgbColor::new(34, 211, 238));
+        let arc_green = Some(RgbColor::new(74, 222, 128));
+        let ro_amber = Some(RgbColor::new(251, 191, 36));
+        let hid_violet = Some(RgbColor::new(167, 139, 250));
+        let sys_red = Some(RgbColor::new(248, 113, 113));
+        let dash_slate = Some(PERM_DASH_SLATE);
+
+        assert_eq!(
+            matched_sections(&ps, "d-----         2025/2/24     10:30 Documents"),
+            vec![("d", dir_sky, true), ("-----", dash_slate, false)]
+        );
+        assert_eq!(
+            matched_sections(&ps, "-a----         2025/2/24     10:30 notes.txt"),
+            vec![
+                ("-", dash_slate, false),
+                ("a", arc_green, false),
+                ("----", dash_slate, false),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&ps, "darhsl         2025/2/24     10:30 AllFlags"),
+            vec![
+                ("d", dir_sky, true),
+                ("a", arc_green, false),
+                ("r", ro_amber, false),
+                ("h", hid_violet, false),
+                ("s", sys_red, true),
+                ("l", link_cyan, true),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&ps, "-arhs-"),
+            vec![
+                ("-", dash_slate, false),
+                ("a", arc_green, false),
+                ("r", ro_amber, false),
+                ("h", hid_violet, false),
+                ("s", sys_red, true),
+                ("-", dash_slate, false),
+            ]
+        );
+        assert_eq!(
+            matched_sections(&ps, "l-----"),
+            vec![("l", link_cyan, true), ("-----", dash_slate, false)]
+        );
+        assert_eq!(
+            matched_sections(&ps, "-----l"),
+            vec![("-----", dash_slate, false), ("l", link_cyan, true)]
+        );
+        // Adjacent comma-separated modes both highlight cleanly.
+        assert_eq!(
+            coalesced_matched_slices(&ps, "d-----,-a----"),
+            vec!["d-----", "-a----"]
+        );
+    }
+
+    #[test]
+    fn general_capture_group_coloring_handles_indices_names_commas_nesting_optional_and_cjk() {
+        let cyan = RgbColor::new(34, 211, 238);
+        let green = RgbColor::new(74, 222, 128);
+        let amber = RgbColor::new(251, 191, 36);
+        let slate = RgbColor::new(148, 163, 184);
+        let red = RgbColor::new(248, 113, 113);
+
+        // 1. Indexed capture groups + empty base style (unmatched separator `=` stays unstyled)
+        let kv_rule = HighlightRule {
+            id: "test.kv".to_string(),
+            name: "KV".to_string(),
+            pattern: r"\b(\w+)=([A-Za-z0-9._-]+)".to_string(),
+            kind: RuleKind::Regex,
+            case_insensitive: false,
+            whole_word: false,
+            fg: None,
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            priority: 40,
+            enabled: true,
+            group_styles: vec![
+                CaptureGroupStyle::new("1", Some(cyan), None, true, false, false),
+                CaptureGroupStyle::new("2", Some(green), None, false, false, false),
+            ],
+        };
+        let kv_engine = HighlighterEngine::new(true, &[kv_rule]);
+        assert!(kv_engine.is_enabled());
+        assert_eq!(
+            matched_sections(&kv_engine, "env=prod region=us-east"),
+            vec![
+                ("env", Some(cyan), true),
+                ("prod", Some(green), false),
+                ("region", Some(cyan), true),
+                ("us-east", Some(green), false),
+            ]
+        );
+
+        // 2. Optional and zero-length capture groups + comma-separated selector
+        let opt_rule = HighlightRule {
+            id: "test.opt".to_string(),
+            name: "Optional".to_string(),
+            pattern: r"(?P<proto>https?)://(?P<empty>)(?P<host>[a-z.]+)(?::(?P<port>\d+))?"
+                .to_string(),
+            kind: RuleKind::Regex,
+            case_insensitive: false,
+            whole_word: false,
+            fg: Some(slate),
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            priority: 50,
+            enabled: true,
+            group_styles: vec![
+                CaptureGroupStyle::new("proto,port", Some(amber), None, true, false, false),
+                CaptureGroupStyle::new("empty", Some(red), None, true, false, false),
+                CaptureGroupStyle::new("host", Some(cyan), None, false, false, false),
+            ],
+        };
+        let opt_engine = HighlighterEngine::new(true, &[opt_rule]);
+        // Without optional :port (zero-length `empty` emits no span)
+        assert_eq!(
+            matched_sections(&opt_engine, "https://example.com"),
+            vec![
+                ("https", Some(amber), true),
+                ("://", Some(slate), false),
+                ("example.com", Some(cyan), false),
+            ]
+        );
+        // With optional :port
+        assert_eq!(
+            matched_sections(&opt_engine, "http://api.local:8080"),
+            vec![
+                ("http", Some(amber), true),
+                ("://", Some(slate), false),
+                ("api.local", Some(cyan), false),
+                (":", Some(slate), false),
+                ("8080", Some(amber), true),
+            ]
+        );
+
+        // 3. Nested capture groups: narrower inner group overrides wrapping outer group cleanly
+        let nested_rule = HighlightRule {
+            id: "test.nested".to_string(),
+            name: "Nested".to_string(),
+            pattern: r"(?P<outer>\[(?P<inner>[A-Z]+)\])".to_string(),
+            kind: RuleKind::Regex,
+            case_insensitive: false,
+            whole_word: false,
+            fg: None,
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            priority: 30,
+            enabled: true,
+            group_styles: vec![
+                CaptureGroupStyle::new("outer", Some(slate), None, false, false, false),
+                CaptureGroupStyle::new("inner", Some(green), None, true, false, false),
+            ],
+        };
+        let nested_engine = HighlighterEngine::new(true, &[nested_rule]);
+        assert_eq!(
+            matched_sections(&nested_engine, "status [OK] done"),
+            vec![
+                ("[", Some(slate), false),
+                ("OK", Some(green), true),
+                ("]", Some(slate), false),
+            ]
+        );
+
+        // 4. Cross-rule overlap resolution: higher-priority keyword splits multi-span group rule
+        let group_rule = HighlightRule {
+            id: "test.pair".to_string(),
+            name: "Pair".to_string(),
+            pattern: r"(?P<lhs>\w+):(?P<rhs>\w+)".to_string(),
+            kind: RuleKind::Regex,
+            case_insensitive: false,
+            whole_word: false,
+            fg: Some(slate),
+            bg: None,
+            bold: false,
+            italic: false,
+            underline: false,
+            priority: 60,
+            enabled: true,
+            group_styles: vec![
+                CaptureGroupStyle::new("lhs", Some(cyan), None, false, false, false),
+                CaptureGroupStyle::new("rhs", Some(green), None, false, false, false),
+            ],
+        };
+        let high_kw = test_kw("err", "ERR", false, false, red, 10);
+        let combined = HighlighterEngine::new(true, &[group_rule, high_kw]);
+        assert_eq!(
+            matched_sections(&combined, "code:myERRval"),
+            vec![
+                ("code", Some(cyan), false),
+                (":", Some(slate), false),
+                ("my", Some(green), false),
+                ("ERR", Some(red), true),
+                ("val", Some(green), false),
+            ]
+        );
+
+        // 5. CJK wide-char column mapping with capture groups
+        let perm_engine = HighlighterEngine::new(true, &preset_rules(PresetGroup::FilePermissions));
+        let cjk_line = "目录 drwxr-xr-x 权限 d-r---";
+        // 目(0..2) 录(2..4) ' '(4..5) d(5..6) rwx(6..9) r-x(9..12) r-x(12..15) ' '(15..16)
+        // 权(16..18) 限(18..20) ' '(20..21) d(21..22) -(22..23) r(23..24) ---(24..27)
+        let col_map = build_col_map(cjk_line);
+        let mut spans = Vec::new();
+        perm_engine.highlight_row(cjk_line, Some(&col_map), &mut spans);
+        let cols: Vec<(u16, u16)> = spans.iter().map(|s| (s.start_col, s.end_col)).collect();
+        assert_eq!(
+            cols,
+            vec![
+                (5, 6),
+                (6, 9),
+                (9, 12),
+                (12, 15),
+                (21, 22),
+                (22, 23),
+                (23, 24),
+                (24, 27),
+            ]
+        );
+
+        // 6. Pattern inspection deduplicates alternation variants and validates selectors
+        let unix_insp = inspect_rule_pattern(UNIX_PERM_PATTERN, RuleKind::Regex, false, false);
+        assert!(unix_insp.error.is_none());
+        let names: Vec<String> = unix_insp
+            .capture_groups
+            .iter()
+            .map(RegexCaptureGroupInfo::selector)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["dir", "link", "special", "owner", "group", "other", "acl"]
+        );
+        assert!(unix_insp.matches_selector("owner"));
+        assert!(unix_insp.matches_selector("dir,link"));
+        assert!(!unix_insp.matches_selector("nonexistent"));
+
+        // 7. JSON deserialization accepts both string and integer group selectors + backward compat
+        let raw_json = r#"{
+            "id": "custom.int",
+            "name": "Int Group",
+            "pattern": "(\\w+)=(\\d+)",
+            "kind": "regex",
+            "group_styles": [
+                { "group": 1, "fg": { "r": 34, "g": 211, "b": 238 }, "bold": true },
+                { "group": "2", "fg": { "r": 74, "g": 222, "b": 128 } }
+            ]
+        }"#;
+        let parsed: HighlightRule = serde_json::from_str(raw_json).unwrap();
+        assert_eq!(parsed.group_styles.len(), 2);
+        assert_eq!(parsed.group_styles[0].group, "1");
+        assert_eq!(parsed.group_styles[1].group, "2");
+        assert!(parsed.group_styles[0].bold);
+        assert!(!parsed.group_styles[1].bold);
+    }
+
+    #[test]
+    fn v2_saved_config_migrates_unmodified_permission_rules_without_clobbering_edits() {
+        let v2_json = serde_json::json!({
+            "enabled": true,
+            "builtin_version": 2,
+            "rules": [
+                {
+                    "id": "preset.perm.unix",
+                    "name": "Unix Permissions",
+                    "pattern": LEGACY_V2_UNIX_PERM_PATTERN,
+                    "kind": "regex",
+                    "case_insensitive": false,
+                    "whole_word": false,
+                    "fg": { "r": 251, "g": 146, "b": 60 },
+                    "bg": null,
+                    "bold": false,
+                    "italic": false,
+                    "underline": false,
+                    "priority": 58,
+                    "enabled": true
+                },
+                {
+                    "id": "preset.perm.powershell",
+                    "name": "PowerShell Mode",
+                    "pattern": r"\bd-----\b",
+                    "kind": "regex",
+                    "case_insensitive": false,
+                    "whole_word": false,
+                    "fg": { "r": 251, "g": 146, "b": 60 },
+                    "bg": null,
+                    "bold": false,
+                    "italic": false,
+                    "underline": false,
+                    "priority": 58,
+                    "enabled": false
+                }
+            ]
+        })
+        .to_string();
+
+        let migrated = HighlighterConfig::from_json_str(&v2_json).unwrap();
+        assert_eq!(migrated.builtin_version, CURRENT_BUILTIN_VERSION);
+
+        // Unmodified v2 Unix Permissions upgraded to section coloring
+        let unix = migrated
+            .rules
+            .iter()
+            .find(|r| r.id == "preset.perm.unix")
+            .unwrap();
+        assert_eq!(unix.pattern, UNIX_PERM_PATTERN);
+        assert_eq!(unix.fg, Some(PERM_DASH_SLATE));
+        assert_eq!(unix.group_styles, unix_perm_group_styles());
+
+        // User-customized PowerShell Mode preserved untouched
+        let ps = migrated
+            .rules
+            .iter()
+            .find(|r| r.id == "preset.perm.powershell")
+            .unwrap();
+        assert_eq!(ps.pattern, r"\bd-----\b");
+        assert!(!ps.enabled);
+        assert_eq!(ps.group_styles, [] as [CaptureGroupStyle; 0]);
+
+        // Rules deleted in v2 (e.g. preset.net.ipv6) are NOT resurrected during v2 -> v3
+        assert!(!migrated.rules.iter().any(|r| r.id == "preset.net.ipv6"));
     }
 }

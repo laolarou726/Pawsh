@@ -14,9 +14,11 @@ pub mod i18n;
 pub mod settings_tab;
 
 pub use engine::{
-    CURRENT_BUILTIN_VERSION, CompileError, CompiledRuleSet, HighlightRule, HighlighterConfig,
-    HighlighterEngine, PresetGroup, RuleKind, build_col_map, default_preset_rules,
-    is_preset_group_active, preset_rules, toggle_preset_group, validate_rule_pattern,
+    CURRENT_BUILTIN_VERSION, CaptureGroupStyle, CompileError, CompiledRuleSet, HighlightRule,
+    HighlighterConfig, HighlighterEngine, PatternInspection, PresetGroup, RegexCaptureGroupInfo,
+    RuleKind, build_col_map, default_preset_rules, inspect_regex_capture_groups,
+    inspect_rule_pattern, is_preset_group_active, preset_rules, toggle_preset_group,
+    validate_rule_pattern,
 };
 pub use i18n::{BUNDLE_EN, BUNDLE_ZH_CN, HighlighterCmdKey, HighlighterKey, TRANSLATION_BUNDLES};
 
@@ -70,25 +72,53 @@ pub enum EditField {
     Pattern,
     FgHex,
     BgHex,
+    GroupSelector,
+    GroupFgHex,
+    GroupBgHex,
 }
 
 impl EditField {
-    fn next(self) -> Self {
+    fn next(self, has_selected_group: bool) -> Self {
         match self {
             Self::Name => Self::Pattern,
             Self::Pattern => Self::FgHex,
             Self::FgHex => Self::BgHex,
-            Self::BgHex => Self::Name,
+            Self::BgHex => {
+                if has_selected_group {
+                    Self::GroupSelector
+                } else {
+                    Self::Name
+                }
+            }
+            Self::GroupSelector => Self::GroupFgHex,
+            Self::GroupFgHex => Self::GroupBgHex,
+            Self::GroupBgHex => Self::Name,
         }
     }
 
-    fn prev(self) -> Self {
+    fn prev(self, has_selected_group: bool) -> Self {
         match self {
-            Self::Name => Self::BgHex,
+            Self::Name => {
+                if has_selected_group {
+                    Self::GroupBgHex
+                } else {
+                    Self::BgHex
+                }
+            }
             Self::Pattern => Self::Name,
             Self::FgHex => Self::Pattern,
             Self::BgHex => Self::FgHex,
+            Self::GroupSelector => Self::BgHex,
+            Self::GroupFgHex => Self::GroupSelector,
+            Self::GroupBgHex => Self::GroupFgHex,
         }
+    }
+
+    const fn is_group_field(self) -> bool {
+        matches!(
+            self,
+            Self::GroupSelector | Self::GroupFgHex | Self::GroupBgHex
+        )
     }
 }
 
@@ -96,23 +126,39 @@ impl EditField {
 #[derive(Clone, Debug, Default)]
 pub struct HighlighterUiState {
     pub selected_rule_id: Option<String>,
+    pub selected_group_index: Option<usize>,
     pub focused_field: Option<EditField>,
     pub fg_hex_input: String,
     pub bg_hex_input: String,
+    pub group_fg_hex_input: String,
+    pub group_bg_hex_input: String,
     pub name_edit: TextEditState,
     pub pattern_edit: TextEditState,
     pub fg_hex_edit: TextEditState,
     pub bg_hex_edit: TextEditState,
+    pub group_selector_edit: TextEditState,
+    pub group_fg_hex_edit: TextEditState,
+    pub group_bg_hex_edit: TextEditState,
 }
 
 impl HighlighterUiState {
     fn sync_from_rule(&mut self, rule: Option<&HighlightRule>) {
+        self.selected_group_index = None;
         self.name_edit = TextEditState::new(rule.map_or_default(|r| r.name.clone()));
         self.pattern_edit = TextEditState::new(rule.map_or_default(|r| r.pattern.clone()));
         self.fg_hex_input = rule.and_then(|r| r.fg).map_or_default(RgbColor::to_hex);
         self.bg_hex_input = rule.and_then(|r| r.bg).map_or_default(RgbColor::to_hex);
         self.fg_hex_edit = TextEditState::new(self.fg_hex_input.clone());
         self.bg_hex_edit = TextEditState::new(self.bg_hex_input.clone());
+        self.sync_from_group(None);
+    }
+
+    fn sync_from_group(&mut self, group: Option<&CaptureGroupStyle>) {
+        self.group_selector_edit = TextEditState::new(group.map_or_default(|g| g.group.clone()));
+        self.group_fg_hex_input = group.and_then(|g| g.fg).map_or_default(RgbColor::to_hex);
+        self.group_bg_hex_input = group.and_then(|g| g.bg).map_or_default(RgbColor::to_hex);
+        self.group_fg_hex_edit = TextEditState::new(self.group_fg_hex_input.clone());
+        self.group_bg_hex_edit = TextEditState::new(self.group_bg_hex_input.clone());
     }
 
     pub fn edit_for(&self, field: EditField) -> &TextEditState {
@@ -121,6 +167,9 @@ impl HighlighterUiState {
             EditField::Pattern => &self.pattern_edit,
             EditField::FgHex => &self.fg_hex_edit,
             EditField::BgHex => &self.bg_hex_edit,
+            EditField::GroupSelector => &self.group_selector_edit,
+            EditField::GroupFgHex => &self.group_fg_hex_edit,
+            EditField::GroupBgHex => &self.group_bg_hex_edit,
         }
     }
 
@@ -130,6 +179,9 @@ impl HighlighterUiState {
             EditField::Pattern => &mut self.pattern_edit,
             EditField::FgHex => &mut self.fg_hex_edit,
             EditField::BgHex => &mut self.bg_hex_edit,
+            EditField::GroupSelector => &mut self.group_selector_edit,
+            EditField::GroupFgHex => &mut self.group_fg_hex_edit,
+            EditField::GroupBgHex => &mut self.group_bg_hex_edit,
         }
     }
 }
@@ -189,6 +241,39 @@ pub enum HighlighterMessage {
     AdjustRulePriority {
         id: String,
         delta: i32,
+    },
+    AddGroupStyle(String),
+    RemoveGroupStyle {
+        id: String,
+        index: usize,
+    },
+    SelectGroupStyle(Option<usize>),
+    SetGroupSelector {
+        id: String,
+        index: usize,
+        group: String,
+    },
+    ToggleGroupBold {
+        id: String,
+        index: usize,
+    },
+    ToggleGroupItalic {
+        id: String,
+        index: usize,
+    },
+    ToggleGroupUnderline {
+        id: String,
+        index: usize,
+    },
+    SetGroupFg {
+        id: String,
+        index: usize,
+        color: Option<RgbColor>,
+    },
+    SetGroupBg {
+        id: String,
+        index: usize,
+        color: Option<RgbColor>,
     },
 }
 
@@ -323,9 +408,14 @@ impl HighlighterUiPlugin {
                 vec![HostAction::NotifyPluginUi]
             }
             HighlighterMessage::FocusField(field) => {
-                self.ui.focused_field = field;
-                if let (Some(rule_id), Some(f)) = (self.ui.selected_rule_id.clone(), field) {
-                    self.sync_field_from_rule(&rule_id, f);
+                if field.is_some_and(EditField::is_group_field) && !self.has_active_selected_group()
+                {
+                    self.ui.focused_field = None;
+                } else {
+                    self.ui.focused_field = field;
+                    if let (Some(rule_id), Some(f)) = (self.ui.selected_rule_id.clone(), field) {
+                        self.sync_field_from_rule(&rule_id, f);
+                    }
                 }
                 vec![HostAction::NotifyPluginUi]
             }
@@ -411,6 +501,15 @@ impl HighlighterUiPlugin {
                 self.mutate_rule(&id, |r| r.enabled = !r.enabled)
             }
             HighlighterMessage::SetRuleKind { id, kind } => {
+                if kind != RuleKind::Regex
+                    && self.ui.selected_rule_id.as_deref() == Some(id.as_str())
+                {
+                    self.ui.selected_group_index = None;
+                    self.ui.sync_from_group(None);
+                    if self.ui.focused_field.is_some_and(EditField::is_group_field) {
+                        self.ui.focused_field = None;
+                    }
+                }
                 self.mutate_rule(&id, |r| r.kind = kind)
             }
             HighlighterMessage::ToggleRuleCaseInsensitive(id) => {
@@ -445,6 +544,132 @@ impl HighlighterUiPlugin {
                 let next = i32::from(r.priority).saturating_add(delta).clamp(0, 999);
                 r.priority = u16::try_from(next).unwrap_or(0);
             }),
+            HighlighterMessage::AddGroupStyle(id) => {
+                const GROUP_PALETTE: &[RgbColor] = &[
+                    RgbColor::new(56, 189, 248),  // sky
+                    RgbColor::new(74, 222, 128),  // green
+                    RgbColor::new(251, 191, 36),  // amber
+                    RgbColor::new(251, 146, 60),  // orange
+                    RgbColor::new(167, 139, 250), // violet
+                    RgbColor::new(34, 211, 238),  // cyan
+                    RgbColor::new(244, 114, 182), // pink
+                    RgbColor::new(248, 113, 113), // red
+                ];
+                let mut guard = self.shared.write();
+                let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == id) else {
+                    return Vec::new();
+                };
+                let existing: std::collections::HashSet<String> = rule
+                    .group_styles
+                    .iter()
+                    .map(|g| g.group.trim().to_string())
+                    .collect();
+                let detected = inspect_regex_capture_groups(
+                    &rule.pattern,
+                    rule.case_insensitive,
+                    rule.whole_word,
+                );
+                let default_selector = detected
+                    .iter()
+                    .map(RegexCaptureGroupInfo::selector)
+                    .find(|sel| !existing.contains(sel))
+                    .unwrap_or_else(|| {
+                        let mut n = 1usize;
+                        while existing.contains(&n.to_string()) {
+                            n += 1;
+                        }
+                        n.to_string()
+                    });
+                let color = GROUP_PALETTE[rule.group_styles.len() % GROUP_PALETTE.len()];
+                let new_group = CaptureGroupStyle::new(
+                    default_selector,
+                    Some(color),
+                    None,
+                    false,
+                    false,
+                    false,
+                );
+                let new_idx = rule.group_styles.len();
+                rule.group_styles.push(new_group.clone());
+                let cfg = guard.config.clone();
+                drop(guard);
+                self.ui.selected_group_index = Some(new_idx);
+                self.ui.sync_from_group(Some(&new_group));
+                self.ui.focused_field = Some(EditField::GroupSelector);
+                self.persist_and_refresh(&cfg)
+            }
+            HighlighterMessage::RemoveGroupStyle { id, index } => {
+                let mut guard = self.shared.write();
+                let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == id) else {
+                    return Vec::new();
+                };
+                if index >= rule.group_styles.len() {
+                    return Vec::new();
+                }
+                rule.group_styles.remove(index);
+                let next_selected = match self.ui.selected_group_index {
+                    Some(sel) if sel == index => None,
+                    Some(sel) if sel > index => Some(sel - 1),
+                    other => other,
+                };
+                let synced_group = next_selected
+                    .and_then(|i| rule.group_styles.get(i))
+                    .cloned();
+                let cfg = guard.config.clone();
+                drop(guard);
+                self.ui.selected_group_index = next_selected;
+                if self.ui.focused_field.is_some_and(EditField::is_group_field) {
+                    self.ui.focused_field = None;
+                }
+                self.ui.sync_from_group(synced_group.as_ref());
+                self.persist_and_refresh(&cfg)
+            }
+            HighlighterMessage::SelectGroupStyle(index) => {
+                self.ui.selected_group_index = index;
+                if self.ui.focused_field.is_some_and(EditField::is_group_field) {
+                    self.ui.focused_field = None;
+                }
+                let guard = self.shared.read();
+                let group = self
+                    .ui
+                    .selected_rule_id
+                    .as_deref()
+                    .and_then(|sid| guard.config.rules.iter().find(|r| r.id == sid))
+                    .and_then(|r| index.and_then(|i| r.group_styles.get(i)));
+                self.ui.sync_from_group(group);
+                vec![HostAction::NotifyPluginUi]
+            }
+            HighlighterMessage::SetGroupSelector { id, index, group } => {
+                if self.ui.selected_group_index == Some(index) {
+                    self.ui.group_selector_edit = TextEditState::new(group.clone());
+                }
+                self.mutate_group(&id, index, |g| g.group = group)
+            }
+            HighlighterMessage::ToggleGroupBold { id, index } => {
+                self.mutate_group(&id, index, |g| g.bold = !g.bold)
+            }
+            HighlighterMessage::ToggleGroupItalic { id, index } => {
+                self.mutate_group(&id, index, |g| g.italic = !g.italic)
+            }
+            HighlighterMessage::ToggleGroupUnderline { id, index } => {
+                self.mutate_group(&id, index, |g| g.underline = !g.underline)
+            }
+            HighlighterMessage::SetGroupFg { id, index, color } => {
+                if self.ui.selected_group_index == Some(index) {
+                    let hex = color.map_or_default(RgbColor::to_hex);
+                    self.ui.group_fg_hex_input.clone_from(&hex);
+                    self.ui.group_fg_hex_edit = TextEditState::new(hex);
+                }
+                self.mutate_group(&id, index, |g| g.fg = color)
+            }
+            HighlighterMessage::SetGroupBg { id, index, color } => {
+                if self.ui.selected_group_index == Some(index) {
+                    let hex = color.map_or_default(RgbColor::to_hex);
+                    self.ui.group_bg_hex_input.clone_from(&hex);
+                    self.ui.group_bg_hex_edit = TextEditState::new(hex);
+                }
+                self.mutate_group(&id, index, |g| g.bg = color)
+            }
         }
     }
 
@@ -454,6 +679,25 @@ impl HighlighterUiPlugin {
             return Vec::new();
         };
         f(rule);
+        let cfg = guard.config.clone();
+        drop(guard);
+        self.persist_and_refresh(&cfg)
+    }
+
+    fn mutate_group(
+        &self,
+        id: &str,
+        index: usize,
+        f: impl FnOnce(&mut CaptureGroupStyle),
+    ) -> Vec<HostAction> {
+        let mut guard = self.shared.write();
+        let Some(rule) = guard.config.rules.iter_mut().find(|r| r.id == id) else {
+            return Vec::new();
+        };
+        let Some(group) = rule.group_styles.get_mut(index) else {
+            return Vec::new();
+        };
+        f(group);
         let cfg = guard.config.clone();
         drop(guard);
         self.persist_and_refresh(&cfg)
@@ -492,6 +736,31 @@ impl HighlighterUiPlugin {
             }
             EditField::BgHex => {
                 self.ui.bg_hex_edit.sync_text(&self.ui.bg_hex_input);
+            }
+            EditField::GroupSelector => {
+                let current = self.ui.selected_group_index.and_then(|idx| {
+                    self.shared
+                        .read()
+                        .config
+                        .rules
+                        .iter()
+                        .find(|r| r.id == rule_id)
+                        .and_then(|r| r.group_styles.get(idx))
+                        .map(|g| g.group.clone())
+                });
+                if let Some(sel) = current {
+                    self.ui.group_selector_edit.sync_text(&sel);
+                }
+            }
+            EditField::GroupFgHex => {
+                self.ui
+                    .group_fg_hex_edit
+                    .sync_text(&self.ui.group_fg_hex_input);
+            }
+            EditField::GroupBgHex => {
+                self.ui
+                    .group_bg_hex_edit
+                    .sync_text(&self.ui.group_bg_hex_input);
             }
         }
     }
@@ -534,6 +803,44 @@ impl HighlighterUiPlugin {
                 }
                 vec![HostAction::NotifyPluginUi]
             }
+            EditField::GroupSelector => {
+                let Some(index) = self.ui.selected_group_index else {
+                    return vec![HostAction::NotifyPluginUi];
+                };
+                let text = self.ui.group_selector_edit.text().to_string();
+                self.mutate_group(rule_id, index, |g| g.group = text)
+            }
+            EditField::GroupFgHex | EditField::GroupBgHex => {
+                let Some(index) = self.ui.selected_group_index else {
+                    return vec![HostAction::NotifyPluginUi];
+                };
+                clamp_hex_edit(self.ui.edit_for_mut(field));
+                let raw = self.ui.edit_for(field).text().to_string();
+                if field == EditField::GroupFgHex {
+                    self.ui.group_fg_hex_input.clone_from(&raw);
+                } else {
+                    self.ui.group_bg_hex_input.clone_from(&raw);
+                }
+                if raw.trim().is_empty() {
+                    return self.mutate_group(rule_id, index, |g| {
+                        if field == EditField::GroupFgHex {
+                            g.fg = None;
+                        } else {
+                            g.bg = None;
+                        }
+                    });
+                }
+                if let Ok(parsed) = RgbColor::from_hex(&raw) {
+                    return self.mutate_group(rule_id, index, |g| {
+                        if field == EditField::GroupFgHex {
+                            g.fg = Some(parsed);
+                        } else {
+                            g.bg = Some(parsed);
+                        }
+                    });
+                }
+                vec![HostAction::NotifyPluginUi]
+            }
         }
     }
 
@@ -541,10 +848,10 @@ impl HighlighterUiPlugin {
         let rule_id = self.ui.selected_rule_id.clone()?;
         self.sync_field_from_rule(&rule_id, field);
         let changed = match field {
-            EditField::Name | EditField::Pattern => {
+            EditField::Name | EditField::Pattern | EditField::GroupSelector => {
                 self.ui.edit_for_mut(field).insert_single_line(text)
             }
-            EditField::FgHex | EditField::BgHex => {
+            EditField::FgHex | EditField::BgHex | EditField::GroupFgHex | EditField::GroupBgHex => {
                 let edit = self.ui.edit_for_mut(field);
                 let inserted = edit.insert_filtered(text, is_hex_input_char);
                 clamp_hex_edit(edit);
@@ -573,10 +880,13 @@ impl HighlighterUiPlugin {
             edit.backspace();
         } else if let Some(text) = insert {
             match field {
-                EditField::Name | EditField::Pattern => {
+                EditField::Name | EditField::Pattern | EditField::GroupSelector => {
                     edit.insert_single_line(text);
                 }
-                EditField::FgHex | EditField::BgHex => {
+                EditField::FgHex
+                | EditField::BgHex
+                | EditField::GroupFgHex
+                | EditField::GroupBgHex => {
                     edit.insert_filtered(text, is_hex_input_char);
                     clamp_hex_edit(edit);
                 }
@@ -590,6 +900,30 @@ impl HighlighterUiPlugin {
             && view.active_settings_tab == Some(TAB_HIGHLIGHTER)
             && view.active_overlay.is_none()
             && view.active_popover.is_none()
+    }
+
+    fn has_active_selected_group(&self) -> bool {
+        let (Some(rule_id), Some(idx)) = (
+            self.ui.selected_rule_id.as_deref(),
+            self.ui.selected_group_index,
+        ) else {
+            return false;
+        };
+        self.shared
+            .read()
+            .config
+            .rules
+            .iter()
+            .find(|r| r.id == rule_id)
+            .is_some_and(|r| r.kind == RuleKind::Regex && idx < r.group_styles.len())
+    }
+
+    fn active_focused_field(&self) -> Option<EditField> {
+        let field = self.ui.focused_field?;
+        if field.is_group_field() && !self.has_active_selected_group() {
+            return None;
+        }
+        Some(field)
     }
 }
 
@@ -611,7 +945,7 @@ impl UiPlugin for HighlighterUiPlugin {
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
-        Self::tab_is_interactive(view) && self.ui.focused_field.is_some()
+        Self::tab_is_interactive(view) && self.active_focused_field().is_some()
     }
 
     fn on_activate(
@@ -684,6 +1018,10 @@ impl UiPlugin for HighlighterUiPlugin {
                     HighlighterKey::FieldFg.key(),
                     HighlighterKey::FieldBg.key(),
                     HighlighterKey::FieldPriority.key(),
+                    HighlighterKey::FieldGroupStyles.key(),
+                    "capture",
+                    "group",
+                    "section",
                 ]),
         ];
         if let Some(st) = self.shared.try_read() {
@@ -765,7 +1103,12 @@ impl UiPlugin for HighlighterUiPlugin {
         if view.active_overlay.is_some() || view.active_popover.is_some() {
             return None;
         }
-        let field = self.ui.focused_field?;
+        let Some(field) = self.active_focused_field() else {
+            if self.ui.focused_field.is_some_and(EditField::is_group_field) {
+                self.ui.focused_field = None;
+            }
+            return None;
+        };
         let rule_id = self.ui.selected_rule_id.clone()?;
         self.sync_field_from_rule(&rule_id, field);
 
@@ -777,10 +1120,11 @@ impl UiPlugin for HighlighterUiPlugin {
                     return Some(vec![HostAction::NotifyPluginUi]);
                 }
                 "tab" => {
+                    let has_group = self.has_active_selected_group();
                     let next = if keystroke.modifiers.shift {
-                        field.prev()
+                        field.prev(has_group)
                     } else {
-                        field.next()
+                        field.next(has_group)
                     };
                     self.ui.focused_field = Some(next);
                     self.sync_field_from_rule(&rule_id, next);
@@ -791,11 +1135,11 @@ impl UiPlugin for HighlighterUiPlugin {
         }
 
         let outcome = match field {
-            EditField::Name | EditField::Pattern => self
+            EditField::Name | EditField::Pattern | EditField::GroupSelector => self
                 .ui
                 .edit_for_mut(field)
                 .handle_keystroke(keystroke, cx, false),
-            EditField::FgHex | EditField::BgHex => {
+            EditField::FgHex | EditField::BgHex | EditField::GroupFgHex | EditField::GroupBgHex => {
                 let edit = self.ui.edit_for_mut(field);
                 let out =
                     edit.handle_keystroke_with_filter(keystroke, cx, false, is_hex_input_char);
@@ -814,7 +1158,10 @@ impl UiPlugin for HighlighterUiPlugin {
                     && !keystroke.modifiers.alt
                     && !keystroke.modifiers.function
                     && keystroke.key == "space"
-                    && matches!(field, EditField::Name | EditField::Pattern)
+                    && matches!(
+                        field,
+                        EditField::Name | EditField::Pattern | EditField::GroupSelector
+                    )
                     && self.ui.edit_for_mut(field).insert_str(" ")
                 {
                     return Some(self.commit_edit_field(&rule_id, field));
@@ -828,7 +1175,7 @@ impl UiPlugin for HighlighterUiPlugin {
         if !Self::tab_is_interactive(view) {
             return None;
         }
-        let field = self.ui.focused_field?;
+        let field = self.active_focused_field()?;
         self.ui.edit_for(field).copy_text(false)
     }
 
@@ -840,7 +1187,7 @@ impl UiPlugin for HighlighterUiPlugin {
         if !Self::tab_is_interactive(view) {
             return None;
         }
-        let field = self.ui.focused_field?;
+        let field = self.active_focused_field()?;
         self.insert_text_into_field(field, text)
     }
 
@@ -852,7 +1199,7 @@ impl UiPlugin for HighlighterUiPlugin {
         if !Self::tab_is_interactive(view) {
             return None;
         }
-        let field = self.ui.focused_field?;
+        let field = self.active_focused_field()?;
         self.insert_text_into_field(field, text)
     }
 }
@@ -1065,5 +1412,161 @@ mod tests {
                 .unwrap();
             assert_eq!(rule.name, "");
         }
+    }
+
+    #[test]
+    fn ui_capture_group_crud_editing_and_live_engine_refresh_work() {
+        let shared = Arc::new(RwLock::new(SharedHighlighterState {
+            active: true,
+            config: HighlighterConfig::default(),
+        }));
+        let engine = Arc::new(HighlighterEngine::new(true, &default_preset_rules()));
+        let mut ui = HighlighterUiPlugin {
+            shared,
+            engine: Arc::clone(&engine),
+            ui: HighlighterUiState::default(),
+        };
+
+        // Add a custom regex rule with two named capture groups
+        ui.apply_message(HighlighterMessage::AddRule);
+        let rule_id = ui.ui.selected_rule_id.clone().unwrap();
+        ui.apply_message(HighlighterMessage::SetRuleKind {
+            id: rule_id.clone(),
+            kind: RuleKind::Regex,
+        });
+        ui.apply_message(HighlighterMessage::ClearField(EditField::Pattern));
+        ui.insert_text_into_field(EditField::Pattern, r"(?P<key>[a-z]+)=(?P<val>\d+)");
+        ui.apply_message(HighlighterMessage::SetRuleFg {
+            id: rule_id.clone(),
+            color: None,
+        });
+        ui.apply_message(HighlighterMessage::ToggleRuleBold(rule_id.clone()));
+
+        // Add first group: auto-detects `key`
+        let rev_before = engine.revision();
+        ui.apply_message(HighlighterMessage::AddGroupStyle(rule_id.clone()));
+        assert!(engine.revision() > rev_before);
+        assert_eq!(ui.ui.selected_group_index, Some(0));
+        assert_eq!(ui.ui.group_selector_edit.text(), "key");
+
+        // Add second group: auto-detects `val`
+        ui.apply_message(HighlighterMessage::AddGroupStyle(rule_id.clone()));
+        assert_eq!(ui.ui.selected_group_index, Some(1));
+        assert_eq!(ui.ui.group_selector_edit.text(), "val");
+
+        // Edit group 1 color via hex input and toggle bold/italic/underline
+        ui.apply_message(HighlighterMessage::ClearField(EditField::GroupFgHex));
+        ui.insert_text_into_field(EditField::GroupFgHex, "#4ADE80");
+        ui.apply_message(HighlighterMessage::ToggleGroupBold {
+            id: rule_id.clone(),
+            index: 1,
+        });
+        ui.apply_message(HighlighterMessage::ToggleGroupItalic {
+            id: rule_id.clone(),
+            index: 1,
+        });
+        ui.apply_message(HighlighterMessage::ToggleGroupUnderline {
+            id: rule_id.clone(),
+            index: 1,
+        });
+
+        // Verify live engine immediately highlights both sections distinctly
+        let mut spans = Vec::new();
+        engine.highlight_row("retries=42", None, &mut spans);
+        assert_eq!(spans.len(), 2);
+        assert_eq!((spans[0].start_col, spans[0].end_col), (0, 7));
+        assert_eq!((spans[1].start_col, spans[1].end_col), (8, 10));
+        assert_eq!(spans[1].style.fg, Some(RgbColor::new(0x4A, 0xDE, 0x80)));
+        assert!(spans[1].style.bold && spans[1].style.italic && spans[1].style.underline);
+
+        // Select group 0, edit selector via SetGroupSelector, then remove group 0
+        ui.apply_message(HighlighterMessage::SelectGroupStyle(Some(0)));
+        assert_eq!(ui.ui.group_selector_edit.text(), "key");
+        ui.apply_message(HighlighterMessage::SetGroupSelector {
+            id: rule_id.clone(),
+            index: 0,
+            group: "1".to_string(),
+        });
+        assert_eq!(ui.ui.group_selector_edit.text(), "1");
+
+        ui.apply_message(HighlighterMessage::RemoveGroupStyle {
+            id: rule_id.clone(),
+            index: 0,
+        });
+        assert_eq!(ui.ui.selected_group_index, None);
+        let guard = ui.shared.read();
+        let rule = guard.config.rules.iter().find(|r| r.id == rule_id).unwrap();
+        assert_eq!(rule.group_styles.len(), 1);
+        assert_eq!(rule.group_styles[0].group, "val");
+    }
+
+    #[test]
+    fn switching_regex_to_keyword_clears_group_selection_and_hidden_focus() {
+        let shared = Arc::new(RwLock::new(SharedHighlighterState {
+            active: true,
+            config: HighlighterConfig::default(),
+        }));
+        let engine = Arc::new(HighlighterEngine::new(true, &default_preset_rules()));
+        let mut ui = HighlighterUiPlugin {
+            shared,
+            engine,
+            ui: HighlighterUiState::default(),
+        };
+
+        // Select Unix Permissions (a Regex rule with built-in capture groups) and expand group 0
+        let perm_id = "preset.perm.unix".to_string();
+        ui.apply_message(HighlighterMessage::SelectRule(Some(perm_id.clone())));
+        ui.apply_message(HighlighterMessage::SelectGroupStyle(Some(0)));
+        ui.apply_message(HighlighterMessage::FocusField(Some(
+            EditField::GroupSelector,
+        )));
+        assert_eq!(ui.ui.selected_group_index, Some(0));
+        assert_eq!(ui.ui.focused_field, Some(EditField::GroupSelector));
+        assert!(ui.has_active_selected_group());
+        assert_eq!(ui.active_focused_field(), Some(EditField::GroupSelector));
+
+        // Switching Regex -> Keyword clears group selection & hidden group focus (while preserving group_styles)
+        ui.apply_message(HighlighterMessage::SetRuleKind {
+            id: perm_id.clone(),
+            kind: RuleKind::Keyword,
+        });
+        assert_eq!(ui.ui.selected_group_index, None);
+        assert_eq!(ui.ui.focused_field, None);
+        assert!(!ui.has_active_selected_group());
+        assert_eq!(ui.active_focused_field(), None);
+
+        // Focusing a group field while the rule is Keyword is rejected cleanly
+        ui.apply_message(HighlighterMessage::FocusField(Some(EditField::GroupFgHex)));
+        assert_eq!(ui.ui.focused_field, None);
+        assert_eq!(ui.active_focused_field(), None);
+
+        // Tab cycling from BgHex skips hidden group fields when rule is Keyword
+        assert_eq!(
+            EditField::BgHex.next(ui.has_active_selected_group()),
+            EditField::Name
+        );
+        assert_eq!(
+            EditField::Name.prev(ui.has_active_selected_group()),
+            EditField::BgHex
+        );
+
+        // Switching back to Regex preserves stored group_styles and allows re-selecting them
+        ui.apply_message(HighlighterMessage::SetRuleKind {
+            id: perm_id.clone(),
+            kind: RuleKind::Regex,
+        });
+        ui.apply_message(HighlighterMessage::SelectGroupStyle(Some(0)));
+        ui.apply_message(HighlighterMessage::FocusField(Some(EditField::Pattern)));
+        assert!(ui.has_active_selected_group());
+        assert_eq!(ui.active_focused_field(), Some(EditField::Pattern));
+
+        // Switching Regex -> Keyword again clears selected_group_index but preserves non-group focus (`Pattern`)
+        ui.apply_message(HighlighterMessage::SetRuleKind {
+            id: perm_id,
+            kind: RuleKind::Keyword,
+        });
+        assert_eq!(ui.ui.selected_group_index, None);
+        assert_eq!(ui.ui.focused_field, Some(EditField::Pattern));
+        assert_eq!(ui.active_focused_field(), Some(EditField::Pattern));
     }
 }

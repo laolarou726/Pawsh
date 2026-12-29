@@ -10,8 +10,9 @@
 //!   styles, foreground/background color swatch pills + hex input, priority stepper, add/delete)
 
 use crate::engine::{
-    CompileError, HighlightRule, HighlighterConfig, HighlighterEngine, PresetGroup, RuleKind,
-    build_col_map, is_preset_group_active, validate_rule_pattern,
+    CaptureGroupStyle, CompileError, HighlightRule, HighlighterConfig, HighlighterEngine,
+    PatternInspection, PresetGroup, RuleKind, build_col_map, inspect_rule_pattern,
+    is_preset_group_active,
 };
 use crate::i18n::HighlighterKey;
 use crate::{EditField, HighlighterMessage, HighlighterUiState, PLUGIN_ID};
@@ -41,8 +42,8 @@ const ACTIONS: PluginActions = PluginActions::new(PLUGIN_ID);
 const PREVIEW_LINES: &[&str] = &[
     "2026-06-15T12:34:56Z ERROR HTTP 502 from 10.0.4.21:8443 https://api.prod.internal/v1",
     "Last login: Mon Dec 28 20:45:09 2026 from [2001:db8::1]:443 status 200 OK",
-    "drwxr-xr-x 4 root root 4096 Dec 28 20:45 release_20261228.tar.gz // INFO DEBUG",
-    "-a----         2025/02/24     10:30           1024 WARN req=550e8400-e29b-41d4-a716-446655440000",
+    "drwxr-xr-x+ lrwxrwxrwx 4096 Dec 28 20:45 release_20261228.tar.gz // INFO DEBUG",
+    "darhsl -a-h--  2025/02/24     10:30  WARN req=550e8400-e29b-41d4-a716-446655440000",
     "@@ -42,3 +42,4 @@ fn deploy() // TRACE SUCCESS",
 ];
 
@@ -472,11 +473,26 @@ fn render_rule_card(
         }),
     );
 
-    let mut right_meta = div()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .gap(px(4.0))
+    let mut right_meta = div().flex().items_center().flex_shrink_0().gap(px(4.0));
+
+    if rule.kind == RuleKind::Regex && !rule.group_styles.is_empty() {
+        let mut dots = div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(2.0))
+            .mr(px(2.0));
+        for gs in rule.group_styles.iter().take(6) {
+            let dot_color = gs
+                .fg
+                .or(gs.bg)
+                .map_or(ct.text_muted, |c| rgb_to_hsla(c, 1.0));
+            dots = dots.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(dot_color));
+        }
+        right_meta = right_meta.child(dots);
+    }
+
+    right_meta = right_meta
         .child(
             Badge::new(kind_label, ct)
                 .tone(kind_tone)
@@ -648,15 +664,15 @@ fn render_rule_editor(
     let theme = view.theme.as_ref();
     let ct = &theme.components;
     let motion = view.effective_motion();
-    let live_err = compile_err.map(|e| e.message.clone()).or_else(|| {
-        validate_rule_pattern(
-            &rule.pattern,
-            rule.kind,
-            rule.case_insensitive,
-            rule.whole_word,
-        )
-        .err()
-    });
+    let inspection = inspect_rule_pattern(
+        &rule.pattern,
+        rule.kind,
+        rule.case_insensitive,
+        rule.whole_word,
+    );
+    let live_err = compile_err
+        .map(|e| e.message.clone())
+        .or_else(|| inspection.error.clone());
 
     let name_focused = ui.focused_field == Some(EditField::Name);
     let pattern_focused = ui.focused_field == Some(EditField::Pattern);
@@ -845,6 +861,7 @@ fn render_rule_editor(
             hex_focused: fg_hex_focused,
             swatches: FG_SWATCHES,
             rule_id: &rule.id,
+            group_index: None,
             is_fg: true,
         },
         view,
@@ -866,6 +883,7 @@ fn render_rule_editor(
             hex_focused: bg_hex_focused,
             swatches: bg_swatches,
             rule_id: &rule.id,
+            group_index: None,
             is_fg: false,
         },
         view,
@@ -983,7 +1001,7 @@ fn render_rule_editor(
         );
     }
 
-    editor
+    editor = editor
         .child(labeled_field(
             view.msg(HighlighterKey::FieldKind),
             div().w_full().min_w(px(0.0)).child(kind_control),
@@ -1000,13 +1018,508 @@ fn render_rule_editor(
             ct,
         ))
         .child(fg_section)
-        .child(bg_section)
+        .child(bg_section);
+
+    if rule.kind == RuleKind::Regex {
+        editor =
+            editor
+                .child(Divider::horizontal(ct).margin(1.0))
+                .child(render_capture_groups_section(
+                    rule,
+                    &inspection,
+                    ui,
+                    view,
+                    sink,
+                ));
+    }
+
+    editor
         .child(labeled_field(
             view.msg(HighlighterKey::FieldPriority),
             priority_row,
             ct,
         ))
         .into_any_element()
+}
+
+fn render_capture_groups_section(
+    rule: &HighlightRule,
+    inspection: &PatternInspection,
+    ui: &HighlighterUiState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+
+    let mut label_row = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_w(px(0.0))
+        .child(
+            div()
+                .text_size(ui_rem(11.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ct.text_muted)
+                .child(view.msg(HighlighterKey::FieldGroupStyles)),
+        );
+    if rule.group_styles.is_empty() {
+        label_row = label_row.child(
+            Badge::new(view.msg(HighlighterKey::GroupEmpty), ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        );
+    } else {
+        label_row = label_row.child(
+            Badge::new(rule.group_styles.len().to_string(), ct)
+                .tone(Tone::Accent)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    let add_group_btn = Button::new(
+        SharedString::from(format!("hl-add-group-{}", rule.id)),
+        view.msg(HighlighterKey::ActionAddGroup),
+        ct,
+    )
+    .variant(ButtonVariant::Subtle)
+    .size(ControlSize::Xs)
+    .icon(IconName::Plus)
+    .motion(motion)
+    .on_click(dispatch_msg(
+        sink,
+        HighlighterMessage::AddGroupStyle(rule.id.clone()),
+    ));
+
+    let header = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(label_row)
+        .child(add_group_btn);
+
+    let mut section = div().w_full().flex().flex_col().gap(px(6.0)).child(header);
+
+    if !rule.group_styles.is_empty() {
+        let mut list = div().w_full().flex().flex_col().gap(px(4.0));
+        for (idx, group) in rule.group_styles.iter().enumerate() {
+            let is_expanded = ui.selected_group_index == Some(idx);
+            list = list.child(render_capture_group_row(
+                rule,
+                idx,
+                group,
+                is_expanded,
+                inspection,
+                ui,
+                view,
+                sink,
+            ));
+        }
+        section = section.child(list);
+    }
+
+    section.into_any_element()
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "compact collapsible row renderer for a single CaptureGroupStyle"
+)]
+fn render_capture_group_row(
+    rule: &HighlightRule,
+    index: usize,
+    group: &CaptureGroupStyle,
+    is_expanded: bool,
+    inspection: &PatternInspection,
+    ui: &HighlighterUiState,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> AnyElement {
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let selector_valid =
+        !group.group.trim().is_empty() && inspection.matches_selector(&group.group);
+
+    let fg = group.fg.map_or(theme.term_fg, |c| rgb_to_hsla(c, 1.0));
+    let bg = group.bg.map_or(theme.term_bg, |c| rgb_to_hsla(c, 1.0));
+    let dot_color = group
+        .fg
+        .or(group.bg)
+        .map_or(ct.border_subtle, |c| rgb_to_hsla(c, 1.0));
+
+    let toggle_expand_cb = dispatch_msg(
+        sink,
+        HighlighterMessage::SelectGroupStyle(if is_expanded { None } else { Some(index) }),
+    );
+    let chevron_cb = dispatch_msg(
+        sink,
+        HighlighterMessage::SelectGroupStyle(if is_expanded { None } else { Some(index) }),
+    );
+    let remove_cb = dispatch_msg(
+        sink,
+        HighlighterMessage::RemoveGroupStyle {
+            id: rule.id.clone(),
+            index,
+        },
+    );
+
+    let mono_font: SharedString = view.terminal_settings.font_family.clone().into();
+    let display_selector = if group.group.trim().is_empty() {
+        "?".to_string()
+    } else if group.group.trim().chars().all(|c| c.is_ascii_digit()) {
+        format!("${}", group.group.trim())
+    } else {
+        group.group.clone()
+    };
+
+    let selector_pill = div()
+        .min_w_0()
+        .max_w(ui_rem(148.0))
+        .px(px(6.0))
+        .py(px(1.0))
+        .rounded(px(ct.radius_xs))
+        .bg(bg)
+        .border_1()
+        .border_color(ct.border_subtle)
+        .font_family(mono_font)
+        .text_size(ui_rem(10.5))
+        .text_color(fg)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .truncate()
+        .when(group.bold, |d| d.font_weight(FontWeight::BOLD))
+        .when(group.italic, Styled::italic)
+        .when(group.underline, Styled::underline)
+        .child(display_selector);
+
+    let mut style_flags = div().flex().items_center().flex_shrink_0().gap(px(3.0));
+    if group.bold {
+        style_flags = style_flags.child(
+            Badge::new("B", ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        );
+    }
+    if group.italic {
+        style_flags = style_flags.child(
+            Badge::new("I", ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        );
+    }
+    if group.underline {
+        style_flags = style_flags.child(
+            Badge::new("U", ct)
+                .tone(Tone::Neutral)
+                .size(ControlSize::Xs),
+        );
+    }
+
+    let hover_bg = ct.control_hover;
+    let radius_xs = ct.radius_xs;
+    let mut right_actions = div().flex().items_center().flex_shrink_0().gap(px(3.0));
+    if !selector_valid {
+        right_actions = right_actions.child(
+            StatusDot::from_tone(Tone::Danger, ct)
+                .size(6.0)
+                .motion(motion),
+        );
+    }
+    right_actions = right_actions
+        .child(
+            IconButton::new(
+                SharedString::from(format!("hl-group-expand-{}-{index}", rule.id)),
+                IconName::ChevronRight,
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .box_size(20.0)
+            .icon_size(ICON_SM)
+            .rotate_deg(if is_expanded { 90.0 } else { 0.0 })
+            .animate_rotation(true)
+            .active(is_expanded)
+            .motion(motion)
+            .on_click(chevron_cb),
+        )
+        .child(
+            IconButton::new(
+                SharedString::from(format!("hl-group-del-{}-{index}", rule.id)),
+                IconName::Trash,
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .danger_hover(true)
+            .box_size(20.0)
+            .icon_size(ICON_SM)
+            .tooltip(view.msg(HighlighterKey::TooltipRemoveGroup))
+            .motion(motion)
+            .on_click(remove_cb),
+        );
+
+    let summary_row = div()
+        .w_full()
+        .px(px(6.0))
+        .py(px(4.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(6.0))
+        .child(with_hover_motion(
+            SharedString::from(format!("hl-group-hover-{}-{index}", rule.id)),
+            true,
+            &motion,
+            {
+                let row_id = SharedString::from(format!("hl-group-row-{}-{index}", rule.id));
+                let border_subtle = ct.border_subtle;
+                move |hover_t| {
+                    div()
+                        .id(row_id)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .min_w_0()
+                        .flex_1()
+                        .px(px(4.0))
+                        .py(px(2.0))
+                        .rounded(px(radius_xs))
+                        .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| toggle_expand_cb(window, cx))
+                        .child(
+                            div()
+                                .w(px(9.0))
+                                .h(px(9.0))
+                                .rounded_full()
+                                .flex_shrink_0()
+                                .bg(dot_color)
+                                .border_1()
+                                .border_color(border_subtle),
+                        )
+                        .child(selector_pill)
+                        .child(style_flags)
+                }
+            },
+        ))
+        .child(right_actions);
+
+    let mut container = div()
+        .w_full()
+        .rounded(px(ct.radius_sm))
+        .border_1()
+        .border_color(if !selector_valid {
+            ct.danger_border()
+        } else if is_expanded {
+            ct.border_overlay
+        } else {
+            ct.border_subtle
+        })
+        .bg(if is_expanded { ct.elevated } else { ct.surface })
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(summary_row);
+
+    if is_expanded {
+        let selector_fallback;
+        let selector_state = if ui.group_selector_edit.text() == group.group {
+            &ui.group_selector_edit
+        } else {
+            selector_fallback = TextEditState::new(group.group.clone());
+            &selector_fallback
+        };
+
+        let selector_input = TextInput::from_state(
+            SharedString::from(format!("hl-group-selector-{index}")),
+            selector_state,
+            ct,
+        )
+        .placeholder(view.msg(HighlighterKey::PlaceholderGroupTarget))
+        .focused(ui.focused_field == Some(EditField::GroupSelector))
+        .invalid(!selector_valid)
+        .monospace(true)
+        .size(ControlSize::Xs)
+        .clear_icon(IconName::Close)
+        .motion(motion)
+        .on_focus(dispatch_msg(
+            sink,
+            HighlighterMessage::FocusField(Some(EditField::GroupSelector)),
+        ))
+        .on_clear(dispatch_msg(
+            sink,
+            HighlighterMessage::ClearField(EditField::GroupSelector),
+        ))
+        .on_selection_change(dispatch_selection(sink, EditField::GroupSelector));
+
+        let mut selector_col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(selector_input);
+
+        if !inspection.capture_groups.is_empty() && inspection.capture_groups.len() <= 10 {
+            let mut pick_row = div().flex().items_center().flex_wrap().gap(px(4.0));
+            for (cand_idx, cand) in inspection.capture_groups.iter().enumerate() {
+                let sel = cand.selector();
+                let active = group.group.trim() == sel;
+                let label = cand
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("${}", cand.index));
+                pick_row = pick_row.child(
+                    Chip::new(
+                        SharedString::from(format!("hl-group-pick-{index}-{cand_idx}")),
+                        label,
+                        ct,
+                    )
+                    .active(active)
+                    .bordered(true)
+                    .size(ControlSize::Xs)
+                    .motion(motion)
+                    .on_click(dispatch_msg(
+                        sink,
+                        HighlighterMessage::SetGroupSelector {
+                            id: rule.id.clone(),
+                            index,
+                            group: sel,
+                        },
+                    )),
+                );
+            }
+            selector_col = selector_col.child(pick_row);
+        }
+
+        let group_style_row = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(5.0))
+            .child(
+                Chip::new(
+                    SharedString::from(format!("hl-group-bold-{index}")),
+                    view.msg(HighlighterKey::StyleBold),
+                    ct,
+                )
+                .active(group.bold)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    HighlighterMessage::ToggleGroupBold {
+                        id: rule.id.clone(),
+                        index,
+                    },
+                )),
+            )
+            .child(
+                Chip::new(
+                    SharedString::from(format!("hl-group-italic-{index}")),
+                    view.msg(HighlighterKey::StyleItalic),
+                    ct,
+                )
+                .active(group.italic)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    HighlighterMessage::ToggleGroupItalic {
+                        id: rule.id.clone(),
+                        index,
+                    },
+                )),
+            )
+            .child(
+                Chip::new(
+                    SharedString::from(format!("hl-group-underline-{index}")),
+                    view.msg(HighlighterKey::StyleUnderline),
+                    ct,
+                )
+                .active(group.underline)
+                .bordered(true)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch_msg(
+                    sink,
+                    HighlighterMessage::ToggleGroupUnderline {
+                        id: rule.id.clone(),
+                        index,
+                    },
+                )),
+            );
+
+        let hex_placeholder = view.msg(HighlighterKey::PlaceholderHex);
+        let group_fg_section = render_color_picker_row(
+            ColorPickerArgs {
+                prefix: "group-fg",
+                label: view.msg(HighlighterKey::FieldFg),
+                clear_label: view.msg(HighlighterKey::ActionClearColor),
+                hex_placeholder: hex_placeholder.clone(),
+                current: group.fg,
+                hex_edit: &ui.group_fg_hex_edit,
+                hex_focused: ui.focused_field == Some(EditField::GroupFgHex),
+                swatches: FG_SWATCHES,
+                rule_id: &rule.id,
+                group_index: Some(index),
+                is_fg: true,
+            },
+            view,
+            sink,
+        );
+        let bg_swatches = if theme.palette.is_light {
+            BG_SWATCHES_LIGHT
+        } else {
+            BG_SWATCHES_DARK
+        };
+        let group_bg_section = render_color_picker_row(
+            ColorPickerArgs {
+                prefix: "group-bg",
+                label: view.msg(HighlighterKey::FieldBg),
+                clear_label: view.msg(HighlighterKey::ActionClearColor),
+                hex_placeholder,
+                current: group.bg,
+                hex_edit: &ui.group_bg_hex_edit,
+                hex_focused: ui.focused_field == Some(EditField::GroupBgHex),
+                swatches: bg_swatches,
+                rule_id: &rule.id,
+                group_index: Some(index),
+                is_fg: false,
+            },
+            view,
+            sink,
+        );
+
+        container = container.child(Divider::horizontal(ct).margin(0.0)).child(
+            div()
+                .w_full()
+                .px(px(8.0))
+                .py(px(7.0))
+                .flex()
+                .flex_col()
+                .gap(px(7.0))
+                .child(labeled_field(
+                    view.msg(HighlighterKey::FieldGroupTarget),
+                    selector_col,
+                    ct,
+                ))
+                .child(labeled_field(
+                    view.msg(HighlighterKey::FieldStyle),
+                    group_style_row,
+                    ct,
+                ))
+                .child(group_fg_section)
+                .child(group_bg_section),
+        );
+    }
+
+    container.into_any_element()
 }
 
 struct ColorPickerArgs<'a> {
@@ -1019,7 +1532,36 @@ struct ColorPickerArgs<'a> {
     hex_focused: bool,
     swatches: &'a [RgbColor],
     rule_id: &'a str,
+    group_index: Option<usize>,
     is_fg: bool,
+}
+
+fn color_picker_msg(
+    rule_id: &str,
+    group_index: Option<usize>,
+    is_fg: bool,
+    color: Option<RgbColor>,
+) -> HighlighterMessage {
+    match (group_index, is_fg) {
+        (None, true) => HighlighterMessage::SetRuleFg {
+            id: rule_id.to_string(),
+            color,
+        },
+        (None, false) => HighlighterMessage::SetRuleBg {
+            id: rule_id.to_string(),
+            color,
+        },
+        (Some(index), true) => HighlighterMessage::SetGroupFg {
+            id: rule_id.to_string(),
+            index,
+            color,
+        },
+        (Some(index), false) => HighlighterMessage::SetGroupBg {
+            id: rule_id.to_string(),
+            index,
+            color,
+        },
+    }
 }
 
 fn render_color_picker_row(
@@ -1038,17 +1580,7 @@ fn render_color_picker_row(
         .gap(px(5.0));
 
     // Clear ("None") chip
-    let clear_msg = if args.is_fg {
-        HighlighterMessage::SetRuleFg {
-            id: args.rule_id.to_string(),
-            color: None,
-        }
-    } else {
-        HighlighterMessage::SetRuleBg {
-            id: args.rule_id.to_string(),
-            color: None,
-        }
-    };
+    let clear_msg = color_picker_msg(args.rule_id, args.group_index, args.is_fg, None);
     row = row.child(
         Chip::new(
             SharedString::from(format!("hl-{}-none", args.prefix)),
@@ -1065,17 +1597,7 @@ fn render_color_picker_row(
     // Curated swatches (ControlSize::Xs = 22px, matching Chip::Xs & TextInput::Xs)
     for (i, &swatch) in args.swatches.iter().enumerate() {
         let selected = args.current == Some(swatch);
-        let msg = if args.is_fg {
-            HighlighterMessage::SetRuleFg {
-                id: args.rule_id.to_string(),
-                color: Some(swatch),
-            }
-        } else {
-            HighlighterMessage::SetRuleBg {
-                id: args.rule_id.to_string(),
-                color: Some(swatch),
-            }
-        };
+        let msg = color_picker_msg(args.rule_id, args.group_index, args.is_fg, Some(swatch));
         row = row.child(
             SwatchPill::new((args.prefix, i), rgb_to_hsla(swatch, 1.0), selected, ct)
                 .size(ControlSize::Xs)
@@ -1086,10 +1608,11 @@ fn render_color_picker_row(
     }
 
     // Inline hex input box (ControlSize::Xs = 22px) with live color preview dot
-    let focus_field = if args.is_fg {
-        EditField::FgHex
-    } else {
-        EditField::BgHex
+    let focus_field = match (args.group_index.is_some(), args.is_fg) {
+        (false, true) => EditField::FgHex,
+        (false, false) => EditField::BgHex,
+        (true, true) => EditField::GroupFgHex,
+        (true, false) => EditField::GroupBgHex,
     };
     let hex_str = args.hex_edit.text();
     let parsed_hex = RgbColor::from_hex(hex_str).ok();
