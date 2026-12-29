@@ -302,3 +302,19 @@ sftp-notice-chown = Updated owner of { $name } to { $uid }:{ $gid }
 sftp-notice-copied = Copied to { $dst } ({ $method })
 sftp-notice-archived = Created archive { $path }
 sftp-notice-extracted = Extracted archive into { $dest }
+
+# Multi-Selection & Batch Operations
+sftp-selection-count = { $count } selected
+sftp-action-select_all = Select All
+sftp-action-clear_selection = Clear Selection
+sftp-action-delete_count = Delete ({ $count })
+sftp-action-download_count = Download ({ $count })
+sftp-action-upload_count = Upload ({ $count })
+sftp-delete-modal-title_single = Delete Item
+sftp-delete-modal-title_batch = Delete { $count } Items
+sftp-delete-batch_prompt = Permanently delete { $count } selected items?
+sftp-delete-dir_recursive_note = Selected folders and all of their contents will be permanently deleted.
+sftp-delete-more_items = +{ $count } more
+sftp-notice-deleted_batch = Deleted { $count } items
+sftp-notice-delete_partial = Deleted { $deleted }, failed { $failed }: { $detail }
+sftp-error-delete_batch_failed = Failed to delete { $failed } items: { $detail }

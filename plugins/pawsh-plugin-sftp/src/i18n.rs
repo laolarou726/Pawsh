@@ -298,6 +298,22 @@ pawsh_core::define_catalog! {
         NoticeCopied => "notice.copied" (fn notice_copied(dst, method)),
         NoticeArchived => "notice.archived" (fn notice_archived(path)),
         NoticeExtracted => "notice.extracted" (fn notice_extracted(dest)),
+
+        // Multi-Selection & Batch Operations
+        SelectionCount => "selection.count" (fn selection_count(count)),
+        ActionSelectAll => "action.select_all",
+        ActionClearSelection => "action.clear_selection",
+        ActionDeleteCount => "action.delete_count" (fn action_delete_count(count)),
+        ActionDownloadCount => "action.download_count" (fn action_download_count(count)),
+        ActionUploadCount => "action.upload_count" (fn action_upload_count(count)),
+        DeleteModalTitleSingle => "delete.modal.title_single",
+        DeleteModalTitleBatch => "delete.modal.title_batch" (fn delete_modal_title_batch(count)),
+        DeleteBatchPrompt => "delete.batch_prompt" (fn delete_batch_prompt(count)),
+        DeleteDirRecursiveNote => "delete.dir_recursive_note",
+        DeleteMoreItems => "delete.more_items" (fn delete_more_items(count)),
+        NoticeDeletedBatch => "notice.deleted_batch" (fn notice_deleted_batch(count)),
+        NoticeDeletePartial => "notice.delete_partial" (fn notice_delete_partial(deleted, failed, detail)),
+        ErrorDeleteBatchFailed => "error.delete_batch_failed" (fn error_delete_batch_failed(failed, detail)),
     }
 }
 

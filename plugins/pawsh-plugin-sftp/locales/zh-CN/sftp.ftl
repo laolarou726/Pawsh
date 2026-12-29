@@ -292,3 +292,19 @@ sftp-notice-chown = 已将 { $name } 的所有者更新为 { $uid }:{ $gid }
 sftp-notice-copied = 已复制到 { $dst }（{ $method }）
 sftp-notice-archived = 已创建归档 { $path }
 sftp-notice-extracted = 已解压归档至 { $dest }
+
+# Multi-Selection & Batch Operations
+sftp-selection-count = 已选 { $count } 项
+sftp-action-select_all = 全选
+sftp-action-clear_selection = 取消选择
+sftp-action-delete_count = 删除 ({ $count })
+sftp-action-download_count = 下载 ({ $count })
+sftp-action-upload_count = 上传 ({ $count })
+sftp-delete-modal-title_single = 删除项目
+sftp-delete-modal-title_batch = 删除 { $count } 个项目
+sftp-delete-batch_prompt = 确定永久删除已选的 { $count } 个项目？
+sftp-delete-dir_recursive_note = 所选文件夹及其包含的全部内容将被永久删除。
+sftp-delete-more_items = 另有 { $count } 项
+sftp-notice-deleted_batch = 已删除 { $count } 个项目
+sftp-notice-delete_partial = 已删除 { $deleted } 项，失败 { $failed } 项：{ $detail }
+sftp-error-delete_batch_failed = 删除 { $failed } 项失败：{ $detail }

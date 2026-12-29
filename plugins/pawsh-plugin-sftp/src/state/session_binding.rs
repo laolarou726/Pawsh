@@ -399,6 +399,9 @@ impl SftpSharedState {
                     pane.snap.connection = SftpConnectionState::Disconnected;
                     pane.snap.remote_entries.clear();
                     pane.snap.bookmarks.clear();
+                    pane.clear_remote_selection();
+                    pane.clear_pending_delete();
+                    pane.close_context_menu();
                     keys_to_cancel_conflicts.push(key);
                     changed = true;
                 }
@@ -406,10 +409,8 @@ impl SftpSharedState {
             if changed {
                 let any_preview = guard.values().any(|p| p.snap.preview.is_some());
                 self.has_open_preview.store(any_preview, Ordering::Release);
-                let any_modal = guard
-                    .values()
-                    .any(|p| p.snap.compare.is_some() || p.snap.operation_dialog.is_some());
-                self.has_open_modal.store(any_modal, Ordering::Release);
+                Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+                Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
             }
         }
         for key in keys_to_cancel_conflicts {

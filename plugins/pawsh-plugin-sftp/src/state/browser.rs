@@ -5,6 +5,7 @@ use super::types::InputEditOp;
 use super::types::RemoteDragPayload;
 use super::types::SftpActiveInput;
 use super::types::SftpConfig;
+use super::types::SftpContextMenuState;
 use super::types::SftpInstanceKey;
 use super::types::SftpSessionPane;
 use super::types::SortColumn;
@@ -18,6 +19,10 @@ use crate::conflict::next_conflict_policy;
 use crate::i18n::SftpKey;
 use crate::local_fs::normalize_local_path;
 use crate::local_fs::normalize_local_path_buf;
+use crate::selection::{
+    SelectionModifiers, SftpPaneFocus, apply_click_selection, apply_right_click_selection,
+    apply_select_all, is_selectable_local_entry, is_selectable_remote_entry,
+};
 use crate::transfers::normalize_remote_path;
 use crate::transfers::parse_octal_mode;
 use crate::transfers::remote_parent_path;
@@ -27,6 +32,7 @@ use pawsh_ssh::SftpDirEntry;
 use pawsh_ssh::join_remote_path;
 use pawsh_ui::TextEditOutcome;
 use pawsh_ui::TextEditState;
+use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -58,9 +64,11 @@ impl SftpSharedState {
         let pane = guard
             .entry(key)
             .or_insert_with(|| SftpSessionPane::new(key, &cfg));
+        pane.close_context_menu();
         pane.snap.active_input = input.clone();
         pane.snap.input_edit = TextEditState::new(initial);
         pane.snap.input_buffer = pane.snap.input_edit.text().to_string();
+        Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
         if matches!(input, SftpActiveInput::None) {
             *self.focused_instance.write() = None;
             self.has_focused_input.store(false, Ordering::Release);
@@ -440,31 +448,564 @@ impl SftpSharedState {
         out
     }
 
-    pub fn select_remote(&self, key: SftpInstanceKey, path: String) {
-        if let Some(pane) = self.instances.write().get_mut(&key) {
-            pane.snap.selected_remote = Some(path);
-            pane.snap.pending_delete = None;
+    /// Returns the instance key currently displaying an open delete confirmation modal, if any.
+    pub fn open_delete_confirm_instance(&self) -> Option<SftpInstanceKey> {
+        self.find_open_delete_confirm_instance(|_| true)
+    }
+
+    /// Returns an instance key displaying an open delete confirmation modal that satisfies `pred`.
+    pub fn find_open_delete_confirm_instance(
+        &self,
+        mut pred: impl FnMut(SftpInstanceKey) -> bool,
+    ) -> Option<SftpInstanceKey> {
+        self.instances
+            .read()
+            .iter()
+            .find_map(|(&k, pane)| (!pane.snap.pending_delete.is_empty() && pred(k)).then_some(k))
+    }
+
+    /// Cancels any open delete confirmation modals owned by bound SFTP workspace tabs.
+    pub fn cancel_bound_tab_pending_deletes(&self) {
+        let mut changed = false;
+        {
+            let mut guard = self.instances.write();
+            for (&k, pane) in &mut *guard {
+                if matches!(k, SftpInstanceKey::BoundTab(_)) && !pane.snap.pending_delete.is_empty()
+                {
+                    pane.clear_pending_delete();
+                    changed = true;
+                }
+            }
+            if changed {
+                Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+            }
         }
+        if changed {
+            self.bump_revision();
+        }
+    }
+
+    /// Returns the instance key currently displaying an open right-click context menu, if any.
+    pub fn open_context_menu_instance(&self) -> Option<SftpInstanceKey> {
+        self.find_open_context_menu_instance(|_| true)
+    }
+
+    /// Returns an instance key displaying an open right-click context menu that satisfies `pred`.
+    pub fn find_open_context_menu_instance(
+        &self,
+        mut pred: impl FnMut(SftpInstanceKey) -> bool,
+    ) -> Option<SftpInstanceKey> {
+        self.instances
+            .read()
+            .iter()
+            .find_map(|(&k, pane)| (pane.snap.context_menu.is_some() && pred(k)).then_some(k))
+    }
+
+    /// Closes open right-click context menus on non-standalone workbench instances.
+    pub fn close_non_standalone_context_menus(&self) {
+        let mut changed = false;
+        {
+            let mut guard = self.instances.write();
+            for (&k, pane) in &mut *guard {
+                if !matches!(k, SftpInstanceKey::Standalone) && pane.snap.context_menu.is_some() {
+                    pane.close_context_menu();
+                    changed = true;
+                }
+            }
+            if changed {
+                Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+            }
+        }
+        if changed {
+            self.bump_revision();
+        }
+    }
+
+    /// Returns the instance key whose file list currently holds keyboard focus, if any.
+    pub fn focused_browser_instance(&self) -> Option<SftpInstanceKey> {
+        *self.focused_browser.read()
+    }
+
+    /// Focuses the file list of `key` (setting its active pane to `pane`).
+    pub fn focus_browser_pane(&self, key: SftpInstanceKey, pane_focus: SftpPaneFocus) {
+        let pane_changed = {
+            let mut guard = self.instances.write();
+            let cfg = self.config.read().clone();
+            let pane = guard
+                .entry(key)
+                .or_insert_with(|| SftpSessionPane::new(key, &cfg));
+            let changed = pane.snap.active_pane != pane_focus;
+            pane.snap.active_pane = pane_focus;
+            changed
+        };
+        let focus_changed = {
+            let mut fb = self.focused_browser.write();
+            let changed = *fb != Some(key);
+            *fb = Some(key);
+            self.has_focused_browser.store(true, Ordering::Release);
+            changed
+        };
+        if pane_changed || focus_changed {
+            self.bump_revision();
+        }
+    }
+
+    /// Releases keyboard focus for `key` (if it currently owns browser focus).
+    pub fn clear_browser_focus(&self, key: SftpInstanceKey) {
+        if !self.has_focused_browser.load(Ordering::Acquire) {
+            return;
+        }
+        let mut fb = self.focused_browser.write();
+        if *fb == Some(key) {
+            *fb = None;
+            self.has_focused_browser.store(false, Ordering::Release);
+        }
+    }
+
+    /// Releases keyboard focus regardless of which SFTP instance held it.
+    pub fn clear_all_browser_focus(&self) {
+        *self.focused_browser.write() = None;
+        self.has_focused_browser.store(false, Ordering::Release);
+    }
+
+    pub fn select_remote(&self, key: SftpInstanceKey, path: String) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            let valid = pane
+                .snap
+                .remote_entries
+                .iter()
+                .find(|e| e.path == path)
+                .map_or_else(
+                    || is_selectable_remote_entry(&path, &path),
+                    |e| is_selectable_remote_entry(&e.name, &e.path),
+                );
+            pane.close_context_menu();
+            pane.clear_pending_delete();
+            pane.snap.active_pane = SftpPaneFocus::Remote;
+            if valid {
+                pane.snap.selected_remotes.clear();
+                pane.snap.selected_remotes.insert(path.clone());
+                pane.snap.selected_remote = Some(path.clone());
+                pane.snap.remote_selection_anchor = Some(path);
+            }
+            Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    /// Applies Windows File Explorer click semantics (`Click`, `Ctrl/Cmd+Click`, `Shift+Click`,
+    /// `Ctrl+Shift+Click`) to a remote row.
+    pub fn click_remote_row(&self, key: SftpInstanceKey, path: &str, mods: SelectionModifiers) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.close_context_menu();
+            pane.clear_pending_delete();
+            pane.snap.active_pane = SftpPaneFocus::Remote;
+            // Sync legacy direct `selected_remote` mutation if present.
+            if pane.snap.selected_remotes.is_empty()
+                && let Some(prev) = pane.snap.selected_remote.clone()
+            {
+                pane.snap.selected_remotes.insert(prev);
+            }
+            let ordered = pane.snap.visible_selectable_remote_paths();
+            let target = path.to_string();
+            apply_click_selection(
+                &ordered,
+                &target,
+                mods,
+                &mut pane.snap.selected_remotes,
+                &mut pane.snap.selected_remote,
+                &mut pane.snap.remote_selection_anchor,
+            );
+            Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    /// Replaces the remote selection directly (used by marquee rubber-band selection).
+    pub fn set_remote_selection(
+        &self,
+        key: SftpInstanceKey,
+        paths: Vec<String>,
+        primary: Option<String>,
+        anchor: Option<String>,
+    ) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.close_context_menu();
+            pane.snap.active_pane = SftpPaneFocus::Remote;
+            let valid: HashSet<String> = pane
+                .snap
+                .remote_entries
+                .iter()
+                .filter(|e| is_selectable_remote_entry(&e.name, &e.path))
+                .map(|e| e.path.clone())
+                .collect();
+            pane.snap.selected_remotes = paths.into_iter().filter(|p| valid.contains(p)).collect();
+            pane.snap.selected_remote = primary
+                .filter(|p| pane.snap.selected_remotes.contains(p))
+                .or_else(|| {
+                    pane.snap
+                        .visible_selectable_remote_paths()
+                        .into_iter()
+                        .find(|p| pane.snap.selected_remotes.contains(p))
+                });
+            pane.snap.remote_selection_anchor = anchor
+                .filter(|a| valid.contains(a))
+                .or_else(|| pane.snap.selected_remote.clone());
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    pub fn select_all_remote(&self, key: SftpInstanceKey) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.close_context_menu();
+            pane.snap.active_pane = SftpPaneFocus::Remote;
+            let ordered = pane.snap.visible_selectable_remote_paths();
+            apply_select_all(
+                &ordered,
+                &mut pane.snap.selected_remotes,
+                &mut pane.snap.selected_remote,
+                &mut pane.snap.remote_selection_anchor,
+            );
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    pub fn clear_remote_selection(&self, key: SftpInstanceKey) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.close_context_menu();
+            pane.clear_remote_selection();
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
         self.bump_revision();
     }
 
     pub fn select_local(&self, key: SftpInstanceKey, path: PathBuf) {
-        if let Some(pane) = self.instances.write().get_mut(&key) {
-            pane.snap.selected_local = Some(path);
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            let valid = !pane.snap.local_showing_drives
+                && pane
+                    .snap
+                    .local_entries
+                    .iter()
+                    .find(|e| e.path == path)
+                    .map_or_else(
+                        || {
+                            let name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or_default();
+                            !name.is_empty() && is_selectable_local_entry(name, &path)
+                        },
+                        |e| is_selectable_local_entry(&e.name, &e.path),
+                    );
+            pane.close_context_menu();
+            pane.snap.active_pane = SftpPaneFocus::Local;
+            if valid {
+                pane.snap.selected_locals.clear();
+                pane.snap.selected_locals.insert(path.clone());
+                pane.snap.selected_local = Some(path.clone());
+                pane.snap.local_selection_anchor = Some(path);
+            }
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
         }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
         self.bump_revision();
     }
 
+    /// Applies Windows File Explorer click semantics (`Click`, `Ctrl/Cmd+Click`, `Shift+Click`,
+    /// `Ctrl+Shift+Click`) to a local row.
+    pub fn click_local_row(&self, key: SftpInstanceKey, path: &Path, mods: SelectionModifiers) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.close_context_menu();
+            pane.snap.active_pane = SftpPaneFocus::Local;
+            if pane.snap.selected_locals.is_empty()
+                && let Some(prev) = pane.snap.selected_local.clone()
+            {
+                pane.snap.selected_locals.insert(prev);
+            }
+            let ordered = pane.snap.visible_selectable_local_paths();
+            let target = path.to_path_buf();
+            apply_click_selection(
+                &ordered,
+                &target,
+                mods,
+                &mut pane.snap.selected_locals,
+                &mut pane.snap.selected_local,
+                &mut pane.snap.local_selection_anchor,
+            );
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    /// Replaces the local selection directly (used by marquee rubber-band selection).
+    pub fn set_local_selection(
+        &self,
+        key: SftpInstanceKey,
+        paths: Vec<PathBuf>,
+        primary: Option<PathBuf>,
+        anchor: Option<PathBuf>,
+    ) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.close_context_menu();
+            pane.snap.active_pane = SftpPaneFocus::Local;
+            if pane.snap.local_showing_drives {
+                pane.clear_local_selection();
+            } else {
+                let valid: HashSet<PathBuf> = pane
+                    .snap
+                    .local_entries
+                    .iter()
+                    .filter(|e| is_selectable_local_entry(&e.name, &e.path))
+                    .map(|e| e.path.clone())
+                    .collect();
+                pane.snap.selected_locals =
+                    paths.into_iter().filter(|p| valid.contains(p)).collect();
+                pane.snap.selected_local = primary
+                    .filter(|p| pane.snap.selected_locals.contains(p))
+                    .or_else(|| {
+                        pane.snap
+                            .visible_selectable_local_paths()
+                            .into_iter()
+                            .find(|p| pane.snap.selected_locals.contains(p))
+                    });
+                pane.snap.local_selection_anchor = anchor
+                    .filter(|a| valid.contains(a))
+                    .or_else(|| pane.snap.selected_local.clone());
+            }
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    pub fn select_all_local(&self, key: SftpInstanceKey) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.close_context_menu();
+            pane.snap.active_pane = SftpPaneFocus::Local;
+            let ordered = pane.snap.visible_selectable_local_paths();
+            apply_select_all(
+                &ordered,
+                &mut pane.snap.selected_locals,
+                &mut pane.snap.selected_local,
+                &mut pane.snap.local_selection_anchor,
+            );
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    pub fn clear_local_selection(&self, key: SftpInstanceKey) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.close_context_menu();
+            pane.clear_local_selection();
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        self.bump_revision();
+    }
+
+    /// Opens the right-click context menu in the remote pane, preserving multi-selection when
+    /// right-clicking an already-selected item or selecting the clicked item if unselected.
+    pub fn open_remote_context_menu(
+        &self,
+        key: SftpInstanceKey,
+        target_path: Option<String>,
+        anchor_x: f32,
+        anchor_y: f32,
+    ) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.snap.active_pane = SftpPaneFocus::Remote;
+            if pane.snap.selected_remotes.is_empty()
+                && let Some(prev) = pane.snap.selected_remote.clone()
+            {
+                pane.snap.selected_remotes.insert(prev);
+            }
+            match target_path {
+                Some(path) => {
+                    let ordered = pane.snap.visible_selectable_remote_paths();
+                    if !apply_right_click_selection(
+                        &ordered,
+                        &path,
+                        &mut pane.snap.selected_remotes,
+                        &mut pane.snap.selected_remote,
+                        &mut pane.snap.remote_selection_anchor,
+                    ) {
+                        // Ignore right-clicking non-selectable rows such as `..`.
+                        return;
+                    }
+                }
+                None => {
+                    pane.clear_remote_selection();
+                }
+            }
+            pane.snap.context_menu = Some(SftpContextMenuState {
+                pane: SftpPaneFocus::Remote,
+                anchor_x,
+                anchor_y,
+            });
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    /// Opens the right-click context menu in the local pane, preserving multi-selection when
+    /// right-clicking an already-selected item or selecting the clicked item if unselected.
+    pub fn open_local_context_menu(
+        &self,
+        key: SftpInstanceKey,
+        target_path: Option<PathBuf>,
+        anchor_x: f32,
+        anchor_y: f32,
+    ) {
+        let mut guard = self.instances.write();
+        if let Some(pane) = guard.get_mut(&key) {
+            pane.snap.active_pane = SftpPaneFocus::Local;
+            if pane.snap.selected_locals.is_empty()
+                && let Some(prev) = pane.snap.selected_local.clone()
+            {
+                pane.snap.selected_locals.insert(prev);
+            }
+            match target_path {
+                Some(path) => {
+                    let ordered = pane.snap.visible_selectable_local_paths();
+                    if !apply_right_click_selection(
+                        &ordered,
+                        &path,
+                        &mut pane.snap.selected_locals,
+                        &mut pane.snap.selected_local,
+                        &mut pane.snap.local_selection_anchor,
+                    ) {
+                        return;
+                    }
+                }
+                None => {
+                    pane.clear_local_selection();
+                }
+            }
+            pane.snap.context_menu = Some(SftpContextMenuState {
+                pane: SftpPaneFocus::Local,
+                anchor_x,
+                anchor_y,
+            });
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        drop(guard);
+        *self.focused_browser.write() = Some(key);
+        self.has_focused_browser.store(true, Ordering::Release);
+        self.bump_revision();
+    }
+
+    pub fn close_context_menu(&self, key: SftpInstanceKey) {
+        let mut changed = false;
+        {
+            let mut guard = self.instances.write();
+            if let Some(pane) = guard.get_mut(&key)
+                && pane.snap.context_menu.is_some()
+            {
+                pane.close_context_menu();
+                changed = true;
+            }
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+        }
+        if changed {
+            self.bump_revision();
+        }
+    }
+
     pub fn request_delete(&self, key: SftpInstanceKey, entry: SftpDirEntry) {
-        if let Some(pane) = self.instances.write().get_mut(&key) {
-            pane.snap.pending_delete = Some(entry);
+        self.request_delete_entries(key, vec![entry]);
+    }
+
+    /// Requests confirmation to delete all currently selected remote entries (1 or many).
+    pub fn request_delete_selected(&self, key: SftpInstanceKey) {
+        let entries: Vec<SftpDirEntry> = {
+            let guard = self.instances.read();
+            let Some(pane) = guard.get(&key) else {
+                return;
+            };
+            if !pane.snap.connection.is_connected() {
+                return;
+            }
+            pane.snap
+                .selected_remote_entries()
+                .into_iter()
+                .cloned()
+                .collect()
+        };
+        self.request_delete_entries(key, entries);
+    }
+
+    /// Stages one or more selectable remote entries for delete confirmation (deduplicating paths
+    /// and strictly excluding `.`, `..`, and `/`).
+    pub fn request_delete_entries(&self, key: SftpInstanceKey, entries: Vec<SftpDirEntry>) {
+        let mut seen = HashSet::with_capacity(entries.len());
+        let filtered: Vec<SftpDirEntry> = entries
+            .into_iter()
+            .filter(|e| is_selectable_remote_entry(&e.name, &e.path) && seen.insert(e.path.clone()))
+            .collect();
+        if filtered.is_empty() {
+            return;
+        }
+        {
+            let mut guard = self.instances.write();
+            if let Some(pane) = guard.get_mut(&key) {
+                pane.close_context_menu();
+                pane.snap.pending_delete = filtered;
+            }
+            Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
         }
         self.bump_revision();
     }
 
     pub fn cancel_delete(&self, key: SftpInstanceKey) {
-        if let Some(pane) = self.instances.write().get_mut(&key) {
-            pane.snap.pending_delete = None;
+        {
+            let mut guard = self.instances.write();
+            if let Some(pane) = guard.get_mut(&key) {
+                pane.clear_pending_delete();
+            }
+            Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
         }
         self.bump_revision();
     }

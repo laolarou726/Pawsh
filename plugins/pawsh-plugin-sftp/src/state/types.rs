@@ -7,6 +7,10 @@ use crate::compare::FolderCompareModalState;
 use crate::conflict::ConflictPromptId;
 use crate::i18n::SftpKey;
 use crate::preview::RemotePreviewState;
+use crate::selection::{
+    SelectionModifiers, SftpPaneFocus, is_selectable_local_entry, is_selectable_remote_entry,
+    prune_selection,
+};
 use crate::transfers::DEFAULT_MAX_PARALLEL_TRANSFERS;
 use crate::transfers::MAX_MAX_PARALLEL_TRANSFERS;
 use crate::transfers::MIN_MAX_PARALLEL_TRANSFERS;
@@ -35,6 +39,8 @@ use pawsh_ui::TextEditState;
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::HashMap;
+use std::collections::HashSet;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -390,6 +396,14 @@ pub struct DragOutState {
     pub last_staged_dir: Option<PathBuf>,
 }
 
+/// Open right-click context menu anchor for a file-browser pane.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SftpContextMenuState {
+    pub pane: SftpPaneFocus,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+}
+
 /// Immutable snapshot of an SFTP instance rendered by GPUI with zero lock holding.
 #[derive(Clone, Debug)]
 pub struct SftpInstanceSnapshot {
@@ -407,12 +421,18 @@ pub struct SftpInstanceSnapshot {
     pub local_loading: bool,
     pub local_error: Option<String>,
     pub selected_local: Option<PathBuf>,
+    pub selected_locals: HashSet<PathBuf>,
+    pub local_selection_anchor: Option<PathBuf>,
     pub remote_dir: String,
     pub remote_home: String,
     pub remote_entries: Vec<SftpDirEntry>,
     pub remote_loading: bool,
     pub remote_error: Option<String>,
     pub selected_remote: Option<String>,
+    pub selected_remotes: HashSet<String>,
+    pub remote_selection_anchor: Option<String>,
+    pub active_pane: SftpPaneFocus,
+    pub context_menu: Option<SftpContextMenuState>,
     pub search_query: String,
     pub sort_column: SortColumn,
     pub sort_ascending: bool,
@@ -421,7 +441,7 @@ pub struct SftpInstanceSnapshot {
     pub active_input: SftpActiveInput,
     pub input_buffer: String,
     pub input_edit: TextEditState,
-    pub pending_delete: Option<SftpDirEntry>,
+    pub pending_delete: Vec<SftpDirEntry>,
     pub status_banner: Option<(bool, String)>,
     pub remote_search: RemoteSearchState,
     pub bookmarks: Vec<HostBookmark>,
@@ -530,7 +550,104 @@ impl SftpInstanceSnapshot {
 
     pub fn selected_remote_entry(&self) -> Option<&SftpDirEntry> {
         let sel = self.selected_remote.as_deref()?;
-        self.remote_entries.iter().find(|e| e.path == sel)
+        self.remote_entries
+            .iter()
+            .find(|e| e.path == sel && is_selectable_remote_entry(&e.name, &e.path))
+    }
+
+    /// Returns `true` when `path` is currently part of the remote pane selection.
+    #[inline]
+    pub fn is_remote_selected(&self, path: &str) -> bool {
+        self.selected_remotes.contains(path) || self.selected_remote.as_deref() == Some(path)
+    }
+
+    /// Returns `true` when `path` is currently part of the local pane selection.
+    #[inline]
+    pub fn is_local_selected(&self, path: &Path) -> bool {
+        self.selected_locals.contains(path) || self.selected_local.as_deref() == Some(path)
+    }
+
+    /// Ordered visible remote paths eligible for multi-selection (excludes `.`, `..`, `/`).
+    pub fn visible_selectable_remote_paths(&self) -> Vec<String> {
+        self.visible_remote_entries()
+            .into_iter()
+            .filter(|e| is_selectable_remote_entry(&e.name, &e.path))
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    /// Ordered visible local paths eligible for multi-selection (excludes `.`, `..`, drives view).
+    pub fn visible_selectable_local_paths(&self) -> Vec<PathBuf> {
+        if self.local_showing_drives {
+            return Vec::new();
+        }
+        self.visible_local_entries()
+            .into_iter()
+            .filter(|e| is_selectable_local_entry(&e.name, &e.path))
+            .map(|e| e.path.clone())
+            .collect()
+    }
+
+    /// Returns all currently selected selectable remote entries in visible display order.
+    pub fn selected_remote_entries(&self) -> Vec<&SftpDirEntry> {
+        let visible: Vec<&SftpDirEntry> = self
+            .visible_remote_entries()
+            .into_iter()
+            .filter(|e| {
+                is_selectable_remote_entry(&e.name, &e.path) && self.is_remote_selected(&e.path)
+            })
+            .collect();
+        if !visible.is_empty() {
+            return visible;
+        }
+        if self.selected_remotes.is_empty() {
+            return self.selected_remote_entry().into_iter().collect();
+        }
+        Vec::new()
+    }
+
+    /// Number of currently selected selectable remote entries.
+    #[inline]
+    pub fn selected_remote_count(&self) -> usize {
+        self.selected_remote_entries().len()
+    }
+
+    /// Returns all currently selected selectable local entries in visible display order.
+    pub fn selected_local_entries(&self) -> Vec<&LocalEntry> {
+        if self.local_showing_drives {
+            return Vec::new();
+        }
+        self.visible_local_entries()
+            .into_iter()
+            .filter(|e| {
+                is_selectable_local_entry(&e.name, &e.path) && self.is_local_selected(&e.path)
+            })
+            .collect()
+    }
+
+    /// Returns all currently selected local paths (falls back to `selected_local` when mutated directly).
+    pub fn selected_local_paths(&self) -> Vec<PathBuf> {
+        if self.local_showing_drives {
+            return Vec::new();
+        }
+        let visible: Vec<PathBuf> = self
+            .selected_local_entries()
+            .into_iter()
+            .map(|e| e.path.clone())
+            .collect();
+        if !visible.is_empty() {
+            return visible;
+        }
+        if self.selected_locals.is_empty() {
+            return self.selected_local.iter().cloned().collect();
+        }
+        Vec::new()
+    }
+
+    /// Number of currently selected selectable local entries.
+    #[inline]
+    pub fn selected_local_count(&self) -> usize {
+        self.selected_local_paths().len()
     }
 
     pub fn current_dir_bookmark(&self) -> Option<&HostBookmark> {
@@ -634,12 +751,18 @@ impl SftpSessionPane {
                 local_loading: false,
                 local_error: None,
                 selected_local: None,
+                selected_locals: HashSet::new(),
+                local_selection_anchor: None,
                 remote_dir: "/".to_string(),
                 remote_home: "/".to_string(),
                 remote_entries: Vec::new(),
                 remote_loading: false,
                 remote_error: None,
                 selected_remote: None,
+                selected_remotes: HashSet::new(),
+                remote_selection_anchor: None,
+                active_pane: SftpPaneFocus::Remote,
+                context_menu: None,
                 search_query: String::new(),
                 sort_column: cfg.sort_column,
                 sort_ascending: cfg.sort_ascending,
@@ -648,7 +771,7 @@ impl SftpSessionPane {
                 active_input: SftpActiveInput::None,
                 input_buffer: String::new(),
                 input_edit: TextEditState::default(),
-                pending_delete: None,
+                pending_delete: Vec::new(),
                 status_banner: None,
                 remote_search: RemoteSearchState::default(),
                 bookmarks: Vec::new(),
@@ -728,6 +851,69 @@ impl SftpSessionPane {
             .collect();
     }
 
+    pub(crate) fn clear_remote_selection(&mut self) {
+        self.snap.selected_remote = None;
+        self.snap.selected_remotes.clear();
+        self.snap.remote_selection_anchor = None;
+    }
+
+    pub(crate) fn clear_local_selection(&mut self) {
+        self.snap.selected_local = None;
+        self.snap.selected_locals.clear();
+        self.snap.local_selection_anchor = None;
+    }
+
+    pub(crate) fn clear_pending_delete(&mut self) {
+        self.snap.pending_delete.clear();
+    }
+
+    pub(crate) fn close_context_menu(&mut self) {
+        self.snap.context_menu = None;
+    }
+
+    pub(crate) fn prune_remote_selection(&mut self) {
+        let ordered = self.snap.visible_selectable_remote_paths();
+        let valid: HashSet<String> = self
+            .snap
+            .remote_entries
+            .iter()
+            .filter(|e| is_selectable_remote_entry(&e.name, &e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        prune_selection(
+            &valid,
+            &ordered,
+            &mut self.snap.selected_remotes,
+            &mut self.snap.selected_remote,
+            &mut self.snap.remote_selection_anchor,
+        );
+        self.snap
+            .pending_delete
+            .retain(|entry| valid.contains(&entry.path));
+    }
+
+    pub(crate) fn prune_local_selection(&mut self) {
+        if self.snap.local_showing_drives {
+            self.clear_local_selection();
+            return;
+        }
+        let ordered = self.snap.visible_selectable_local_paths();
+        let valid: HashSet<PathBuf> = self
+            .snap
+            .local_entries
+            .iter()
+            .filter(|e| is_selectable_local_entry(&e.name, &e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        prune_selection(
+            &valid,
+            &ordered,
+            &mut self.snap.selected_locals,
+            &mut self.snap.selected_local,
+            &mut self.snap.local_selection_anchor,
+        );
+    }
+
     pub(super) fn sync_bookmarks(&mut self, cfg: &SftpConfig) {
         if let Some(label) = self.snap.connection.label() {
             self.snap.bookmarks = bookmarks_for_host(&cfg.bookmarks, label).to_vec();
@@ -803,6 +989,19 @@ pub enum SftpUiMsg {
         key: SftpInstanceKey,
         path: String,
     },
+    ClickRemoteRow {
+        key: SftpInstanceKey,
+        path: String,
+        modifiers: SelectionModifiers,
+    },
+    SelectAllRemote(SftpInstanceKey),
+    ClearRemoteSelection(SftpInstanceKey),
+    SetRemoteSelection {
+        key: SftpInstanceKey,
+        paths: Vec<String>,
+        primary: Option<String>,
+        anchor: Option<String>,
+    },
     RefreshLocal(SftpInstanceKey),
     NavigateLocal {
         key: SftpInstanceKey,
@@ -815,6 +1014,37 @@ pub enum SftpUiMsg {
         key: SftpInstanceKey,
         path: PathBuf,
     },
+    ClickLocalRow {
+        key: SftpInstanceKey,
+        path: PathBuf,
+        modifiers: SelectionModifiers,
+    },
+    SelectAllLocal(SftpInstanceKey),
+    ClearLocalSelection(SftpInstanceKey),
+    SetLocalSelection {
+        key: SftpInstanceKey,
+        paths: Vec<PathBuf>,
+        primary: Option<PathBuf>,
+        anchor: Option<PathBuf>,
+    },
+    OpenRemoteContextMenu {
+        key: SftpInstanceKey,
+        target_path: Option<String>,
+        anchor_x: f32,
+        anchor_y: f32,
+    },
+    OpenLocalContextMenu {
+        key: SftpInstanceKey,
+        target_path: Option<PathBuf>,
+        anchor_x: f32,
+        anchor_y: f32,
+    },
+    CloseContextMenu(SftpInstanceKey),
+    FocusBrowserPane {
+        key: SftpInstanceKey,
+        pane: SftpPaneFocus,
+    },
+    ClearBrowserFocus(SftpInstanceKey),
     UploadSelected(SftpInstanceKey),
     UploadPath {
         key: SftpInstanceKey,
@@ -841,6 +1071,7 @@ pub enum SftpUiMsg {
         key: SftpInstanceKey,
         entry: SftpDirEntry,
     },
+    RequestDeleteSelected(SftpInstanceKey),
     CancelDelete(SftpInstanceKey),
     ConfirmDelete(SftpInstanceKey),
     CancelTransfer(TransferId),

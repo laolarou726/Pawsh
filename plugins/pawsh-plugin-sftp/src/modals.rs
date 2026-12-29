@@ -9,30 +9,31 @@
 use crate::PLUGIN_ID;
 use crate::conflict::ConflictPromptSnapshot;
 use crate::i18n::SftpKey;
-use crate::icons::icon_for_path;
+use crate::icons::{icon_for_path, icon_for_remote_entry};
 use crate::preview::{PreviewContentKind, RemotePreviewState};
+use crate::selection::SftpPaneFocus;
 use crate::state::{
     ActiveRemoteEditSnapshot, RemoteDragPayload, RemoteEditSyncStatus, SftpActiveInput,
-    SftpInstanceSnapshot, SftpUiMsg,
+    SftpInstanceKey, SftpInstanceSnapshot, SftpUiMsg,
 };
 use crate::transfers::{TransferDirection, format_mtime, format_permissions_octal};
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior,
     MouseButton, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Window, div, img, px,
+    Styled, StyledImage, Window, div, img, point, px, size, transparent_black,
 };
 use pawsh_core::{CoreKey, format_bytes};
 use pawsh_plugin_api::HostAction;
-use pawsh_ssh::{SftpDirEntry, SftpFileKind, TransferConflictPolicy};
+use pawsh_ssh::{SftpDirEntry, SftpFileKind, TransferConflictPolicy, detect_archive_format};
 use pawsh_ui::components::{
-    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, EmptyState, IconButton, Modal,
-    VirtualList,
+    Badge, Banner, Button, ButtonVariant, Checkbox, Chip, Divider, EmptyState, IconButton, Modal,
+    Popover, VirtualList,
 };
-use pawsh_ui::motion::SmoothScrollExt;
+use pawsh_ui::motion::{PopoverEdge, SmoothScrollExt, lerp_hsla, with_hover_motion};
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone, WorkspaceRenderView,
-    render_icon,
+    ChromeLayoutState, ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone,
+    WorkspaceRenderView, render_icon,
 };
 use std::rc::Rc;
 use std::sync::Arc;
@@ -300,7 +301,7 @@ pub fn render_active_edits_strip(
 )]
 fn render_single_edit_row(
     edit: &ActiveRemoteEditSnapshot,
-    key: crate::state::SftpInstanceKey,
+    key: SftpInstanceKey,
     slug: &str,
     view: &WorkspaceRenderView<'_>,
     sink: &HostActionSink,
@@ -1391,4 +1392,812 @@ pub fn render_preview_modal(
     }
 
     modal.child(content_el).into_any_element()
+}
+
+const DELETE_MODAL_PREVIEW_LIMIT: usize = 80;
+const CONTEXT_MENU_WIDTH_DESIGN: f32 = 216.0;
+const CONTEXT_MENU_EDGE_MARGIN: f32 = 8.0;
+
+/// Renders the confirmation modal for single or batch remote deletion.
+pub fn render_delete_confirm_modal(
+    snap: &SftpInstanceSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    if snap.pending_delete.is_empty() {
+        return None;
+    }
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let key = snap.key;
+    let slug = key.id_slug();
+    let entries = &snap.pending_delete;
+    let count = entries.len();
+    let has_dirs = entries.iter().any(|e| e.metadata.is_dir());
+
+    let (title, prompt_text, confirm_label) = if count == 1 {
+        (
+            view.msg(SftpKey::DeleteModalTitleSingle),
+            view.fmt(SftpKey::delete_prompt(&entries[0].name)),
+            view.msg(SftpKey::ActionConfirmDelete),
+        )
+    } else {
+        (
+            view.fmt(SftpKey::delete_modal_title_batch(count)),
+            view.fmt(SftpKey::delete_batch_prompt(count)),
+            view.fmt(SftpKey::action_delete_count(count)),
+        )
+    };
+
+    let footer = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(ui_rem(8.0))
+        .child(
+            Button::new(
+                format!("sftp-{slug}-del-cancel"),
+                view.msg(CoreKey::CommonCancel),
+                ct,
+            )
+            .variant(ButtonVariant::Ghost)
+            .size(ControlSize::Sm)
+            .motion(motion)
+            .on_click(dispatch(sink, SftpUiMsg::CancelDelete(key))),
+        )
+        .child(
+            Button::new(format!("sftp-{slug}-del-confirm"), confirm_label, ct)
+                .variant(ButtonVariant::Danger)
+                .size(ControlSize::Sm)
+                .icon(IconName::Trash)
+                .motion(motion)
+                .on_click(dispatch(sink, SftpUiMsg::ConfirmDelete(key))),
+        );
+
+    let mut modal = Modal::new(format!("sftp-{slug}-delete-modal"), ct)
+        .width(440.0)
+        .max_height(500.0)
+        .title(title)
+        .icon(IconName::AlertTriangle)
+        .close_icon(IconName::Close)
+        .motion(motion)
+        .on_dismiss(dispatch(sink, SftpUiMsg::CancelDelete(key)))
+        .footer(footer)
+        .child(
+            div()
+                .text_size(ui_rem(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text)
+                .child(prompt_text),
+        );
+
+    if has_dirs {
+        modal = modal.child(
+            div()
+                .text_size(ui_rem(11.5))
+                .text_color(theme.text_muted)
+                .child(view.msg(SftpKey::DeleteDirRecursiveNote)),
+        );
+    }
+
+    if count > 1 {
+        let shown = count.min(DELETE_MODAL_PREVIEW_LIMIT);
+        let overflow = count.saturating_sub(shown);
+        let mut list = div()
+            .id(SharedString::from(format!("sftp-{slug}-del-preview-list")))
+            .w_full()
+            .max_h(ui_rem(200.0))
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .rounded(px(ct.radius_sm))
+            .bg(theme.control_bg)
+            .border_1()
+            .border_color(theme.divider_hairline)
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+
+        for entry in entries.iter().take(shown) {
+            let is_dir = entry.metadata.is_dir();
+            let icon = icon_for_remote_entry(entry);
+            let meta_label = if is_dir {
+                "DIR".to_string()
+            } else {
+                format_bytes(entry.metadata.size)
+            };
+            list = list.child(
+                div()
+                    .w_full()
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                render_icon(
+                                    icon,
+                                    12.5,
+                                    if is_dir {
+                                        theme.accent
+                                    } else {
+                                        theme.text_muted
+                                    },
+                                )
+                                .flex_shrink_0(),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(ui_rem(11.5))
+                                    .text_color(theme.text)
+                                    .truncate()
+                                    .child(SharedString::from(entry.name.clone())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(platform_mono_font())
+                            .text_size(ui_rem(10.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(meta_label)),
+                    ),
+            );
+        }
+
+        if overflow > 0 {
+            list = list.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .text_size(ui_rem(11.0))
+                    .text_color(theme.text_muted)
+                    .child(view.fmt(SftpKey::delete_more_items(overflow))),
+            );
+        }
+
+        modal = modal.child(list.smooth_scroll());
+    }
+
+    Some(modal.into_any_element())
+}
+
+#[inline]
+const fn context_menu_chrome_insets(chrome: ChromeLayoutState) -> (f32, f32) {
+    if chrome.swap_bars {
+        (chrome.status_bar_height(), chrome.titlebar_height())
+    } else {
+        (chrome.titlebar_height(), chrome.status_bar_height())
+    }
+}
+
+fn dispatch_menu_action(
+    sink: &HostActionSink,
+    key: SftpInstanceKey,
+    msg: SftpUiMsg,
+) -> impl Fn(&mut Window, &mut gpui_kit::App) + 'static {
+    let sink = Rc::clone(sink);
+    move |window, cx| {
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, SftpUiMsg::CloseContextMenu(key)),
+            window,
+            cx,
+        );
+        sink(
+            HostAction::plugin_message(PLUGIN_ID, msg.clone()),
+            window,
+            cx,
+        );
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "context menu row helper takes id, icon, label, danger/disabled flags, theme, motion, and click callback"
+)]
+fn context_menu_row(
+    id: impl Into<SharedString>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    danger: bool,
+    disabled: bool,
+    theme: &ResolvedTheme,
+    motion: pawsh_ui::motion::MotionPolicy,
+    on_click: impl Fn(&mut Window, &mut gpui_kit::App) + 'static,
+) -> AnyElement {
+    let id = id.into();
+    let label = label.into();
+    let rest_fg = if disabled {
+        theme.components.disabled_text()
+    } else if danger {
+        theme.danger
+    } else {
+        theme.text
+    };
+    let rest_icon_fg = if disabled {
+        theme.components.disabled_text()
+    } else if danger {
+        theme.danger
+    } else {
+        theme.text_muted
+    };
+    let hover_bg = if danger {
+        theme.danger.alpha(0.14)
+    } else {
+        theme.control_hover_bg
+    };
+    let hover_icon_fg = if danger { theme.danger } else { theme.text };
+    let radius = theme.components.radius_sm;
+    let click_rc = Rc::new(on_click);
+
+    with_hover_motion(id.clone(), !disabled, &motion, move |hover_t| {
+        let mut row = div()
+            .id(SharedString::from(format!("{id}-body")))
+            .w_full()
+            .px(ui_rem(8.0))
+            .py(ui_rem(5.0))
+            .rounded(ui_rem(radius))
+            .bg(lerp_hsla(transparent_black(), hover_bg, hover_t))
+            .flex()
+            .items_center()
+            .gap(ui_rem(8.0))
+            .child(
+                render_icon(icon, 13.0, lerp_hsla(rest_icon_fg, hover_icon_fg, hover_t))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(ui_rem(12.0))
+                    .font_weight(if danger {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(rest_fg)
+                    .truncate()
+                    .child(label),
+            );
+        if !disabled {
+            let cb = Rc::clone(&click_rc);
+            row = row
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cb(window, cx);
+                });
+        }
+        row
+    })
+    .into_any_element()
+}
+
+/// Renders the viewport-clamped right-click context menu for Remote and Local SFTP file lists.
+pub fn render_context_menu(
+    snap: &SftpInstanceSnapshot,
+    view: &WorkspaceRenderView<'_>,
+    sink: &HostActionSink,
+) -> Option<AnyElement> {
+    let menu = snap.context_menu?;
+    let theme = view.theme.as_ref();
+    let ct = &theme.components;
+    let motion = view.effective_motion();
+    let key = snap.key;
+    let slug = key.id_slug();
+    let connected = snap.connection.is_connected();
+
+    let mut items: Vec<AnyElement> = Vec::new();
+    let est_height: f32;
+
+    match menu.pane {
+        SftpPaneFocus::Remote => {
+            if !connected {
+                return None;
+            }
+            let selected = snap.selected_remote_entries();
+            let count = selected.len();
+            let has_selectable = !snap.visible_selectable_remote_paths().is_empty();
+            let can_download = !snap.local_showing_drives;
+
+            if count == 0 {
+                est_height = 112.0;
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-mkdir"),
+                    IconName::FolderPlus,
+                    view.msg(SftpKey::ActionNewFolder),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(
+                        sink,
+                        key,
+                        SftpUiMsg::FocusInput {
+                            key,
+                            input: SftpActiveInput::NewFolder,
+                            initial: String::new(),
+                        },
+                    ),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-refresh"),
+                    IconName::RefreshCw,
+                    view.msg(SftpKey::ActionRefresh),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::RefreshRemote(key)),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-select-all"),
+                    IconName::CheckSquare,
+                    view.msg(SftpKey::ActionSelectAll),
+                    false,
+                    !has_selectable,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::SelectAllRemote(key)),
+                ));
+            } else if count == 1 {
+                let entry = selected[0].clone();
+                let is_dir = entry.metadata.is_dir();
+                let is_archive = !is_dir && detect_archive_format(&entry.name).is_some();
+                est_height = if is_dir {
+                    290.0
+                } else if is_archive {
+                    345.0
+                } else {
+                    320.0
+                };
+
+                if is_dir {
+                    items.push(context_menu_row(
+                        format!("sftp-{slug}-ctx-open"),
+                        IconName::FolderOpen,
+                        view.msg(SftpKey::TooltipOpenFolder),
+                        false,
+                        false,
+                        theme,
+                        motion,
+                        dispatch_menu_action(
+                            sink,
+                            key,
+                            SftpUiMsg::NavigateRemote {
+                                key,
+                                path: entry.path.clone(),
+                            },
+                        ),
+                    ));
+                } else {
+                    items.push(context_menu_row(
+                        format!("sftp-{slug}-ctx-preview"),
+                        IconName::Eye,
+                        view.msg(SftpKey::ActionPreview),
+                        false,
+                        false,
+                        theme,
+                        motion,
+                        dispatch_menu_action(
+                            sink,
+                            key,
+                            SftpUiMsg::PreviewRemoteFile {
+                                key,
+                                entry: entry.clone(),
+                            },
+                        ),
+                    ));
+                    items.push(context_menu_row(
+                        format!("sftp-{slug}-ctx-edit"),
+                        IconName::Edit,
+                        view.msg(SftpKey::ActionEditExternal),
+                        false,
+                        false,
+                        theme,
+                        motion,
+                        dispatch_menu_action(
+                            sink,
+                            key,
+                            SftpUiMsg::EditRemoteExternal {
+                                key,
+                                entry: entry.clone(),
+                            },
+                        ),
+                    ));
+                }
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-download"),
+                    IconName::Download,
+                    view.msg(SftpKey::TooltipDownload),
+                    false,
+                    !can_download,
+                    theme,
+                    motion,
+                    dispatch_menu_action(
+                        sink,
+                        key,
+                        SftpUiMsg::DownloadEntry {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    ),
+                ));
+                items.push(Divider::horizontal(ct).into_any_element());
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-rename"),
+                    IconName::Edit,
+                    view.msg(SftpKey::ActionRename),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(
+                        sink,
+                        key,
+                        SftpUiMsg::FocusInput {
+                            key,
+                            input: SftpActiveInput::Rename {
+                                original_path: entry.path.clone(),
+                                original_name: entry.name.clone(),
+                            },
+                            initial: entry.name.clone(),
+                        },
+                    ),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-chmod"),
+                    IconName::Sliders,
+                    view.msg(SftpKey::ActionChmod),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(
+                        sink,
+                        key,
+                        SftpUiMsg::FocusInput {
+                            key,
+                            input: SftpActiveInput::Chmod {
+                                target_path: entry.path.clone(),
+                                target_name: entry.name.clone(),
+                            },
+                            initial: format_permissions_octal(entry.metadata.permissions),
+                        },
+                    ),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-chown"),
+                    IconName::Users,
+                    view.msg(SftpKey::ActionChown),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(
+                        sink,
+                        key,
+                        SftpUiMsg::OpenChownDialog {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    ),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-copy"),
+                    IconName::Copy,
+                    view.msg(SftpKey::ActionCopyRemote),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(
+                        sink,
+                        key,
+                        SftpUiMsg::OpenCopyDialog {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    ),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-archive"),
+                    IconName::Package,
+                    view.msg(SftpKey::ActionCompress),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(
+                        sink,
+                        key,
+                        SftpUiMsg::OpenArchiveDialog {
+                            key,
+                            entry: entry.clone(),
+                        },
+                    ),
+                ));
+                if is_archive {
+                    items.push(context_menu_row(
+                        format!("sftp-{slug}-ctx-extract"),
+                        IconName::FolderOpen,
+                        view.msg(SftpKey::ActionExtract),
+                        false,
+                        false,
+                        theme,
+                        motion,
+                        dispatch_menu_action(
+                            sink,
+                            key,
+                            SftpUiMsg::OpenExtractDialog { key, entry },
+                        ),
+                    ));
+                }
+                items.push(Divider::horizontal(ct).into_any_element());
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-delete"),
+                    IconName::Trash,
+                    view.msg(CoreKey::CommonDelete),
+                    true,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::RequestDeleteSelected(key)),
+                ));
+            } else {
+                est_height = 178.0;
+                items.push(
+                    div()
+                        .px(ui_rem(8.0))
+                        .py(ui_rem(3.0))
+                        .text_size(ui_rem(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .child(view.fmt(SftpKey::selection_count(count)))
+                        .into_any_element(),
+                );
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-dl-batch"),
+                    IconName::Download,
+                    view.fmt(SftpKey::action_download_count(count)),
+                    false,
+                    !can_download,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::DownloadSelected(key)),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-select-all"),
+                    IconName::CheckSquare,
+                    view.msg(SftpKey::ActionSelectAll),
+                    false,
+                    !has_selectable,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::SelectAllRemote(key)),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-clear-sel"),
+                    IconName::Close,
+                    view.msg(SftpKey::ActionClearSelection),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::ClearRemoteSelection(key)),
+                ));
+                items.push(Divider::horizontal(ct).into_any_element());
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-ctx-del-batch"),
+                    IconName::Trash,
+                    view.fmt(SftpKey::action_delete_count(count)),
+                    true,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::RequestDeleteSelected(key)),
+                ));
+            }
+        }
+        SftpPaneFocus::Local => {
+            let selected = snap.selected_local_entries();
+            let count = selected.len();
+            let has_selectable = !snap.visible_selectable_local_paths().is_empty();
+            let can_upload = connected && !snap.local_showing_drives;
+
+            if count == 0 {
+                est_height = 84.0;
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-lctx-refresh"),
+                    IconName::RefreshCw,
+                    view.msg(SftpKey::ActionRefresh),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::RefreshLocal(key)),
+                ));
+                if !snap.local_showing_drives {
+                    items.push(context_menu_row(
+                        format!("sftp-{slug}-lctx-select-all"),
+                        IconName::CheckSquare,
+                        view.msg(SftpKey::ActionSelectAll),
+                        false,
+                        !has_selectable,
+                        theme,
+                        motion,
+                        dispatch_menu_action(sink, key, SftpUiMsg::SelectAllLocal(key)),
+                    ));
+                }
+            } else if count == 1 {
+                let entry = selected[0];
+                est_height = if entry.is_dir { 150.0 } else { 122.0 };
+                if entry.is_dir {
+                    items.push(context_menu_row(
+                        format!("sftp-{slug}-lctx-open"),
+                        IconName::FolderOpen,
+                        view.msg(SftpKey::TooltipOpenFolder),
+                        false,
+                        false,
+                        theme,
+                        motion,
+                        dispatch_menu_action(
+                            sink,
+                            key,
+                            SftpUiMsg::NavigateLocal {
+                                key,
+                                path: entry.path.clone(),
+                            },
+                        ),
+                    ));
+                }
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-lctx-upload"),
+                    IconName::Upload,
+                    view.msg(SftpKey::TooltipUpload),
+                    false,
+                    !can_upload,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::UploadSelected(key)),
+                ));
+                items.push(Divider::horizontal(ct).into_any_element());
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-lctx-select-all"),
+                    IconName::CheckSquare,
+                    view.msg(SftpKey::ActionSelectAll),
+                    false,
+                    !has_selectable,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::SelectAllLocal(key)),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-lctx-clear"),
+                    IconName::Close,
+                    view.msg(SftpKey::ActionClearSelection),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::ClearLocalSelection(key)),
+                ));
+            } else {
+                est_height = 148.0;
+                items.push(
+                    div()
+                        .px(ui_rem(8.0))
+                        .py(ui_rem(3.0))
+                        .text_size(ui_rem(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .child(view.fmt(SftpKey::selection_count(count)))
+                        .into_any_element(),
+                );
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-lctx-upload-batch"),
+                    IconName::Upload,
+                    view.fmt(SftpKey::action_upload_count(count)),
+                    false,
+                    !can_upload,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::UploadSelected(key)),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-lctx-select-all"),
+                    IconName::CheckSquare,
+                    view.msg(SftpKey::ActionSelectAll),
+                    false,
+                    !has_selectable,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::SelectAllLocal(key)),
+                ));
+                items.push(context_menu_row(
+                    format!("sftp-{slug}-lctx-clear"),
+                    IconName::Close,
+                    view.msg(SftpKey::ActionClearSelection),
+                    false,
+                    false,
+                    theme,
+                    motion,
+                    dispatch_menu_action(sink, key, SftpUiMsg::ClearLocalSelection(key)),
+                ));
+            }
+        }
+    }
+
+    let vp = view.viewport_metrics();
+    let (top_inset, bottom_inset) = context_menu_chrome_insets(view.chrome_layout);
+    let rect = vp.clamp_anchored_rect(
+        point(px(menu.anchor_x), px(menu.anchor_y)),
+        size(CONTEXT_MENU_WIDTH_DESIGN, est_height),
+        top_inset,
+        bottom_inset,
+        CONTEXT_MENU_EDGE_MARGIN,
+    );
+
+    let pop = Popover::new(format!("sftp-{slug}-context-menu-popover"), ct)
+        .edge(PopoverEdge::Top)
+        .width(rect.width_design())
+        .max_height(rect.max_height_design())
+        .padding(5.0)
+        .motion(motion)
+        .child(
+            div()
+                .id(SharedString::from(format!("sftp-{slug}-ctx-scroll")))
+                .w_full()
+                .min_h(ui_rem(0.0))
+                .max_h(rect.scroll_max_height)
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .children(items)
+                .smooth_scroll(),
+        );
+
+    let close_left = dispatch(sink, SftpUiMsg::CloseContextMenu(key));
+    let close_right = dispatch(sink, SftpUiMsg::CloseContextMenu(key));
+
+    Some(
+        div()
+            .id(SharedString::from(format!("sftp-{slug}-ctx-backdrop")))
+            .absolute()
+            .inset_0()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                close_left(window, cx);
+            })
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                cx.stop_propagation();
+                close_right(window, cx);
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top(rect.top)
+                    .left(rect.left)
+                    .occlude()
+                    .cursor_default()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(pop),
+            )
+            .into_any_element(),
+    )
 }

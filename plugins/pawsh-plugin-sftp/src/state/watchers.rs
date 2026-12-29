@@ -528,9 +528,18 @@ pub(super) fn spawn_bound_sync_watcher(args: BoundSyncWatcherArgs) -> JoinHandle
                                     pane.snap.remote_dir.clone_from(&norm);
                                     pane.snap.remote_entries = entries;
                                     pane.snap.remote_error = None;
-                                    pane.snap.selected_remote = None;
-                                    pane.snap.pending_delete = None;
+                                    pane.clear_remote_selection();
+                                    pane.clear_pending_delete();
+                                    pane.close_context_menu();
                                     pane.last_followed_cwd = Some((session_id, norm));
+                                    SftpSharedState::refresh_open_modal_flag(
+                                        &map,
+                                        &shared.has_open_modal,
+                                    );
+                                    SftpSharedState::refresh_open_context_menu_flag(
+                                        &map,
+                                        &shared.has_open_context_menu,
+                                    );
                                     true
                                 } else {
                                     false

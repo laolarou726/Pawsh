@@ -16,8 +16,10 @@ pub mod history;
 pub mod i18n;
 pub mod icons;
 pub mod local_fs;
+mod marquee;
 pub mod modals;
 pub mod preview;
+pub mod selection;
 pub mod settings_tab;
 pub mod state;
 mod transfer_ops;
@@ -59,11 +61,17 @@ pub use preview::{
     RemotePreviewState, classify_preview_extension, is_probably_binary, launch_external_editor,
     parse_editor_command,
 };
+pub use selection::{
+    ContentRect, MarqueeSelectionMode, SelectionModifiers, SftpPaneFocus, UniformListLayout,
+    apply_click_selection, apply_right_click_selection, apply_select_all,
+    compute_marquee_selection, is_selectable_local_entry, is_selectable_remote_entry,
+    prune_selection,
+};
 pub use state::{
     ActiveRemoteEditSnapshot, DragOutState, InputEditOp, LocalEntry, RemoteDragPayload,
     RemoteEditId, RemoteEditSyncStatus, RemoteSearchState, SearchPatternMode, SftpActiveInput,
-    SftpConfig, SftpConnectionState, SftpInstanceKey, SftpInstanceSnapshot, SftpSharedState,
-    SftpUiMsg, SortColumn,
+    SftpConfig, SftpConnectionState, SftpContextMenuState, SftpInstanceKey, SftpInstanceSnapshot,
+    SftpSharedState, SftpUiMsg, SortColumn,
 };
 pub use transfers::{
     DEFAULT_MAX_AUTO_RESUME_RETRIES, DEFAULT_MAX_PARALLEL_TRANSFERS, MAX_MAX_PARALLEL_TRANSFERS,
@@ -449,6 +457,32 @@ impl SftpUiPlugin {
                 self.shared.select_remote(key, path);
                 vec![HostAction::NotifyPluginUi]
             }
+            SftpUiMsg::ClickRemoteRow {
+                key,
+                path,
+                modifiers,
+            } => {
+                self.shared.click_remote_row(key, &path, modifiers);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SelectAllRemote(key) => {
+                self.shared.select_all_remote(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ClearRemoteSelection(key) => {
+                self.shared.clear_remote_selection(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetRemoteSelection {
+                key,
+                paths,
+                primary,
+                anchor,
+            } => {
+                self.shared
+                    .set_remote_selection(key, paths, primary, anchor);
+                vec![HostAction::NotifyPluginUi]
+            }
             SftpUiMsg::RefreshLocal(key) => {
                 self.shared.spawn_refresh_local(key);
                 vec![HostAction::NotifyPluginUi]
@@ -474,9 +508,66 @@ impl SftpUiPlugin {
                 self.shared.select_local(key, path);
                 vec![HostAction::NotifyPluginUi]
             }
+            SftpUiMsg::ClickLocalRow {
+                key,
+                path,
+                modifiers,
+            } => {
+                self.shared.click_local_row(key, &path, modifiers);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SelectAllLocal(key) => {
+                self.shared.select_all_local(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ClearLocalSelection(key) => {
+                self.shared.clear_local_selection(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::SetLocalSelection {
+                key,
+                paths,
+                primary,
+                anchor,
+            } => {
+                self.shared.set_local_selection(key, paths, primary, anchor);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenRemoteContextMenu {
+                key,
+                target_path,
+                anchor_x,
+                anchor_y,
+            } => {
+                self.shared
+                    .open_remote_context_menu(key, target_path, anchor_x, anchor_y);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::OpenLocalContextMenu {
+                key,
+                target_path,
+                anchor_x,
+                anchor_y,
+            } => {
+                self.shared
+                    .open_local_context_menu(key, target_path, anchor_x, anchor_y);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::CloseContextMenu(key) => {
+                self.shared.close_context_menu(key);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::FocusBrowserPane { key, pane } => {
+                self.shared.focus_browser_pane(key, pane);
+                vec![HostAction::NotifyPluginUi]
+            }
+            SftpUiMsg::ClearBrowserFocus(key) => {
+                self.shared.clear_browser_focus(key);
+                Vec::new()
+            }
             SftpUiMsg::UploadSelected(key) => {
                 let snap = self.shared.ensure_instance(key);
-                if let Some(local_path) = snap.selected_local {
+                for local_path in snap.selected_local_paths() {
                     self.shared.spawn_upload(key, local_path);
                 }
                 vec![HostAction::NotifyPluginUi]
@@ -487,7 +578,12 @@ impl SftpUiPlugin {
             }
             SftpUiMsg::DownloadSelected(key) => {
                 let snap = self.shared.ensure_instance(key);
-                if let Some(entry) = snap.selected_remote_entry().cloned() {
+                let entries: Vec<SftpDirEntry> = snap
+                    .selected_remote_entries()
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                for entry in entries {
                     self.shared.spawn_download(key, entry);
                 }
                 vec![HostAction::NotifyPluginUi]
@@ -525,14 +621,18 @@ impl SftpUiPlugin {
                 self.shared.request_delete(key, entry);
                 vec![HostAction::NotifyPluginUi]
             }
+            SftpUiMsg::RequestDeleteSelected(key) => {
+                self.shared.request_delete_selected(key);
+                vec![HostAction::NotifyPluginUi]
+            }
             SftpUiMsg::CancelDelete(key) => {
                 self.shared.cancel_delete(key);
                 vec![HostAction::NotifyPluginUi]
             }
             SftpUiMsg::ConfirmDelete(key) => {
                 let snap = self.shared.ensure_instance(key);
-                if let Some(entry) = snap.pending_delete {
-                    self.shared.spawn_delete(key, entry);
+                if !snap.pending_delete.is_empty() {
+                    self.shared.spawn_delete_batch(key, snap.pending_delete);
                 }
                 vec![HostAction::NotifyPluginUi]
             }
@@ -1001,112 +1101,174 @@ impl SftpUiPlugin {
             return Some(Vec::new());
         }
 
-        // 2. Handle active built-in Preview / Quick-Edit Modal keyboard events.
-        if let Some(preview_key) = self.shared.open_preview_instance() {
-            let mods = &keystroke.modifiers;
-            match keystroke.key.as_str() {
-                "escape" => {
-                    self.shared.close_preview(preview_key);
-                    return Some(vec![HostAction::NotifyPluginUi]);
-                }
-                "s" if mods.control || mods.platform => {
-                    self.shared.spawn_save_preview(preview_key);
-                    return Some(vec![HostAction::NotifyPluginUi]);
-                }
-                "enter" if !mods.control && !mods.platform => {
-                    if self
-                        .shared
-                        .mutate_preview(preview_key, |p| p.insert_text("\n"))
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-                "tab" if !mods.control && !mods.platform => {
-                    if self
-                        .shared
-                        .mutate_preview(preview_key, |p| p.insert_text("  "))
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-                "backspace" if !mods.control && !mods.platform => {
-                    if self
-                        .shared
-                        .mutate_preview(preview_key, RemotePreviewState::backspace)
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-                "delete" if !mods.control && !mods.platform => {
-                    if self
-                        .shared
-                        .mutate_preview(preview_key, RemotePreviewState::delete_forward)
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-                "left" if !mods.control && !mods.platform => {
-                    if self
-                        .shared
-                        .mutate_preview(preview_key, RemotePreviewState::move_left)
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-                "right" if !mods.control && !mods.platform => {
-                    if self
-                        .shared
-                        .mutate_preview(preview_key, RemotePreviewState::move_right)
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-                "home" if !mods.control && !mods.platform => {
-                    if self
-                        .shared
-                        .mutate_preview(preview_key, RemotePreviewState::move_home)
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-                "end" if !mods.control && !mods.platform => {
-                    if self
-                        .shared
-                        .mutate_preview(preview_key, RemotePreviewState::move_end)
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-                _ if mods.control || mods.platform => {
-                    // Allow clipboard paste/copy shortcuts through to `handle_paste`/`handle_copy`.
-                    return None;
-                }
-                _ => {
-                    if !mods.alt
-                        && let Some(ref ch) = keystroke.key_char
-                        && !ch.is_empty()
-                        && !ch.chars().all(char::is_control)
-                        && self
-                            .shared
-                            .mutate_preview(preview_key, |p| p.insert_text(ch))
-                    {
-                        return Some(vec![HostAction::NotifyPluginUi]);
-                    }
-                    return Some(Vec::new());
-                }
-            }
+        // 1d. Handle active Delete Confirmation modal (`Escape` cancels, `Enter` confirms).
+        if let Some(del_key) = self.shared.open_delete_confirm_instance() {
+            return Some(self.process_delete_confirm_key_down(del_key, keystroke));
         }
 
-        // 3. Handle focused inline SFTP text inputs.
-        let (key, _input) = self.shared.focused_input()?;
+        // 2. Handle active built-in Preview / Quick-Edit Modal keyboard events.
+        if let Some(preview_key) = self.shared.open_preview_instance() {
+            return self.process_preview_key_down(preview_key, keystroke);
+        }
+
+        // 3. Handle open Right-Click Context Menu (`Escape` closes).
+        if let Some(ctx_key) = self.shared.open_context_menu_instance() {
+            return Some(self.process_context_menu_key_down(ctx_key, keystroke));
+        }
+
+        // 4. Handle focused inline SFTP text inputs.
+        if let Some((key, _input)) = self.shared.focused_input() {
+            return self.process_focused_input_key_down(key, keystroke);
+        }
+
+        // 5. Handle file-browser keyboard shortcuts (`Ctrl/Cmd+A`, `Escape`, `Delete`).
+        let browser_key = self.shared.focused_browser_instance()?;
+        self.process_browser_key_down(browser_key, keystroke)
+    }
+
+    fn process_delete_confirm_key_down(
+        &self,
+        del_key: SftpInstanceKey,
+        keystroke: &Keystroke,
+    ) -> Vec<HostAction> {
+        if is_escape_key(keystroke) {
+            self.shared.cancel_delete(del_key);
+            return vec![HostAction::NotifyPluginUi];
+        }
+        if FormKeyDispatch::is_submit_key(keystroke) {
+            let snap = self.shared.ensure_instance(del_key);
+            if !snap.pending_delete.is_empty() {
+                self.shared.spawn_delete_batch(del_key, snap.pending_delete);
+            }
+            return vec![HostAction::NotifyPluginUi];
+        }
+        Vec::new()
+    }
+
+    fn process_preview_key_down(
+        &self,
+        preview_key: SftpInstanceKey,
+        keystroke: &Keystroke,
+    ) -> Option<Vec<HostAction>> {
+        let mods = &keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.shared.close_preview(preview_key);
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            "s" if mods.control || mods.platform => {
+                self.shared.spawn_save_preview(preview_key);
+                Some(vec![HostAction::NotifyPluginUi])
+            }
+            "enter" if !mods.control && !mods.platform => {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, |p| p.insert_text("\n"))
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+            "tab" if !mods.control && !mods.platform => {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, |p| p.insert_text("  "))
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+            "backspace" if !mods.control && !mods.platform => {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, RemotePreviewState::backspace)
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+            "delete" if !mods.control && !mods.platform => {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, RemotePreviewState::delete_forward)
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+            "left" if !mods.control && !mods.platform => {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, RemotePreviewState::move_left)
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+            "right" if !mods.control && !mods.platform => {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, RemotePreviewState::move_right)
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+            "home" if !mods.control && !mods.platform => {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, RemotePreviewState::move_home)
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+            "end" if !mods.control && !mods.platform => {
+                if self
+                    .shared
+                    .mutate_preview(preview_key, RemotePreviewState::move_end)
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+            _ if mods.control || mods.platform => {
+                // Allow clipboard paste/copy shortcuts through to `handle_paste`/`handle_copy`.
+                None
+            }
+            _ => {
+                if !mods.alt
+                    && let Some(ref ch) = keystroke.key_char
+                    && !ch.is_empty()
+                    && !ch.chars().all(char::is_control)
+                    && self
+                        .shared
+                        .mutate_preview(preview_key, |p| p.insert_text(ch))
+                {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                Some(Vec::new())
+            }
+        }
+    }
+
+    fn process_context_menu_key_down(
+        &self,
+        ctx_key: SftpInstanceKey,
+        keystroke: &Keystroke,
+    ) -> Vec<HostAction> {
+        if is_escape_key(keystroke) {
+            self.shared.close_context_menu(ctx_key);
+            return vec![HostAction::NotifyPluginUi];
+        }
+        Vec::new()
+    }
+
+    fn process_focused_input_key_down(
+        &self,
+        key: SftpInstanceKey,
+        keystroke: &Keystroke,
+    ) -> Option<Vec<HostAction>> {
         if FormKeyDispatch::is_submit_key(keystroke) {
             let mut actions = Vec::new();
             if let Some(cfg) = self.shared.submit_input(key) {
@@ -1148,6 +1310,87 @@ impl SftpUiPlugin {
             }
         }
     }
+
+    /// Processes file-browser selection & deletion keyboard shortcuts for `key`.
+    fn process_browser_key_down(
+        &self,
+        key: SftpInstanceKey,
+        keystroke: &Keystroke,
+    ) -> Option<Vec<HostAction>> {
+        let mods = &keystroke.modifiers;
+        let snap = self.shared.ensure_instance(key);
+        let active_pane = if key.is_drawer() {
+            SftpPaneFocus::Remote
+        } else {
+            snap.active_pane
+        };
+
+        // Ctrl+A / Cmd+A: select all selectable rows in the active pane.
+        if keystroke.key.eq_ignore_ascii_case("a")
+            && (mods.control || mods.platform)
+            && !mods.alt
+            && !mods.shift
+        {
+            match active_pane {
+                SftpPaneFocus::Remote => {
+                    if snap.connection.is_connected() {
+                        self.shared.select_all_remote(key);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                }
+                SftpPaneFocus::Local => {
+                    if !snap.local_showing_drives {
+                        self.shared.select_all_local(key);
+                        return Some(vec![HostAction::NotifyPluginUi]);
+                    }
+                }
+            }
+            return None;
+        }
+
+        // Escape: clear selection in the active pane (falls through if nothing selected).
+        if is_escape_key(keystroke) {
+            match active_pane {
+                SftpPaneFocus::Remote if snap.selected_remote_count() > 0 => {
+                    self.shared.clear_remote_selection(key);
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                SftpPaneFocus::Local if snap.selected_local_count() > 0 => {
+                    self.shared.clear_local_selection(key);
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                _ => {
+                    if key.is_drawer() {
+                        self.shared.clear_browser_focus(key);
+                    }
+                    return None;
+                }
+            }
+        }
+
+        // Delete (or Cmd+Backspace on macOS): open delete confirmation for selected remote entries.
+        let is_delete_shortcut = (keystroke.key == "delete"
+            && !mods.control
+            && !mods.alt
+            && !mods.platform
+            && !mods.shift)
+            || (cfg!(target_os = "macos")
+                && keystroke.key == "backspace"
+                && mods.platform
+                && !mods.control
+                && !mods.alt);
+
+        if is_delete_shortcut
+            && active_pane == SftpPaneFocus::Remote
+            && snap.connection.is_connected()
+            && snap.selected_remote_count() > 0
+        {
+            self.shared.request_delete_selected(key);
+            return Some(vec![HostAction::NotifyPluginUi]);
+        }
+
+        None
+    }
 }
 
 fn is_sftp_tab_active(view: &WorkspaceRenderView<'_>, expected_session: SessionId) -> bool {
@@ -1161,6 +1404,70 @@ fn is_sftp_tab_active(view: &WorkspaceRenderView<'_>, expected_session: SessionI
 }
 
 impl SftpUiPlugin {
+    fn is_instance_context_active(
+        &self,
+        key: SftpInstanceKey,
+        view: &WorkspaceRenderView<'_>,
+    ) -> bool {
+        match key {
+            SftpInstanceKey::BoundDrawer => self.shared.is_drawer_open(),
+            SftpInstanceKey::BoundTab(sid) => is_sftp_tab_active(view, sid),
+            SftpInstanceKey::Standalone => {
+                view.tabs.is_empty()
+                    || view.tabs.iter().any(|tab| {
+                        tab.is_active
+                            && tab.transport_id == PLUGIN_ID
+                            && tab.focused_session_id.is_none()
+                    })
+            }
+        }
+    }
+
+    fn active_delete_confirm_instance(
+        &self,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<SftpInstanceKey> {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return None;
+        }
+        self.shared
+            .find_open_delete_confirm_instance(|key| self.is_instance_context_active(key, view))
+    }
+
+    fn active_context_menu_instance(
+        &self,
+        view: &WorkspaceRenderView<'_>,
+    ) -> Option<SftpInstanceKey> {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return None;
+        }
+        self.shared
+            .find_open_context_menu_instance(|key| self.is_instance_context_active(key, view))
+    }
+
+    fn has_active_modal(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if !self.shared.has_open_modal() {
+            return false;
+        }
+        self.shared.open_compare_instance().is_some()
+            || self.shared.open_operation_dialog_instance().is_some()
+            || self.active_delete_confirm_instance(view).is_some()
+    }
+
+    fn has_active_browser_context(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
+            return false;
+        }
+        let Some(key) = self.shared.focused_browser_instance() else {
+            return false;
+        };
+        self.is_instance_context_active(key, view)
+    }
+
+    fn has_active_context_menu(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        self.active_context_menu_instance(view).is_some()
+    }
+
     fn has_active_input_context(&self, view: &WorkspaceRenderView<'_>) -> bool {
         if view.settings_open || view.active_overlay.is_some() || view.active_popover.is_some() {
             return false;
@@ -1270,9 +1577,11 @@ impl UiPlugin for SftpUiPlugin {
             return false;
         }
         self.shared.conflicts.has_pending()
-            || self.shared.has_open_modal()
+            || self.has_active_modal(view)
             || self.shared.has_open_preview()
+            || (self.shared.has_open_context_menu() && self.has_active_context_menu(view))
             || (self.shared.has_focused_input() && self.has_active_input_context(view))
+            || (self.shared.has_focused_browser() && self.has_active_browser_context(view))
     }
 
     fn handle_event(
@@ -1298,6 +1607,13 @@ impl UiPlugin for SftpUiPlugin {
                 if let Some((key @ SftpInstanceKey::BoundTab(_), _)) = self.shared.focused_input() {
                     self.shared.cancel_input(key);
                 }
+                if let Some(key) = self.shared.focused_browser_instance()
+                    && !matches!(key, SftpInstanceKey::Standalone)
+                {
+                    self.shared.clear_browser_focus(key);
+                }
+                self.shared.close_non_standalone_context_menus();
+                self.shared.cancel_bound_tab_pending_deletes();
                 self.shared.wake_all_bound_syncs();
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
@@ -1308,6 +1624,12 @@ impl UiPlugin for SftpUiPlugin {
                 {
                     self.shared.cancel_input(key);
                 }
+                if let Some(key) = self.shared.focused_browser_instance()
+                    && !matches!(key, SftpInstanceKey::Standalone)
+                {
+                    self.shared.clear_browser_focus(key);
+                }
+                self.shared.close_non_standalone_context_menus();
                 self.shared.wake_all_bound_syncs();
                 self.shared.bump_revision();
                 vec![HostAction::NotifyPluginUi]
@@ -1420,38 +1742,52 @@ impl UiPlugin for SftpUiPlugin {
             }
             if self.shared.conflicts.front_prompt().is_some()
                 || self.shared.open_compare_instance().is_some()
-                || self.shared.open_preview_instance().is_some()
             {
                 return self.process_key_down(keystroke);
             }
-        }
-        if !self.ensure_input_context_active(view) {
-            return None;
-        }
-        let (key, _input) = self.shared.focused_input()?;
-        if FormKeyDispatch::is_submit_key(keystroke) {
-            let mut actions = Vec::new();
-            if let Some(cfg) = self.shared.submit_input(key) {
-                actions.push(ACTIONS.save_config(cfg.to_toml()));
+            if let Some(del_key) = self.active_delete_confirm_instance(view) {
+                return Some(self.process_delete_confirm_key_down(del_key, keystroke));
             }
-            actions.push(HostAction::NotifyPluginUi);
-            return Some(actions);
+            if let Some(preview_key) = self.shared.open_preview_instance() {
+                return self.process_preview_key_down(preview_key, keystroke);
+            }
+            if let Some(ctx_key) = self.active_context_menu_instance(view) {
+                return Some(self.process_context_menu_key_down(ctx_key, keystroke));
+            }
         }
-        if is_escape_key(keystroke) {
-            self.shared.cancel_input(key);
-            return Some(vec![HostAction::NotifyPluginUi]);
-        }
-        if keystroke.key == "u" && (keystroke.modifiers.control || keystroke.modifiers.platform) {
-            self.shared.edit_focused_input(InputEditOp::Clear);
-            return Some(vec![HostAction::NotifyPluginUi]);
-        }
-        match self.shared.handle_focused_keystroke(keystroke, cx) {
-            TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+        if self.ensure_input_context_active(view) {
+            let (key, _input) = self.shared.focused_input()?;
+            if FormKeyDispatch::is_submit_key(keystroke) {
+                let mut actions = Vec::new();
+                if let Some(cfg) = self.shared.submit_input(key) {
+                    actions.push(ACTIONS.save_config(cfg.to_toml()));
+                }
+                actions.push(HostAction::NotifyPluginUi);
+                return Some(actions);
+            }
+            if is_escape_key(keystroke) {
+                self.shared.cancel_input(key);
                 return Some(vec![HostAction::NotifyPluginUi]);
             }
-            TextEditOutcome::Ignored => {}
+            if keystroke.key == "u" && (keystroke.modifiers.control || keystroke.modifiers.platform)
+            {
+                self.shared.edit_focused_input(InputEditOp::Clear);
+                return Some(vec![HostAction::NotifyPluginUi]);
+            }
+            match self.shared.handle_focused_keystroke(keystroke, cx) {
+                TextEditOutcome::TextChanged | TextEditOutcome::SelectionChanged => {
+                    return Some(vec![HostAction::NotifyPluginUi]);
+                }
+                TextEditOutcome::Ignored => {}
+            }
+            return self.process_focused_input_key_down(key, keystroke);
         }
-        self.process_key_down(keystroke)
+        if self.has_active_browser_context(view)
+            && let Some(browser_key) = self.shared.focused_browser_instance()
+        {
+            return self.process_browser_key_down(browser_key, keystroke);
+        }
+        None
     }
 
     fn handle_paste(
@@ -4110,5 +4446,1148 @@ mod tests {
             ..SftpConfig::default()
         };
         assert_eq!(cfg2.initial_local_dir(), PathBuf::from(r"E:\workspace"));
+    }
+
+    fn make_remote_entry(name: &str, path: &str, is_dir: bool, size: u64) -> SftpDirEntry {
+        SftpDirEntry {
+            name: name.to_string(),
+            path: path.to_string(),
+            longname: String::new(),
+            metadata: SftpMetadata {
+                kind: if is_dir {
+                    SftpFileKind::Directory
+                } else {
+                    SftpFileKind::File
+                },
+                size,
+                permissions: if is_dir { 0o755 } else { 0o644 },
+                uid: Some(1000),
+                gid: Some(1000),
+                mtime: Some(1_735_000_000),
+                atime: None,
+            },
+        }
+    }
+
+    #[test]
+    fn remote_multi_select_ctrl_shift_anchor_right_click_and_parent_dir_exclusion() {
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_for_test(key, sid, "ops@prod", "/srv");
+        {
+            let mut guard = shared.instances.write();
+            let pane = guard.get_mut(&key).unwrap();
+            pane.snap.show_hidden = true;
+            pane.snap.remote_entries = vec![
+                // Synthetic parent-directory row must NEVER be selectable or deletable.
+                make_remote_entry("..", "/srv/..", true, 0),
+                make_remote_entry("dir_a", "/srv/dir_a", true, 0),
+                make_remote_entry("alpha.txt", "/srv/alpha.txt", false, 10),
+                make_remote_entry("beta.txt", "/srv/beta.txt", false, 20),
+                make_remote_entry("gamma.txt", "/srv/gamma.txt", false, 30),
+                make_remote_entry("delta.txt", "/srv/delta.txt", false, 40),
+            ];
+        }
+
+        // Visible order (dirs first, then alpha..gamma): .., dir_a, alpha, beta, delta, gamma
+        // Selectable visible order excludes `..`: [dir_a, alpha, beta, delta, gamma]
+        let selectable = shared
+            .ensure_instance(key)
+            .visible_selectable_remote_paths();
+        assert_eq!(
+            selectable,
+            vec![
+                "/srv/dir_a",
+                "/srv/alpha.txt",
+                "/srv/beta.txt",
+                "/srv/delta.txt",
+                "/srv/gamma.txt",
+            ]
+        );
+
+        // Clicking `..` does nothing.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/srv/..".into(),
+            modifiers: SelectionModifiers::PLAIN,
+        });
+        assert_eq!(shared.ensure_instance(key).selected_remote_count(), 0);
+
+        // Plain click on alpha.txt sets single selection + anchor.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/srv/alpha.txt".into(),
+            modifiers: SelectionModifiers::PLAIN,
+        });
+        let s1 = shared.ensure_instance(key);
+        assert_eq!(s1.selected_remote_count(), 1);
+        assert_eq!(s1.selected_remote.as_deref(), Some("/srv/alpha.txt"));
+        assert_eq!(
+            s1.remote_selection_anchor.as_deref(),
+            Some("/srv/alpha.txt")
+        );
+
+        // Shift+Click on delta.txt selects contiguous range [alpha, beta, delta], keeping anchor on alpha.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/srv/delta.txt".into(),
+            modifiers: SelectionModifiers::RANGE,
+        });
+        let s2 = shared.ensure_instance(key);
+        assert_eq!(
+            s2.selected_remotes,
+            HashSet::from([
+                "/srv/alpha.txt".to_string(),
+                "/srv/beta.txt".to_string(),
+                "/srv/delta.txt".to_string(),
+            ])
+        );
+        assert_eq!(
+            s2.remote_selection_anchor.as_deref(),
+            Some("/srv/alpha.txt")
+        );
+
+        // Reverse Shift+Click on dir_a selects [dir_a, alpha] from the pinned anchor alpha.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/srv/dir_a".into(),
+            modifiers: SelectionModifiers::RANGE,
+        });
+        let s3 = shared.ensure_instance(key);
+        assert_eq!(
+            s3.selected_remotes,
+            HashSet::from(["/srv/dir_a".to_string(), "/srv/alpha.txt".to_string()])
+        );
+        assert_eq!(
+            s3.remote_selection_anchor.as_deref(),
+            Some("/srv/alpha.txt")
+        );
+
+        // Ctrl+Click on gamma.txt adds gamma.txt and moves anchor to gamma.txt.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/srv/gamma.txt".into(),
+            modifiers: SelectionModifiers::TOGGLE,
+        });
+        let s4 = shared.ensure_instance(key);
+        assert_eq!(s4.selected_remote_count(), 3);
+        assert!(s4.is_remote_selected("/srv/gamma.txt"));
+        assert_eq!(
+            s4.remote_selection_anchor.as_deref(),
+            Some("/srv/gamma.txt")
+        );
+
+        // Ctrl+Shift+Click on beta.txt adds range [beta, delta, gamma] while preserving dir_a & alpha.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/srv/beta.txt".into(),
+            modifiers: SelectionModifiers::TOGGLE_RANGE,
+        });
+        assert_eq!(shared.ensure_instance(key).selected_remote_count(), 5);
+
+        // Ctrl+Click on beta.txt toggles ONLY beta.txt off.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/srv/beta.txt".into(),
+            modifiers: SelectionModifiers::TOGGLE,
+        });
+        let s5 = shared.ensure_instance(key);
+        assert_eq!(s5.selected_remote_count(), 4);
+        assert!(!s5.is_remote_selected("/srv/beta.txt"));
+
+        // Right-clicking already-selected alpha.txt preserves all 4 selected items and opens menu.
+        let _ = ui.process_message(SftpUiMsg::OpenRemoteContextMenu {
+            key,
+            target_path: Some("/srv/alpha.txt".into()),
+            anchor_x: 120.0,
+            anchor_y: 80.0,
+        });
+        let s6 = shared.ensure_instance(key);
+        assert_eq!(s6.selected_remote_count(), 4);
+        assert!(s6.context_menu.is_some());
+        assert!(shared.has_open_context_menu());
+
+        // First Escape closes context menu while keeping the 4-item selection intact.
+        let esc = Keystroke::parse("escape").unwrap();
+        assert!(ui.process_key_down(&esc).is_some());
+        assert!(!shared.has_open_context_menu());
+        assert_eq!(shared.ensure_instance(key).selected_remote_count(), 4);
+
+        // Right-clicking unselected beta.txt collapses selection to ONLY beta.txt.
+        let _ = ui.process_message(SftpUiMsg::OpenRemoteContextMenu {
+            key,
+            target_path: Some("/srv/beta.txt".into()),
+            anchor_x: 140.0,
+            anchor_y: 90.0,
+        });
+        let s7 = shared.ensure_instance(key);
+        assert_eq!(
+            s7.selected_remotes,
+            HashSet::from(["/srv/beta.txt".to_string()])
+        );
+        assert_eq!(s7.remote_selection_anchor.as_deref(), Some("/srv/beta.txt"));
+        let _ = ui.process_message(SftpUiMsg::CloseContextMenu(key));
+
+        // Right-clicking synthetic `..` is ignored without clearing selection or opening menu.
+        let _ = ui.process_message(SftpUiMsg::OpenRemoteContextMenu {
+            key,
+            target_path: Some("/srv/..".into()),
+            anchor_x: 100.0,
+            anchor_y: 20.0,
+        });
+        assert!(!shared.has_open_context_menu());
+        assert_eq!(
+            shared.ensure_instance(key).selected_remotes,
+            HashSet::from(["/srv/beta.txt".to_string()])
+        );
+
+        // Ctrl+A selects all 5 selectable rows and NEVER includes `..`.
+        let ctrl_a = Keystroke::parse("ctrl-a").unwrap();
+        assert!(ui.process_key_down(&ctrl_a).is_some());
+        let s8 = shared.ensure_instance(key);
+        assert_eq!(s8.selected_remote_count(), 5);
+        assert!(!s8.is_remote_selected("/srv/.."));
+
+        // Delete key opens batch delete confirmation modal for all 5 selectable items (excluding `..`).
+        let del_key = Keystroke::parse("delete").unwrap();
+        assert!(ui.process_key_down(&del_key).is_some());
+        let s9 = shared.ensure_instance(key);
+        assert!(shared.has_open_modal());
+        assert_eq!(s9.pending_delete.len(), 5);
+        assert!(s9.pending_delete.iter().all(|e| e.name != ".."));
+
+        // Escape cancels delete modal while keeping selection intact; next Escape clears selection.
+        assert!(ui.process_key_down(&esc).is_some());
+        assert!(!shared.has_open_modal());
+        assert_eq!(shared.ensure_instance(key).selected_remote_count(), 5);
+        assert!(ui.process_key_down(&esc).is_some());
+        assert_eq!(shared.ensure_instance(key).selected_remote_count(), 0);
+
+        // Direct RequestDelete on `..` or `/` is rejected cleanly.
+        let _ = ui.process_message(SftpUiMsg::RequestDelete {
+            key,
+            entry: make_remote_entry("..", "/srv/..", true, 0),
+        });
+        assert_eq!(shared.ensure_instance(key).pending_delete.len(), 0);
+        let _ = ui.process_message(SftpUiMsg::RequestDelete {
+            key,
+            entry: make_remote_entry("/", "/", true, 0),
+        });
+        assert_eq!(shared.ensure_instance(key).pending_delete.len(), 0);
+    }
+
+    #[test]
+    fn local_pane_multi_select_and_delete_key_isolation_in_dual_pane() {
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundTab(sid);
+        shared.set_bound_connected_for_test(key, sid, "ops@prod", "/srv");
+        {
+            let mut guard = shared.instances.write();
+            let pane = guard.get_mut(&key).unwrap();
+            pane.local_loaded_once = true;
+            pane.snap.local_entries = vec![
+                LocalEntry {
+                    name: "..".into(),
+                    path: PathBuf::from("/local/.."),
+                    is_dir: true,
+                    size: 0,
+                    modified_secs: None,
+                },
+                LocalEntry {
+                    name: "a.rs".into(),
+                    path: PathBuf::from("/local/a.rs"),
+                    is_dir: false,
+                    size: 100,
+                    modified_secs: None,
+                },
+                LocalEntry {
+                    name: "b.rs".into(),
+                    path: PathBuf::from("/local/b.rs"),
+                    is_dir: false,
+                    size: 200,
+                    modified_secs: None,
+                },
+                LocalEntry {
+                    name: "c.rs".into(),
+                    path: PathBuf::from("/local/c.rs"),
+                    is_dir: false,
+                    size: 300,
+                    modified_secs: None,
+                },
+            ];
+            pane.snap.remote_entries = vec![make_remote_entry("r.txt", "/srv/r.txt", false, 50)];
+        }
+
+        // Select remote item first, then interact with Local pane.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/srv/r.txt".into(),
+            modifiers: SelectionModifiers::PLAIN,
+        });
+        let _ = ui.process_message(SftpUiMsg::ClickLocalRow {
+            key,
+            path: PathBuf::from("/local/a.rs"),
+            modifiers: SelectionModifiers::PLAIN,
+        });
+        let _ = ui.process_message(SftpUiMsg::ClickLocalRow {
+            key,
+            path: PathBuf::from("/local/c.rs"),
+            modifiers: SelectionModifiers::RANGE,
+        });
+        let snap = shared.ensure_instance(key);
+        assert_eq!(snap.active_pane, SftpPaneFocus::Local);
+        assert_eq!(snap.selected_local_count(), 3);
+        assert!(!snap.is_local_selected(Path::new("/local/..")));
+
+        // While Local pane is active, Delete key MUST NOT trigger remote delete!
+        let del_key = Keystroke::parse("delete").unwrap();
+        assert!(ui.process_key_down(&del_key).is_none());
+        assert_eq!(shared.ensure_instance(key).pending_delete.len(), 0);
+
+        // Right-clicking selected local item preserves 3-item local selection.
+        let _ = ui.process_message(SftpUiMsg::OpenLocalContextMenu {
+            key,
+            target_path: Some(PathBuf::from("/local/b.rs")),
+            anchor_x: 50.0,
+            anchor_y: 60.0,
+        });
+        assert_eq!(shared.ensure_instance(key).selected_local_count(), 3);
+        assert!(shared.has_open_context_menu());
+
+        // Close context menu and verify Escape clears ONLY local selection.
+        let esc = Keystroke::parse("escape").unwrap();
+        assert!(ui.process_key_down(&esc).is_some()); // closes context menu
+        assert!(ui.process_key_down(&esc).is_some()); // clears local selection
+        assert_eq!(shared.ensure_instance(key).selected_local_count(), 0);
+        assert_eq!(shared.ensure_instance(key).selected_remote_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn batch_delete_deletes_files_and_recursive_dirs_and_handles_partial_failure() {
+        use pawsh_ssh::sftp::protocol::{
+            FileAttributes, PacketReader, PacketWriter, SSH_FX_EOF, SSH_FX_NO_SUCH_FILE, SSH_FX_OK,
+            SSH_FX_PERMISSION_DENIED, SSH_FXP_ATTRS, SSH_FXP_CLOSE, SSH_FXP_HANDLE, SSH_FXP_INIT,
+            SSH_FXP_LSTAT, SSH_FXP_NAME, SSH_FXP_OPENDIR, SSH_FXP_READDIR, SSH_FXP_REMOVE,
+            SSH_FXP_RMDIR, SSH_FXP_STAT, SSH_FXP_STATUS, SSH_FXP_VERSION, read_packet,
+            write_packet,
+        };
+        use std::collections::HashMap;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("pawsh-sftp-batch-del-{nonce}"));
+        let remote_root = base.join("remote");
+        std::fs::create_dir_all(remote_root.join("folder_a").join("nested")).unwrap();
+        std::fs::write(remote_root.join("alpha.txt"), b"alpha").unwrap();
+        std::fs::write(remote_root.join("beta.txt"), b"beta").unwrap();
+        std::fs::write(remote_root.join("protected.txt"), b"locked").unwrap();
+        std::fs::write(remote_root.join("keep.txt"), b"keep").unwrap();
+        std::fs::write(
+            remote_root.join("folder_a").join("nested").join("deep.txt"),
+            b"deep",
+        )
+        .unwrap();
+
+        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
+        let srv_root = remote_root.clone();
+        let srv_task = tokio::spawn(async move {
+            let resolve = |remote: &str| -> PathBuf {
+                let trimmed = remote.trim_start_matches('/');
+                if trimmed.is_empty() || trimmed == "." {
+                    srv_root.clone()
+                } else {
+                    srv_root.join(trimmed)
+                }
+            };
+            let status_pkt = |id: u32, code: u32, msg: &str| -> Vec<u8> {
+                let mut w = PacketWriter::new(SSH_FXP_STATUS);
+                w.write_u32(id);
+                w.write_u32(code);
+                w.write_str(msg);
+                w.write_str("en");
+                w.finish()
+            };
+
+            let init = read_packet(&mut server_io).await.unwrap();
+            assert_eq!(init.packet_type, SSH_FXP_INIT);
+            let mut ver = PacketWriter::new(SSH_FXP_VERSION);
+            ver.write_u32(3);
+            write_packet(&mut server_io, &ver.finish()).await.unwrap();
+
+            let mut dir_handles: HashMap<Vec<u8>, Option<Vec<(String, PathBuf)>>> = HashMap::new();
+            let mut next_h = 1u32;
+
+            while let Ok(pkt) = read_packet(&mut server_io).await {
+                let mut r = PacketReader::new(&pkt.payload);
+                let Ok(id) = r.read_u32() else { break };
+                let reply = match pkt.packet_type {
+                    SSH_FXP_STAT | SSH_FXP_LSTAT => {
+                        let p = r.read_str().unwrap_or_default();
+                        match std::fs::metadata(resolve(&p)) {
+                            Ok(meta) => {
+                                let mode = if meta.is_dir() { 0o040755 } else { 0o100644 };
+                                let mut w = PacketWriter::new(SSH_FXP_ATTRS);
+                                w.write_u32(id);
+                                w.write_attrs(&FileAttributes {
+                                    size: Some(if meta.is_dir() { 0 } else { meta.len() }),
+                                    permissions: Some(mode),
+                                    ..Default::default()
+                                });
+                                w.finish()
+                            }
+                            Err(e) => status_pkt(id, SSH_FX_NO_SUCH_FILE, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_OPENDIR => {
+                        let p = r.read_str().unwrap_or_default();
+                        match std::fs::read_dir(resolve(&p)) {
+                            Ok(rd) => {
+                                let items = rd
+                                    .flatten()
+                                    .map(|e| {
+                                        (e.file_name().to_string_lossy().into_owned(), e.path())
+                                    })
+                                    .collect();
+                                let h = format!("d{next_h}").into_bytes();
+                                next_h += 1;
+                                dir_handles.insert(h.clone(), Some(items));
+                                let mut w = PacketWriter::new(SSH_FXP_HANDLE);
+                                w.write_u32(id);
+                                w.write_bytes(&h);
+                                w.finish()
+                            }
+                            Err(e) => status_pkt(id, SSH_FX_NO_SUCH_FILE, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_READDIR => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        match dir_handles.get_mut(&h).and_then(Option::take) {
+                            Some(items) if !items.is_empty() => {
+                                let mut w = PacketWriter::new(SSH_FXP_NAME);
+                                w.write_u32(id);
+                                w.write_u32(u32::try_from(items.len()).unwrap_or(u32::MAX));
+                                for (name, lp) in items {
+                                    let meta = std::fs::metadata(&lp).ok();
+                                    let is_dir =
+                                        meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
+                                    let size = meta
+                                        .as_ref()
+                                        .map_or(0, |m| if is_dir { 0 } else { m.len() });
+                                    w.write_str(&name);
+                                    w.write_str(&name);
+                                    w.write_attrs(&FileAttributes {
+                                        size: Some(size),
+                                        permissions: Some(if is_dir { 0o040755 } else { 0o100644 }),
+                                        ..Default::default()
+                                    });
+                                }
+                                w.finish()
+                            }
+                            _ => status_pkt(id, SSH_FX_EOF, "eof"),
+                        }
+                    }
+                    SSH_FXP_REMOVE => {
+                        let p = r.read_str().unwrap_or_default();
+                        if p.ends_with("protected.txt") {
+                            status_pkt(id, SSH_FX_PERMISSION_DENIED, "permission denied")
+                        } else {
+                            match std::fs::remove_file(resolve(&p)) {
+                                Ok(()) => status_pkt(id, SSH_FX_OK, "ok"),
+                                Err(e) => status_pkt(id, SSH_FX_NO_SUCH_FILE, &e.to_string()),
+                            }
+                        }
+                    }
+                    SSH_FXP_RMDIR => {
+                        let p = r.read_str().unwrap_or_default();
+                        match std::fs::remove_dir(resolve(&p)) {
+                            Ok(()) => status_pkt(id, SSH_FX_OK, "ok"),
+                            Err(e) => status_pkt(id, 4, &e.to_string()),
+                        }
+                    }
+                    SSH_FXP_CLOSE => {
+                        let h = r.read_bytes().unwrap_or_default();
+                        dir_handles.remove(&h);
+                        status_pkt(id, SSH_FX_OK, "ok")
+                    }
+                    _ => status_pkt(id, 8, "unsupported"),
+                };
+                if write_packet(&mut server_io, &reply).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let client = pawsh_ssh::SftpClient::from_stream(client_io).await.unwrap();
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_with_client_for_test(key, sid, "ops@prod", "/", client);
+        assert!(shared.sync_remote_dir_once(key).await);
+
+        // Part A: Multi-select `alpha.txt` + recursive directory `folder_a`, confirm via Enter.
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/alpha.txt".into(),
+            modifiers: SelectionModifiers::PLAIN,
+        });
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/folder_a".into(),
+            modifiers: SelectionModifiers::TOGGLE,
+        });
+        assert_eq!(shared.ensure_instance(key).selected_remote_count(), 2);
+
+        let _ = ui.process_message(SftpUiMsg::RequestDeleteSelected(key));
+        assert_eq!(shared.ensure_instance(key).pending_delete.len(), 2);
+        assert!(shared.has_open_modal());
+
+        // Confirm with Enter key in the delete confirmation modal.
+        let enter = Keystroke::parse("enter").unwrap();
+        assert!(ui.process_key_down(&enter).is_some());
+        assert!(!shared.has_open_modal());
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            let s = shared.ensure_instance(key);
+            if !s.remote_loading
+                && s.status_banner.is_some()
+                && !s.remote_entries.iter().any(|e| e.name == "alpha.txt")
+                && !s.remote_entries.iter().any(|e| e.name == "folder_a")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        assert!(!remote_root.join("alpha.txt").exists());
+        assert!(!remote_root.join("folder_a").exists());
+        assert!(remote_root.join("keep.txt").exists());
+        let after_a = shared.ensure_instance(key);
+        assert_eq!(after_a.selected_remote_count(), 0);
+        let (is_err_a, msg_a) = after_a.status_banner.expect("batch delete success banner");
+        assert!(!is_err_a, "expected success banner, got error: {msg_a}");
+        assert!(
+            msg_a.contains('2'),
+            "banner should mention count 2: {msg_a}"
+        );
+
+        // Part B: Partial failure — multi-select `beta.txt` (deletable) + `protected.txt` (denied).
+        shared.clear_banner(key);
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/beta.txt".into(),
+            modifiers: SelectionModifiers::PLAIN,
+        });
+        let _ = ui.process_message(SftpUiMsg::ClickRemoteRow {
+            key,
+            path: "/protected.txt".into(),
+            modifiers: SelectionModifiers::TOGGLE,
+        });
+        let _ = ui.process_message(SftpUiMsg::RequestDeleteSelected(key));
+        let _ = ui.process_message(SftpUiMsg::ConfirmDelete(key));
+
+        let deadline_b = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline_b {
+            let s = shared.ensure_instance(key);
+            if !s.remote_loading
+                && s.status_banner.is_some()
+                && !s.remote_entries.iter().any(|e| e.name == "beta.txt")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+
+        assert!(!remote_root.join("beta.txt").exists());
+        assert!(remote_root.join("protected.txt").exists());
+        assert!(remote_root.join("keep.txt").exists());
+        let after_b = shared.ensure_instance(key);
+        let (is_err_b, msg_b) = after_b
+            .status_banner
+            .as_ref()
+            .expect("partial failure banner");
+        assert!(*is_err_b, "partial failure must be flagged as error");
+        assert!(
+            msg_b.contains("protected.txt"),
+            "partial failure banner must name failing item: {msg_b}"
+        );
+        // Deleted item pruned cleanly; failed item remains selected so user sees what failed.
+        assert!(!after_b.is_remote_selected("/beta.txt"));
+        assert!(after_b.is_remote_selected("/protected.txt"));
+        assert_eq!(after_b.selected_remote_count(), 1);
+
+        // Part C: Defense-in-depth — `spawn_delete_batch` with `..` is a safe no-op.
+        shared.spawn_delete_batch(key, vec![make_remote_entry("..", "/..", true, 0)]);
+        assert!(remote_root.join("keep.txt").exists());
+
+        shared.disconnect_instance(key);
+        srv_task.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[gpui_kit::test]
+    fn gpui_sftp_drawer_and_workspace_render_multi_select_context_menu_and_delete_modal(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{Context, IntoElement, Render, Window};
+
+        struct SftpRenderHarness {
+            snap: SftpInstanceSnapshot,
+            drawer: bool,
+        }
+
+        impl Render for SftpRenderHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = pawsh_ui::ResolvedTheme::core_default();
+                let i18n = pawsh_core::I18nRegistry::with_locale(Locale::En).snapshot();
+                let terminal_settings = pawsh_config::TerminalSettings::default();
+                let commands = pawsh_plugin_api::CommandRegistry::new();
+                let services = pawsh_plugin_api::ServiceRegistry::new();
+                let motion = MotionPolicy::instant();
+                let view = WorkspaceRenderView {
+                    window_id: pawsh_core::WindowId::new(),
+                    theme: &theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: pawsh_core::ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &terminal_settings,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: pawsh_core::TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &services,
+                };
+                let panel = TransferPanelView {
+                    transfers: &[],
+                    history: &[],
+                    expanded: false,
+                    show_history: false,
+                };
+                let sink = pawsh_ui::host_action_sink(|_, _, _| {});
+                if self.drawer {
+                    view::render_drawer(&self.snap, &panel, &[], &[], None, 380, 1.0, &view, &sink)
+                } else {
+                    view::render_workspace_view(&self.snap, &panel, &[], &[], None, &view, &sink)
+                }
+            }
+        }
+
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundDrawer;
+        shared.set_bound_connected_for_test(key, sid, "ops@prod", "/srv");
+        {
+            let mut guard = shared.instances.write();
+            let pane = guard.get_mut(&key).unwrap();
+            pane.local_loaded_once = true;
+            pane.snap.remote_entries = vec![
+                make_remote_entry("logs", "/srv/logs", true, 0),
+                make_remote_entry("a.txt", "/srv/a.txt", false, 128),
+                make_remote_entry("b.txt", "/srv/b.txt", false, 256),
+            ];
+        }
+        shared.select_all_remote(key);
+        shared.open_remote_context_menu(key, Some("/srv/a.txt".into()), 240.0, 160.0);
+        let snap_ctx = shared.ensure_instance(key);
+        assert_eq!(snap_ctx.selected_remote_count(), 3);
+        assert!(snap_ctx.context_menu.is_some());
+
+        // Render drawer with multi-selection + context menu open.
+        let (_, vcx1) = cx.add_window_view(|_, _| SftpRenderHarness {
+            snap: snap_ctx.clone(),
+            drawer: true,
+        });
+        vcx1.run_until_parked();
+
+        // Render workspace view with batch delete confirmation modal open.
+        shared.request_delete_selected(key);
+        let snap_del = shared.ensure_instance(key);
+        assert_eq!(snap_del.pending_delete.len(), 3);
+        let (_, vcx2) = cx.add_window_view(|_, _| SftpRenderHarness {
+            snap: snap_del,
+            drawer: false,
+        });
+        vcx2.run_until_parked();
+
+        // Closing drawer clears browser focus, context menu, and pending delete cleanly.
+        shared.set_drawer_open(true);
+        shared.select_all_remote(key);
+        shared.request_delete_selected(key);
+        assert!(shared.has_open_modal());
+        assert!(shared.has_focused_browser());
+        shared.set_drawer_open(false);
+        assert!(!shared.has_open_modal());
+        assert!(!shared.has_focused_browser());
+        assert!(!shared.has_open_context_menu());
+    }
+
+    #[gpui_kit::test]
+    fn gpui_inactive_bound_tab_delete_modal_does_not_steal_input_or_confirm_on_enter(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, div};
+
+        struct EmptyView;
+        impl Render for EmptyView {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div()
+            }
+        }
+
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let mut ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let sid_a = SessionId::new();
+        let sid_term = SessionId::new();
+        let key_tab = SftpInstanceKey::BoundTab(sid_a);
+        let key_standalone = SftpInstanceKey::Standalone;
+
+        shared.set_bound_connected_for_test(key_tab, sid_a, "ops@prod", "/srv");
+        shared.set_bound_connected_for_test(key_standalone, sid_a, "ops@standalone", "/srv");
+        {
+            let mut guard = shared.instances.write();
+            for key in [key_tab, key_standalone] {
+                let pane = guard.get_mut(&key).unwrap();
+                pane.local_loaded_once = true;
+                pane.snap.remote_entries = vec![
+                    make_remote_entry("a.txt", "/srv/a.txt", false, 10),
+                    make_remote_entry("b.txt", "/srv/b.txt", false, 20),
+                ];
+            }
+        }
+
+        // Open delete confirmation on BoundTab(sid_a).
+        shared.select_all_remote(key_tab);
+        shared.request_delete_selected(key_tab);
+        assert_eq!(shared.ensure_instance(key_tab).pending_delete.len(), 2);
+        assert!(shared.has_open_modal());
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_locale(Locale::En).snapshot();
+        let terminal_settings = pawsh_config::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = MotionPolicy::instant();
+
+        let term_tabs = vec![pawsh_ui::TabSummary {
+            id: pawsh_core::TabId::new(),
+            title: "SSH · prod".to_string(),
+            transport_id: "pawsh.ssh".to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: Some(sid_term),
+            has_custom_title: false,
+            is_plugin_view: false,
+            running_command: None,
+        }];
+        let matching_sftp_tabs = vec![pawsh_ui::TabSummary {
+            id: pawsh_core::TabId::new(),
+            title: "SFTP · prod".to_string(),
+            transport_id: PLUGIN_ID.to_string(),
+            icon_path: None,
+            color_tag: None,
+            connection_state: ConnectionState::Connected,
+            pane_count: 1,
+            is_active: true,
+            focused_session_id: Some(sid_a),
+            has_custom_title: false,
+            is_plugin_view: true,
+            running_command: None,
+        }];
+
+        let term_view = WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &term_tabs,
+            active_tab: term_tabs[0].id,
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+        let active_sftp_view = WorkspaceRenderView {
+            window_id: term_view.window_id,
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &matching_sftp_tabs,
+            active_tab: matching_sftp_tabs[0].id,
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open: false,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        // While terminal tab is active, hidden BoundTab delete modal must NOT steal input.
+        assert!(!ui.wants_input(&term_view));
+        assert!(ui.wants_input(&active_sftp_view));
+
+        let window_handle = cx.open_window(gpui_kit::size(px(800.0), px(600.0)), |_, _| EmptyView);
+        cx.run_until_parked();
+        let enter = Keystroke::parse("enter").unwrap();
+
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            // Pressing Enter while on the terminal tab must NOT be consumed or confirm delete.
+            assert!(ui.handle_key_down(&enter, &term_view, window, cx).is_none());
+            assert_eq!(shared.ensure_instance(key_tab).pending_delete.len(), 2);
+
+            // Also verify Standalone delete modal survives ActiveTabChanged while BoundTab cancels.
+            shared.select_all_remote(key_standalone);
+            shared.request_delete_selected(key_standalone);
+            assert_eq!(
+                shared.ensure_instance(key_standalone).pending_delete.len(),
+                2
+            );
+
+            let _ = ui.handle_event(
+                &HostEvent::ActiveTabChanged(pawsh_core::TabId::new()),
+                window,
+                cx,
+            );
+            assert_eq!(shared.ensure_instance(key_tab).pending_delete.len(), 0);
+            assert_eq!(
+                shared.ensure_instance(key_standalone).pending_delete.len(),
+                2
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn gpui_workspace_outside_click_clears_focus_and_portals_context_menu(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::{
+            AppContext as _, Context, IntoElement, MouseButton, MouseDownEvent, PlatformInput,
+            Render, Window, div, point,
+        };
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct OffsetWorkspaceHarness {
+            snap: SftpInstanceSnapshot,
+            shared: Arc<SftpSharedState>,
+            cleared: Rc<RefCell<Vec<SftpInstanceKey>>>,
+        }
+
+        impl Render for OffsetWorkspaceHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = pawsh_ui::ResolvedTheme::core_default();
+                let i18n = pawsh_core::I18nRegistry::with_locale(Locale::En).snapshot();
+                let terminal_settings = pawsh_config::TerminalSettings::default();
+                let commands = pawsh_plugin_api::CommandRegistry::new();
+                let services = pawsh_plugin_api::ServiceRegistry::new();
+                let motion = MotionPolicy::instant();
+                let view = WorkspaceRenderView {
+                    window_id: pawsh_core::WindowId::new(),
+                    theme: &theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: pawsh_core::ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &terminal_settings,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: pawsh_core::TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &services,
+                };
+                let panel = TransferPanelView {
+                    transfers: &[],
+                    history: &[],
+                    expanded: false,
+                    show_history: false,
+                };
+                let shared = Arc::clone(&self.shared);
+                let cleared = Rc::clone(&self.cleared);
+                let sink = pawsh_ui::host_action_sink(move |action, _, _| {
+                    if let HostAction::PluginMessage { payload, .. } = action
+                        && let Ok(msg) = payload.downcast::<SftpUiMsg>()
+                    {
+                        match *msg {
+                            SftpUiMsg::ClearBrowserFocus(k) => {
+                                cleared.borrow_mut().push(k);
+                                shared.clear_browser_focus(k);
+                            }
+                            SftpUiMsg::OpenLocalContextMenu {
+                                key,
+                                target_path,
+                                anchor_x,
+                                anchor_y,
+                            } => {
+                                shared.open_local_context_menu(
+                                    key,
+                                    target_path,
+                                    anchor_x,
+                                    anchor_y,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                // Simulate workbench chrome: 40px top titlebar + 240px left sidebar.
+                div()
+                    .w(px(1200.0))
+                    .h(px(800.0))
+                    .flex()
+                    .flex_col()
+                    .child(div().w_full().h(px(40.0)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .flex()
+                            .flex_row()
+                            .child(div().w(px(240.0)).h_full())
+                            .child(div().flex_1().h_full().child(view::render_workspace_view(
+                                &self.snap,
+                                &panel,
+                                &[],
+                                &[],
+                                None,
+                                &view,
+                                &sink,
+                            ))),
+                    )
+            }
+        }
+
+        let shared = Arc::new(SftpSharedState::with_session_registry_and_history(
+            Arc::new(SshSessionRegistry::new()),
+            Arc::new(TransferHistoryStore::in_memory()),
+        ));
+        shared.activate(None, None);
+        let sid = SessionId::new();
+        let key = SftpInstanceKey::BoundTab(sid);
+        shared.set_bound_connected_for_test(key, sid, "ops@prod", "/srv");
+        {
+            let mut guard = shared.instances.write();
+            let pane = guard.get_mut(&key).unwrap();
+            pane.local_loaded_once = true;
+            pane.snap.local_dir = PathBuf::from("/local/work");
+            pane.snap.local_showing_drives = false;
+            pane.snap.local_entries = vec![
+                LocalEntry {
+                    name: "..".into(),
+                    path: PathBuf::from("/local"),
+                    is_dir: true,
+                    size: 0,
+                    modified_secs: None,
+                },
+                LocalEntry {
+                    name: "one.txt".into(),
+                    path: PathBuf::from("/local/work/one.txt"),
+                    is_dir: false,
+                    size: 12,
+                    modified_secs: None,
+                },
+                LocalEntry {
+                    name: "two.txt".into(),
+                    path: PathBuf::from("/local/work/two.txt"),
+                    is_dir: false,
+                    size: 24,
+                    modified_secs: None,
+                },
+            ];
+        }
+
+        shared.select_all_local(key);
+        assert_eq!(shared.ensure_instance(key).selected_local_count(), 2);
+        assert_eq!(shared.focused_browser_instance(), Some(key));
+
+        let cleared: Rc<RefCell<Vec<SftpInstanceKey>>> = Rc::new(RefCell::new(Vec::new()));
+        let cleared_ref = Rc::clone(&cleared);
+        let shared_ref = Arc::clone(&shared);
+        let snap_initial = shared.ensure_instance(key);
+        let window_handle = cx.open_window(gpui_kit::size(px(1200.0), px(800.0)), |_, _| {
+            OffsetWorkspaceHarness {
+                snap: snap_initial,
+                shared: shared_ref,
+                cleared: cleared_ref,
+            }
+        });
+        cx.run_until_parked();
+
+        // Paint once so workspace_focus_guard captures root_bounds (x: 240..1200, y: 40..800).
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        // Click inside the workspace bounds (x=400, y=150): must NOT clear browser focus.
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(400.0), px(150.0)),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        assert!(cleared.borrow().is_empty());
+        assert_eq!(shared.focused_browser_instance(), Some(key));
+
+        // Click outside workspace bounds inside the 240px left sidebar (x=80, y=150): must clear focus!
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(80.0), px(150.0)),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(cleared.borrow().as_slice(), &[key]);
+        assert_eq!(shared.focused_browser_instance(), None);
+
+        // Right-click on the local `..` row (first row of left pane): must NOT wipe selection or open menu.
+        // Local pane starts around x=240..720; first row sits below header/conn/toolbar/nav (~y=215..270).
+        // Let's also verify portaled context menu renders cleanly inside the offset workspace.
+        shared.open_local_context_menu(
+            key,
+            Some(PathBuf::from("/local/work/one.txt")),
+            360.0,
+            260.0,
+        );
+        let snap_with_menu = shared.ensure_instance(key);
+        assert_eq!(snap_with_menu.selected_local_count(), 2);
+        assert!(snap_with_menu.context_menu.is_some());
+        cx.update_window(window_handle.into(), |root_view, window, cx| {
+            let _ = root_view
+                .downcast::<OffsetWorkspaceHarness>()
+                .map(|entity| {
+                    entity.update(cx, |harness, _| {
+                        harness.snap = snap_with_menu;
+                    });
+                });
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
     }
 }

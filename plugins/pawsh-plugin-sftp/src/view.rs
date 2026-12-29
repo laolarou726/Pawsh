@@ -10,9 +10,18 @@ use crate::history::{TransferHistoryEntry, render_transfer_history_list};
 use crate::i18n::SftpKey;
 use crate::icons::{icon_for_local_entry, icon_for_remote_entry};
 use crate::local_fs::{can_navigate_local_up, drive_chip_label, path_matches_drive};
+use crate::marquee::{
+    FILE_LIST_PAD_X_PX, FILE_LIST_PAD_Y_PX, FILE_LIST_ROW_GAP_PX, FILE_ROW_HEIGHT_DESIGN,
+    MarqueeFileListElement,
+};
 use crate::modals::{
     RemoteDragPreviewView, render_active_edits_strip, render_bookmarks_bar, render_conflict_modal,
-    render_drawer_drag_drop_zone, render_preview_modal, render_remote_search_panel,
+    render_context_menu, render_delete_confirm_modal, render_drawer_drag_drop_zone,
+    render_preview_modal, render_remote_search_panel,
+};
+use crate::selection::{
+    SelectionModifiers, SftpPaneFocus, compute_marquee_selection, is_selectable_local_entry,
+    is_selectable_remote_entry,
 };
 use crate::state::{
     LocalEntry, RemoteDragPayload, SftpActiveInput, SftpConnectionState, SftpInstanceSnapshot,
@@ -23,16 +32,16 @@ use crate::transfers::{
     format_permissions_octal, format_permissions_rwx, remote_breadcrumbs,
 };
 use gpui_kit::{
-    AnyElement, AppContext, ElementId, FontWeight, InteractiveElement, IntoElement,
-    ListSizingBehavior, MouseButton, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, px,
+    AnyElement, AppContext, ClickEvent, DispatchPhase, ElementId, FontWeight, InteractiveElement,
+    IntoElement, ListSizingBehavior, MouseButton, MouseDownEvent, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, canvas, div, px, transparent_black,
 };
 use pawsh_core::{CoreKey, SessionId, format_bytes, format_duration_ms, format_rate};
 use pawsh_ssh::{SftpDirEntry, SftpFileKind, SshProfile, detect_archive_format};
 use pawsh_ui::components::{
     Badge, Banner, BreadcrumbBar, Button, ButtonVariant, Chip, DrawerContainer, DrawerDock,
-    EmptyState, Icon, IconButton, ListRow, ProgressBar, SectionHeader, StatusDot, TextInput,
-    TooltipView, VirtualList,
+    EmptyState, Icon, IconButton, ProgressBar, SectionHeader, StatusDot, TextInput, TooltipView,
+    VirtualList,
 };
 use pawsh_ui::motion::{
     MotionChannel, MotionExt, MotionPolicy, MotionTokens, SmoothScrollExt, SpringPreset,
@@ -40,9 +49,12 @@ use pawsh_ui::motion::{
 };
 use pawsh_ui::ui_rem;
 use pawsh_ui::{
-    BASE_UI_REM_PX, ControlSize, HostActionSink, ICON_SM, IconName, ResolvedTheme, Tone,
-    WorkspaceRenderView, render_icon,
+    BASE_UI_REM_PX, ControlSize, DensityMetrics, HostActionSink, ICON_SM, IconName, ResolvedTheme,
+    Tone, WhenExt, WorkspaceRenderView, render_icon,
 };
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -98,7 +110,7 @@ fn row_action_button(
             .w(ui_rem(20.0))
             .h(ui_rem(20.0))
             .rounded(ui_rem(5.0))
-            .bg(lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t))
+            .bg(lerp_hsla(transparent_black(), hover_bg, hover_t))
             .flex()
             .items_center()
             .justify_center()
@@ -333,9 +345,6 @@ pub(crate) fn render_drawer_cached(
     if let Some(prompt) = render_active_input_bar(snap, view, sink) {
         body = body.child(prompt);
     }
-    if let Some(confirm) = render_delete_confirm_bar(snap, view, sink) {
-        body = body.child(confirm);
-    }
 
     if snap.connection.is_connected() {
         body = body.child(render_remote_nav_bar(snap, true, view, sink));
@@ -371,8 +380,53 @@ pub(crate) fn render_drawer_cached(
         sink,
     ));
 
+    // Release drawer keyboard focus immediately when clicking outside the drawer (e.g. terminal pane).
+    let has_drawer_overlay = snap.context_menu.is_some()
+        || !snap.pending_delete.is_empty()
+        || snap.preview.is_some()
+        || snap.compare.is_some()
+        || snap.operation_dialog.is_some()
+        || conflict_prompt.is_some();
+    let blur_sink = Rc::clone(sink);
+    let drawer_focus_guard = canvas(
+        |_, _, _| {},
+        move |drawer_bounds, (), window, _cx| {
+            let blur_sink = Rc::clone(&blur_sink);
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && !has_drawer_overlay
+                    && !drawer_bounds.contains(&ev.position)
+                {
+                    blur_sink(
+                        ACTIONS.message(SftpUiMsg::ClearBrowserFocus(key)),
+                        window,
+                        cx,
+                    );
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
+    body = body.child(drawer_focus_guard);
+
     let portal_modal = metrics.has_valid_width() && metrics.has_valid_height();
     let mut modal_overlays: Vec<AnyElement> = Vec::new();
+    let mut menu_overlay: Option<AnyElement> = None;
+    if let Some(el) = render_context_menu(snap, view, sink) {
+        if portal_modal {
+            menu_overlay = Some(el);
+        } else {
+            body = body.child(el);
+        }
+    }
+    if let Some(el) = render_delete_confirm_modal(snap, view, sink) {
+        if portal_modal {
+            modal_overlays.push(el);
+        } else {
+            body = body.child(el);
+        }
+    }
     if let Some(ref preview) = snap.preview {
         let el = render_preview_modal(snap, preview, view, sink);
         if portal_modal {
@@ -418,7 +472,7 @@ pub(crate) fn render_drawer_cached(
     .child(body)
     .into_any_element();
 
-    if modal_overlays.is_empty() {
+    if modal_overlays.is_empty() && menu_overlay.is_none() {
         drawer
     } else {
         let mut wrap = div().h_full().flex_shrink_0().child(drawer);
@@ -436,6 +490,22 @@ pub(crate) fn render_drawer_cached(
                         ),
                 )
                 .with_priority(1),
+            );
+        }
+        if let Some(menu) = menu_overlay {
+            wrap = wrap.child(
+                gpui_kit::deferred(
+                    gpui_kit::anchored()
+                        .position(gpui_kit::point(px(0.0), px(0.0)))
+                        .child(
+                            div()
+                                .w(view.viewport_size.width)
+                                .h(view.viewport_size.height)
+                                .relative()
+                                .child(menu),
+                        ),
+                )
+                .with_priority(2),
             );
         }
         wrap.into_any_element()
@@ -637,9 +707,6 @@ pub(crate) fn render_workspace_view_cached(
     if let Some(prompt) = render_active_input_bar(snap, view, sink) {
         root = root.child(prompt);
     }
-    if let Some(confirm) = render_delete_confirm_bar(snap, view, sink) {
-        root = root.child(confirm);
-    }
 
     // Action toolbar across Local <-> Remote panes
     root = root.child(render_dual_pane_toolbar(snap, view, sink));
@@ -732,6 +799,40 @@ pub(crate) fn render_workspace_view_cached(
             sink,
         ));
 
+    // Release workspace browser focus when clicking outside the SFTP workspace view
+    // (e.g. sidebars, drawers, or chrome inputs hosted by lower-priority UI plugins).
+    let has_workspace_overlay = snap.context_menu.is_some()
+        || !snap.pending_delete.is_empty()
+        || snap.preview.is_some()
+        || snap.compare.is_some()
+        || snap.operation_dialog.is_some()
+        || conflict_prompt.is_some();
+    let blur_sink = Rc::clone(sink);
+    let workspace_focus_guard = canvas(
+        |_, _, _| {},
+        move |root_bounds, (), window, _cx| {
+            let blur_sink = Rc::clone(&blur_sink);
+            window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && !has_workspace_overlay
+                    && !root_bounds.contains(&ev.position)
+                {
+                    blur_sink(
+                        ACTIONS.message(SftpUiMsg::ClearBrowserFocus(key)),
+                        window,
+                        cx,
+                    );
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0();
+    root = root.child(workspace_focus_guard);
+
+    if let Some(el) = render_delete_confirm_modal(snap, view, sink) {
+        root = root.child(el);
+    }
     if let Some(ref preview) = snap.preview {
         root = root.child(render_preview_modal(snap, preview, view, sink));
     }
@@ -743,6 +844,32 @@ pub(crate) fn render_workspace_view_cached(
     }
     if let Some(prompt) = conflict_prompt {
         root = root.child(render_conflict_modal(prompt, view, sink));
+    }
+
+    let metrics = view.viewport_metrics();
+    let portal_menu = metrics.has_valid_width() && metrics.has_valid_height();
+    if let Some(menu) = render_context_menu(snap, view, sink) {
+        if portal_menu {
+            return div()
+                .size_full()
+                .child(root)
+                .child(
+                    gpui_kit::deferred(
+                        gpui_kit::anchored()
+                            .position(gpui_kit::point(px(0.0), px(0.0)))
+                            .child(
+                                div()
+                                    .w(view.viewport_size.width)
+                                    .h(view.viewport_size.height)
+                                    .relative()
+                                    .child(menu),
+                            ),
+                    )
+                    .with_priority(2),
+                )
+                .into_any_element();
+        }
+        root = root.child(menu);
     }
 
     root.into_any_element()
@@ -1103,46 +1230,6 @@ fn render_active_input_bar(
     )
 }
 
-fn render_delete_confirm_bar(
-    snap: &SftpInstanceSnapshot,
-    view: &WorkspaceRenderView<'_>,
-    sink: &HostActionSink,
-) -> Option<AnyElement> {
-    let entry = snap.pending_delete.as_ref()?;
-    let theme = view.theme.as_ref();
-    let key = snap.key;
-    let slug = key.id_slug();
-
-    let banner = Banner::new(
-        format!("sftp-{slug}-del-confirm-banner"),
-        view.fmt(SftpKey::delete_prompt(&entry.name)),
-        &theme.components,
-    )
-    .tone(Tone::Danger)
-    .icon(IconName::AlertTriangle)
-    .action(
-        view.msg(SftpKey::ActionConfirmDelete),
-        dispatch(sink, SftpUiMsg::ConfirmDelete(key)),
-    )
-    .dismiss(
-        IconName::Close,
-        dispatch(sink, SftpUiMsg::CancelDelete(key)),
-    )
-    .motion(view.effective_motion());
-
-    Some(
-        div()
-            .w_full()
-            .flex_shrink_0()
-            .px(px(8.0))
-            .py(px(5.0))
-            .border_b_1()
-            .border_color(theme.divider_hairline)
-            .child(banner)
-            .into_any_element(),
-    )
-}
-
 fn render_dual_pane_toolbar(
     snap: &SftpInstanceSnapshot,
     view: &WorkspaceRenderView<'_>,
@@ -1154,8 +1241,13 @@ fn render_dual_pane_toolbar(
     let key = snap.key;
     let slug = key.id_slug();
     let connected = snap.connection.is_connected();
-    let has_local_sel = snap.selected_local.is_some();
-    let selected_remote = snap.selected_remote_entry().cloned();
+    let selected_local_count = snap.selected_local_count();
+    let selected_remotes: Vec<SftpDirEntry> = snap
+        .selected_remote_entries()
+        .into_iter()
+        .cloned()
+        .collect();
+    let selected_remote_count = selected_remotes.len();
 
     let mut left = div()
         .flex_1()
@@ -1165,40 +1257,43 @@ fn render_dual_pane_toolbar(
         .flex_wrap()
         .gap(px(5.0));
 
-    let can_upload = connected && has_local_sel && !snap.local_showing_drives;
-    let can_download = connected && selected_remote.is_some() && !snap.local_showing_drives;
+    let can_upload = connected && selected_local_count > 0 && !snap.local_showing_drives;
+    let can_download = connected && selected_remote_count > 0 && !snap.local_showing_drives;
+    let upload_label = if selected_local_count > 1 {
+        view.fmt(SftpKey::action_upload_count(selected_local_count))
+    } else {
+        view.msg(SftpKey::ActionUpload)
+    };
+    let download_label = if selected_remote_count > 1 {
+        view.fmt(SftpKey::action_download_count(selected_remote_count))
+    } else {
+        view.msg(SftpKey::ActionDownload)
+    };
+
     left = left
         .child(
-            Button::new(
-                format!("sftp-{slug}-act-upload"),
-                view.msg(SftpKey::ActionUpload),
-                ct,
-            )
-            .variant(if can_upload {
-                ButtonVariant::Subtle
-            } else {
-                ButtonVariant::Secondary
-            })
-            .size(ControlSize::Xs)
-            .disabled(!can_upload)
-            .motion(motion)
-            .on_click(dispatch(sink, SftpUiMsg::UploadSelected(key))),
+            Button::new(format!("sftp-{slug}-act-upload"), upload_label, ct)
+                .variant(if can_upload {
+                    ButtonVariant::Subtle
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .size(ControlSize::Xs)
+                .disabled(!can_upload)
+                .motion(motion)
+                .on_click(dispatch(sink, SftpUiMsg::UploadSelected(key))),
         )
         .child(
-            Button::new(
-                format!("sftp-{slug}-act-download"),
-                view.msg(SftpKey::ActionDownload),
-                ct,
-            )
-            .variant(if can_download {
-                ButtonVariant::Subtle
-            } else {
-                ButtonVariant::Secondary
-            })
-            .size(ControlSize::Xs)
-            .disabled(!can_download)
-            .motion(motion)
-            .on_click(dispatch(sink, SftpUiMsg::DownloadSelected(key))),
+            Button::new(format!("sftp-{slug}-act-download"), download_label, ct)
+                .variant(if can_download {
+                    ButtonVariant::Subtle
+                } else {
+                    ButtonVariant::Secondary
+                })
+                .size(ControlSize::Xs)
+                .disabled(!can_download)
+                .motion(motion)
+                .on_click(dispatch(sink, SftpUiMsg::DownloadSelected(key))),
         )
         .child(
             Button::new(
@@ -1246,7 +1341,8 @@ fn render_dual_pane_toolbar(
             .on_click(dispatch(sink, SftpUiMsg::OpenSymlinkDialog(key))),
         );
 
-    if let Some(entry) = selected_remote {
+    if selected_remote_count == 1 {
+        let entry = selected_remotes[0].clone();
         let entry_path = entry.path.clone();
         let entry_name = entry.name.clone();
         let is_file = !entry.metadata.is_dir();
@@ -1417,9 +1513,33 @@ fn render_dual_pane_toolbar(
                 )
                 .variant(ButtonVariant::DangerOutline)
                 .size(ControlSize::Xs)
+                .icon(IconName::Trash)
                 .disabled(!connected)
                 .motion(motion)
-                .on_click(dispatch(sink, SftpUiMsg::RequestDelete { key, entry })),
+                .on_click(dispatch(sink, SftpUiMsg::RequestDeleteSelected(key))),
+            );
+    } else if selected_remote_count > 1 {
+        left = left
+            .child(
+                Badge::new(
+                    view.fmt(SftpKey::selection_count(selected_remote_count)),
+                    ct,
+                )
+                .tone(Tone::Accent)
+                .size(ControlSize::Xs),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-act-delete"),
+                    view.fmt(SftpKey::action_delete_count(selected_remote_count)),
+                    ct,
+                )
+                .variant(ButtonVariant::DangerOutline)
+                .size(ControlSize::Xs)
+                .icon(IconName::Trash)
+                .disabled(!connected)
+                .motion(motion)
+                .on_click(dispatch(sink, SftpUiMsg::RequestDeleteSelected(key))),
             );
     }
 
@@ -1501,7 +1621,12 @@ fn render_drawer_actions_bar(
     let motion = view.effective_motion();
     let key = snap.key;
     let slug = key.id_slug();
-    let selected = snap.selected_remote_entry().cloned();
+    let selected_remotes: Vec<SftpDirEntry> = snap
+        .selected_remote_entries()
+        .into_iter()
+        .cloned()
+        .collect();
+    let selected_count = selected_remotes.len();
 
     let mut row = div()
         .w_full()
@@ -1574,7 +1699,8 @@ fn render_drawer_actions_bar(
             .on_click(dispatch(sink, SftpUiMsg::OpenSymlinkDialog(key))),
         );
 
-    if let Some(entry) = selected {
+    if selected_count == 1 {
+        let entry = selected_remotes[0].clone();
         let entry_path = entry.path.clone();
         let entry_name = entry.name.clone();
         let is_file = !entry.metadata.is_dir();
@@ -1780,8 +1906,39 @@ fn render_drawer_actions_bar(
                 )
                 .variant(ButtonVariant::DangerOutline)
                 .size(ControlSize::Xs)
+                .icon(IconName::Trash)
                 .motion(motion)
-                .on_click(dispatch(sink, SftpUiMsg::RequestDelete { key, entry })),
+                .on_click(dispatch(sink, SftpUiMsg::RequestDeleteSelected(key))),
+            );
+    } else if selected_count > 1 {
+        row = row
+            .child(
+                Badge::new(view.fmt(SftpKey::selection_count(selected_count)), ct)
+                    .tone(Tone::Accent)
+                    .size(ControlSize::Xs),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-drw-dl"),
+                    view.fmt(SftpKey::action_download_count(selected_count)),
+                    ct,
+                )
+                .variant(ButtonVariant::Secondary)
+                .size(ControlSize::Xs)
+                .motion(motion)
+                .on_click(dispatch(sink, SftpUiMsg::DownloadSelected(key))),
+            )
+            .child(
+                Button::new(
+                    format!("sftp-{slug}-drw-del"),
+                    view.fmt(SftpKey::action_delete_count(selected_count)),
+                    ct,
+                )
+                .variant(ButtonVariant::DangerOutline)
+                .size(ControlSize::Xs)
+                .icon(IconName::Trash)
+                .motion(motion)
+                .on_click(dispatch(sink, SftpUiMsg::RequestDeleteSelected(key))),
             );
     }
 
@@ -2294,8 +2451,8 @@ fn render_local_file_list(
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(3.0))
-            .py(px(2.0))
+            .px(px(FILE_LIST_PAD_X_PX))
+            .py(px(FILE_LIST_PAD_Y_PX))
             .child(empty_notice(
                 view.msg(SftpKey::Loading),
                 Some(IconName::RefreshCw),
@@ -2308,8 +2465,8 @@ fn render_local_file_list(
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(3.0))
-            .py(px(2.0))
+            .px(px(FILE_LIST_PAD_X_PX))
+            .py(px(FILE_LIST_PAD_Y_PX))
             .child(empty_notice(err.clone(), Some(IconName::AlertCircle), view))
             .into_any_element()
     } else if cached.visible_local.is_empty() {
@@ -2322,19 +2479,46 @@ fn render_local_file_list(
         } else {
             (view.msg(SftpKey::EmptyNoMatches), IconName::Folder)
         };
+        let sink_rclick = Rc::clone(sink);
         div()
             .id(SharedString::from(format!("sftp-{slug}-local-scroll")))
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(3.0))
-            .py(px(2.0))
+            .px(px(FILE_LIST_PAD_X_PX))
+            .py(px(FILE_LIST_PAD_Y_PX))
+            .on_mouse_down(
+                MouseButton::Right,
+                move |ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    sink_rclick(
+                        ACTIONS.message(SftpUiMsg::OpenLocalContextMenu {
+                            key,
+                            target_path: None,
+                            anchor_x: f32::from(ev.position.x),
+                            anchor_y: f32::from(ev.position.y),
+                        }),
+                        window,
+                        cx,
+                    );
+                },
+            )
             .child(empty_notice(msg, Some(empty_icon), view))
             .into_any_element()
     } else {
         let snap_arc = Arc::clone(&cached.snap);
         let vis_arc = Arc::clone(&cached.visible_local);
         let row_count = vis_arc.len();
+        let initially_selected: Rc<[bool]> = vis_arc
+            .iter()
+            .map(|&entry_idx| {
+                snap_arc
+                    .local_entries
+                    .get(entry_idx)
+                    .is_some_and(|e| snap_arc.is_local_selected(&e.path))
+            })
+            .collect::<Vec<_>>()
+            .into();
         let theme_arc = Arc::clone(view.theme);
         let motion = view.effective_motion();
         let open_tip = view.msg(if snap.local_showing_drives {
@@ -2344,37 +2528,114 @@ fn render_local_file_list(
         });
         let upload_tip = view.msg(SftpKey::TooltipUpload);
         let sink_rc = Rc::clone(sink);
+        let marquee_fill = theme.accent.alpha(0.16);
+        let marquee_border = theme.accent.alpha(0.75);
+        let marquee_enabled = !snap.local_showing_drives;
 
-        VirtualList::uniform_measured_item(
-            SharedString::from(format!("sftp-{slug}-local-scroll")),
+        let snap_marquee = Arc::clone(&cached.snap);
+        let vis_marquee = Arc::clone(&cached.visible_local);
+        let sink_marquee = Rc::clone(sink);
+        let sink_empty_click = Rc::clone(sink);
+        let sink_empty_rclick = Rc::clone(sink);
+        let scroll_id = SharedString::from(format!("sftp-{slug}-local-scroll"));
+
+        MarqueeFileListElement::new(
+            SharedString::from(format!("sftp-{slug}-local-marquee")),
             row_count,
-            move |idx, _, _| {
-                let Some(&entry_idx) = vis_arc.get(idx) else {
-                    return div().into_any_element();
-                };
-                let Some(entry) = snap_arc.local_entries.get(entry_idx) else {
-                    return div().into_any_element();
-                };
-                render_local_row(
-                    snap_arc.as_ref(),
-                    entry,
-                    idx,
-                    show_modified,
-                    theme_arc.as_ref(),
-                    motion,
-                    &open_tip,
-                    &upload_tip,
-                    &sink_rc,
+            initially_selected,
+            marquee_fill,
+            marquee_border,
+            marquee_enabled,
+            move |base_indices, hit_indices, mode, window, cx| {
+                let ordered: Vec<Option<PathBuf>> = vis_marquee
+                    .iter()
+                    .map(|&ei| {
+                        snap_marquee.local_entries.get(ei).and_then(|e| {
+                            is_selectable_local_entry(&e.name, &e.path).then(|| e.path.clone())
+                        })
+                    })
+                    .collect();
+                let base_set: HashSet<PathBuf> = base_indices
+                    .iter()
+                    .filter_map(|&idx| ordered.get(idx).and_then(Clone::clone))
+                    .collect();
+                let (paths, primary, anchor) =
+                    compute_marquee_selection(&ordered, hit_indices, &base_set, mode);
+                sink_marquee(
+                    ACTIONS.message(SftpUiMsg::SetLocalSelection {
+                        key,
+                        paths,
+                        primary,
+                        anchor,
+                    }),
+                    window,
+                    cx,
+                );
+            },
+            move |window, cx| {
+                sink_empty_click(
+                    ACTIONS.message(SftpUiMsg::FocusBrowserPane {
+                        key,
+                        pane: SftpPaneFocus::Local,
+                    }),
+                    window,
+                    cx,
+                );
+                sink_empty_click(
+                    ACTIONS.message(SftpUiMsg::ClearLocalSelection(key)),
+                    window,
+                    cx,
+                );
+            },
+            move |pos, window, cx| {
+                sink_empty_rclick(
+                    ACTIONS.message(SftpUiMsg::OpenLocalContextMenu {
+                        key,
+                        target_path: None,
+                        anchor_x: f32::from(pos.x),
+                        anchor_y: f32::from(pos.y),
+                    }),
+                    window,
+                    cx,
+                );
+            },
+            move |scroll_handle, _drag_origin_hit, suppress_click| {
+                VirtualList::uniform_item(
+                    scroll_id,
+                    row_count,
+                    ui_rem(FILE_ROW_HEIGHT_DESIGN),
+                    move |idx, _, _| {
+                        let Some(&entry_idx) = vis_arc.get(idx) else {
+                            return div().into_any_element();
+                        };
+                        let Some(entry) = snap_arc.local_entries.get(entry_idx) else {
+                            return div().into_any_element();
+                        };
+                        render_local_row(
+                            snap_arc.as_ref(),
+                            entry,
+                            idx,
+                            show_modified,
+                            theme_arc.as_ref(),
+                            motion,
+                            &open_tip,
+                            &upload_tip,
+                            &suppress_click,
+                            &sink_rc,
+                        )
+                    },
                 )
+                .track_scroll(scroll_handle)
+                .row_gap(px(FILE_LIST_ROW_GAP_PX))
+                .motion(motion)
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .px(px(FILE_LIST_PAD_X_PX))
+                .py(px(FILE_LIST_PAD_Y_PX))
+                .into_any_element()
             },
         )
-        .row_gap(px(1.0))
-        .motion(motion)
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .px(px(3.0))
-        .py(px(2.0))
         .into_any_element()
     };
 
@@ -2391,7 +2652,7 @@ fn render_local_file_list(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "local file row renderer receives snapshot, entry, index, column flag, theme, motion, tooltips, and sink"
+    reason = "local file row renderer receives snapshot, entry, index, column flag, theme, motion, tooltips, click suppressor, and sink"
 )]
 fn render_local_row(
     snap: &SftpInstanceSnapshot,
@@ -2402,26 +2663,16 @@ fn render_local_row(
     motion: MotionPolicy,
     open_tip: &SharedString,
     upload_tip: &SharedString,
+    suppress_click: &Rc<Cell<bool>>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let key = snap.key;
-    let selected = snap.selected_local.as_ref() == Some(&entry.path);
-    let path_for_click = entry.path.clone();
+    let slug = key.id_slug();
+    let selectable =
+        !snap.local_showing_drives && is_selectable_local_entry(&entry.name, &entry.path);
+    let selected = selectable && snap.is_local_selected(&entry.path);
+    let showing_drives = snap.local_showing_drives;
     let is_dir = entry.is_dir;
-    let on_click = dispatch(
-        sink,
-        if snap.local_showing_drives || (is_dir && selected) {
-            SftpUiMsg::NavigateLocal {
-                key,
-                path: path_for_click,
-            }
-        } else {
-            SftpUiMsg::SelectLocal {
-                key,
-                path: path_for_click,
-            }
-        },
-    );
 
     let size_text = if entry.is_dir {
         "—".to_string()
@@ -2431,7 +2682,7 @@ fn render_local_row(
 
     let action_el = if entry.is_dir {
         row_action_button(
-            format!("sftp-{}-lopen-{idx}", key.id_slug()),
+            format!("sftp-{slug}-lopen-{idx}"),
             IconName::FolderOpen,
             open_tip.clone(),
             theme,
@@ -2446,7 +2697,7 @@ fn render_local_row(
         )
     } else if snap.connection.is_connected() {
         row_action_button(
-            format!("sftp-{}-lup-{idx}", key.id_slug()),
+            format!("sftp-{slug}-lup-{idx}"),
             IconName::Upload,
             upload_tip.clone(),
             theme,
@@ -2498,20 +2749,150 @@ fn render_local_row(
     } else {
         icon_for_local_entry(entry.is_dir, &entry.name)
     };
-    let row_el = ListRow::new(
+
+    let path_for_click = entry.path.clone();
+    let suppress_rc = Rc::clone(suppress_click);
+    let sink_click = Rc::clone(sink);
+    let path_for_rclick = entry.path.clone();
+    let sink_rclick = Rc::clone(sink);
+    let ct = theme.components;
+    let row_metrics = DensityMetrics::COMPACT;
+    let name_str = SharedString::from(entry.name.clone());
+    let row_id =
+        ElementId::NamedInteger(SharedString::from(format!("sftp-{slug}-lrow")), idx as u64);
+
+    let row_el = with_hover_motion(
         ElementId::NamedInteger(
-            SharedString::from(format!("sftp-{}-lrow", key.id_slug())),
+            SharedString::from(format!("sftp-{slug}-lrow-hover")),
             idx as u64,
         ),
-        entry.name.clone(),
-        &theme.components,
-    )
-    .icon(row_icon)
-    .selected(selected)
-    .compact(true)
-    .trailing(trailing)
-    .motion(motion)
-    .on_click(on_click);
+        true,
+        &motion,
+        move |hover_t| {
+            let base_bg = if selected {
+                ct.accent_subtle
+            } else {
+                transparent_black()
+            };
+            let hover_bg = if selected {
+                ct.accent_subtle_hover()
+            } else {
+                ct.control_hover
+            };
+            let bg = lerp_hsla(base_bg, hover_bg, hover_t);
+            let title_fg = if selected {
+                lerp_hsla(ct.text, ct.accent, 0.35)
+            } else {
+                ct.text
+            };
+            let base_icon_fg = if selected {
+                ct.accent
+            } else {
+                ct.text_muted.alpha(row_metrics.list_row_icon_alpha)
+            };
+            let hover_icon_fg = if selected { ct.accent } else { ct.text };
+            let icon_fg = lerp_hsla(base_icon_fg, hover_icon_fg, hover_t);
+
+            div()
+                .id(row_id)
+                .relative()
+                .w_full()
+                .h_full()
+                .min_w(ui_rem(0.0))
+                .overflow_hidden()
+                .px(ui_rem(row_metrics.list_row_px))
+                .rounded(ui_rem(ct.radius_sm))
+                .bg(bg)
+                .when(ct.high_contrast, |d| {
+                    d.border_1().border_color(if selected {
+                        ct.accent
+                    } else {
+                        transparent_black()
+                    })
+                })
+                .flex()
+                .items_center()
+                .gap(ui_rem(8.0))
+                .cursor_pointer()
+                .on_click(move |ev: &ClickEvent, window, cx| {
+                    if suppress_rc.get() {
+                        return;
+                    }
+                    let mods = SelectionModifiers::from_gpui(ev.modifiers());
+                    if showing_drives
+                        || (is_dir && ev.click_count() >= 2 && !mods.toggle && !mods.range)
+                    {
+                        sink_click(
+                            ACTIONS.message(SftpUiMsg::NavigateLocal {
+                                key,
+                                path: path_for_click.clone(),
+                            }),
+                            window,
+                            cx,
+                        );
+                    } else if selectable {
+                        sink_click(
+                            ACTIONS.message(SftpUiMsg::ClickLocalRow {
+                                key,
+                                path: path_for_click.clone(),
+                                modifiers: mods,
+                            }),
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    move |ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if !showing_drives && !selectable {
+                            return;
+                        }
+                        let target = selectable.then(|| path_for_rclick.clone());
+                        sink_rclick(
+                            ACTIONS.message(SftpUiMsg::OpenLocalContextMenu {
+                                key,
+                                target_path: target,
+                                anchor_x: f32::from(ev.position.x),
+                                anchor_y: f32::from(ev.position.y),
+                            }),
+                            window,
+                            cx,
+                        );
+                    },
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(ui_rem(8.0))
+                        .overflow_hidden()
+                        .child(
+                            render_icon(row_icon, row_metrics.list_row_icon, icon_fg)
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(ui_rem(0.0))
+                                .text_size(ui_rem(row_metrics.list_row_title_font))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(title_fg)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(name_str),
+                        ),
+                )
+                .child(div().flex_shrink_0().child(trailing))
+        },
+    );
 
     if entry.is_dir {
         let drop_target = entry.path.clone();
@@ -2520,10 +2901,11 @@ fn render_local_row(
         let sink_drop = Rc::clone(sink);
         div()
             .id(ElementId::NamedInteger(
-                SharedString::from(format!("sftp-{}-ldrop", key.id_slug())),
+                SharedString::from(format!("sftp-{slug}-ldrop")),
                 idx as u64,
             ))
             .w_full()
+            .h_full()
             .rounded(px(theme.components.radius_sm))
             .can_drop(|value, _, _| value.is::<RemoteDragPayload>())
             .drag_over::<RemoteDragPayload>(move |style, _, _, _| {
@@ -2544,7 +2926,7 @@ fn render_local_row(
             .child(row_el)
             .into_any_element()
     } else {
-        row_el.into_any_element()
+        div().w_full().h_full().child(row_el).into_any_element()
     }
 }
 
@@ -2629,8 +3011,8 @@ fn render_remote_file_list(
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(3.0))
-            .py(px(2.0))
+            .px(px(FILE_LIST_PAD_X_PX))
+            .py(px(FILE_LIST_PAD_Y_PX))
             .child(empty_notice(
                 view.msg(SftpKey::Loading),
                 Some(IconName::RefreshCw),
@@ -2643,8 +3025,8 @@ fn render_remote_file_list(
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(3.0))
-            .py(px(2.0))
+            .px(px(FILE_LIST_PAD_X_PX))
+            .py(px(FILE_LIST_PAD_Y_PX))
             .child(empty_notice(err.clone(), Some(IconName::AlertCircle), view))
             .into_any_element()
     } else if cached.visible_remote.is_empty() {
@@ -2653,58 +3035,162 @@ fn render_remote_file_list(
         } else {
             SftpKey::EmptyNoMatches
         });
+        let sink_rclick = Rc::clone(sink);
         div()
             .id(SharedString::from(format!("sftp-{slug}-remote-scroll")))
             .flex_1()
             .min_h_0()
             .w_full()
-            .px(px(3.0))
-            .py(px(2.0))
+            .px(px(FILE_LIST_PAD_X_PX))
+            .py(px(FILE_LIST_PAD_Y_PX))
+            .on_mouse_down(
+                MouseButton::Right,
+                move |ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    sink_rclick(
+                        ACTIONS.message(SftpUiMsg::OpenRemoteContextMenu {
+                            key,
+                            target_path: None,
+                            anchor_x: f32::from(ev.position.x),
+                            anchor_y: f32::from(ev.position.y),
+                        }),
+                        window,
+                        cx,
+                    );
+                },
+            )
             .child(empty_notice(msg, Some(IconName::Folder), view))
             .into_any_element()
     } else {
         let snap_arc = Arc::clone(&cached.snap);
         let vis_arc = Arc::clone(&cached.visible_remote);
         let row_count = vis_arc.len();
+        let initially_selected: Rc<[bool]> = vis_arc
+            .iter()
+            .map(|&entry_idx| {
+                snap_arc.remote_entries.get(entry_idx).is_some_and(|e| {
+                    is_selectable_remote_entry(&e.name, &e.path)
+                        && snap_arc.is_remote_selected(&e.path)
+                })
+            })
+            .collect::<Vec<_>>()
+            .into();
         let theme_arc = Arc::clone(view.theme);
         let motion = view.effective_motion();
         let open_tip = view.msg(SftpKey::TooltipOpenFolder);
         let preview_tip = view.msg(SftpKey::TooltipPreview);
         let download_tip = view.msg(SftpKey::TooltipDownload);
         let sink_rc = Rc::clone(sink);
+        let marquee_fill = theme.accent.alpha(0.16);
+        let marquee_border = theme.accent.alpha(0.75);
 
-        VirtualList::uniform_measured_item(
-            SharedString::from(format!("sftp-{slug}-remote-scroll")),
+        let snap_marquee = Arc::clone(&cached.snap);
+        let vis_marquee = Arc::clone(&cached.visible_remote);
+        let sink_marquee = Rc::clone(sink);
+        let sink_empty_click = Rc::clone(sink);
+        let sink_empty_rclick = Rc::clone(sink);
+        let scroll_id = SharedString::from(format!("sftp-{slug}-remote-scroll"));
+
+        MarqueeFileListElement::new(
+            SharedString::from(format!("sftp-{slug}-remote-marquee")),
             row_count,
-            move |idx, _, _| {
-                let Some(&entry_idx) = vis_arc.get(idx) else {
-                    return div().into_any_element();
-                };
-                let Some(entry) = snap_arc.remote_entries.get(entry_idx) else {
-                    return div().into_any_element();
-                };
-                render_remote_row(
-                    snap_arc.as_ref(),
-                    entry,
-                    idx,
-                    show_perms,
-                    show_modified,
-                    &theme_arc,
-                    motion,
-                    &open_tip,
-                    &preview_tip,
-                    &download_tip,
-                    &sink_rc,
+            initially_selected,
+            marquee_fill,
+            marquee_border,
+            true,
+            move |base_indices, hit_indices, mode, window, cx| {
+                let ordered: Vec<Option<String>> = vis_marquee
+                    .iter()
+                    .map(|&ei| {
+                        snap_marquee.remote_entries.get(ei).and_then(|e| {
+                            is_selectable_remote_entry(&e.name, &e.path).then(|| e.path.clone())
+                        })
+                    })
+                    .collect();
+                let base_set: HashSet<String> = base_indices
+                    .iter()
+                    .filter_map(|&idx| ordered.get(idx).and_then(Clone::clone))
+                    .collect();
+                let (paths, primary, anchor) =
+                    compute_marquee_selection(&ordered, hit_indices, &base_set, mode);
+                sink_marquee(
+                    ACTIONS.message(SftpUiMsg::SetRemoteSelection {
+                        key,
+                        paths,
+                        primary,
+                        anchor,
+                    }),
+                    window,
+                    cx,
+                );
+            },
+            move |window, cx| {
+                sink_empty_click(
+                    ACTIONS.message(SftpUiMsg::FocusBrowserPane {
+                        key,
+                        pane: SftpPaneFocus::Remote,
+                    }),
+                    window,
+                    cx,
+                );
+                sink_empty_click(
+                    ACTIONS.message(SftpUiMsg::ClearRemoteSelection(key)),
+                    window,
+                    cx,
+                );
+            },
+            move |pos, window, cx| {
+                sink_empty_rclick(
+                    ACTIONS.message(SftpUiMsg::OpenRemoteContextMenu {
+                        key,
+                        target_path: None,
+                        anchor_x: f32::from(pos.x),
+                        anchor_y: f32::from(pos.y),
+                    }),
+                    window,
+                    cx,
+                );
+            },
+            move |scroll_handle, drag_origin_hit, suppress_click| {
+                VirtualList::uniform_item(
+                    scroll_id,
+                    row_count,
+                    ui_rem(FILE_ROW_HEIGHT_DESIGN),
+                    move |idx, _, _| {
+                        let Some(&entry_idx) = vis_arc.get(idx) else {
+                            return div().into_any_element();
+                        };
+                        let Some(entry) = snap_arc.remote_entries.get(entry_idx) else {
+                            return div().into_any_element();
+                        };
+                        render_remote_row(
+                            snap_arc.as_ref(),
+                            entry,
+                            idx,
+                            show_perms,
+                            show_modified,
+                            &theme_arc,
+                            motion,
+                            &open_tip,
+                            &preview_tip,
+                            &download_tip,
+                            &drag_origin_hit,
+                            &suppress_click,
+                            &sink_rc,
+                        )
+                    },
                 )
+                .track_scroll(scroll_handle)
+                .row_gap(px(FILE_LIST_ROW_GAP_PX))
+                .motion(motion)
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .px(px(FILE_LIST_PAD_X_PX))
+                .py(px(FILE_LIST_PAD_Y_PX))
+                .into_any_element()
             },
         )
-        .row_gap(px(1.0))
-        .motion(motion)
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .px(px(3.0))
-        .py(px(2.0))
         .into_any_element()
     };
 
@@ -2721,7 +3207,7 @@ fn render_remote_file_list(
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "remote file row renderer receives snapshot, entry, index, column visibility flags, theme, motion, tooltips, and action sink"
+    reason = "remote file row renderer receives snapshot, entry, index, column visibility flags, theme, motion, tooltips, drag/marquee flags, and action sink"
 )]
 fn render_remote_row(
     snap: &SftpInstanceSnapshot,
@@ -2734,26 +3220,16 @@ fn render_remote_row(
     open_tip: &SharedString,
     preview_tip: &SharedString,
     download_tip: &SharedString,
+    drag_origin_hit: &Rc<Cell<bool>>,
+    suppress_click: &Rc<Cell<bool>>,
     sink: &HostActionSink,
 ) -> AnyElement {
     let theme = theme_arc.as_ref();
     let key = snap.key;
-    let selected = snap.selected_remote.as_deref() == Some(entry.path.as_str());
+    let slug = key.id_slug();
+    let selectable = is_selectable_remote_entry(&entry.name, &entry.path);
+    let selected = selectable && snap.is_remote_selected(&entry.path);
     let is_dir = entry.metadata.kind == SftpFileKind::Directory;
-    let on_click = dispatch(
-        sink,
-        if is_dir && selected {
-            SftpUiMsg::NavigateRemote {
-                key,
-                path: entry.path.clone(),
-            }
-        } else {
-            SftpUiMsg::SelectRemote {
-                key,
-                path: entry.path.clone(),
-            }
-        },
-    );
 
     let icon = icon_for_remote_entry(entry);
     let size_text = if is_dir {
@@ -2805,7 +3281,7 @@ fn render_remote_row(
 
     let action_el = if is_dir {
         row_action_button(
-            format!("sftp-{}-ropen-{idx}", key.id_slug()),
+            format!("sftp-{slug}-ropen-{idx}"),
             IconName::FolderOpen,
             open_tip.clone(),
             theme,
@@ -2824,7 +3300,7 @@ fn render_remote_row(
             .items_center()
             .gap(px(2.0))
             .child(row_action_button(
-                format!("sftp-{}-rprev-{idx}", key.id_slug()),
+                format!("sftp-{slug}-rprev-{idx}"),
                 IconName::Eye,
                 preview_tip.clone(),
                 theme,
@@ -2838,7 +3314,7 @@ fn render_remote_row(
                 ),
             ))
             .child(row_action_button(
-                format!("sftp-{}-rdl-{idx}", key.id_slug()),
+                format!("sftp-{slug}-rdl-{idx}"),
                 IconName::Download,
                 download_tip.clone(),
                 theme,
@@ -2855,38 +3331,199 @@ fn render_remote_row(
     };
     trailing = trailing.child(action_el);
 
+    // Drag-out carries ALL selected entries when dragging a selected row, or this single entry.
+    let drag_entries = if selected {
+        let sel = snap.selected_remote_entries();
+        if sel.is_empty() {
+            vec![entry.clone()]
+        } else {
+            sel.into_iter().cloned().collect()
+        }
+    } else {
+        vec![entry.clone()]
+    };
     let drag_payload = RemoteDragPayload {
         source_key: key,
-        entries: vec![entry.clone()],
+        entries: drag_entries,
     };
     let theme_for_drag = Arc::clone(theme_arc);
+    let drag_hit_flag = Rc::clone(drag_origin_hit);
+    let suppress_rc = Rc::clone(suppress_click);
+    let entry_for_click = entry.clone();
+    let sink_click = Rc::clone(sink);
+    let path_for_rclick = entry.path.clone();
+    let sink_rclick = Rc::clone(sink);
+    let ct = theme.components;
+    let row_metrics = DensityMetrics::COMPACT;
+    let name_str = SharedString::from(entry.name.clone());
+    let row_id =
+        ElementId::NamedInteger(SharedString::from(format!("sftp-{slug}-rrow")), idx as u64);
+    let drag_id =
+        ElementId::NamedInteger(SharedString::from(format!("sftp-{slug}-rdrag")), idx as u64);
 
-    div()
-        .id(ElementId::NamedInteger(
-            SharedString::from(format!("sftp-{}-rdrag", key.id_slug())),
+    let row = with_hover_motion(
+        ElementId::NamedInteger(
+            SharedString::from(format!("sftp-{slug}-rrow-hover")),
             idx as u64,
-        ))
-        .w_full()
-        .on_drag(drag_payload, move |payload, _pos, _window, cx| {
-            cx.new(|_| RemoteDragPreviewView::from_payload(payload, &theme_for_drag))
-        })
-        .child(
-            ListRow::new(
-                ElementId::NamedInteger(
-                    SharedString::from(format!("sftp-{}-rrow", key.id_slug())),
-                    idx as u64,
-                ),
-                entry.name.clone(),
-                &theme.components,
-            )
-            .icon(icon)
-            .selected(selected)
-            .compact(true)
-            .trailing(trailing)
-            .motion(motion)
-            .on_click(on_click),
-        )
-        .into_any_element()
+        ),
+        true,
+        &motion,
+        move |hover_t| {
+            let base_bg = if selected {
+                ct.accent_subtle
+            } else {
+                transparent_black()
+            };
+            let hover_bg = if selected {
+                ct.accent_subtle_hover()
+            } else {
+                ct.control_hover
+            };
+            let bg = lerp_hsla(base_bg, hover_bg, hover_t);
+            let title_fg = if selected {
+                lerp_hsla(ct.text, ct.accent, 0.35)
+            } else {
+                ct.text
+            };
+            let base_icon_fg = if selected {
+                ct.accent
+            } else {
+                ct.text_muted.alpha(row_metrics.list_row_icon_alpha)
+            };
+            let hover_icon_fg = if selected { ct.accent } else { ct.text };
+            let icon_fg = lerp_hsla(base_icon_fg, hover_icon_fg, hover_t);
+
+            // Tight [icon + filename] box initiates GPUI drag-out transfer, while blank space to
+            // the right of the filename and all metadata columns remain marquee-draggable (matching
+            // Windows File Explorer Details view).
+            let mut name_handle = div()
+                .id(drag_id)
+                .max_w_full()
+                .min_w(ui_rem(0.0))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(ui_rem(8.0))
+                .child(render_icon(icon, row_metrics.list_row_icon, icon_fg).flex_shrink_0())
+                .child(
+                    div()
+                        .min_w(ui_rem(0.0))
+                        .text_size(ui_rem(row_metrics.list_row_title_font))
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(title_fg)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(name_str),
+                );
+            if selectable {
+                let drag_flag = Rc::clone(&drag_hit_flag);
+                let theme_drag = Arc::clone(&theme_for_drag);
+                name_handle = name_handle
+                    .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, _| {
+                        if ev.click_count == 1 {
+                            drag_flag.set(true);
+                        }
+                    })
+                    .on_drag(drag_payload, move |payload, _pos, _window, cx| {
+                        cx.new(|_| RemoteDragPreviewView::from_payload(payload, &theme_drag))
+                    });
+            }
+
+            div()
+                .id(row_id)
+                .relative()
+                .w_full()
+                .h_full()
+                .min_w(ui_rem(0.0))
+                .overflow_hidden()
+                .px(ui_rem(row_metrics.list_row_px))
+                .rounded(ui_rem(ct.radius_sm))
+                .bg(bg)
+                .when(ct.high_contrast, |d| {
+                    d.border_1().border_color(if selected {
+                        ct.accent
+                    } else {
+                        transparent_black()
+                    })
+                })
+                .flex()
+                .items_center()
+                .gap(ui_rem(8.0))
+                .cursor_pointer()
+                .on_click(move |ev: &ClickEvent, window, cx| {
+                    if suppress_rc.get() {
+                        return;
+                    }
+                    let mods = SelectionModifiers::from_gpui(ev.modifiers());
+                    if ev.click_count() >= 2 && !mods.toggle && !mods.range {
+                        if is_dir {
+                            sink_click(
+                                ACTIONS.message(SftpUiMsg::NavigateRemote {
+                                    key,
+                                    path: entry_for_click.path.clone(),
+                                }),
+                                window,
+                                cx,
+                            );
+                        } else if selectable {
+                            sink_click(
+                                ACTIONS.message(SftpUiMsg::PreviewRemoteFile {
+                                    key,
+                                    entry: entry_for_click.clone(),
+                                }),
+                                window,
+                                cx,
+                            );
+                        }
+                    } else if selectable {
+                        sink_click(
+                            ACTIONS.message(SftpUiMsg::ClickRemoteRow {
+                                key,
+                                path: entry_for_click.path.clone(),
+                                modifiers: mods,
+                            }),
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    move |ev: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        if !selectable {
+                            return;
+                        }
+                        sink_rclick(
+                            ACTIONS.message(SftpUiMsg::OpenRemoteContextMenu {
+                                key,
+                                target_path: Some(path_for_rclick.clone()),
+                                anchor_x: f32::from(ev.position.x),
+                                anchor_y: f32::from(ev.position.y),
+                            }),
+                            window,
+                            cx,
+                        );
+                    },
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui_rem(0.0))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .child(name_handle),
+                )
+                .child(div().flex_shrink_0().child(trailing))
+        },
+    );
+
+    div().w_full().h_full().child(row).into_any_element()
 }
 
 fn render_disconnected_panel(
@@ -3064,11 +3701,7 @@ fn render_transfer_queue(
                         .px(px(4.0))
                         .py(px(2.0))
                         .rounded(px(radius_sm))
-                        .bg(lerp_hsla(
-                            gpui_kit::transparent_black(),
-                            toggle_hover_bg,
-                            hover_t,
-                        ))
+                        .bg(lerp_hsla(transparent_black(), toggle_hover_bg, hover_t))
                         .flex()
                         .items_center()
                         .gap(px(6.0))
@@ -3552,4 +4185,176 @@ fn empty_notice(
         empty = empty.icon(ic);
     }
     empty.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SftpInstanceKey;
+    use gpui_kit::{Context, MouseButton, MouseDownEvent, PlatformInput, Render, Window, point};
+    use std::cell::Cell;
+    use std::path::PathBuf;
+
+    #[gpui_kit::test]
+    fn gpui_local_parent_row_right_click_preserves_multi_selection(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        struct LocalListHarness {
+            cached: SftpCachedRenderSnap,
+            rclick_dispatches: Rc<Cell<usize>>,
+        }
+
+        impl Render for LocalListHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let theme = ResolvedTheme::core_default();
+                let i18n = pawsh_core::I18nRegistry::with_locale(pawsh_core::Locale::En).snapshot();
+                let terminal_settings = pawsh_config::TerminalSettings::default();
+                let commands = pawsh_plugin_api::CommandRegistry::new();
+                let services = pawsh_plugin_api::ServiceRegistry::new();
+                let motion = MotionPolicy::instant();
+                let view = WorkspaceRenderView {
+                    window_id: pawsh_core::WindowId::new(),
+                    theme: &theme,
+                    motion: &motion,
+                    i18n: &i18n,
+                    system_tone: pawsh_core::ThemeTone::Dark,
+                    system_accent: None,
+                    terminal_settings: &terminal_settings,
+                    active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                    chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                    tabs: &[],
+                    active_tab: pawsh_core::TabId::new(),
+                    active_pane: None,
+                    active_session: None,
+                    active_cursor: None,
+                    active_env_style: None,
+                    all_sessions: &[],
+                    zoomed_pane: None,
+                    font_zoom_percent: None,
+                    window_focused: true,
+                    viewport_size: gpui_kit::size(px(480.0), px(300.0)),
+                    active_overlay: None,
+                    active_popover: None,
+                    settings_open: false,
+                    active_settings_tab: None,
+                    reduce_motion: false,
+                    commands: &commands,
+                    quick_connect: &[],
+                    plugin_descriptors: &[],
+                    services: &services,
+                };
+                let count = Rc::clone(&self.rclick_dispatches);
+                let sink = pawsh_ui::host_action_sink(move |action, _, _| {
+                    if let pawsh_plugin_api::HostAction::PluginMessage { payload, .. } = action
+                        && let Ok(msg) = payload.downcast::<SftpUiMsg>()
+                        && matches!(*msg, SftpUiMsg::OpenLocalContextMenu { .. })
+                    {
+                        count.set(count.get() + 1);
+                    }
+                });
+                div()
+                    .w(px(480.0))
+                    .h(px(300.0))
+                    .flex()
+                    .flex_col()
+                    .child(render_local_file_list(&self.cached, &view, &sink))
+            }
+        }
+
+        let shared = crate::SftpSharedState::with_session_registry(Arc::new(
+            pawsh_ssh::SshSessionRegistry::new(),
+        ));
+        let mut snap = shared.ensure_instance(SftpInstanceKey::Standalone);
+        snap.show_hidden = true;
+        snap.local_dir = PathBuf::from("/local/work");
+        snap.local_showing_drives = false;
+        snap.local_entries = vec![
+            LocalEntry {
+                name: "..".into(),
+                path: PathBuf::from("/local"),
+                is_dir: true,
+                size: 0,
+                modified_secs: None,
+            },
+            LocalEntry {
+                name: "one.txt".into(),
+                path: PathBuf::from("/local/work/one.txt"),
+                is_dir: false,
+                size: 12,
+                modified_secs: None,
+            },
+            LocalEntry {
+                name: "two.txt".into(),
+                path: PathBuf::from("/local/work/two.txt"),
+                is_dir: false,
+                size: 24,
+                modified_secs: None,
+            },
+        ];
+        snap.selected_locals
+            .insert(PathBuf::from("/local/work/one.txt"));
+        snap.selected_locals
+            .insert(PathBuf::from("/local/work/two.txt"));
+
+        let cached = SftpCachedRenderSnap::from_arc(Arc::new(snap));
+        let rclick_dispatches = Rc::new(Cell::new(0));
+        let rclick_ref = Rc::clone(&rclick_dispatches);
+        let window_handle = cx.open_window(gpui_kit::size(px(480.0), px(300.0)), |_, _| {
+            LocalListHarness {
+                cached,
+                rclick_dispatches: rclick_ref,
+            }
+        });
+        cx.run_until_parked();
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+
+        // Row 0 (`..`) sits directly below the column header (~y=26..58) — test row 0 (`..`) vs row 1 (`one.txt`).
+        // Column header is ~26px tall, list padding is 4px, row height is 29px + 2px gap:
+        // Row 0 (`..`) center is ~44px; Row 1 (`one.txt`) center is ~75px.
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: point(px(120.0), px(44.0)),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            rclick_dispatches.get(),
+            0,
+            "right-clicking local `..` must not dispatch OpenLocalContextMenu or wipe selection"
+        );
+
+        // Right-clicking row 1 (`one.txt`) MUST still dispatch OpenLocalContextMenu.
+        cx.update_window(window_handle.into(), |_, window, cx| {
+            let _ = window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Right,
+                    position: point(px(120.0), px(75.0)),
+                    modifiers: gpui_kit::Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(
+            rclick_dispatches.get(),
+            1,
+            "right-clicking selectable local row must dispatch OpenLocalContextMenu"
+        );
+    }
 }

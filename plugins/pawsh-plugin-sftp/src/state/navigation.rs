@@ -20,6 +20,7 @@ use crate::local_fs::drives_to_local_entries;
 use crate::local_fs::enumerate_windows_drives;
 use crate::local_fs::normalize_local_path_buf;
 use crate::local_fs::resolve_local_parent;
+use crate::selection::is_selectable_remote_entry;
 use crate::transfer_ops::format_sftp_error;
 use crate::transfer_ops::read_local_dir_async;
 use crate::transfers::format_permissions_octal;
@@ -30,6 +31,7 @@ use pawsh_ssh::SftpClient;
 use pawsh_ssh::SftpDirEntry;
 use pawsh_ssh::SshConnectOptions;
 use pawsh_ssh::SshProfile;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -49,16 +51,19 @@ impl SftpSharedState {
                 .or_insert_with(|| SftpSessionPane::new(key, &cfg));
             pane.snap.local_dir = normalized;
             pane.snap.local_showing_drives = false;
-            pane.snap.selected_local = None;
+            pane.clear_local_selection();
+            pane.close_context_menu();
             pane.snap.local_error = None;
-            if matches!(pane.snap.active_input, SftpActiveInput::LocalPath) {
+            let cleared = if matches!(pane.snap.active_input, SftpActiveInput::LocalPath) {
                 pane.snap.active_input = SftpActiveInput::None;
                 pane.snap.input_edit.clear();
                 pane.snap.input_buffer.clear();
                 true
             } else {
                 false
-            }
+            };
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+            cleared
         };
         if clear_focus && *self.focused_instance.read() == Some(key) {
             *self.focused_instance.write() = None;
@@ -77,16 +82,19 @@ impl SftpSharedState {
                 .entry(key)
                 .or_insert_with(|| SftpSessionPane::new(key, &cfg));
             pane.snap.local_showing_drives = true;
-            pane.snap.selected_local = None;
+            pane.clear_local_selection();
+            pane.close_context_menu();
             pane.snap.local_error = None;
-            if matches!(pane.snap.active_input, SftpActiveInput::LocalPath) {
+            let cleared = if matches!(pane.snap.active_input, SftpActiveInput::LocalPath) {
                 pane.snap.active_input = SftpActiveInput::None;
                 pane.snap.input_edit.clear();
                 pane.snap.input_buffer.clear();
                 true
             } else {
                 false
-            }
+            };
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+            cleared
         };
         if clear_focus && *self.focused_instance.read() == Some(key) {
             *self.focused_instance.write() = None;
@@ -148,9 +156,11 @@ impl SftpSharedState {
                     Ok(entries) => {
                         pane.snap.local_entries = entries;
                         pane.snap.local_error = None;
+                        pane.prune_local_selection();
                     }
                     Err(err) => {
                         pane.snap.local_entries.clear();
+                        pane.clear_local_selection();
                         pane.snap.local_error = Some(err.to_string());
                     }
                 }
@@ -328,7 +338,9 @@ impl SftpSharedState {
                             pane.snap.remote_dir = start_dir;
                             pane.last_followed_cwd = followed_dir.map(|c| (session_id, c));
                             pane.snap.remote_loading = false;
-                            pane.snap.selected_remote = None;
+                            pane.clear_remote_selection();
+                            pane.clear_pending_delete();
+                            pane.close_context_menu();
                             pane.sync_bookmarks(&cfg);
                             pane.snap.status_banner = Some((
                                 false,
@@ -455,7 +467,9 @@ impl SftpSharedState {
                             pane.snap.remote_home = home_norm.clone();
                             pane.snap.remote_dir = home_norm;
                             pane.snap.remote_loading = false;
-                            pane.snap.selected_remote = None;
+                            pane.clear_remote_selection();
+                            pane.clear_pending_delete();
+                            pane.close_context_menu();
                             pane.sync_bookmarks(&cfg);
                             match initial_ls {
                                 Ok(entries) => {
@@ -520,8 +534,9 @@ impl SftpSharedState {
                 pane.snap.bookmarks.clear();
                 pane.snap.remote_loading = false;
                 pane.snap.remote_error = None;
-                pane.snap.selected_remote = None;
-                pane.snap.pending_delete = None;
+                pane.clear_remote_selection();
+                pane.clear_pending_delete();
+                pane.close_context_menu();
                 pane.snap.drag_out.active_drag = None;
                 (pane.client.take(), edits, preview_paths)
             } else {
@@ -532,10 +547,8 @@ impl SftpSharedState {
             let guard = self.instances.read();
             let any_preview = guard.values().any(|p| p.snap.preview.is_some());
             self.has_open_preview.store(any_preview, Ordering::Release);
-            let any_modal = guard
-                .values()
-                .any(|p| p.snap.compare.is_some() || p.snap.operation_dialog.is_some());
-            self.has_open_modal.store(any_modal, Ordering::Release);
+            Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
         }
         self.spawn_cleanup_edit_sessions(edit_sessions);
         if let Some(paths) = preview_files {
@@ -559,13 +572,20 @@ impl SftpSharedState {
             let Some(pane) = guard.get_mut(&key) else {
                 return;
             };
+            let same_dir = pane.snap.remote_dir == norm;
             pane.nav_seq = pane.nav_seq.wrapping_add(1);
             pane.snap.remote_dir.clone_from(&norm);
-            pane.snap.selected_remote = None;
-            pane.snap.pending_delete = None;
+            pane.close_context_menu();
+            if !same_dir {
+                pane.clear_remote_selection();
+                pane.clear_pending_delete();
+            }
             pane.snap.remote_loading = true;
             pane.snap.remote_error = None;
-            (pane.client.clone(), pane.connect_seq, pane.nav_seq)
+            let res = (pane.client.clone(), pane.connect_seq, pane.nav_seq);
+            Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+            res
         };
         self.bump_revision();
 
@@ -587,6 +607,7 @@ impl SftpSharedState {
                     Ok(entries) => {
                         pane.snap.remote_entries = entries;
                         pane.snap.remote_error = None;
+                        pane.prune_remote_selection();
                     }
                     Err(err) => {
                         let err_msg = format_sftp_error(&err);
@@ -596,6 +617,7 @@ impl SftpSharedState {
                         }
                     }
                 }
+                Self::refresh_open_modal_flag(&map, &shared.has_open_modal);
                 updated = true;
             }
             drop(map);
@@ -622,14 +644,21 @@ impl SftpSharedState {
             };
             pane.nav_seq = pane.nav_seq.wrapping_add(1);
             let client = pane.client.clone();
-            if client.is_none() {
+            let had_no_client = client.is_none();
+            if had_no_client {
                 // Headless/unit-test bound state without an active SFTP transport: update
                 // `remote_dir` synchronously so state-machine assertions observe it immediately.
                 pane.snap.remote_dir.clone_from(&norm);
-                pane.snap.selected_remote = None;
-                pane.snap.pending_delete = None;
+                pane.clear_remote_selection();
+                pane.clear_pending_delete();
+                pane.close_context_menu();
             }
-            (client, pane.connect_seq, pane.nav_seq)
+            let res = (client, pane.connect_seq, pane.nav_seq);
+            if had_no_client {
+                Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+                Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+            }
+            res
         };
         let Some(client) = client else {
             self.bump_revision();
@@ -652,9 +681,12 @@ impl SftpSharedState {
                         pane.snap.remote_entries = entries;
                         pane.snap.remote_loading = false;
                         pane.snap.remote_error = None;
-                        pane.snap.selected_remote = None;
-                        pane.snap.pending_delete = None;
+                        pane.clear_remote_selection();
+                        pane.clear_pending_delete();
+                        pane.close_context_menu();
                         pane.last_followed_cwd = Some((session_id, norm));
+                        Self::refresh_open_modal_flag(&map, &shared.has_open_modal);
+                        Self::refresh_open_context_menu_flag(&map, &shared.has_open_context_menu);
                         updated = true;
                     }
                     Ok(Err(err)) => {
@@ -737,16 +769,8 @@ impl SftpSharedState {
                     } else {
                         pane.snap.remote_entries = fresh_entries;
                         pane.snap.remote_error = None;
-                        if let Some(ref sel) = pane.snap.selected_remote
-                            && !pane.snap.remote_entries.iter().any(|e| &e.path == sel)
-                        {
-                            pane.snap.selected_remote = None;
-                        }
-                        if let Some(ref del) = pane.snap.pending_delete
-                            && !pane.snap.remote_entries.iter().any(|e| e.path == del.path)
-                        {
-                            pane.snap.pending_delete = None;
-                        }
+                        pane.prune_remote_selection();
+                        Self::refresh_open_modal_flag(&map, &self.has_open_modal);
                         true
                     }
                 }
@@ -755,9 +779,12 @@ impl SftpSharedState {
                     let changed = !pane.snap.remote_entries.is_empty()
                         || pane.snap.remote_error.as_deref() != Some(err_msg.as_str());
                     pane.snap.remote_entries.clear();
-                    pane.snap.selected_remote = None;
-                    pane.snap.pending_delete = None;
+                    pane.clear_remote_selection();
+                    pane.clear_pending_delete();
+                    pane.close_context_menu();
                     pane.snap.remote_error = Some(err_msg);
+                    Self::refresh_open_modal_flag(&map, &self.has_open_modal);
+                    Self::refresh_open_context_menu_flag(&map, &self.has_open_context_menu);
                     changed
                 }
                 Ok(Err(err)) => {
@@ -884,36 +911,141 @@ impl SftpSharedState {
     }
 
     pub fn spawn_delete(self: &Arc<Self>, key: SftpInstanceKey, entry: SftpDirEntry) {
-        let Some(client) = self
-            .instances
-            .read()
-            .get(&key)
-            .and_then(|p| p.client.clone())
-        else {
-            return;
+        self.spawn_delete_batch(key, vec![entry]);
+    }
+
+    /// Deletes one or more remote files and directories reliably (matching single-delete recursive
+    /// directory semantics), handling partial failures gracefully, pruning deleted items from
+    /// selection, refreshing the directory listing, and showing clear localized feedback.
+    pub fn spawn_delete_batch(self: &Arc<Self>, key: SftpInstanceKey, entries: Vec<SftpDirEntry>) {
+        let mut seen = HashSet::with_capacity(entries.len());
+        let targets: Vec<SftpDirEntry> = entries
+            .into_iter()
+            .filter(|e| is_selectable_remote_entry(&e.name, &e.path) && seen.insert(e.path.clone()))
+            .collect();
+
+        let client = {
+            let mut guard = self.instances.write();
+            let client = guard.get_mut(&key).and_then(|pane| {
+                pane.clear_pending_delete();
+                pane.close_context_menu();
+                pane.client.clone()
+            });
+            Self::refresh_open_modal_flag(&guard, &self.has_open_modal);
+            Self::refresh_open_context_menu_flag(&guard, &self.has_open_context_menu);
+            client
         };
-        if let Some(pane) = self.instances.write().get_mut(&key) {
-            pane.snap.pending_delete = None;
-        }
         self.bump_revision();
 
+        if targets.is_empty() {
+            return;
+        }
+
+        let Some(client) = client else {
+            self.set_banner(
+                key,
+                true,
+                pawsh_core::global_i18n()
+                    .msg(SftpKey::ErrorNotConnected)
+                    .into_owned(),
+            );
+            return;
+        };
+
+        let total = targets.len();
         let shared = Arc::clone(self);
         self.tokio_handle().spawn(async move {
-            let res = if entry.metadata.is_dir() {
-                client.remove_dir_all(&entry.path).await
-            } else {
-                client.remove_file(&entry.path).await
-            };
-            match res {
-                Ok(()) => {
-                    shared.set_banner(
-                        key,
-                        false,
-                        pawsh_core::global_i18n().fmt(SftpKey::notice_deleted(&entry.name)),
-                    );
-                    shared.spawn_refresh_remote(key);
+            let mut succeeded_paths: Vec<String> = Vec::with_capacity(total);
+            let mut succeeded_names: Vec<String> = Vec::with_capacity(total);
+            let mut failed: Vec<(String, String)> = Vec::new();
+
+            for entry in targets {
+                let res = if entry.metadata.is_dir() {
+                    client.remove_dir_all(&entry.path).await
+                } else {
+                    client.remove_file(&entry.path).await
+                };
+                match res {
+                    Ok(()) => {
+                        succeeded_paths.push(entry.path);
+                        succeeded_names.push(entry.name);
+                    }
+                    Err(err) => {
+                        failed.push((entry.name, format_sftp_error(&err)));
+                    }
                 }
-                Err(err) => shared.set_banner(key, true, format_sftp_error(&err)),
+            }
+
+            // Remove deleted items from selection cleanly (leaving any failed items visible/selected).
+            if !succeeded_paths.is_empty() {
+                let deleted_set: HashSet<&str> =
+                    succeeded_paths.iter().map(String::as_str).collect();
+                let mut guard = shared.instances.write();
+                if let Some(pane) = guard.get_mut(&key) {
+                    pane.snap
+                        .selected_remotes
+                        .retain(|p| !deleted_set.contains(p.as_str()));
+                    if pane
+                        .snap
+                        .selected_remote
+                        .as_deref()
+                        .is_some_and(|p| deleted_set.contains(p))
+                    {
+                        pane.snap.selected_remote = pane
+                            .snap
+                            .visible_selectable_remote_paths()
+                            .into_iter()
+                            .find(|p| pane.snap.selected_remotes.contains(p));
+                    }
+                    if pane
+                        .snap
+                        .remote_selection_anchor
+                        .as_deref()
+                        .is_some_and(|p| deleted_set.contains(p))
+                    {
+                        pane.snap.remote_selection_anchor = pane.snap.selected_remote.clone();
+                    }
+                }
+            }
+
+            let i18n = pawsh_core::global_i18n();
+            let (is_err, banner) = if failed.is_empty() {
+                if total == 1 {
+                    (
+                        false,
+                        i18n.fmt(SftpKey::notice_deleted(&succeeded_names[0])),
+                    )
+                } else {
+                    (
+                        false,
+                        i18n.fmt(SftpKey::notice_deleted_batch(succeeded_names.len())),
+                    )
+                }
+            } else if succeeded_names.is_empty() {
+                if total == 1 {
+                    (true, failed[0].1.clone())
+                } else {
+                    let detail = format!("{} ({})", failed[0].0, failed[0].1);
+                    (
+                        true,
+                        i18n.fmt(SftpKey::error_delete_batch_failed(failed.len(), &detail)),
+                    )
+                }
+            } else {
+                let detail = format!("{} ({})", failed[0].0, failed[0].1);
+                (
+                    true,
+                    i18n.fmt(SftpKey::notice_delete_partial(
+                        succeeded_names.len(),
+                        failed.len(),
+                        &detail,
+                    )),
+                )
+            };
+
+            shared.set_banner(key, is_err, banner);
+            if !succeeded_paths.is_empty() {
+                shared.spawn_refresh_remote(key);
             }
         });
     }

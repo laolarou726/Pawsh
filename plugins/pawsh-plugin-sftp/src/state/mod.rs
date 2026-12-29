@@ -16,7 +16,8 @@ pub(crate) use self::types::SftpSessionPane;
 pub use self::types::{
     ActiveRemoteEditSnapshot, DragOutState, InputEditOp, LocalEntry, RemoteDragPayload,
     RemoteEditId, RemoteEditSyncStatus, RemoteSearchState, SearchPatternMode, SftpActiveInput,
-    SftpConfig, SftpConnectionState, SftpInstanceKey, SftpInstanceSnapshot, SftpUiMsg, SortColumn,
+    SftpConfig, SftpConnectionState, SftpContextMenuState, SftpInstanceKey, SftpInstanceSnapshot,
+    SftpUiMsg, SortColumn,
 };
 #[cfg(test)]
 pub(crate) use self::watchers::resolve_remote_cwd_path;
@@ -57,8 +58,10 @@ pub struct SftpSharedState {
     pub(crate) queue_expanded: AtomicBool,
     queue_tab_history: AtomicBool,
     has_focused_input: AtomicBool,
+    pub(crate) has_focused_browser: AtomicBool,
     has_open_preview: AtomicBool,
     pub(crate) has_open_modal: AtomicBool,
+    pub(crate) has_open_context_menu: AtomicBool,
     history_loaded: AtomicBool,
     revision: AtomicU64,
     notify: Arc<tokio::sync::Notify>,
@@ -66,6 +69,7 @@ pub struct SftpSharedState {
     pub(crate) config: RwLock<SftpConfig>,
     pub(crate) instances: RwLock<HashMap<SftpInstanceKey, SftpSessionPane>>,
     focused_instance: RwLock<Option<SftpInstanceKey>>,
+    pub(crate) focused_browser: RwLock<Option<SftpInstanceKey>>,
     last_active_ssh_session: RwLock<Option<SessionId>>,
     session_cwds: RwLock<HashMap<SessionId, String>>,
     /// Sessions that have reported authoritative OSC 7 / 9;9 / 1337 CWD updates.
@@ -116,8 +120,10 @@ impl SftpSharedState {
             queue_expanded: AtomicBool::new(false),
             queue_tab_history: AtomicBool::new(false),
             has_focused_input: AtomicBool::new(false),
+            has_focused_browser: AtomicBool::new(false),
             has_open_preview: AtomicBool::new(false),
             has_open_modal: AtomicBool::new(false),
+            has_open_context_menu: AtomicBool::new(false),
             history_loaded: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             notify: Arc::new(tokio::sync::Notify::new()),
@@ -125,6 +131,7 @@ impl SftpSharedState {
             config: RwLock::new(SftpConfig::default()),
             instances: RwLock::new(HashMap::new()),
             focused_instance: RwLock::new(None),
+            focused_browser: RwLock::new(None),
             last_active_ssh_session: RwLock::new(None),
             session_cwds: RwLock::new(HashMap::new()),
             osc7_authoritative_sessions: RwLock::new(HashSet::new()),
@@ -154,16 +161,28 @@ impl SftpSharedState {
         self.has_focused_input.load(Ordering::Acquire)
     }
 
+    /// Lock-free check for whether any SFTP file browser pane currently holds keyboard focus.
+    #[inline]
+    pub fn has_focused_browser(&self) -> bool {
+        self.has_focused_browser.load(Ordering::Acquire)
+    }
+
     /// Lock-free check for whether any SFTP instance has an open preview/quick-edit modal.
     #[inline]
     pub fn has_open_preview(&self) -> bool {
         self.has_open_preview.load(Ordering::Acquire)
     }
 
-    /// Lock-free check for whether any SFTP instance has an open Compare or Operation modal.
+    /// Lock-free check for whether any SFTP instance has an open Compare, Operation, or Delete modal.
     #[inline]
     pub fn has_open_modal(&self) -> bool {
         self.has_open_modal.load(Ordering::Acquire)
+    }
+
+    /// Lock-free check for whether any SFTP instance has an open right-click context menu.
+    #[inline]
+    pub fn has_open_context_menu(&self) -> bool {
+        self.has_open_context_menu.load(Ordering::Acquire)
     }
 
     pub fn is_queue_tab_history(&self) -> bool {
@@ -196,9 +215,14 @@ impl SftpSharedState {
 
     pub fn set_drawer_open(&self, open: bool) {
         let prev = self.drawer_open.swap(open, Ordering::AcqRel);
-        if !open && *self.focused_instance.read() == Some(SftpInstanceKey::BoundDrawer) {
-            self.cancel_input(SftpInstanceKey::BoundDrawer);
-            return;
+        if !open {
+            self.clear_browser_focus(SftpInstanceKey::BoundDrawer);
+            self.close_context_menu(SftpInstanceKey::BoundDrawer);
+            self.cancel_delete(SftpInstanceKey::BoundDrawer);
+            if *self.focused_instance.read() == Some(SftpInstanceKey::BoundDrawer) {
+                self.cancel_input(SftpInstanceKey::BoundDrawer);
+                return;
+            }
         }
         if open && !prev {
             self.wake_bound_sync(SftpInstanceKey::BoundDrawer);
@@ -399,6 +423,10 @@ impl SftpSharedState {
                 pane.cancel_compare();
                 pane.snap.compare = None;
                 pane.snap.operation_dialog = None;
+                pane.clear_pending_delete();
+                pane.close_context_menu();
+                pane.clear_remote_selection();
+                pane.clear_local_selection();
                 sessions_to_cleanup.extend(pane.cleanup_all_remote_edits());
                 if let Some(paths) = pane.take_preview_temp_files() {
                     preview_files_to_cleanup.push(paths);
@@ -418,10 +446,13 @@ impl SftpSharedState {
         self.exec_cwd_active_sessions.write().clear();
         self.last_prompt_hints.write().clear();
         *self.focused_instance.write() = None;
+        *self.focused_browser.write() = None;
         *self.ssh_profiles_service.write() = None;
         self.has_focused_input.store(false, Ordering::Release);
+        self.has_focused_browser.store(false, Ordering::Release);
         self.has_open_preview.store(false, Ordering::Release);
         self.has_open_modal.store(false, Ordering::Release);
+        self.has_open_context_menu.store(false, Ordering::Release);
         self.spawn_cleanup_edit_sessions(sessions_to_cleanup);
         self.spawn_cleanup_preview_files(preview_files_to_cleanup);
         if !clients_to_close.is_empty() {
@@ -580,9 +611,19 @@ impl SftpSharedState {
         instances: &HashMap<SftpInstanceKey, SftpSessionPane>,
         flag: &AtomicBool,
     ) {
-        let any = instances
-            .values()
-            .any(|p| p.snap.compare.is_some() || p.snap.operation_dialog.is_some());
+        let any = instances.values().any(|p| {
+            p.snap.compare.is_some()
+                || p.snap.operation_dialog.is_some()
+                || !p.snap.pending_delete.is_empty()
+        });
+        flag.store(any, Ordering::Release);
+    }
+
+    pub(crate) fn refresh_open_context_menu_flag(
+        instances: &HashMap<SftpInstanceKey, SftpSessionPane>,
+        flag: &AtomicBool,
+    ) {
+        let any = instances.values().any(|p| p.snap.context_menu.is_some());
         flag.store(any, Ordering::Release);
     }
 }
