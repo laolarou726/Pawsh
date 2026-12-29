@@ -65,21 +65,21 @@ impl RdpInputTranslator {
         keyboard_mode: RdpKeyboardMode,
         passthrough_super_key: bool,
         view_only: bool,
-    ) -> SmallVec<[FastPathInputEvent; 2]> {
+    ) -> SmallVec<FastPathInputEvent, 2> {
         self.keyboard_mode = keyboard_mode;
         self.passthrough_super_key = passthrough_super_key;
         let entering_view_only = !self.view_only && view_only;
         self.view_only = view_only;
         if entering_view_only {
-            self.db.release_all()
+            self.db.release_all().into_iter().collect()
         } else {
             SmallVec::new()
         }
     }
 
     /// Releases every tracked pressed key and mouse button cleanly.
-    pub fn release_all(&mut self) -> SmallVec<[FastPathInputEvent; 2]> {
-        self.db.release_all()
+    pub fn release_all(&mut self) -> SmallVec<FastPathInputEvent, 2> {
+        self.db.release_all().into_iter().collect()
     }
 
     /// Translates a batch of queued [`DesktopInputEvent`]s into FastPath input PDUs,
@@ -94,7 +94,7 @@ impl RdpInputTranslator {
             return;
         }
 
-        let mut ops: SmallVec<[Operation; 8]> = SmallVec::new();
+        let mut ops: SmallVec<Operation, 8> = SmallVec::new();
         let mut pending_move: Option<MousePosition> = None;
 
         for event in events {
@@ -123,7 +123,7 @@ impl RdpInputTranslator {
     fn push_non_move_event(
         &mut self,
         event: &DesktopInputEvent,
-        ops: &mut SmallVec<[Operation; 8]>,
+        ops: &mut SmallVec<Operation, 8>,
         out: &mut Vec<FastPathInputEvent>,
     ) {
         match event {
@@ -195,7 +195,7 @@ impl RdpInputTranslator {
         }
     }
 
-    fn push_key_event(&self, ev: &DesktopKeyEvent, ops: &mut SmallVec<[Operation; 8]>) {
+    fn push_key_event(&self, ev: &DesktopKeyEvent, ops: &mut SmallVec<Operation, 8>) {
         let resolved_scancode = ev
             .scancode
             .or_else(|| key_name_to_xt_scancode(&ev.key))
@@ -259,7 +259,7 @@ impl RdpInputTranslator {
     }
 }
 
-fn push_special_combo(combo: DesktopSpecialKeyCombo, ops: &mut SmallVec<[Operation; 8]>) {
+fn push_special_combo(combo: DesktopSpecialKeyCombo, ops: &mut SmallVec<Operation, 8>) {
     let chord: &[Scancode] = match combo {
         DesktopSpecialKeyCombo::CtrlAltDel => &[SC_LCTRL, SC_LALT, SC_DELETE],
         DesktopSpecialKeyCombo::CtrlAltEnd => &[SC_LCTRL, SC_LALT, SC_END],

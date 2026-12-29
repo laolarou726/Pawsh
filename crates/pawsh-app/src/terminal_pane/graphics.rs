@@ -17,7 +17,6 @@ use pawsh_core::{
     InlineImageData, MAX_INLINE_IMAGE_BYTES, VisibleImagePlacement, validate_image_dimensions,
 };
 use rustc_hash::FxBuildHasher;
-use smallvec::smallvec;
 
 /// Default maximum number of cached GPU `RenderImage` textures per terminal pane.
 pub const DEFAULT_GPU_TEXTURE_CACHE_CAP: usize = 64;
@@ -129,7 +128,7 @@ pub fn rgba_to_render_image(
     }
     let bgra = rgba_to_bgra(rgba);
     let img = RgbaImage::from_raw(width_px, height_px, bgra)?;
-    Some(Arc::new(RenderImage::new(smallvec![Frame::new(img)])))
+    Some(Arc::new(RenderImage::new([Frame::new(img)])))
 }
 
 struct CachedGpuTexture {

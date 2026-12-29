@@ -15,7 +15,6 @@ use pawsh_core::{
     DESKTOP_TILE_BORDER, DESKTOP_TILE_INNER, DesktopCursorShape, DesktopCursorState,
     DesktopFramebuffer, DesktopScalingMode,
 };
-use smallvec::smallvec;
 use std::sync::Arc;
 
 /// Computed viewport mapping between remote framebuffer pixels and local pane logical pixels.
@@ -215,7 +214,7 @@ impl DesktopTileAtlasCache {
                 let Some(img) = RgbaImage::from_raw(pw, ph, self.scratch.clone()) else {
                     continue;
                 };
-                let render_img = Arc::new(RenderImage::new(smallvec![Frame::new(img)]));
+                let render_img = Arc::new(RenderImage::new([Frame::new(img)]));
                 if let Some(slot) = self.tiles.get_mut(idx) {
                     if let Some(old) = slot.replace(UploadedTile {
                         generation: tile_gen,
@@ -347,7 +346,7 @@ impl DesktopCursorTextureCache {
                 if let Some(rgba) =
                     RgbaImage::from_raw(shape.width, shape.height, shape.bgra.to_vec())
                 {
-                    self.image = Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba)])));
+                    self.image = Some(Arc::new(RenderImage::new([Frame::new(rgba)])));
                     self.shape = Some(shape);
                 } else {
                     self.shape = None;

@@ -144,7 +144,7 @@ pub(super) enum WindowsTaskbarProgressOp {
 #[cfg(any(target_os = "windows", test))]
 pub(super) fn plan_windows_taskbar_progress_ops(
     progress: TerminalProgressUpdate,
-) -> smallvec::SmallVec<[WindowsTaskbarProgressOp; 2]> {
+) -> smallvec::SmallVec<WindowsTaskbarProgressOp, 2> {
     let clamped = progress.clamped();
     let mut ops = smallvec::SmallVec::new();
     match clamped.state {

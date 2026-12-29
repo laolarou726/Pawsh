@@ -111,10 +111,10 @@ pawsh-plugin-rdp = { path = "plugins/pawsh-plugin-rdp" }
 pawsh-plugin-quick-launch = { path = "plugins/pawsh-plugin-quick-launch" }
 pawsh-plugin-history = { path = "plugins/pawsh-plugin-history" }
 
-# UI framework & styled component kit (GPUI Kit 1.1.0 on official GPUI 0.3.0 `gpui-pre` backend;
+# UI framework & styled component kit (GPUI Kit 1.2.0 on official GPUI 0.3.0 `gpui-pre` backend;
 # default features enable `gpui-pre`, `component`, `assets`, `x11`, `web-threads`, plus
 # `gpui_platform` features `font-kit`, `wayland`, `runtime_shaders`)
-gpui-kit = "1.1.0"
+gpui-kit = "1.2.0"
 
 # Terminal emulation & cross-platform local PTY
 alacritty_terminal = "0.26.0"
@@ -152,9 +152,8 @@ rustc-hash = "2.1"
 arc-swap = "1.9"
 lru = "0.19"
 image = { version = "0.25", default-features = false }
-# Pinned to 1.x (latest 1.16.7): gpui 0.3.0's `RenderImage::new` takes `smallvec 1.x::SmallVec<[Frame; 1]>`,
-# whereas `smallvec 2.0` switched to const-generic `SmallVec<T, N>`. Revisit when `gpui` migrates to 2.x.
-smallvec = "1.16"
+# Const-generic `SmallVec<T, N>` (gpui 0.3.0's `RenderImage::new` takes `[Frame; 1]` directly via `Into`).
+smallvec = "2.0.0"
 
 # Pure-Rust Project Fluent localization runtime & Unicode BCP-47 language identifiers (MIT/Apache-2.0)
 fluent-bundle = "0.16"

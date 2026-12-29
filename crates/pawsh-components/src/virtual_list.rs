@@ -672,11 +672,11 @@ impl VirtualScrollRuntime {
 }
 
 type RenderRangeFn =
-    dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<[AnyElement; 32]>;
+    dyn for<'a> Fn(Range<usize>, &'a mut Window, &'a mut App) -> SmallVec<AnyElement, 32>;
 
 /// Frame state carried from `request_layout` -> `prepaint` -> `paint`.
 pub struct VirtualListFrameState {
-    items: SmallVec<[AnyElement; 32]>,
+    items: SmallVec<AnyElement, 32>,
     runtime: Rc<RefCell<VirtualScrollRuntime>>,
     policy: MotionPolicy,
     resolved_uniform_height: Option<f64>,

@@ -25,7 +25,7 @@ use gpui_kit::{
 };
 use image::{Frame, RgbaImage};
 use pawsh_motion::{MotionPolicy, MotionPreset};
-use smallvec::{SmallVec, smallvec};
+use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::panic::Location;
 use std::sync::{Arc, OnceLock};
@@ -819,7 +819,7 @@ impl AcrylicBlurScratch {
             pack_linear_to_bgra(&self.work.linear_a, &mut bgra);
         }
         let rgba_buf = RgbaImage::from_raw(width, height, bgra)?;
-        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+        Some(Arc::new(RenderImage::new([Frame::new(rgba_buf)])))
     }
 
     /// Rebuilds a `(width + 2) × (height + 2)` edge-replicated straight-BGRA8 [`RenderImage`]
@@ -855,7 +855,7 @@ impl AcrylicBlurScratch {
         }
 
         let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
-        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+        Some(Arc::new(RenderImage::new([Frame::new(rgba_buf)])))
     }
 
     /// Rebuilds a `(width + 2) × (height + 2)` vibrancy-equalized straight-BGRA8 [`RenderImage`]
@@ -892,7 +892,7 @@ impl AcrylicBlurScratch {
         }
 
         let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
-        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+        Some(Arc::new(RenderImage::new([Frame::new(rgba_buf)])))
     }
 
     /// Rebuilds a `(width + 2) × (height + 2)` edge-replicated straight-BGRA8 [`RenderImage`]
@@ -925,7 +925,7 @@ impl AcrylicBlurScratch {
         }
 
         let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
-        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+        Some(Arc::new(RenderImage::new([Frame::new(rgba_buf)])))
     }
 
     /// Rebuilds a `(width + 2) × (height + 2)` vibrancy-equalized straight-BGRA8 [`RenderImage`]
@@ -959,7 +959,7 @@ impl AcrylicBlurScratch {
         }
 
         let rgba_buf = RgbaImage::from_raw(padded_w, padded_h, bgra)?;
-        Some(Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)])))
+        Some(Arc::new(RenderImage::new([Frame::new(rgba_buf)])))
     }
 
     /// Renders a `(width + 2) × (height + 2)` vibrancy-equalized straight-BGRA8 buffer into the
@@ -1690,7 +1690,7 @@ fn build_noise_image(alpha: u8) -> Arc<RenderImage> {
     }
     let rgba_buf = RgbaImage::from_raw(NOISE_TEXTURE_SIZE, NOISE_TEXTURE_SIZE, bgra)
         .expect("noise texture dimensions match buffer size");
-    Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)]))
+    Arc::new(RenderImage::new([Frame::new(rgba_buf)]))
 }
 
 /// Returns the lazily generated, tileable monochrome frosted acrylic micro-noise grain texture
@@ -1780,7 +1780,7 @@ fn build_frosted_grain_image(size_px: u32, is_light: bool) -> Arc<RenderImage> {
     }
     let rgba_buf = RgbaImage::from_raw(size_px, size_px, bgra)
         .expect("frosted grain dimensions match buffer size");
-    Arc::new(RenderImage::new(smallvec![Frame::new(rgba_buf)]))
+    Arc::new(RenderImage::new([Frame::new(rgba_buf)]))
 }
 
 /// Returns the cached `256×256` (256 KiB) seamless high-pass frosted micro-grain texture for the
@@ -1812,7 +1812,7 @@ fn compute_grain_tile_spans(
     total_len: f32,
     tile_len: f32,
     period_len: f32,
-) -> SmallVec<[(f32, f32); 8]> {
+) -> SmallVec<(f32, f32), 8> {
     let mut spans = SmallVec::new();
     if !total_len.is_finite() || total_len <= 0.0 || !tile_len.is_finite() || tile_len <= 0.0 {
         return spans;
