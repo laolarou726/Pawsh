@@ -8,8 +8,7 @@
 use crate::a11y::{
     A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingKeyHandler,
     RovingOrientation, apply_inset_focus_ring, apply_outline_focus_ring, is_activation_key,
-    roving_direction_for_key,
-    step_roving_index,
+    roving_direction_for_key, step_roving_index,
 };
 use crate::icon::{IconSource, render_svg_icon};
 use crate::overlay::TooltipView;

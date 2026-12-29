@@ -9,8 +9,7 @@
 
 use crate::a11y::{
     A11yProps, ComponentA11yRole, FocusableControl, RovingDirection, RovingKeyHandler,
-    RovingOrientation, apply_inset_focus_ring, is_activation_key,
-    roving_direction_for_key,
+    RovingOrientation, apply_inset_focus_ring, is_activation_key, roving_direction_for_key,
 };
 use crate::button::{ButtonVariant, IconButton};
 use crate::icon::{Icon, IconSource, render_svg_icon};

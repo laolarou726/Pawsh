@@ -1640,19 +1640,15 @@ impl RenderOnce for Chip {
                                     .child(el),
                             )
                         } else if show_focus_ring {
-                            root.child(
-                                div()
-                                    .relative()
-                                    .flex_shrink_0()
-                                    .child(el)
-                                    .child(focus_ring_overlay_with_gap(
-                                        radius_px,
-                                        0.0,
-                                        1.0,
-                                        &theme,
-                                        theme.surface,
-                                    )),
-                            )
+                            root.child(div().relative().flex_shrink_0().child(el).child(
+                                focus_ring_overlay_with_gap(
+                                    radius_px,
+                                    0.0,
+                                    1.0,
+                                    &theme,
+                                    theme.surface,
+                                ),
+                            ))
                         } else {
                             root.child(el)
                         }

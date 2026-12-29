@@ -1722,7 +1722,14 @@ impl RenderOnce for TextInput {
                             .items_center()
                             .gap(ui_rem(input_gap))
                             .when(show_high_contrast_ring, |d| {
-                                apply_outline_focus_ring(d, true, radius, 1.0, &theme, theme.surface)
+                                apply_outline_focus_ring(
+                                    d,
+                                    true,
+                                    radius,
+                                    1.0,
+                                    &theme,
+                                    theme.surface,
+                                )
                             })
                             .when(
                                 !show_high_contrast_ring

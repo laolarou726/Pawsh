@@ -98,7 +98,9 @@ mod tests {
             theme: Arc<ResolvedTheme>,
             ui_scale: f32,
             content_w: f32,
+            #[cfg(any(feature = "plugin-sftp", feature = "plugin-ssh"))]
             commands: CommandRegistry,
+            #[cfg(any(feature = "plugin-sftp", feature = "plugin-ssh"))]
             services: ServiceRegistry,
             profiles: LocalProfileCatalog,
             log_dir: PathBuf,
@@ -114,6 +116,7 @@ mod tests {
                 UiScale::new(self.ui_scale).apply_to_window(window);
                 let i18n = make_i18n(self.locale);
                 let motion = MotionPolicy::instant();
+                #[cfg(any(feature = "plugin-sftp", feature = "plugin-ssh"))]
                 let sink = host_action_sink(|_, _, _| {});
                 let on_term: CoreTerminalCallback = Rc::new(|_, _, _| {});
                 let mut term_cfg = TerminalSettings {
@@ -126,6 +129,7 @@ mod tests {
                 let ui_cfg = UiSettings::default();
                 let log_cfg = LogConfig::default();
 
+                #[cfg(any(feature = "plugin-sftp", feature = "plugin-ssh"))]
                 let view = WorkspaceRenderView {
                     window_id: WindowId::new(),
                     theme: &self.theme,
@@ -179,6 +183,10 @@ mod tests {
                         )
                 };
 
+                #[allow(
+                    unused_mut,
+                    reason = "mutated only when plugin-sftp or plugin-ssh features are enabled"
+                )]
                 let mut col = div()
                     .w(px(self.content_w))
                     .flex()
@@ -278,7 +286,9 @@ mod tests {
                                     theme,
                                     ui_scale,
                                     content_w,
+                                    #[cfg(any(feature = "plugin-sftp", feature = "plugin-ssh"))]
                                     commands: CommandRegistry::new(),
+                                    #[cfg(any(feature = "plugin-sftp", feature = "plugin-ssh"))]
                                     services: ServiceRegistry::new(),
                                     profiles: LocalProfileCatalog::default(),
                                     log_dir,
@@ -339,6 +349,8 @@ mod tests {
                             narrow_sftp_h > wide_sftp_h + 6.0,
                             "[sftp {theme_name} compact={compact} scale={ui_scale} {locale:?}] narrow SFTP card should wrap subtitles instead of clipping: narrow={narrow_sftp_h:.1} wide={wide_sftp_h:.1}"
                         );
+                        #[cfg(not(feature = "plugin-sftp"))]
+                        let _ = (narrow_sftp_h, wide_sftp_h);
                     }
                 }
             }
@@ -441,6 +453,10 @@ mod tests {
 
         let cfg_dir = temp_config_dir("plugin-tabs");
         let (domain_plugins, ui_plugins) = create_builtin_plugins(&cfg_dir);
+        if domain_plugins.is_empty() {
+            let _ = std::fs::remove_dir_all(&cfg_dir);
+            return;
+        }
         let plugin_ids: Vec<_> = domain_plugins.iter().map(|p| p.manifest().id).collect();
         let plugin_descriptors: Vec<PluginDescriptor> = domain_plugins
             .iter()
