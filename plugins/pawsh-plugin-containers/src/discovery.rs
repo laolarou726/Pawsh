@@ -326,27 +326,7 @@ pub fn detect_binary_on_path(binary: &str) -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let trimmed = binary.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-
-        let direct = Path::new(trimmed);
-        if trimmed.contains('/') {
-            return direct.is_file().then(|| direct.to_path_buf());
-        }
-
-        let path_var = std::env::var_os("PATH")?;
-        for dir in std::env::split_paths(&path_var) {
-            if dir.as_os_str().is_empty() {
-                continue;
-            }
-            let candidate = dir.join(trimmed);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        None
+        crate::cli_env::detect_unix_binary(binary)
     }
 }
 
@@ -821,6 +801,7 @@ async fn run_cli_capture(
     args: &[&str],
 ) -> Result<String, String> {
     let mut cmd = tokio::process::Command::new(program);
+    crate::cli_env::apply_command_env(&mut cmd);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -1032,6 +1013,7 @@ async fn discover_kubernetes(config: &ContainersPluginConfig) -> KubeDiscoveryOu
 
 /// Runs concurrent async discovery across Docker, Podman, nerdctl, and Kubernetes.
 pub async fn discover_all(config: &ContainersPluginConfig) -> DiscoverySnapshot {
+    crate::cli_env::ensure_local_env_hydrated().await;
     let (
         (docker_available, docker_error, docker_containers),
         (podman_available, podman_error, podman_containers),

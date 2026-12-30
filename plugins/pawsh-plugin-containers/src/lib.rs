@@ -7,6 +7,7 @@
 
 pub mod actions;
 pub mod argv;
+pub(crate) mod cli_env;
 pub mod discovery;
 pub mod i18n;
 pub mod inspect;

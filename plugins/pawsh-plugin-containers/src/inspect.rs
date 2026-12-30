@@ -485,6 +485,7 @@ async fn fetch_inspect_local(
     target: &ManagedTarget,
     config: &ContainersPluginConfig,
 ) -> Result<InspectDocument, String> {
+    crate::cli_env::ensure_local_env_hydrated().await;
     let spec = build_inspect_command(target, config)?;
     let resolved = detect_binary_on_path(&spec.program)
         .ok_or_else(|| localize_fmt(ContainersKey::err_binary_missing(spec.program.as_str())))?;
@@ -610,6 +611,7 @@ async fn run_inspect_command(
     timeout: Duration,
 ) -> Result<InspectDocument, String> {
     let mut cmd = tokio::process::Command::new(resolved);
+    crate::cli_env::apply_command_env(&mut cmd);
     cmd.args(&spec.args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

@@ -683,6 +683,7 @@ impl PortForwardManager {
         startup_timeout: Duration,
     ) -> Result<PortForwardEntry, String> {
         let mut cmd = tokio::process::Command::new(&spec.program);
+        crate::cli_env::apply_command_env(&mut cmd);
         cmd.args(&spec.args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())

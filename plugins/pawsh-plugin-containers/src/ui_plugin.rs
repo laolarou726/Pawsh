@@ -1266,6 +1266,7 @@ impl ContainersUiPlugin {
                             local_address: "127.0.0.1".to_string(),
                         };
                         let pf_mgr_bg = Arc::clone(&pf_mgr);
+                        crate::cli_env::ensure_local_env_hydrated().await;
                         let spawn_res = tokio::task::spawn_blocking(move || {
                             pf_mgr_bg.start_kubectl_forward(&spawn_handle, &config, req, &on_change)
                         })

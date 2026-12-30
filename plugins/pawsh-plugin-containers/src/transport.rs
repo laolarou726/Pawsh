@@ -84,6 +84,7 @@ fn build_pty_command_for_program(program: &Path, args: &[String]) -> CommandBuil
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "Pawsh");
     cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
+    crate::cli_env::apply_pty_env(&mut cmd);
     let locale_plan =
         plan_utf8_pty_locale_env(|key| cmd.get_env(key).and_then(std::ffi::OsStr::to_str));
     for key in locale_plan.remove {
@@ -156,6 +157,7 @@ impl SessionTransport for ContainerPtyTransport {
             ));
         }
 
+        crate::cli_env::ensure_local_env_hydrated().await;
         let Some(resolved_program) = detect_binary_on_path(&self.command.program) else {
             self.started.store(false, Ordering::Release);
             return Err(TransportError::ConnectionFailed(format!(
