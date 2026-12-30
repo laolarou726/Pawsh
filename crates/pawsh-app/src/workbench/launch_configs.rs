@@ -1109,7 +1109,7 @@ impl PawshWorkbench {
             };
 
             self.state.tabs.push(tab);
-            self.state.active_tab = tab_id;
+            self.state.set_active_tab(tab_id);
             if first_new_tab.is_none() {
                 first_new_tab = Some(tab_id);
             }

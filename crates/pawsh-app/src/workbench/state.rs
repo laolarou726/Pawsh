@@ -379,6 +379,9 @@ pub struct CoreState {
     pub config: AppConfig,
     pub tabs: Vec<WorkspaceTab>,
     pub active_tab: TabId,
+    /// Most recently active non-plugin-view tab (used as the fallback drop target when dragging
+    /// the currently active tab into the workspace pane area).
+    pub last_active_tab: Option<TabId>,
     pub sessions: HashMap<SessionId, CoreSessionMeta>,
     pub zoomed_pane: Option<PaneId>,
     pub active_overlay: Option<OverlayId>,
@@ -510,6 +513,7 @@ impl CoreState {
             config,
             tabs: vec![tab],
             active_tab,
+            last_active_tab: None,
             sessions,
             zoomed_pane: None,
             active_overlay: None,
@@ -573,6 +577,7 @@ impl CoreState {
             config,
             tabs,
             active_tab,
+            last_active_tab: None,
             sessions,
             zoomed_pane: None,
             active_overlay: None,
@@ -612,6 +617,25 @@ impl CoreState {
 
     pub fn active_tab_ref(&self) -> Option<&WorkspaceTab> {
         self.tabs.iter().find(|t| t.id == self.active_tab)
+    }
+
+    /// Switches `active_tab` to `next`, recording the previous non-plugin-view tab in
+    /// `last_active_tab` for MRU fallback during active-tab drag-to-split.
+    pub fn set_active_tab(&mut self, next: TabId) {
+        if self.active_tab != next {
+            let prev = self.active_tab;
+            if self
+                .tabs
+                .iter()
+                .any(|t| t.id == prev && !t.is_plugin_view())
+            {
+                self.last_active_tab = Some(prev);
+            }
+            self.active_tab = next;
+        }
+        if self.last_active_tab == Some(next) {
+            self.last_active_tab = None;
+        }
     }
 
     pub fn active_tab_mut(&mut self) -> Option<&mut WorkspaceTab> {

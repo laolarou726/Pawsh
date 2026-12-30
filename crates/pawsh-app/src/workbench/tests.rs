@@ -5992,7 +5992,8 @@ fn drag_inactive_tab_into_session_area_shows_split_preview_and_docks_without_clo
         let origin = point(px(200.0), px(18.0));
         let drop_pos = point(px(820.0), px(340.0));
 
-        // Active tab itself never shows a self-split drop zone.
+        // Active tab itself resolves against the fallback non-plugin-view tab (tab1/p1),
+        // NEVER self-splitting onto p0.
         let active_payload = TabDragPayload::Tab {
             source_window_id: win_id,
             tab_id: tab0,
@@ -6000,10 +6001,11 @@ fn drag_inactive_tab_into_session_area_shows_split_preview_and_docks_without_clo
             color: None,
             pinned: false,
         };
-        assert_eq!(
-            wb.resolve_local_split_drop_preview(&active_payload, origin, drop_pos, None, window),
-            None
-        );
+        let active_preview = wb
+            .resolve_local_split_drop_preview(&active_payload, origin, drop_pos, None, window)
+            .expect("active tab in 2-tab window must preview split onto fallback tab");
+        assert_eq!(active_preview.target_pane_id, p1);
+        assert_eq!(active_preview.side, pawsh_core::SpatialDirection::Right);
 
         // Group payload never triggers split drop.
         let group_payload = TabDragPayload::Group {
@@ -6039,6 +6041,7 @@ fn drag_inactive_tab_into_session_area_shows_split_preview_and_docks_without_clo
             last_pos: drop_pos,
             last_target: None,
             last_slot: None,
+            stashed_active_tab: None,
         });
         wb.layout.split_drop_preview = Some(preview);
         wb.complete_tab_drag_on_mouse_up(drop_pos, window, cx);
@@ -6287,6 +6290,7 @@ fn split_drop_respects_workspace_layout_gate_overlay_suppression_and_cancel(
             last_pos: drop_pos,
             last_target: None,
             last_slot: None,
+            stashed_active_tab: None,
         });
 
         // Canceling drag (Esc / blur) clears preview without mutating tabs.
@@ -6557,6 +6561,442 @@ fn cross_window_split_target_rejects_plugin_view_source_and_fallback_preserves_s
 
     let _ = win_a.update(cx, |wb, _, _| wb.sessions.manager.close_all());
     let _ = win_b.update(cx, |wb, _, _| wb.sessions.manager.close_all());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn drag_active_tab_reveals_fallback_tab_docks_into_split_and_restores_on_cancel(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut tabs = Vec::new();
+    let mut closed = HashMap::new();
+
+    // 1. Sole-tab window: dragging the only tab must never self-split.
+    let solo_win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (mut wb, specs, _flags) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 1, window, cx);
+        wb.services
+            .ui_extensions
+            .register(Box::new(StubWorkspaceLayoutPlugin));
+        let _ = wb.services.ui_extensions.activate(
+            &PluginId::new("pawsh.split_panes.stub"),
+            None,
+            &dir,
+            window,
+            cx,
+        );
+        tabs = specs;
+        wb
+    });
+    cx.run_until_parked();
+    let (solo_tab, solo_pane, _solo_sid) = tabs[0];
+    solo_win
+        .update(cx, |wb, window, _| {
+            hub.update_window_pane_slots(
+                wb.state.window_id,
+                vec![pawsh_plugin_api::PaneSlotRect {
+                    pane_id: solo_pane,
+                    left: 0.0,
+                    top: 40.0,
+                    right: 960.0,
+                    bottom: 640.0,
+                }],
+            );
+            let solo_payload = TabDragPayload::Tab {
+                source_window_id: wb.state.window_id,
+                tab_id: solo_tab,
+                title: "Solo".to_string(),
+                color: None,
+                pinned: false,
+            };
+            assert_eq!(
+                wb.resolve_local_split_drop_preview(
+                    &solo_payload,
+                    point(px(160.0), px(18.0)),
+                    point(px(800.0), px(340.0)),
+                    None,
+                    window,
+                ),
+                None
+            );
+            wb.sessions.manager.close_all();
+        })
+        .unwrap();
+
+    // 2. Multi-tab window with a plugin-view tab: active drag picks MRU non-plugin tab,
+    //    live-reveals it, restores on titlebar return & cancel, and docks cleanly on mouse up.
+    let win = cx.open_window(size(px(960.0), px(640.0)), |window, cx| {
+        let (mut wb, specs, flags) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 3, window, cx);
+        wb.services
+            .ui_extensions
+            .register(Box::new(StubWorkspaceLayoutPlugin));
+        let _ = wb.services.ui_extensions.activate(
+            &PluginId::new("pawsh.split_panes.stub"),
+            None,
+            &dir,
+            window,
+            cx,
+        );
+        tabs = specs;
+        closed = flags;
+        wb
+    });
+    cx.run_until_parked();
+
+    let (tab0, p0, _s0) = tabs[0];
+    let (_tab1, _p1, _s1) = tabs[1];
+    let (tab2, p2, s2) = tabs[2];
+
+    win.update(cx, |wb, window, cx| {
+        let win_id = wb.state.window_id;
+        // Add a plugin-view tab and verify MRU selection skips plugin views.
+        let plugin_tab = WorkspaceTab::plugin_view(
+            "SFTP",
+            PluginId::new("pawsh.sftp"),
+            "browser".to_string(),
+            None,
+            None,
+        );
+        wb.state.tabs.push(plugin_tab);
+
+        // Select tab0 then tab2 so `last_active_tab == Some(tab0)` and `active_tab == tab2`.
+        wb.state.set_active_tab(tab0);
+        wb.state.set_active_tab(tab2);
+        wb.state.zoomed_pane = Some(p2);
+        assert_eq!(wb.state.active_tab, tab2);
+        assert_eq!(wb.state.last_active_tab, Some(tab0));
+
+        hub.update_window_pane_slots(
+            win_id,
+            vec![pawsh_plugin_api::PaneSlotRect {
+                pane_id: p2,
+                left: 0.0,
+                top: 40.0,
+                right: 960.0,
+                bottom: 640.0,
+            }],
+        );
+
+        let origin = point(px(300.0), px(18.0));
+        let in_guard_pos = point(px(300.0), px(46.0));
+        let right_drop_pos = point(px(820.0), px(340.0));
+        let active_payload = TabDragPayload::Tab {
+            source_window_id: win_id,
+            tab_id: tab2,
+            title: "Tab 3".to_string(),
+            color: None,
+            pinned: false,
+        };
+
+        // Titlebar forgiveness band keeps active tab untouched.
+        assert_eq!(
+            wb.resolve_local_split_drop_preview(
+                &active_payload,
+                origin,
+                in_guard_pos,
+                None,
+                window
+            ),
+            None
+        );
+
+        // Pulling into the workspace pane area resolves to MRU fallback tab0/p0 (Frame-0 projection).
+        let preview = wb
+            .resolve_local_split_drop_preview(&active_payload, origin, right_drop_pos, None, window)
+            .expect("dragging active tab2 into pane area previews split on MRU tab0");
+        assert_eq!(preview.target_pane_id, p0);
+        assert_eq!(preview.side, pawsh_core::SpatialDirection::Right);
+
+        // Simulate live reveal by setting up the drag session directly (mirroring on_root_tab_drag_move).
+        wb.layout.active_tab_drag = Some(window_drag::ActiveTabDragSession {
+            payload: active_payload.clone(),
+            origin_pos: origin,
+            last_pos: right_drop_pos,
+            last_target: None,
+            last_slot: None,
+            stashed_active_tab: Some((tab2, Some(p2))),
+        });
+        wb.layout.split_drop_preview = Some(preview);
+        wb.state.active_tab = tab0;
+        wb.state.zoomed_pane = None;
+        hub.set_tab_drag_visual_mode(pawsh_plugin_api::TabDragVisualMode::InWindow);
+
+        // Verify cancel restores original active tab2 + zoomed_pane without mutating tabs.
+        wb.cancel_active_tab_drag(cx);
+        assert_eq!(wb.state.active_tab, tab2);
+        assert_eq!(wb.state.zoomed_pane, Some(p2));
+        assert_eq!(wb.layout.split_drop_preview, None);
+        assert_eq!(wb.state.tabs.len(), 4);
+
+        // Simulate dragging down and returning back to titlebar -> restores tab2 + zoomed_pane.
+        wb.layout.active_tab_drag = Some(window_drag::ActiveTabDragSession {
+            payload: active_payload.clone(),
+            origin_pos: origin,
+            last_pos: right_drop_pos,
+            last_target: None,
+            last_slot: None,
+            stashed_active_tab: Some((tab2, Some(p2))),
+        });
+        wb.state.active_tab = tab0;
+        wb.state.zoomed_pane = None;
+        // Releasing in titlebar (no-op) restores tab2 + zoomed_pane cleanly.
+        wb.complete_tab_drag_on_mouse_up(in_guard_pos, window, cx);
+        assert_eq!(wb.state.active_tab, tab2);
+        assert_eq!(wb.state.zoomed_pane, Some(p2));
+        assert_eq!(wb.state.tabs.len(), 4);
+
+        // Dragging down again and releasing in the right half docks tab2 into tab0 without
+        // closing the live session or pushing into closed-tab history.
+        wb.layout.active_tab_drag = Some(window_drag::ActiveTabDragSession {
+            payload: active_payload,
+            origin_pos: origin,
+            last_pos: right_drop_pos,
+            last_target: None,
+            last_slot: None,
+            stashed_active_tab: Some((tab2, Some(p2))),
+        });
+        wb.layout.split_drop_preview = Some(preview);
+        wb.state.active_tab = tab0;
+        wb.state.zoomed_pane = None;
+        wb.complete_tab_drag_on_mouse_up(right_drop_pos, window, cx);
+
+        assert_eq!(wb.layout.split_drop_preview, None);
+        assert_eq!(wb.state.active_tab, tab0);
+        assert_eq!(wb.state.tabs.len(), 3);
+        let merged = wb
+            .state
+            .tabs
+            .iter()
+            .find(|t| t.id == tab0)
+            .expect("target tab0 still present");
+        assert_eq!(merged.layout.pane_ids(), vec![p0, p2]);
+        assert_eq!(merged.focused_pane, p2);
+        assert_eq!(wb.state.zoomed_pane, None);
+        assert_eq!(wb.state.closed_tabs.len(), 0);
+        assert!(!closed[&s2].load(Ordering::SeqCst));
+        wb.sessions.manager.close_all();
+    })
+    .expect("drag active tab reveal/cancel/dock assertions");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(all(feature = "plugin-split-panes", feature = "plugin-tabs"))]
+#[gpui_kit::test]
+fn gpui_end_to_end_mouse_drag_active_and_inactive_tabs_trigger_split_drop(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let (rt, hub, dir) = test_runtime_and_hub();
+    let mut tabs = Vec::new();
+    let mut closed = HashMap::new();
+
+    let win = cx.open_window(size(px(1080.0), px(720.0)), |window, cx| {
+        let (mut wb, specs, flags) =
+            PawshWorkbench::new_multiwindow_for_test(&hub, &rt, dir.clone(), 2, window, cx);
+        let (split_domain, split_ui) = pawsh_plugin_split_panes::create_plugin();
+        let (tabs_domain, tabs_ui) = pawsh_plugin_tabs::create_plugin();
+        let _ = wb.services.plugin_host.register(split_domain);
+        let _ = wb.services.plugin_host.register(tabs_domain);
+        wb.services
+            .plugin_host
+            .activate_configured(&pawsh_plugin_api::PluginsConfig::default(), &dir);
+        wb.services.ui_extensions.register(split_ui);
+        wb.services.ui_extensions.register(tabs_ui);
+        let _ = wb.services.ui_extensions.activate(
+            &PluginId::new(pawsh_plugin_split_panes::PLUGIN_ID),
+            None,
+            &dir,
+            window,
+            cx,
+        );
+        let _ = wb.services.ui_extensions.activate(
+            &PluginId::new(pawsh_plugin_tabs::PLUGIN_ID),
+            None,
+            &dir,
+            window,
+            cx,
+        );
+        tabs = specs;
+        closed = flags;
+        wb
+    });
+
+    let mut vcx = gpui_kit::VisualTestContext::from_window(win.into(), cx);
+    vcx.run_until_parked();
+
+    let (tab0, p0, s0) = tabs[0];
+    let (tab1, p1, s1) = tabs[1];
+
+    // Grab the ACTIVE tab (tab0) from its real rendered TabSlotRect and drag into the right half.
+    let (active_start, right_drop) = win
+        .update(&mut vcx, |wb, _, _| {
+            assert_eq!(wb.state.active_tab, tab0);
+            let slots = hub.window_tab_slots(wb.state.window_id);
+            let panes = hub.window_pane_slots(wb.state.window_id);
+            let tab0_slot = slots
+                .iter()
+                .find(|s| s.tab_id == tab0)
+                .expect("tab0 slot measured by real GPUI canvas");
+            let pane0_slot = panes
+                .iter()
+                .find(|p| p.pane_id == p0)
+                .expect("p0 slot measured by real GPUI canvas");
+            let start = point(
+                px(f32::midpoint(tab0_slot.left, tab0_slot.right)),
+                px(f32::midpoint(tab0_slot.top, tab0_slot.bottom)),
+            );
+            let drop = point(
+                px(pane0_slot.left + (pane0_slot.right - pane0_slot.left) * 0.85),
+                px(f32::midpoint(pane0_slot.top, pane0_slot.bottom)),
+            );
+            (start, drop)
+        })
+        .unwrap();
+
+    vcx.simulate_mouse_down(
+        active_start,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        point(active_start.x + px(12.0), active_start.y + px(12.0)),
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        right_drop,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+
+    win.update(&mut vcx, |wb, _, _| {
+        let preview = wb
+            .layout
+            .split_drop_preview
+            .expect("active tab mouse drag must activate split drop preview");
+        assert_eq!(preview.target_pane_id, p1);
+        assert_eq!(preview.side, pawsh_core::SpatialDirection::Right);
+        assert_eq!(wb.state.active_tab, tab1);
+        assert_eq!(
+            hub.active_tab_drag_visual_mode(),
+            pawsh_plugin_api::TabDragVisualMode::InWindow
+        );
+    })
+    .unwrap();
+
+    // Drag back to titlebar and verify original active tab0 is restored cleanly.
+    vcx.simulate_mouse_move(
+        active_start,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    win.update(&mut vcx, |wb, _, _| {
+        assert_eq!(wb.layout.split_drop_preview, None);
+        assert_eq!(wb.state.active_tab, tab0);
+    })
+    .unwrap();
+
+    // Drag back into the right half and release to merge active tab0 into tab1.
+    vcx.simulate_mouse_move(
+        right_drop,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    vcx.simulate_mouse_up(
+        right_drop,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+
+    win.update(&mut vcx, |wb, window, cx| {
+        assert_eq!(wb.layout.split_drop_preview, None);
+        assert_eq!(wb.state.tabs.len(), 1);
+        assert_eq!(wb.state.tabs[0].id, tab1);
+        assert_eq!(wb.state.tabs[0].layout.pane_ids(), vec![p1, p0]);
+        assert!(!closed[&s0].load(Ordering::SeqCst));
+        assert!(!closed[&s1].load(Ordering::SeqCst));
+
+        // Open a 3rd tab (becomes active) and switch back to tab1 so tab2 is INACTIVE.
+        let target = wb.state.default_local_target();
+        wb.open_new_tab(&target, window, cx);
+        let tab2 = wb.state.active_tab;
+        wb.select_tab_by_id(tab1, window, cx);
+        assert_ne!(tab2, tab1);
+    })
+    .unwrap();
+    vcx.run_until_parked();
+
+    // Drag the INACTIVE tab (tab2) into the bottom half of the rendered pane viewport.
+    let (inactive_start, bottom_drop) = win
+        .update(&mut vcx, |wb, _, _| {
+            let slots = hub.window_tab_slots(wb.state.window_id);
+            let panes = hub.window_pane_slots(wb.state.window_id);
+            let tab2_slot = slots
+                .iter()
+                .find(|s| s.tab_id != tab1)
+                .expect("inactive tab slot measured");
+            let pane_slot = panes
+                .iter()
+                .find(|p| p.pane_id == p0)
+                .expect("p0 slot measured");
+            let start = point(
+                px(f32::midpoint(tab2_slot.left, tab2_slot.right)),
+                px(f32::midpoint(tab2_slot.top, tab2_slot.bottom)),
+            );
+            let drop = point(
+                px(f32::midpoint(pane_slot.left, pane_slot.right)),
+                px(pane_slot.top + (pane_slot.bottom - pane_slot.top) * 0.88),
+            );
+            (start, drop)
+        })
+        .unwrap();
+
+    vcx.simulate_mouse_down(
+        inactive_start,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        point(inactive_start.x + px(12.0), inactive_start.y + px(12.0)),
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.simulate_mouse_move(
+        bottom_drop,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+
+    win.update(&mut vcx, |wb, _, _| {
+        let preview = wb
+            .layout
+            .split_drop_preview
+            .expect("inactive tab mouse drag must activate split drop preview");
+        assert_eq!(preview.target_pane_id, p0);
+        assert_eq!(preview.side, pawsh_core::SpatialDirection::Down);
+    })
+    .unwrap();
+
+    vcx.simulate_mouse_up(
+        bottom_drop,
+        gpui_kit::MouseButton::Left,
+        gpui_kit::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+
+    win.update(&mut vcx, |wb, _, _| {
+        assert_eq!(wb.layout.split_drop_preview, None);
+        assert_eq!(wb.state.tabs.len(), 1);
+        assert_eq!(wb.state.tabs[0].layout.pane_count(), 3);
+        wb.sessions.manager.close_all();
+    })
+    .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

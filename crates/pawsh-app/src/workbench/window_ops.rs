@@ -194,7 +194,7 @@ impl PawshWorkbench {
         let tab = WorkspaceTab::plugin_view(title, plugin_id, view_id, icon_path, bound_session);
         let tab_id = tab.id;
         self.state.tabs.push(tab);
-        self.state.active_tab = tab_id;
+        self.state.set_active_tab(tab_id);
         self.state.zoomed_pane = None;
         self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();

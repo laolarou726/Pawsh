@@ -70,6 +70,9 @@ pub struct ActiveTabDragSession {
     pub last_pos: Point<Pixels>,
     pub last_target: Option<CrossWindowHit>,
     pub last_slot: Option<ResolvedTabDropSlot>,
+    /// Original `(active_tab_id, zoomed_pane)` temporarily stashed while dragging the active tab
+    /// into the pane area so the underlying fallback tab can be live-revealed for section drop.
+    pub stashed_active_tab: Option<(TabId, Option<PaneId>)>,
 }
 
 /// Live split drop-zone target resolved when dragging a tab or split pane over a visible pane.
@@ -192,6 +195,91 @@ impl SplitPreviewMotion {
     }
 }
 
+/// Returns `true` when `pos` lies inside the titlebar reorder forgiveness band for a drag that
+/// started inside the titlebar.
+#[must_use]
+pub fn is_in_titlebar_split_guard(pos: Point<Pixels>, guard: TitlebarSplitGuard) -> bool {
+    let my = f32::from(pos.y);
+    let origin_y = f32::from(guard.origin_pos.y);
+    let vh = f32::from(guard.viewport_size.height);
+    let tb_h = guard.titlebar_height.max(1.0);
+    if guard.titlebar_at_bottom {
+        let started_in_bar = origin_y >= vh - tb_h - 12.0;
+        started_in_bar && my >= vh - tb_h - TITLEBAR_SPLIT_FORGIVENESS_PX
+    } else {
+        let started_in_bar = origin_y <= tb_h + 12.0;
+        started_in_bar && my <= tb_h + TITLEBAR_SPLIT_FORGIVENESS_PX
+    }
+}
+
+/// Returns `true` when `pos` is outside the window viewport bounds (beyond tear-off margin).
+#[must_use]
+pub fn is_outside_window_bounds(pos: Point<Pixels>, viewport_size: Size<Pixels>) -> bool {
+    let mx = f32::from(pos.x);
+    let my = f32::from(pos.y);
+    let vw = f32::from(viewport_size.width);
+    let vh = f32::from(viewport_size.height);
+    mx < -TEAR_OFF_OUTSIDE_MARGIN_PX
+        || mx > vw + TEAR_OFF_OUTSIDE_MARGIN_PX
+        || my < -TEAR_OFF_OUTSIDE_MARGIN_PX
+        || my > vh + TEAR_OFF_OUTSIDE_MARGIN_PX
+}
+
+/// Computes the union bounding rect `(left, top, right, bottom)` across all valid pane slots.
+#[must_use]
+pub fn pane_slots_union_rect(panes: &[PaneSlotRect]) -> Option<(f32, f32, f32, f32)> {
+    let mut union: Option<(f32, f32, f32, f32)> = None;
+    for r in panes {
+        if r.right <= r.left + 1.0 || r.bottom <= r.top + 1.0 {
+            continue;
+        }
+        union = Some(match union {
+            None => (r.left, r.top, r.right, r.bottom),
+            Some((l, t, ri, b)) => (
+                l.min(r.left),
+                t.min(r.top),
+                ri.max(r.right),
+                b.max(r.bottom),
+            ),
+        });
+    }
+    union
+}
+
+/// Returns `true` when `pos` lies inside `(left, top, right, bottom)` (inclusive).
+#[must_use]
+pub fn point_in_rect(pos: Point<Pixels>, rect: (f32, f32, f32, f32)) -> bool {
+    let mx = f32::from(pos.x);
+    let my = f32::from(pos.y);
+    let (l, t, r, b) = rect;
+    mx >= l && mx <= r && my >= t && my <= b
+}
+
+/// Projects `layout`'s normalized `[0, 1] × [0, 1]` pane bounds onto `content_rect`.
+#[must_use]
+pub fn project_layout_pane_slots(
+    layout: &pawsh_core::LayoutNode,
+    content_rect: (f32, f32, f32, f32),
+) -> Vec<PaneSlotRect> {
+    let (left, top, right, bottom) = content_rect;
+    let w = right - left;
+    let h = bottom - top;
+    if w <= 1.0 || h <= 1.0 {
+        return Vec::new();
+    }
+    layout
+        .compute_bounds()
+        .into_iter()
+        .map(|pb| PaneSlotRect {
+            pane_id: pb.pane_id,
+            left: left + pb.rect.x * w,
+            top: top + pb.rect.y * h,
+            right: left + (pb.rect.x + pb.rect.width) * w,
+            bottom: top + (pb.rect.y + pb.rect.height) * h,
+        })
+        .collect()
+}
+
 /// Hit-tests `pos` against measured visible `panes` and resolves which cardinal split half
 /// (`Left`, `Right`, `Up`, `Down`) of the hovered pane should receive the dropped session.
 ///
@@ -209,21 +297,10 @@ pub fn hit_test_pane_split_zone(
     let mx = f32::from(pos.x);
     let my = f32::from(pos.y);
 
-    if let Some(guard) = titlebar_guard {
-        let origin_y = f32::from(guard.origin_pos.y);
-        let vh = f32::from(guard.viewport_size.height);
-        let tb_h = guard.titlebar_height.max(1.0);
-        if guard.titlebar_at_bottom {
-            let started_in_bar = origin_y >= vh - tb_h - 12.0;
-            if started_in_bar && my >= vh - tb_h - TITLEBAR_SPLIT_FORGIVENESS_PX {
-                return None;
-            }
-        } else {
-            let started_in_bar = origin_y <= tb_h + 12.0;
-            if started_in_bar && my <= tb_h + TITLEBAR_SPLIT_FORGIVENESS_PX {
-                return None;
-            }
-        }
+    if let Some(guard) = titlebar_guard
+        && is_in_titlebar_split_guard(pos, guard)
+    {
+        return None;
     }
 
     let rect = panes.iter().copied().find(|r| {
@@ -471,17 +548,12 @@ pub fn should_tear_off_tab_drag_for_bar(
     titlebar_at_bottom: bool,
     titlebar_height: f32,
 ) -> bool {
-    let mx = f32::from(current_pos.x);
     let my = f32::from(current_pos.y);
-    let vw = f32::from(viewport_size.width);
     let vh = f32::from(viewport_size.height);
     let origin_y = f32::from(origin_pos.y);
     let tb_h = titlebar_height.max(1.0);
 
-    let outside_window = mx < -TEAR_OFF_OUTSIDE_MARGIN_PX
-        || mx > vw + TEAR_OFF_OUTSIDE_MARGIN_PX
-        || my < -TEAR_OFF_OUTSIDE_MARGIN_PX
-        || my > vh + TEAR_OFF_OUTSIDE_MARGIN_PX;
+    let outside_window = is_outside_window_bounds(current_pos, viewport_size);
     let pulled_from_bar = if titlebar_at_bottom {
         let started_in_bar = origin_y >= vh - tb_h - 12.0;
         started_in_bar && my < vh - tb_h - TEAR_OFF_PULL_DOWN_PX
@@ -1750,5 +1822,79 @@ mod tests {
             assert!(f32::from(g.card.size.width) >= 4.0);
             assert!(f32::from(g.card.size.height) >= 4.0);
         }
+    }
+
+    #[test]
+    fn pane_union_projection_titlebar_guard_and_outside_bounds_helpers() {
+        let p1 = PaneId::new();
+        let p2 = PaneId::new();
+        let invalid = PaneSlotRect {
+            pane_id: PaneId::new(),
+            left: 50.0,
+            top: 50.0,
+            right: 50.5,
+            bottom: 100.0,
+        };
+        let r1 = PaneSlotRect {
+            pane_id: p1,
+            left: 0.0,
+            top: 40.0,
+            right: 480.0,
+            bottom: 640.0,
+        };
+        let r2 = PaneSlotRect {
+            pane_id: p2,
+            left: 486.0,
+            top: 40.0,
+            right: 960.0,
+            bottom: 640.0,
+        };
+
+        assert_eq!(pane_slots_union_rect(&[]), None);
+        assert_eq!(pane_slots_union_rect(&[invalid]), None);
+        let union = pane_slots_union_rect(&[invalid, r1, r2]).expect("valid union rect");
+        assert_eq!(union, (0.0, 40.0, 960.0, 640.0));
+        assert!(point_in_rect(point(px(483.0), px(340.0)), union));
+        assert!(!point_in_rect(point(px(483.0), px(20.0)), union));
+
+        let mut split_layout = pawsh_core::LayoutNode::leaf(p1, pawsh_core::SessionId::new());
+        assert!(split_layout.split_pane(
+            p1,
+            pawsh_core::SplitDirection::Horizontal,
+            p2,
+            pawsh_core::SessionId::new(),
+        ));
+        let projected = project_layout_pane_slots(&split_layout, union);
+        assert_eq!(projected.len(), 2);
+        assert_eq!(projected[0].pane_id, p1);
+        assert_eq!(projected[0].left, 0.0);
+        assert_eq!(projected[0].right, 480.0);
+        assert_eq!(projected[1].pane_id, p2);
+        assert_eq!(projected[1].left, 480.0);
+        assert_eq!(projected[1].right, 960.0);
+        assert_eq!(
+            project_layout_pane_slots(&split_layout, (10.0, 10.0, 10.5, 100.0)),
+            [] as [PaneSlotRect; 0]
+        );
+
+        let vp = size(px(960.0), px(640.0));
+        let guard = TitlebarSplitGuard {
+            origin_pos: point(px(120.0), px(18.0)),
+            viewport_size: vp,
+            titlebar_at_bottom: false,
+            titlebar_height: 38.0,
+        };
+        assert!(is_in_titlebar_split_guard(
+            point(px(200.0), px(50.0)),
+            guard
+        ));
+        assert!(!is_in_titlebar_split_guard(
+            point(px(200.0), px(60.0)),
+            guard
+        ));
+
+        assert!(!is_outside_window_bounds(point(px(400.0), px(300.0)), vp));
+        assert!(is_outside_window_bounds(point(px(-10.0), px(300.0)), vp));
+        assert!(is_outside_window_bounds(point(px(400.0), px(650.0)), vp));
     }
 }

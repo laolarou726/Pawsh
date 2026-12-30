@@ -633,7 +633,7 @@ impl PawshWorkbench {
 
         self.state.sessions.insert(session_id, meta);
         self.state.tabs.push(tab);
-        self.state.active_tab = tab_id;
+        self.state.set_active_tab(tab_id);
         self.state.zoomed_pane = None;
         self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
@@ -918,6 +918,11 @@ impl PawshWorkbench {
         } else if self.state.active_tab == tab_id {
             let next_idx = idx.min(self.state.tabs.len() - 1);
             let next_id = self.state.tabs[next_idx].id;
+            if self.state.last_active_tab == Some(tab_id)
+                || self.state.last_active_tab == Some(next_id)
+            {
+                self.state.last_active_tab = None;
+            }
             self.state.active_tab = next_id;
             self.broadcast_host_event(
                 &HostEvent::ActiveTabChanged(next_id),
@@ -925,6 +930,8 @@ impl PawshWorkbench {
                 window,
                 cx,
             );
+        } else if self.state.last_active_tab == Some(tab_id) {
+            self.state.last_active_tab = None;
         }
 
         if !follow.is_empty() {
@@ -941,7 +948,7 @@ impl PawshWorkbench {
         if self.state.active_tab == tab_id || !self.state.tabs.iter().any(|t| t.id == tab_id) {
             return;
         }
-        self.state.active_tab = tab_id;
+        self.state.set_active_tab(tab_id);
         self.state.zoomed_pane = None;
         self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
@@ -1024,10 +1031,11 @@ impl PawshWorkbench {
             drawer.clear_input_focus();
             changed = true;
         }
+        let mut switch_to_tab = None;
         for tab in &mut self.state.tabs {
             if !tab.is_plugin_view() && tab.layout.session_for_pane(pane_id).is_some() {
                 if self.state.active_tab != tab.id {
-                    self.state.active_tab = tab.id;
+                    switch_to_tab = Some(tab.id);
                     changed = true;
                 }
                 if tab.focused_pane != pane_id {
@@ -1036,6 +1044,9 @@ impl PawshWorkbench {
                 }
                 break;
             }
+        }
+        if let Some(tab_id) = switch_to_tab {
+            self.state.set_active_tab(tab_id);
         }
         if changed {
             self.sync_all_pane_focus_and_visibility(cx);
@@ -1805,7 +1816,7 @@ impl PawshWorkbench {
                 .insert(spec.session_id, spec.initial_meta.clone());
         }
         self.state.tabs.insert(insert_idx, tab);
-        self.state.active_tab = tab_id;
+        self.state.set_active_tab(tab_id);
         self.state.zoomed_pane = None;
 
         let mut first_sid = None;
@@ -2033,7 +2044,7 @@ impl PawshWorkbench {
                 },
             );
         self.state.tabs.insert(insert_idx, new_tab);
-        self.state.active_tab = new_tab_id;
+        self.state.set_active_tab(new_tab_id);
         self.state.zoomed_pane = None;
 
         if let Some(provider) = self
@@ -2135,7 +2146,10 @@ impl PawshWorkbench {
         }
         target_tab.focused_pane = docked_focus;
         let prev_active = self.state.active_tab;
-        self.state.active_tab = target_tab_id;
+        self.state.set_active_tab(target_tab_id);
+        if self.state.last_active_tab == Some(source_tab_id) {
+            self.state.last_active_tab = None;
+        }
         self.state.zoomed_pane = None;
         self.state.tab_progress.remove(&source_tab_id);
 
@@ -2246,7 +2260,7 @@ impl PawshWorkbench {
             tab.layout = remaining;
             tab.focused_pane = source_pane_id;
             let prev_active = self.state.active_tab;
-            self.state.active_tab = target_tab_id;
+            self.state.set_active_tab(target_tab_id);
             self.state.zoomed_pane = None;
 
             self.sync_workspace_hub();
@@ -2343,7 +2357,7 @@ impl PawshWorkbench {
             dst_tab.focused_pane = source_pane_id;
         }
         let prev_active = self.state.active_tab;
-        self.state.active_tab = target_tab_id;
+        self.state.set_active_tab(target_tab_id);
         self.state.zoomed_pane = None;
 
         if let Some(provider) = self

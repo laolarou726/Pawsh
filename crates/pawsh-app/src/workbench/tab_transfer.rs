@@ -18,8 +18,9 @@ use gpui_kit::{
 };
 use pawsh_core::{LayoutNode, PaneId, SessionId, SpatialDirection, TabId, WindowId};
 use pawsh_plugin_api::{
-    AdoptedTabGroupInfo, AdoptedTabOrgMetadata, HostEvent, PluginHost, TabDragPayload,
-    TabDragVisualMode, TabOrganizationProvider, TerminalProgressState, TerminalProgressUpdate,
+    AdoptedTabGroupInfo, AdoptedTabOrgMetadata, HostEvent, PaneSlotRect, PluginHost,
+    TabDragPayload, TabDragVisualMode, TabOrganizationProvider, TerminalProgressState,
+    TerminalProgressUpdate,
 };
 use pawsh_ui::UiExtensionRegistry;
 use pawsh_ui::window_chrome::{gpui_background_appearance, pawsh_window_options_on_display};
@@ -100,6 +101,125 @@ impl PawshWorkbench {
         }
     }
 
+    /// Selects the underlying non-plugin-view tab to reveal when dragging the active tab into the
+    /// workspace pane area: prefers `CoreState::last_active_tab`, then scans outward from the
+    /// dragged tab's position (checking left neighbor first).
+    pub(super) fn pick_split_fallback_tab(&self, dragged_tab_id: TabId) -> Option<&WorkspaceTab> {
+        if let Some(prev_id) = self.state.last_active_tab
+            && prev_id != dragged_tab_id
+            && let Some(tab) = self
+                .state
+                .tabs
+                .iter()
+                .find(|t| t.id == prev_id && !t.is_plugin_view())
+        {
+            return Some(tab);
+        }
+        let dragged_idx = self
+            .state
+            .tabs
+            .iter()
+            .position(|t| t.id == dragged_tab_id)?;
+        let len = self.state.tabs.len();
+        for d in 1..len {
+            if let Some(left_idx) = dragged_idx.checked_sub(d)
+                && let Some(tab) = self.state.tabs.get(left_idx)
+                && !tab.is_plugin_view()
+            {
+                return Some(tab);
+            }
+            if let Some(right_idx) = dragged_idx.checked_add(d)
+                && let Some(tab) = self.state.tabs.get(right_idx)
+                && !tab.is_plugin_view()
+            {
+                return Some(tab);
+            }
+        }
+        None
+    }
+
+    /// Returns measured pane rects belonging to `target_tab`, or projects `target_tab`'s layout
+    /// onto the union bounding box of the window's currently cached pane slots (Frame-0 before a
+    /// newly revealed fallback tab paints).
+    fn resolve_pane_slots_for_tab(&self, target_tab: &WorkspaceTab) -> Vec<PaneSlotRect> {
+        let raw_panes = self
+            .services
+            .workspace_hub
+            .window_pane_slots(self.state.window_id);
+        let matching: Vec<PaneSlotRect> = raw_panes
+            .iter()
+            .copied()
+            .filter(|r| {
+                r.right > r.left + 1.0
+                    && r.bottom > r.top + 1.0
+                    && target_tab.layout.contains_pane(r.pane_id)
+            })
+            .collect();
+        if !matching.is_empty() {
+            return matching;
+        }
+        let Some(union) = window_drag::pane_slots_union_rect(&raw_panes) else {
+            return Vec::new();
+        };
+        window_drag::project_layout_pane_slots(&target_tab.layout, union)
+    }
+
+    /// Returns `true` when `payload` has a valid non-self target tab/pane for in-window split drop.
+    fn split_drop_target_exists(&self, payload: &TabDragPayload) -> bool {
+        let Some(active_tab) = self.state.active_tab_ref() else {
+            return false;
+        };
+        match payload {
+            TabDragPayload::Tab { tab_id, .. } => {
+                if !self
+                    .state
+                    .tabs
+                    .iter()
+                    .any(|t| t.id == *tab_id && !t.is_plugin_view())
+                {
+                    return false;
+                }
+                if *tab_id == active_tab.id {
+                    self.pick_split_fallback_tab(*tab_id).is_some()
+                } else {
+                    !active_tab.is_plugin_view()
+                }
+            }
+            TabDragPayload::Pane {
+                tab_id, pane_id, ..
+            } => {
+                !active_tab.is_plugin_view()
+                    && self.state.tabs.iter().any(|t| {
+                        t.id == *tab_id && !t.is_plugin_view() && t.layout.contains_pane(*pane_id)
+                    })
+                    && !(*tab_id == active_tab.id && active_tab.layout.pane_count() <= 1)
+            }
+            TabDragPayload::Group { .. } => false,
+        }
+    }
+
+    /// Restores a temporarily stashed `(active_tab, zoomed_pane)` without modifying
+    /// `last_active_tab`. Returns `true` when active tab or zoom state changed.
+    fn restore_stashed_active_tab(
+        &mut self,
+        stashed: (TabId, Option<PaneId>),
+        sync_ui: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (orig_tab_id, orig_zoom) = stashed;
+        let Some(orig_tab) = self.state.tabs.iter().find(|t| t.id == orig_tab_id) else {
+            return false;
+        };
+        let valid_zoom = orig_zoom.filter(|pid| orig_tab.layout.contains_pane(*pid));
+        let changed = self.state.active_tab != orig_tab_id || self.state.zoomed_pane != valid_zoom;
+        self.state.active_tab = orig_tab_id;
+        self.state.zoomed_pane = valid_zoom;
+        if sync_ui && changed {
+            self.sync_all_pane_focus_and_visibility(cx);
+        }
+        changed
+    }
+
     /// Evaluates whether dragging `payload` at `pos` inside THIS window hovers a valid split-pane
     /// drop half (`Left`, `Right`, `Up`, or `Down`).
     pub(super) fn resolve_local_split_drop_preview(
@@ -116,15 +236,9 @@ impl PawshWorkbench {
             return None;
         }
         let active_tab = self.state.active_tab_ref()?;
-        if active_tab.is_plugin_view() {
-            return None;
-        }
 
-        let (excluded_pane, titlebar_guard) = match payload {
+        let (target_tab, excluded_pane, titlebar_guard) = match payload {
             TabDragPayload::Tab { tab_id, .. } => {
-                if *tab_id == active_tab.id {
-                    return None;
-                }
                 if !self
                     .state
                     .tabs
@@ -133,6 +247,14 @@ impl PawshWorkbench {
                 {
                     return None;
                 }
+                let target_tab = if *tab_id == active_tab.id {
+                    self.pick_split_fallback_tab(*tab_id)?
+                } else {
+                    if active_tab.is_plugin_view() {
+                        return None;
+                    }
+                    active_tab
+                };
                 let src_chrome = self.current_chrome_layout();
                 let src_tb_h = self
                     .chrome
@@ -140,6 +262,7 @@ impl PawshWorkbench {
                     .ui_scale()
                     .to_px_f32(src_chrome.titlebar_height());
                 (
+                    target_tab,
                     None,
                     Some(window_drag::TitlebarSplitGuard {
                         origin_pos,
@@ -152,6 +275,9 @@ impl PawshWorkbench {
             TabDragPayload::Pane {
                 tab_id, pane_id, ..
             } => {
+                if active_tab.is_plugin_view() {
+                    return None;
+                }
                 let src_tab = self
                     .state
                     .tabs
@@ -163,15 +289,12 @@ impl PawshWorkbench {
                 if *tab_id == active_tab.id && active_tab.layout.pane_count() <= 1 {
                     return None;
                 }
-                (Some(*pane_id), None)
+                (active_tab, Some(*pane_id), None)
             }
             TabDragPayload::Group { .. } => return None,
         };
 
-        let panes = self
-            .services
-            .workspace_hub
-            .window_pane_slots(self.state.window_id);
+        let panes = self.resolve_pane_slots_for_tab(target_tab);
         window_drag::hit_test_pane_split_zone(pos, &panes, excluded_pane, previous, titlebar_guard)
     }
 
@@ -250,7 +373,14 @@ impl PawshWorkbench {
     }
 
     pub(super) fn cancel_active_tab_drag(&mut self, cx: &mut Context<Self>) {
-        self.layout.active_tab_drag = None;
+        let stashed = self
+            .layout
+            .active_tab_drag
+            .take()
+            .and_then(|s| s.stashed_active_tab);
+        if let Some(stashed) = stashed {
+            self.restore_stashed_active_tab(stashed, true, cx);
+        }
         self.layout.core_tab_drag_indicator = None;
         self.layout.split_drop_preview = None;
         self.layout.split_drop_motion.reset();
@@ -292,6 +422,13 @@ impl PawshWorkbench {
             .as_ref()
             .filter(|s| s.payload == payload)
             .map_or(pos, |s| s.origin_pos);
+        let mut stashed_active_tab = self
+            .layout
+            .active_tab_drag
+            .as_ref()
+            .filter(|s| s.payload == payload)
+            .and_then(|s| s.stashed_active_tab);
+        let mut reveal_state_changed = false;
 
         let hit =
             window_drag::hit_test_other_workbench_window(self.state.window_id, pos, window, cx);
@@ -359,33 +496,84 @@ impl PawshWorkbench {
                     self.layout.split_drop_preview,
                     window,
                 );
-                let mode = if local_split.is_some() {
-                    TabDragVisualMode::InWindow
-                } else {
-                    let src_chrome = self.current_chrome_layout();
-                    let src_tb_h = self
-                        .chrome
-                        .theme
-                        .ui_scale()
-                        .to_px_f32(src_chrome.titlebar_height());
-                    if self.can_detach_payload_to_new_window(&payload)
-                        && window_drag::should_tear_off_tab_drag_for_bar(
-                            origin_pos,
-                            pos,
-                            window.viewport_size(),
-                            src_chrome.titlebar_at_bottom(),
-                            src_tb_h,
-                        )
+                let src_chrome = self.current_chrome_layout();
+                let src_tb_h = self
+                    .chrome
+                    .theme
+                    .ui_scale()
+                    .to_px_f32(src_chrome.titlebar_height());
+                let tb_guard = window_drag::TitlebarSplitGuard {
+                    origin_pos,
+                    viewport_size: window.viewport_size(),
+                    titlebar_at_bottom: src_chrome.titlebar_at_bottom(),
+                    titlebar_height: src_tb_h,
+                };
+                let in_tb_guard = window_drag::is_in_titlebar_split_guard(pos, tb_guard);
+                let outside_win =
+                    window_drag::is_outside_window_bounds(pos, window.viewport_size());
+                let in_pane_union = window_drag::pane_slots_union_rect(
+                    &self
+                        .services
+                        .workspace_hub
+                        .window_pane_slots(self.state.window_id),
+                )
+                .is_some_and(|u| window_drag::point_in_rect(pos, u));
+
+                if let TabDragPayload::Tab { tab_id, .. } = &payload {
+                    if stashed_active_tab.is_none()
+                        && *tab_id == self.state.active_tab
+                        && let Some(preview) = local_split
                     {
-                        TabDragVisualMode::DetachNewWindow
-                    } else {
-                        TabDragVisualMode::InWindow
+                        if let Some(fallback_tab_id) = self.tab_id_for_pane(preview.target_pane_id)
+                            && fallback_tab_id != *tab_id
+                        {
+                            stashed_active_tab = Some((*tab_id, self.state.zoomed_pane));
+                            self.state.active_tab = fallback_tab_id;
+                            self.state.zoomed_pane = None;
+                            self.sync_all_pane_focus_and_visibility(cx);
+                            reveal_state_changed = true;
+                        }
+                    } else if let Some(stashed) = stashed_active_tab
+                        && local_split.is_none()
+                        && !outside_win
+                        && (in_tb_guard || !in_pane_union)
+                    {
+                        if self.restore_stashed_active_tab(stashed, true, cx) {
+                            reveal_state_changed = true;
+                        }
+                        stashed_active_tab = None;
                     }
+                }
+
+                let mode = if local_split.is_some()
+                    || (!outside_win
+                        && in_pane_union
+                        && !in_tb_guard
+                        && self.services.ui_extensions.has_workspace_layout()
+                        && matches!(
+                            payload,
+                            TabDragPayload::Tab { .. } | TabDragPayload::Pane { .. }
+                        )
+                        && self.split_drop_target_exists(&payload))
+                {
+                    TabDragVisualMode::InWindow
+                } else if self.can_detach_payload_to_new_window(&payload)
+                    && window_drag::should_tear_off_tab_drag_for_bar(
+                        origin_pos,
+                        pos,
+                        window.viewport_size(),
+                        src_chrome.titlebar_at_bottom(),
+                        src_tb_h,
+                    )
+                {
+                    TabDragVisualMode::DetachNewWindow
+                } else {
+                    TabDragVisualMode::InWindow
                 };
                 (None, mode, None, local_split)
             };
 
-        if self.layout.split_drop_preview != next_local_split {
+        if self.layout.split_drop_preview != next_local_split || reveal_state_changed {
             self.layout.split_drop_preview = next_local_split;
             if next_local_split.is_none() {
                 self.layout.split_drop_motion.reset();
@@ -419,6 +607,7 @@ impl PawshWorkbench {
             last_pos: pos,
             last_target: hit,
             last_slot: resolved_slot,
+            stashed_active_tab,
         });
     }
 
@@ -432,6 +621,7 @@ impl PawshWorkbench {
         let Some(session) = self.layout.active_tab_drag.take() else {
             return;
         };
+        let stashed_active_tab = session.stashed_active_tab;
         let prev_split = self.layout.split_drop_preview.take();
         self.layout.split_drop_motion.reset();
         self.layout.core_tab_drag_indicator = None;
@@ -493,6 +683,9 @@ impl PawshWorkbench {
                     cx,
                 )
                 .map(|s| (s.target_pane_id, s.side));
+            if let Some(stashed) = stashed_active_tab {
+                self.restore_stashed_active_tab(stashed, false, cx);
+            }
             self.transfer_payload_to_window(
                 &session.payload,
                 target_hit.target_window_id,
@@ -515,13 +708,20 @@ impl PawshWorkbench {
         ) {
             match &session.payload {
                 TabDragPayload::Tab { tab_id, .. } => {
-                    self.dock_tab_into_pane_split(
+                    if let Some(stashed) = stashed_active_tab {
+                        self.restore_stashed_active_tab(stashed, false, cx);
+                    }
+                    let docked = self.dock_tab_into_pane_split(
                         *tab_id,
                         local_split.target_pane_id,
                         local_split.side,
                         window,
                         cx,
                     );
+                    if !docked && stashed_active_tab.is_some() {
+                        self.sync_all_pane_focus_and_visibility(cx);
+                        cx.notify();
+                    }
                 }
                 TabDragPayload::Pane { pane_id, .. } => {
                     self.move_pane_into_split(
@@ -543,7 +743,30 @@ impl PawshWorkbench {
             .theme
             .ui_scale()
             .to_px_f32(src_chrome.titlebar_height());
-        if self.can_detach_payload_to_new_window(&session.payload)
+        let tb_guard = window_drag::TitlebarSplitGuard {
+            origin_pos: session.origin_pos,
+            viewport_size: window.viewport_size(),
+            titlebar_at_bottom: src_chrome.titlebar_at_bottom(),
+            titlebar_height: src_tb_h,
+        };
+        let in_tb_guard = window_drag::is_in_titlebar_split_guard(release_pos, tb_guard);
+        let outside_win =
+            window_drag::is_outside_window_bounds(release_pos, window.viewport_size());
+        let in_pane_union = window_drag::pane_slots_union_rect(
+            &self
+                .services
+                .workspace_hub
+                .window_pane_slots(self.state.window_id),
+        )
+        .is_some_and(|u| window_drag::point_in_rect(release_pos, u));
+        let on_divider_inside_revealed = !outside_win
+            && in_pane_union
+            && !in_tb_guard
+            && self.services.ui_extensions.has_workspace_layout()
+            && stashed_active_tab.is_some();
+
+        if !on_divider_inside_revealed
+            && self.can_detach_payload_to_new_window(&session.payload)
             && window_drag::should_tear_off_tab_drag_for_bar(
                 session.origin_pos,
                 release_pos,
@@ -552,6 +775,9 @@ impl PawshWorkbench {
                 src_tb_h,
             )
         {
+            if let Some(stashed) = stashed_active_tab {
+                self.restore_stashed_active_tab(stashed, false, cx);
+            }
             let default_win_size = resolve_startup_window_size(&self.state.config.window);
             let placement = window_drag::resolve_tear_off_window_placement_with_default_size(
                 window,
@@ -563,6 +789,9 @@ impl PawshWorkbench {
             return;
         }
 
+        if let Some(stashed) = stashed_active_tab {
+            self.restore_stashed_active_tab(stashed, true, cx);
+        }
         cx.notify();
     }
 
@@ -691,6 +920,13 @@ impl PawshWorkbench {
         if !self.state.tabs.is_empty() && closed_tab_ids.contains(&self.state.active_tab) {
             let next_idx = first_removed_idx.min(self.state.tabs.len() - 1);
             self.state.active_tab = self.state.tabs[next_idx].id;
+        }
+        if self
+            .state
+            .last_active_tab
+            .is_some_and(|id| id == self.state.active_tab || closed_tab_ids.contains(&id))
+        {
+            self.state.last_active_tab = None;
         }
         self.state.recompute_all_tab_progress();
         self.sync_workspace_hub();
@@ -1387,7 +1623,7 @@ impl PawshWorkbench {
             }
         }
 
-        self.state.active_tab = target_active_id;
+        self.state.set_active_tab(target_active_id);
         self.state.zoomed_pane = None;
 
         if let Some(tab_org_meta) = transfer.tab_org
