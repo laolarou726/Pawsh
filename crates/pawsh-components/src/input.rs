@@ -42,6 +42,7 @@ struct WindowImeCaretState {
     last_notified_rect: Option<Bounds<Pixels>>,
     in_frame: bool,
     capture_enabled: bool,
+    had_covering_modal_barrier: bool,
     frame_rect: Option<Bounds<Pixels>>,
     frame_focus_seq: u64,
 }
@@ -190,6 +191,7 @@ pub fn begin_window_ime_caret_frame(window: &Window, cx: &mut App) {
     let state = reg.windows.entry(wid).or_default();
     state.in_frame = true;
     state.capture_enabled = true;
+    state.had_covering_modal_barrier = false;
     state.frame_rect = None;
     state.frame_focus_seq = 0;
 }
@@ -197,14 +199,35 @@ pub fn begin_window_ime_caret_frame(window: &Window, cx: &mut App) {
 /// Clears any focused textbox caret rect collected from lower z-layers during the current frame.
 ///
 /// Call immediately before prepainting an active covering modal, settings sheet, popover, or
-/// overlay so background workspace inputs can never hijack IME while occluded.
-pub fn clear_window_ime_caret_in_frame(window: &Window, cx: &mut App) {
+/// overlay so background workspace inputs can never hijack IME while occluded. When called from
+/// a GPUI `deferred(...)` portal after [`finish_window_ime_caret_frame`], this clears lower-layer
+/// workspace inputs only if no higher-z covering workbench modal barrier ran during the main
+/// frame.
+pub fn clear_window_ime_caret_in_frame(window: &mut Window, cx: &mut App) {
     let wid = window.window_handle().window_id();
-    let reg = cx.default_global::<FocusedTextInputImeRegistry>();
-    let state = reg.windows.entry(wid).or_default();
-    state.capture_enabled = true;
-    state.frame_rect = None;
-    state.frame_focus_seq = 0;
+    let should_invalidate = {
+        let reg = cx.default_global::<FocusedTextInputImeRegistry>();
+        let state = reg.windows.entry(wid).or_default();
+        if state.in_frame {
+            state.capture_enabled = true;
+            state.had_covering_modal_barrier = true;
+            state.frame_rect = None;
+            state.frame_focus_seq = 0;
+            false
+        } else if !state.had_covering_modal_barrier {
+            state.active_rect = None;
+            let changed = state.last_notified_rect.is_some();
+            if changed {
+                state.last_notified_rect = None;
+            }
+            changed
+        } else {
+            false
+        }
+    };
+    if should_invalidate {
+        window.invalidate_character_coordinates();
+    }
 }
 
 /// Enables or pauses IME caret collection during the current frame (used to suppress inputs
@@ -244,6 +267,10 @@ pub fn report_focused_text_input_ime_rect(
                 state.frame_rect = Some(clamped);
                 state.frame_focus_seq = focus_seq;
             }
+            false
+        } else if state.had_covering_modal_barrier {
+            // A higher-z covering workbench modal/settings/popover/overlay ran a barrier during
+            // the main frame; ignore late `gpui::deferred(...)` drawer inputs painted underneath.
             false
         } else {
             state.active_rect = Some(clamped);
@@ -3317,5 +3344,185 @@ mod tests {
             .unwrap();
         assert_eq!(rect_b, None);
         assert_eq!(rect_a_still, Some(rect_secret));
+    }
+
+    struct DeferredModalImeHarness {
+        workspace_focused: bool,
+        deferred_modal_open: bool,
+        deferred_input_focused: bool,
+        covering_modal_open: bool,
+        covering_input_focused: bool,
+    }
+
+    impl Render for DeferredModalImeHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let ct = ComponentTheme::dark_default();
+            let frame_start = gpui_kit::canvas(
+                |_, window, cx| begin_window_ime_caret_frame(window, cx),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .w(px(0.0))
+            .h(px(0.0));
+            let frame_end = gpui_kit::canvas(
+                |_, window, cx| finish_window_ime_caret_frame(window, cx),
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .w(px(0.0))
+            .h(px(0.0));
+
+            let mut workspace = div().w_full().flex().flex_col().child(
+                div().mt(px(20.0)).ml(px(20.0)).w(px(200.0)).child(
+                    TextInput::new("deferred-ws-input", "ws", &ct).focused(self.workspace_focused),
+                ),
+            );
+
+            if self.deferred_modal_open {
+                let mut modal_body = div().w(px(700.0)).h(px(500.0)).relative().child(
+                    gpui_kit::canvas(
+                        |_, window, cx| clear_window_ime_caret_in_frame(window, cx),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .w(px(0.0))
+                    .h(px(0.0)),
+                );
+                if self.deferred_input_focused {
+                    modal_body = modal_body.child(
+                        div()
+                            .absolute()
+                            .left(px(180.0))
+                            .top(px(240.0))
+                            .w(px(200.0))
+                            .child(TextInput::new("deferred-op-input", "op", &ct).focused(true)),
+                    );
+                }
+                workspace = workspace.child(
+                    gpui_kit::deferred(
+                        gpui_kit::anchored()
+                            .position(point(px(0.0), px(0.0)))
+                            .child(modal_body),
+                    )
+                    .with_priority(1),
+                );
+            }
+
+            let mut root = div()
+                .size_full()
+                .relative()
+                .child(frame_start)
+                .child(workspace);
+
+            if self.covering_modal_open {
+                let mut covering = div().absolute().left(px(40.0)).top(px(360.0)).w(px(200.0));
+                if self.covering_input_focused {
+                    covering = covering
+                        .child(TextInput::new("covering-modal-input", "top", &ct).focused(true));
+                }
+                root = root
+                    .child(
+                        gpui_kit::canvas(
+                            |_, window, cx| clear_window_ime_caret_in_frame(window, cx),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .w(px(0.0))
+                        .h(px(0.0)),
+                    )
+                    .child(covering);
+            }
+
+            root.child(frame_end)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn deferred_drawer_modal_respects_covering_modal_barrier_and_anchors_when_unblocked(
+        cx: &mut TestAppContext,
+    ) {
+        let win = cx.open_window(size(px(700.0), px(500.0)), |_, _| DeferredModalImeHarness {
+            workspace_focused: true,
+            deferred_modal_open: true,
+            deferred_input_focused: true,
+            covering_modal_open: false,
+            covering_input_focused: false,
+        });
+        cx.run_until_parked();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        // 1. Unblocked deferred drawer modal anchors IME to its own focused textbox (~180, ~240).
+        let deferred_rect = cx
+            .update_window(win.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("unblocked deferred modal input must publish rect");
+        assert!(
+            f32::from(deferred_rect.origin.y) >= 235.0 && f32::from(deferred_rect.origin.y) < 300.0,
+            "expected deferred modal Y around 240, got {:?}",
+            deferred_rect.origin.y
+        );
+
+        // 2. Unblocked deferred modal WITHOUT a textbox clears occluded workspace textbox.
+        win.update(cx, |v, _, cx| {
+            v.deferred_input_focused = false;
+            cx.notify();
+        })
+        .unwrap();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let cleared = cx
+            .update_window(win.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap();
+        assert_eq!(
+            cleared, None,
+            "unblocked deferred modal without textbox must clear background workspace input"
+        );
+
+        // 3. Covering workbench modal (no textbox, e.g. Close Confirm) blocks a late deferred
+        //    drawer textbox from overwriting active_rect after finish_window_ime_caret_frame.
+        win.update(cx, |v, _, cx| {
+            v.deferred_input_focused = true;
+            v.covering_modal_open = true;
+            v.covering_input_focused = false;
+            cx.notify();
+        })
+        .unwrap();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let blocked_empty = cx
+            .update_window(win.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap();
+        assert_eq!(
+            blocked_empty, None,
+            "deferred drawer textbox must NEVER overwrite a covering workbench modal"
+        );
+
+        // 4. Covering workbench modal WITH its own textbox (e.g. Command Palette / Settings)
+        //    preserves its own rect (~360) even when a deferred drawer modal runs afterwards.
+        win.update(cx, |v, _, cx| {
+            v.covering_input_focused = true;
+            cx.notify();
+        })
+        .unwrap();
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        let covering_rect = cx
+            .update_window(win.into(), |_, window, cx| {
+                focused_text_input_ime_rect(window, cx)
+            })
+            .unwrap()
+            .expect("covering workbench modal textbox must own IME rect");
+        assert!(
+            f32::from(covering_rect.origin.y) >= 355.0,
+            "covering modal rect (y ~360) must win over deferred drawer modal (y ~240), got {:?}",
+            covering_rect.origin.y
+        );
     }
 }

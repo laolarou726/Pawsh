@@ -940,6 +940,12 @@ impl PawshWorkbench {
         self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
         self.state.plugins_ui.clear_input_focus();
+        self.state.keybindings_ui.search_focused = false;
+        self.state.keybindings_ui.search_input.collapse_selection();
+        self.state.workspace_ui.clear_input_focus();
+        if let Some(drawer) = self.overlays.external_drawer.as_mut() {
+            drawer.clear_input_focus();
+        }
         self.sync_all_pane_focus_and_visibility(cx);
         self.sync_window_title(window);
         self.sync_taskbar_progress(window);
@@ -1004,6 +1010,12 @@ impl PawshWorkbench {
             changed = true;
         }
         if self.state.workspace_ui.clear_input_focus() {
+            changed = true;
+        }
+        if let Some(drawer) = self.overlays.external_drawer.as_mut()
+            && drawer.focused_field.is_some()
+        {
+            drawer.clear_input_focus();
             changed = true;
         }
         for tab in &mut self.state.tabs {

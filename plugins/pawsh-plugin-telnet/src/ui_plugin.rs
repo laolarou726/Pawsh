@@ -327,6 +327,39 @@ impl TelnetUiPlugin {
         }
     }
 
+    fn hex_send_bar_interactive(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        !view.settings_open
+            && view.active_overlay.is_none()
+            && view.active_popover.is_none()
+            && self.focused_input == Some(TelnetInputFocus::HexSend)
+            && Self::active_session(view).is_some()
+    }
+
+    pub(crate) fn process_host_event(&mut self, event: &HostEvent) -> Vec<HostAction> {
+        match event {
+            HostEvent::ActivePaneChanged(_) | HostEvent::ActiveTabChanged(_)
+                if self.focused_input == Some(TelnetInputFocus::HexSend) =>
+            {
+                self.focused_input = None;
+                self.hex_send_input.collapse_selection();
+                vec![HostAction::NotifyPluginUi]
+            }
+            HostEvent::SessionTransportEvent(ev) => {
+                if let Some(TelnetPluginEvent::StatusUpdated(status)) =
+                    TelnetPluginEvent::from_plugin_event(ev)
+                {
+                    self.shared
+                        .write()
+                        .live_sessions
+                        .insert(ev.session_id, status);
+                    return vec![HostAction::NotifyPluginUi];
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn handle_ui_msg(&mut self, msg: TelnetUiMsg) -> Vec<HostAction> {
         match msg {
             TelnetUiMsg::OpenDialog(mode) => {
@@ -1058,13 +1091,14 @@ impl UiPlugin for TelnetUiPlugin {
 
     fn subscribed_events(&self) -> HookFlags {
         HookFlags::ON_TRANSPORT_INTERACTION
+            | HookFlags::ON_ACTIVE_PANE_CHANGED
+            | HookFlags::ON_ACTIVE_TAB_CHANGED
     }
 
     fn wants_input(&self, view: &WorkspaceRenderView<'_>) -> bool {
         view.active_overlay
             .is_some_and(|id| id.as_str() == OVERLAY_TELNET_CONNECT)
-            || (self.focused_input == Some(TelnetInputFocus::HexSend)
-                && Self::active_session(view).is_some())
+            || self.hex_send_bar_interactive(view)
     }
 
     fn handle_message(
@@ -1085,17 +1119,7 @@ impl UiPlugin for TelnetUiPlugin {
         _window: &mut Window,
         _cx: &mut App,
     ) -> Vec<HostAction> {
-        if let HostEvent::SessionTransportEvent(ev) = event
-            && let Some(TelnetPluginEvent::StatusUpdated(status)) =
-                TelnetPluginEvent::from_plugin_event(ev)
-        {
-            self.shared
-                .write()
-                .live_sessions
-                .insert(ev.session_id, status);
-            return vec![HostAction::NotifyPluginUi];
-        }
-        Vec::new()
+        self.process_host_event(event)
     }
 
     fn handle_command(
@@ -1188,7 +1212,7 @@ impl UiPlugin for TelnetUiPlugin {
             };
         }
 
-        if self.focused_input == Some(TelnetInputFocus::HexSend)
+        if self.hex_send_bar_interactive(view)
             && let Some((session_id, _)) = Self::active_session(view)
         {
             return match FormKeyDispatch::dispatch_keystroke(
@@ -1228,8 +1252,7 @@ impl UiPlugin for TelnetUiPlugin {
         let modal_open = view
             .active_overlay
             .is_some_and(|id| id.as_str() == OVERLAY_TELNET_CONNECT);
-        let hex_focused = self.focused_input == Some(TelnetInputFocus::HexSend)
-            && Self::active_session(view).is_some();
+        let hex_focused = self.hex_send_bar_interactive(view);
         if !modal_open && !hex_focused {
             return None;
         }
@@ -1247,8 +1270,7 @@ impl UiPlugin for TelnetUiPlugin {
         let modal_open = view
             .active_overlay
             .is_some_and(|id| id.as_str() == OVERLAY_TELNET_CONNECT);
-        let hex_focused = self.focused_input == Some(TelnetInputFocus::HexSend)
-            && Self::active_session(view).is_some();
+        let hex_focused = self.hex_send_bar_interactive(view);
         if !modal_open && !hex_focused {
             return None;
         }
@@ -1434,7 +1456,7 @@ impl UiPlugin for TelnetUiPlugin {
                         TextInput::from_state("telnet-hex-send-input", &self.hex_send_input, ct)
                             .size(ControlSize::Xs)
                             .monospace(true)
-                            .focused(self.focused_input == Some(TelnetInputFocus::HexSend))
+                            .focused(self.hex_send_bar_interactive(view))
                             .invalid(self.hex_send_error.is_some())
                             .placeholder(view.msg(TelnetKey::BarHexPlaceholder))
                             .clear_icon(IconName::Close)
@@ -2116,7 +2138,12 @@ mod tests {
         assert_eq!(tabs.len(), 1);
         assert_eq!(tabs[0].id, TAB_TELNET);
         assert_eq!(tabs[0].label, TelnetKey::SettingsTabLabel.key());
-        assert_eq!(ui.subscribed_events(), HookFlags::ON_TRANSPORT_INTERACTION);
+        assert_eq!(
+            ui.subscribed_events(),
+            HookFlags::ON_TRANSPORT_INTERACTION
+                | HookFlags::ON_ACTIVE_PANE_CHANGED
+                | HookFlags::ON_ACTIVE_TAB_CHANGED
+        );
 
         let reg = pawsh_core::I18nRegistry::with_locale(pawsh_core::Locale::En);
         reg.register_bundles(&PluginId::from(PLUGIN_ID), crate::i18n::BUNDLES);
@@ -2189,5 +2216,98 @@ mod tests {
         );
         assert_eq!(ui.shared.read().config.hosts.len(), 0);
         assert!(ui.draft.editing_id.is_none());
+    }
+
+    #[test]
+    fn hex_send_blurs_on_pane_and_tab_change_and_gates_on_overlays() {
+        let (_domain, mut ui) = crate::create_plugin_pair();
+        ui.shared.write().active = true;
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(pawsh_core::Locale::En).snapshot();
+        let terminal_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = pawsh_ui::motion::MotionPolicy::instant();
+        let session = pawsh_ui::SessionSummary {
+            id: SessionId::new(),
+            title: "10.0.0.1:23".to_string(),
+            target: pawsh_core::SessionTarget::custom(TELNET_TRANSPORT_ID, "10.0.0.1:23", &())
+                .expect("telnet session target"),
+            detail_text: None,
+            connection_state: pawsh_core::ConnectionState::Connected,
+            size: pawsh_core::TerminalSize::default(),
+        };
+        let other_overlay = OverlayId::from("pawsh.command_palette.modal");
+        let popover_id = OverlayId::from("pawsh.themes.popover");
+
+        let make_view =
+            |settings_open: bool, overlay_open: bool, popover_open: bool| WorkspaceRenderView {
+                window_id: pawsh_core::WindowId::new(),
+                theme: &theme,
+                motion: &motion,
+                i18n: &i18n,
+                system_tone: pawsh_core::ThemeTone::Dark,
+                system_accent: None,
+                terminal_settings: &terminal_settings,
+                active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+                chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+                tabs: &[],
+                active_tab: pawsh_core::TabId::new(),
+                active_pane: None,
+                active_session: Some(&session),
+                active_cursor: None,
+                active_env_style: None,
+                all_sessions: &[],
+                zoomed_pane: None,
+                font_zoom_percent: None,
+                window_focused: true,
+                viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
+                active_overlay: overlay_open.then_some(&other_overlay),
+                active_popover: popover_open.then_some(&popover_id),
+                settings_open,
+                active_settings_tab: None,
+                reduce_motion: false,
+                commands: &commands,
+                quick_connect: &[],
+                plugin_descriptors: &[],
+                services: &services,
+            };
+
+        // Focus HexSend bar input
+        ui.focused_input = Some(TelnetInputFocus::HexSend);
+        assert!(ui.wants_input(&make_view(false, false, false)));
+        assert!(!ui.wants_input(&make_view(true, false, false)));
+        assert!(!ui.wants_input(&make_view(false, true, false)));
+        assert!(!ui.wants_input(&make_view(false, false, true)));
+
+        // ActivePaneChanged blurs HexSend and notifies UI
+        let pane_actions =
+            ui.process_host_event(&HostEvent::ActivePaneChanged(pawsh_core::PaneId::new()));
+        assert_eq!(ui.focused_input, None);
+        assert!(
+            pane_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+        assert!(!ui.wants_input(&make_view(false, false, false)));
+
+        // ActiveTabChanged blurs HexSend and notifies UI
+        ui.focused_input = Some(TelnetInputFocus::HexSend);
+        let tab_actions =
+            ui.process_host_event(&HostEvent::ActiveTabChanged(pawsh_core::TabId::new()));
+        assert_eq!(ui.focused_input, None);
+        assert!(
+            tab_actions
+                .iter()
+                .any(|a| matches!(a, HostAction::NotifyPluginUi))
+        );
+
+        // Modal draft field focus is NOT disturbed by pane/tab change
+        ui.focused_input = Some(TelnetInputFocus::DraftHost);
+        let modal_actions =
+            ui.process_host_event(&HostEvent::ActivePaneChanged(pawsh_core::PaneId::new()));
+        assert_eq!(ui.focused_input, Some(TelnetInputFocus::DraftHost));
+        assert!(modal_actions.is_empty());
     }
 }

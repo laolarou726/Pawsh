@@ -1066,6 +1066,13 @@ impl UiPlugin for AiUiPlugin {
         self.is_drawer_input_active(view) || self.is_drawer_streaming(view)
     }
 
+    fn blocks_terminal_ime(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        Self::is_overlay_open(view)
+            || (Self::is_settings_active(view)
+                && self.coordinator.ui.read().inputs.focused.is_some())
+            || self.is_drawer_input_active(view)
+    }
+
     fn handle_message(
         &mut self,
         msg: Box<dyn Any>,

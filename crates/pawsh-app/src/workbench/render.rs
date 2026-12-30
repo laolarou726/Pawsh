@@ -1786,6 +1786,17 @@ impl Render for PawshWorkbench {
                 append_modal_layer_with_ime_scope(root, modal, workspace_trust_phase.is_exiting());
         }
 
+        let plugin_blocks_terminal_ime = self
+            .services
+            .ui_extensions
+            .any_plugin_blocks_terminal_ime(&view);
+        let cross_window_drop_overlay = self
+            .services
+            .workspace_hub
+            .cross_window_drag_preview_for(self.state.window_id)
+            .map(|preview| window_drag::render_cross_window_drop_overlay(&preview, &view));
+        self.layout.plugin_blocks_terminal_ime = plugin_blocks_terminal_ime;
+
         if !self.layout.ime_marked_text.is_empty() {
             let anchor = self.resolve_ime_anchor_bounds(window, cx);
             root = root.child(input::render_ime_preedit_overlay(
@@ -1810,14 +1821,8 @@ impl Render for PawshWorkbench {
         .inset_0();
         root = root.child(ime_bridge);
 
-        if let Some(preview) = self
-            .services
-            .workspace_hub
-            .cross_window_drag_preview_for(self.state.window_id)
-        {
-            root = root.child(window_drag::render_cross_window_drop_overlay(
-                &preview, &view,
-            ));
+        if let Some(drop_overlay) = cross_window_drop_overlay {
+            root = root.child(drop_overlay);
         }
 
         let assembled = root.children(render_client_resize_handles(window));

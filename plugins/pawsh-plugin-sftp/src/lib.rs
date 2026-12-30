@@ -1816,6 +1816,12 @@ impl UiPlugin for SftpUiPlugin {
                 }
                 return Some(Vec::new());
             }
+            if self.shared.conflicts.has_pending()
+                || self.shared.open_compare_instance().is_some()
+                || self.active_delete_confirm_instance(view).is_some()
+            {
+                return Some(Vec::new());
+            }
         }
         if !self.ensure_input_context_active(view) {
             return None;
@@ -5637,5 +5643,87 @@ mod tests {
             assert_eq!(snap.input_buffer, picked);
             assert!(shared.focused_input().is_some());
         }
+    }
+
+    #[test]
+    fn drawer_delete_confirm_modal_blocks_terminal_ime_and_swallows_committed_text() {
+        let shared = Arc::new(SftpSharedState::with_session_registry(Arc::new(
+            SshSessionRegistry::new(),
+        )));
+        shared.activate(None, None);
+        shared.set_drawer_open(true);
+        let mut ui = SftpUiPlugin::with_shared(Arc::clone(&shared));
+        let key = SftpInstanceKey::BoundDrawer;
+        let _ = shared.ensure_instance(key);
+        shared.request_delete(
+            key,
+            SftpDirEntry {
+                name: "old.log".to_string(),
+                path: "/tmp/old.log".to_string(),
+                longname: String::new(),
+                metadata: SftpMetadata {
+                    kind: SftpFileKind::File,
+                    size: 10,
+                    permissions: 0o644,
+                    uid: None,
+                    gid: None,
+                    mtime: None,
+                    atime: None,
+                },
+            },
+        );
+
+        let theme = pawsh_ui::ResolvedTheme::core_default();
+        let i18n = pawsh_core::I18nRegistry::with_core_bundles(Locale::En).snapshot();
+        let terminal_settings = pawsh_ui::TerminalSettings::default();
+        let commands = pawsh_plugin_api::CommandRegistry::new();
+        let services = pawsh_plugin_api::ServiceRegistry::new();
+        let motion = MotionPolicy::instant();
+        let make_view = |settings_open: bool| WorkspaceRenderView {
+            window_id: pawsh_core::WindowId::new(),
+            theme: &theme,
+            motion: &motion,
+            i18n: &i18n,
+            system_tone: pawsh_core::ThemeTone::Dark,
+            system_accent: None,
+            terminal_settings: &terminal_settings,
+            active_sessions_display: pawsh_ui::ActiveSessionsDisplay::default(),
+            chrome_layout: pawsh_ui::ChromeLayoutState::default(),
+            tabs: &[],
+            active_tab: pawsh_core::TabId::new(),
+            active_pane: None,
+            active_session: None,
+            active_cursor: None,
+            active_env_style: None,
+            all_sessions: &[],
+            zoomed_pane: None,
+            font_zoom_percent: None,
+            window_focused: true,
+            viewport_size: gpui_kit::size(px(1200.0), px(800.0)),
+            active_overlay: None,
+            active_popover: None,
+            settings_open,
+            active_settings_tab: None,
+            reduce_motion: false,
+            commands: &commands,
+            quick_connect: &[],
+            plugin_descriptors: &[],
+            services: &services,
+        };
+
+        let view = make_view(false);
+        assert!(
+            ui.blocks_terminal_ime(&view),
+            "SFTP drawer Delete Confirm modal must block terminal IME fallback"
+        );
+        assert!(
+            ui.handle_text_input("should-not-leak-to-terminal", &view)
+                .is_some(),
+            "SFTP drawer Delete Confirm modal must consume committed IME text"
+        );
+
+        let settings_view = make_view(true);
+        assert!(!ui.blocks_terminal_ime(&settings_view));
+        assert!(ui.handle_text_input("ignored", &settings_view).is_none());
     }
 }

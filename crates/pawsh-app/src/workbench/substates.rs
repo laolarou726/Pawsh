@@ -91,6 +91,7 @@ pub struct LayoutState {
     pub(super) active_tab_drag: Option<window_drag::ActiveTabDragSession>,
     pub panel_dock_registry: Arc<PanelDockRegistry>,
     pub(super) last_drawer_animating: bool,
+    pub(crate) plugin_blocks_terminal_ime: bool,
 }
 
 /// Visual chrome, theme & motion policy, OS appearance signals, cached i18n snapshot,

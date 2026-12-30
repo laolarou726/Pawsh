@@ -20,7 +20,7 @@ use crate::transfers::{TransferDirection, format_mtime, format_permissions_octal
 use gpui_kit::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ListSizingBehavior,
     MouseButton, ObjectFit, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Window, div, img, point, px, size, transparent_black,
+    Styled, StyledImage, Window, canvas, div, img, point, px, size, transparent_black,
 };
 use pawsh_core::{CoreKey, format_bytes};
 use pawsh_plugin_api::HostAction;
@@ -1222,9 +1222,13 @@ pub fn render_preview_modal(
             cursor,
             ..
         } => {
-            let box_el = div().w_full().flex().flex_col().gap(px(6.0));
+            let mut box_el = div().relative().w_full().flex().flex_col().gap(px(6.0));
+            let preview_ime_active = *editing
+                && !view.settings_open
+                && view.active_overlay.is_none()
+                && view.active_popover.is_none();
 
-            let display_text = if *editing {
+            let (display_text, ime_cursor) = if *editing {
                 let pos = (*cursor).min(draft.len());
                 let safe_pos = if draft.is_char_boundary(pos) {
                     pos
@@ -1235,9 +1239,9 @@ pub fn render_preview_modal(
                 with_caret.push_str(&draft[..safe_pos]);
                 with_caret.push('▏');
                 with_caret.push_str(&draft[safe_pos..]);
-                with_caret
+                (with_caret, Some(safe_pos))
             } else {
-                draft.clone()
+                (draft.clone(), None)
             };
 
             let lines_rc: Rc<[SharedString]> = display_text
@@ -1311,7 +1315,47 @@ pub fn render_preview_modal(
             })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-            box_el.child(lines_col).into_any_element()
+            box_el = box_el.child(lines_col);
+            if preview_ime_active && let Some(safe_pos) = ime_cursor {
+                let scale = view.scale().factor();
+                let gutter_w_px = 38.0 * scale + 10.0;
+                let line_h_px = 16.0 * scale + 1.0;
+                let char_w_px = (11.5 * scale * 0.6).max(6.0);
+                let draft_snapshot = draft.clone();
+                box_el = box_el.child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let code_w = (f32::from(bounds.size.width) - gutter_w_px).max(20.0);
+                            let code_bounds = gpui_kit::Bounds::new(
+                                point(
+                                    px(f32::from(bounds.origin.x) + gutter_w_px),
+                                    bounds.origin.y,
+                                ),
+                                size(px(code_w), bounds.size.height),
+                            );
+                            if let Some(rect) = pawsh_ui::compute_multiline_ime_caret_bounds(
+                                code_bounds,
+                                &draft_snapshot,
+                                safe_pos,
+                                10.0,
+                                line_h_px,
+                                char_w_px,
+                            ) {
+                                pawsh_ui::report_focused_text_input_ime_rect(
+                                    rect,
+                                    u64::MAX,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+            }
+            box_el.into_any_element()
         }
     };
 

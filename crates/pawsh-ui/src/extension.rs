@@ -628,6 +628,17 @@ pub trait UiPlugin: 'static {
         true
     }
 
+    /// Returns `true` when this plugin currently owns exclusive keyboard/IME focus (e.g., an open
+    /// plugin modal, drawer dialog, or focused plugin input) so the host workbench must NOT fall
+    /// back to anchoring OS IME candidate windows on the background terminal cursor.
+    ///
+    /// Defaults to [`Self::wants_input`]; non-blocking terminal-assist plugins (such as inline
+    /// IntelliSense completions or background stream cancellation listeners) should override this
+    /// to return `false` while the user is actively typing in the terminal.
+    fn blocks_terminal_ime(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        self.wants_input(view)
+    }
+
     /// Execute a command owned by this plugin (from keybinding, titlebar button, or command palette).
     fn handle_command(
         &mut self,
@@ -1603,6 +1614,15 @@ impl UiExtensionRegistry {
             }
         }
         None
+    }
+
+    /// Returns `true` if any active UI plugin currently blocks terminal IME anchoring
+    /// (see [`UiPlugin::blocks_terminal_ime`]).
+    #[must_use]
+    pub fn any_plugin_blocks_terminal_ime(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        self.active_all
+            .iter()
+            .any(|&idx| self.slots[idx].plugin.blocks_terminal_ime(view))
     }
 
     pub fn handle_text_input_for_plugin(

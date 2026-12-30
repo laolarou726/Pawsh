@@ -1509,6 +1509,7 @@ impl PawshWorkbench {
                 active_tab_drag: None,
                 panel_dock_registry,
                 last_drawer_animating: false,
+                plugin_blocks_terminal_ime: false,
             },
             chrome: super::ChromeState {
                 theme,

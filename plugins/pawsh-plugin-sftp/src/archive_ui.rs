@@ -641,6 +641,9 @@ pub fn render_operation_dialog(
         ),
     };
 
+    let dialog_focus_allowed =
+        !view.settings_open && view.active_overlay.is_none() && view.active_popover.is_none();
+
     let make_field = |field_idx: u8,
                       id_suffix: &str,
                       label: SharedString,
@@ -663,7 +666,7 @@ pub fn render_operation_dialog(
             .child(
                 TextInput::from_state(format!("sftp-{slug}-op-{id_suffix}"), state, ct)
                     .placeholder(placeholder)
-                    .focused(focused)
+                    .focused(focused && dialog_focus_allowed)
                     .size(ControlSize::Sm)
                     .motion(motion)
                     .on_selection_change(move |anchor, cursor, window, cx| {

@@ -1732,6 +1732,10 @@ impl UiPlugin for IntelliSenseUiPlugin {
         self.wants_input_for_cursor(view.active_cursor, blocked)
     }
 
+    fn blocks_terminal_ime(&self, view: &WorkspaceRenderView<'_>) -> bool {
+        self.is_manifest_input_active(view)
+    }
+
     fn handle_event(
         &mut self,
         event: &HostEvent,

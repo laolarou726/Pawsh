@@ -1539,6 +1539,9 @@ impl PawshWorkbench {
             || self.overlays.settings_bundle_ui.has_blocking_modal()
             || self.overlays.workspace_trust_modal.is_some()
             || self.overlays.manage_launch_configs_open
+            || self.overlays.mcp_approval_pending.is_some()
+            || self.sessions.active_transfer.is_some()
+            || self.state.plugins_ui.browser.pending_approval.is_some()
         {
             return;
         }
@@ -1771,8 +1774,11 @@ impl PawshWorkbench {
             return;
         }
 
-        // 3. Do not leak committed text into the terminal while a modal or Preferences is open.
-        if self.state.active_overlay.is_some() || self.state.settings_open {
+        // 3. Do not leak committed text into the terminal while a modal, popover, or Preferences is open.
+        if self.state.active_overlay.is_some()
+            || self.state.active_popover.is_some()
+            || self.state.settings_open
+        {
             if self.state.settings_open
                 && self.state.active_overlay.is_none()
                 && self.state.active_popover.is_none()
@@ -2582,6 +2588,7 @@ impl PawshWorkbench {
                 .external_drawer
                 .as_ref()
                 .is_none_or(|drawer| drawer.focused_field.is_none())
+            && !self.layout.plugin_blocks_terminal_ime
     }
 
     /// Resolves the window-space IME caret/composition anchor rectangle for the currently focused
@@ -4367,7 +4374,6 @@ mod tests {
                 );
                 assert_ne!(hist_rect, fallback);
                 wb.close_history_search_overlay(cx);
-                wb.overlays.external_drawer = None;
                 cx.notify();
             })
             .unwrap();
@@ -4375,11 +4381,26 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
             .unwrap();
 
-        // 6. Clicking back into the terminal pane restores IME anchoring to the terminal cursor.
+        // 6. Clicking back into the terminal pane blurs the STILL-OPEN external_drawer input
+        //    without closing the drawer, and restores IME anchoring to the terminal cursor.
         window
             .update(cx, |wb, window, cx| {
                 let (pane_id, _) = wb.state.active_pane_and_session().expect("active pane");
+                assert!(
+                    wb.overlays
+                        .external_drawer
+                        .as_ref()
+                        .is_some_and(|d| d.focused_field.is_some()),
+                    "external drawer should still be open and focused before clicking terminal"
+                );
                 wb.focus_pane_by_id(pane_id, window, cx);
+                assert!(
+                    wb.overlays
+                        .external_drawer
+                        .as_ref()
+                        .is_some_and(|d| d.focused_field.is_none()),
+                    "focus_pane_by_id must blur open external_drawer without closing it"
+                );
                 cx.notify();
             })
             .unwrap();
@@ -4393,6 +4414,35 @@ mod tests {
                     .bounds_for_range(0..0, elem_bounds, window, cx)
                     .expect("restored terminal IME bounds");
                 assert_eq!(restored, term_rect);
+                wb.overlays.external_drawer = None;
+
+                // 7. When an active plugin owns non-textbox modal/input focus (e.g. SFTP Delete
+                //    Confirm / Conflict while `!settings_open && active_overlay.is_none()`),
+                //    `terminal_owns_ime_focus` returns false and IME never leaks to the terminal.
+                wb.layout.plugin_blocks_terminal_ime = true;
+                assert!(!wb.terminal_owns_ime_focus());
+                let plugin_modal_rect = wb
+                    .bounds_for_range(0..0, elem_bounds, window, cx)
+                    .expect("plugin modal fallback bounds");
+                assert_ne!(plugin_modal_rect, term_rect);
+                assert_eq!(plugin_modal_rect, fallback);
+                wb.layout.plugin_blocks_terminal_ime = false;
+
+                // 8. Blocking popover / MCP approval / transfer modal must NOT leak committed IME
+                //    text into the active terminal session's command_line_tracker / PTY.
+                let (_, session_id) = wb.state.active_pane_and_session().expect("active session");
+                wb.set_active_popover(
+                    Some(pawsh_plugin_api::OverlayId::from("pawsh.test.popover")),
+                    cx,
+                );
+                assert!(!wb.terminal_owns_ime_focus());
+                wb.handle_committed_text("popover-should-not-leak", window, cx);
+                assert_eq!(
+                    wb.sessions.command_line_tracker.current_line(session_id),
+                    None,
+                    "committed IME text must not leak to terminal behind an open popover"
+                );
+                wb.set_active_popover(None, cx);
             })
             .unwrap();
     }

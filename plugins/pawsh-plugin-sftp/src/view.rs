@@ -64,6 +64,20 @@ const COL_PERMS_WIDTH: f32 = 86.0;
 const COL_MODIFIED_WIDTH: f32 = 112.0;
 const COL_ACTION_WIDTH: f32 = 20.0;
 
+/// Prepaint IME layer barrier placed directly before SFTP modal surfaces so background SFTP/drawer
+/// inputs cannot hijack IME positioning while a modal is active, while respecting higher-z
+/// workbench covering modal barriers when portalled via `gpui_kit::deferred(...)`.
+fn sftp_modal_ime_barrier() -> AnyElement {
+    canvas(
+        |_, window, cx| pawsh_ui::clear_window_ime_caret_in_frame(window, cx),
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .w(px(0.0))
+    .h(px(0.0))
+    .into_any_element()
+}
+
 #[inline]
 const fn platform_mono_font() -> &'static str {
     #[cfg(target_os = "macos")]
@@ -425,7 +439,7 @@ pub(crate) fn render_drawer_cached(
         if portal_modal {
             modal_overlays.push(el);
         } else {
-            body = body.child(el);
+            body = body.child(sftp_modal_ime_barrier()).child(el);
         }
     }
     if let Some(ref preview) = snap.preview {
@@ -433,7 +447,7 @@ pub(crate) fn render_drawer_cached(
         if portal_modal {
             modal_overlays.push(el);
         } else {
-            body = body.child(el);
+            body = body.child(sftp_modal_ime_barrier()).child(el);
         }
     }
     if let Some(ref compare) = snap.compare {
@@ -441,7 +455,7 @@ pub(crate) fn render_drawer_cached(
         if portal_modal {
             modal_overlays.push(el);
         } else {
-            body = body.child(el);
+            body = body.child(sftp_modal_ime_barrier()).child(el);
         }
     }
     if let Some(ref dialog) = snap.operation_dialog {
@@ -449,7 +463,7 @@ pub(crate) fn render_drawer_cached(
         if portal_modal {
             modal_overlays.push(el);
         } else {
-            body = body.child(el);
+            body = body.child(sftp_modal_ime_barrier()).child(el);
         }
     }
     if let Some(prompt) = conflict_prompt {
@@ -457,7 +471,7 @@ pub(crate) fn render_drawer_cached(
         if portal_modal {
             modal_overlays.push(el);
         } else {
-            body = body.child(el);
+            body = body.child(sftp_modal_ime_barrier()).child(el);
         }
     }
 
@@ -487,6 +501,7 @@ pub(crate) fn render_drawer_cached(
                                 .w(view.viewport_size.width)
                                 .h(view.viewport_size.height)
                                 .relative()
+                                .child(sftp_modal_ime_barrier())
                                 .child(modal),
                         ),
                 )
@@ -832,19 +847,27 @@ pub(crate) fn render_workspace_view_cached(
     root = root.child(workspace_focus_guard);
 
     if let Some(el) = render_delete_confirm_modal(snap, view, sink) {
-        root = root.child(el);
+        root = root.child(sftp_modal_ime_barrier()).child(el);
     }
     if let Some(ref preview) = snap.preview {
-        root = root.child(render_preview_modal(snap, preview, view, sink));
+        root = root
+            .child(sftp_modal_ime_barrier())
+            .child(render_preview_modal(snap, preview, view, sink));
     }
     if let Some(ref compare) = snap.compare {
-        root = root.child(render_compare_modal(snap, compare, view, sink));
+        root = root
+            .child(sftp_modal_ime_barrier())
+            .child(render_compare_modal(snap, compare, view, sink));
     }
     if let Some(ref dialog) = snap.operation_dialog {
-        root = root.child(render_operation_dialog(key, dialog, view, sink));
+        root = root
+            .child(sftp_modal_ime_barrier())
+            .child(render_operation_dialog(key, dialog, view, sink));
     }
     if let Some(prompt) = conflict_prompt {
-        root = root.child(render_conflict_modal(prompt, view, sink));
+        root = root
+            .child(sftp_modal_ime_barrier())
+            .child(render_conflict_modal(prompt, view, sink));
     }
 
     let metrics = view.viewport_metrics();
@@ -1151,7 +1174,11 @@ fn render_active_input_bar(
     let text_input =
         TextInput::from_state(format!("sftp-{slug}-active-input"), &snap.input_edit, ct)
             .placeholder(placeholder)
-            .focused(true)
+            .focused(
+                !view.settings_open
+                    && view.active_overlay.is_none()
+                    && view.active_popover.is_none(),
+            )
             .size(ControlSize::Sm)
             .motion(motion)
             .on_selection_change(move |anchor, cursor, window, cx| {
