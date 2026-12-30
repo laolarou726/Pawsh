@@ -756,8 +756,8 @@ pub fn char_display_width(c: char, mode: pawsh_core::AmbiguousWidth) -> Option<u
 
 /// Zero-overhead `vte::ansi::Handler` wrapper forwarding every method to `alacritty_terminal::Term`
 /// while maintaining exact monotonic [`AbsLineTracker::abs_line_zero`], Kitty Keyboard Protocol
-/// and `modifyOtherKeys` state, DECSET 1016 SGR-Pixel mouse mode, East Asian Ambiguous width,
-/// and accurate DEC 2026 DECRQM responses.
+/// and `modifyOtherKeys` state, legacy alt-screen (`47`/`1047`/`1048`), extra mouse modes
+/// (`9`/`1015`/`1016`), East Asian Ambiguous width, and accurate DEC 2026 DECRQM responses.
 pub(crate) struct TermProxy<'a, T: EventListener> {
     pub(crate) term: &'a mut Term<T>,
     pub(crate) tracker: &'a mut AbsLineTracker,
@@ -768,7 +768,7 @@ pub(crate) struct TermProxy<'a, T: EventListener> {
     pub(crate) kbd: &'a mut KeyboardProtocolState,
     pub(crate) event_proxy: &'a super::super::EngineEventProxy,
     pub(crate) sync_update_active: bool,
-    pub(crate) sgr_pixel_mouse: &'a mut bool,
+    pub(crate) extra_mouse: &'a mut super::super::input::ExtraMouseModes,
     pub(crate) ambiguous_width: pawsh_core::AmbiguousWidth,
     chunk_now_ms: u64,
     in_alt_screen: bool,
@@ -792,7 +792,7 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
         kbd: &'a mut KeyboardProtocolState,
         event_proxy: &'a super::super::EngineEventProxy,
         sync_update_active: bool,
-        sgr_pixel_mouse: &'a mut bool,
+        extra_mouse: &'a mut super::super::input::ExtraMouseModes,
         ambiguous_width: pawsh_core::AmbiguousWidth,
         chunk_now_ms: u64,
     ) -> Self {
@@ -808,12 +808,62 @@ impl<'a, T: EventListener> TermProxy<'a, T> {
             kbd,
             event_proxy,
             sync_update_active,
-            sgr_pixel_mouse,
+            extra_mouse,
             ambiguous_width,
             chunk_now_ms,
             in_alt_screen,
             last_stamped_abs: u64::MAX,
             cols,
+        }
+    }
+
+    #[inline]
+    fn enter_alt_screen(&mut self) {
+        if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            if self.prompt_capture.is_armed() {
+                self.prompt_capture
+                    .commit_before_erase(self.term, self.tracker);
+            }
+            if !self.blocks.blocks().is_empty() || !self.line_timestamps.is_empty() {
+                *self.pre_alt_primary = Some(PreAltPrimaryState::capture(
+                    self.term.grid(),
+                    self.tracker.abs_line_zero,
+                    self.blocks.blocks(),
+                    self.line_timestamps,
+                ));
+            }
+        }
+        self.kbd.set_alt_screen(true);
+        self.tracker.live_scroll_invalidated = true;
+        self.tracker.viewport.invalidate();
+        self.term.set_private_mode(PrivateMode::Named(
+            NamedPrivateMode::SwapScreenAndSetRestoreCursor,
+        ));
+        let now_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        if now_alt != self.in_alt_screen {
+            self.in_alt_screen = now_alt;
+            self.last_stamped_abs = u64::MAX;
+        }
+    }
+
+    #[inline]
+    fn leave_alt_screen(&mut self) {
+        let leaving_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        self.kbd.set_alt_screen(false);
+        self.tracker.live_scroll_invalidated = true;
+        self.tracker.viewport.invalidate();
+        self.term.unset_private_mode(PrivateMode::Named(
+            NamedPrivateMode::SwapScreenAndSetRestoreCursor,
+        ));
+        self.in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
+        self.last_stamped_abs = u64::MAX;
+        if leaving_alt && let Some(pre_alt) = self.pre_alt_primary.take() {
+            pre_alt.restore_after_alt_exit(
+                self.term.grid(),
+                self.tracker,
+                self.blocks,
+                self.line_timestamps,
+            );
         }
     }
 
@@ -1487,7 +1537,7 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
         self.in_alt_screen = false;
         *self.pre_alt_primary = None;
         self.kbd.reset();
-        *self.sgr_pixel_mouse = false;
+        *self.extra_mouse = super::super::input::ExtraMouseModes::default();
     }
 
     #[inline(always)]
@@ -1552,24 +1602,14 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 }
                 return;
             }
-            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
-                if !self.term.mode().contains(TermMode::ALT_SCREEN) {
-                    if self.prompt_capture.is_armed() {
-                        self.prompt_capture
-                            .commit_before_erase(self.term, self.tracker);
-                    }
-                    if !self.blocks.blocks().is_empty() || !self.line_timestamps.is_empty() {
-                        *self.pre_alt_primary = Some(PreAltPrimaryState::capture(
-                            self.term.grid(),
-                            self.tracker.abs_line_zero,
-                            self.blocks.blocks(),
-                            self.line_timestamps,
-                        ));
-                    }
-                }
-                self.kbd.set_alt_screen(true);
-                self.tracker.live_scroll_invalidated = true;
-                self.tracker.viewport.invalidate();
+            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor)
+            | PrivateMode::Unknown(47 | 1047) => {
+                self.enter_alt_screen();
+                return;
+            }
+            PrivateMode::Unknown(1048) => {
+                self.term.save_cursor_position();
+                return;
             }
             PrivateMode::Named(NamedPrivateMode::Origin) => {
                 self.tracker.live_scroll_invalidated = true;
@@ -1577,12 +1617,38 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             PrivateMode::Named(NamedPrivateMode::SyncUpdate) => {
                 self.sync_update_active = true;
             }
+            PrivateMode::Named(
+                NamedPrivateMode::ReportMouseClicks
+                | NamedPrivateMode::ReportCellMouseMotion
+                | NamedPrivateMode::ReportAllMouseMotion,
+            ) => {
+                self.extra_mouse.x10_compat = false;
+            }
+            PrivateMode::Unknown(9) => {
+                // Legacy X10 press-only mouse tracking (mutually exclusive with 1000/1002/1003).
+                self.extra_mouse.x10_compat = true;
+                self.term
+                    .set_private_mode(PrivateMode::Named(NamedPrivateMode::ReportMouseClicks));
+                return;
+            }
             PrivateMode::Named(NamedPrivateMode::SgrMouse | NamedPrivateMode::Utf8Mouse) => {
-                *self.sgr_pixel_mouse = false;
+                self.extra_mouse.sgr_pixel = false;
+                self.extra_mouse.urxvt = false;
+            }
+            PrivateMode::Unknown(1015) => {
+                // Mouse coordinate encodings (1005/1006/1015/1016) are mutually exclusive per xterm spec.
+                self.extra_mouse.urxvt = true;
+                self.extra_mouse.sgr_pixel = false;
+                self.term
+                    .unset_private_mode(PrivateMode::Named(NamedPrivateMode::SgrMouse));
+                self.term
+                    .unset_private_mode(PrivateMode::Named(NamedPrivateMode::Utf8Mouse));
+                return;
             }
             PrivateMode::Unknown(1016) => {
-                // Mouse coordinate encodings (1005/1006/1016) are mutually exclusive per xterm spec.
-                *self.sgr_pixel_mouse = true;
+                // Mouse coordinate encodings (1005/1006/1015/1016) are mutually exclusive per xterm spec.
+                self.extra_mouse.sgr_pixel = true;
+                self.extra_mouse.urxvt = false;
                 self.term
                     .unset_private_mode(PrivateMode::Named(NamedPrivateMode::SgrMouse));
                 self.term
@@ -1617,22 +1683,13 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 }
                 return;
             }
-            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor) => {
-                let leaving_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
-                self.kbd.set_alt_screen(false);
-                self.tracker.live_scroll_invalidated = true;
-                self.tracker.viewport.invalidate();
-                self.term.unset_private_mode(mode);
-                self.in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
-                self.last_stamped_abs = u64::MAX;
-                if leaving_alt && let Some(pre_alt) = self.pre_alt_primary.take() {
-                    pre_alt.restore_after_alt_exit(
-                        self.term.grid(),
-                        self.tracker,
-                        self.blocks,
-                        self.line_timestamps,
-                    );
-                }
+            PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor)
+            | PrivateMode::Unknown(47 | 1047) => {
+                self.leave_alt_screen();
+                return;
+            }
+            PrivateMode::Unknown(1048) => {
+                self.term.restore_cursor_position();
                 return;
             }
             PrivateMode::Named(NamedPrivateMode::Origin) => {
@@ -1641,8 +1698,24 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
             PrivateMode::Named(NamedPrivateMode::SyncUpdate) => {
                 self.sync_update_active = false;
             }
+            PrivateMode::Named(NamedPrivateMode::ReportMouseClicks) => {
+                self.extra_mouse.x10_compat = false;
+            }
+            PrivateMode::Unknown(9) => {
+                if self.extra_mouse.x10_compat {
+                    self.extra_mouse.x10_compat = false;
+                    self.term.unset_private_mode(PrivateMode::Named(
+                        NamedPrivateMode::ReportMouseClicks,
+                    ));
+                }
+                return;
+            }
+            PrivateMode::Unknown(1015) => {
+                self.extra_mouse.urxvt = false;
+                return;
+            }
             PrivateMode::Unknown(1016) => {
-                *self.sgr_pixel_mouse = false;
+                self.extra_mouse.sgr_pixel = false;
                 return;
             }
             _ => {}
@@ -1663,11 +1736,42 @@ impl<T: EventListener> Handler for TermProxy<'_, T> {
                 .push_raw_reply(format!("\x1b[?2026;{state}$y").into_bytes());
             return;
         }
-        if matches!(mode, PrivateMode::Unknown(1016)) {
-            let state = if *self.sgr_pixel_mouse { 1u8 } else { 2u8 };
-            self.event_proxy
-                .push_raw_reply(format!("\x1b[?1016;{state}$y").into_bytes());
-            return;
+        if let PrivateMode::Unknown(raw) = mode {
+            match raw {
+                47 | 1047 => {
+                    let state = if self.term.mode().contains(TermMode::ALT_SCREEN) {
+                        1u8
+                    } else {
+                        2u8
+                    };
+                    self.event_proxy
+                        .push_raw_reply(format!("\x1b[?{raw};{state}$y").into_bytes());
+                    return;
+                }
+                9 => {
+                    let state = if self.extra_mouse.x10_compat {
+                        1u8
+                    } else {
+                        2u8
+                    };
+                    self.event_proxy
+                        .push_raw_reply(format!("\x1b[?9;{state}$y").into_bytes());
+                    return;
+                }
+                1015 => {
+                    let state = if self.extra_mouse.urxvt { 1u8 } else { 2u8 };
+                    self.event_proxy
+                        .push_raw_reply(format!("\x1b[?1015;{state}$y").into_bytes());
+                    return;
+                }
+                1016 => {
+                    let state = if self.extra_mouse.sgr_pixel { 1u8 } else { 2u8 };
+                    self.event_proxy
+                        .push_raw_reply(format!("\x1b[?1016;{state}$y").into_bytes());
+                    return;
+                }
+                _ => {}
+            }
         }
         self.term.report_private_mode(mode);
     }

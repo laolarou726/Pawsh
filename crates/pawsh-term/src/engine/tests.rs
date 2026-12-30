@@ -3369,3 +3369,335 @@ fn viewport_scroll_tracker_randomized_parity_against_full_rebuild() {
         assert_snapshots_cells_equal(&actual, &expected);
     }
 }
+
+#[test]
+fn legacy_alt_screen_47_1047_1048_isolate_scrollback_and_restore_primary() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(80, 12), 500);
+    for i in 0..60 {
+        engine.process_bytes(format!("primary-history-line-{i:03}\r\n").as_bytes());
+    }
+    let primary_history = engine.history_len();
+    assert!(primary_history >= 40);
+
+    // 1. Legacy DECSET 47 (`TERM=xterm-color` htop/less) enters ALT_SCREEN and isolates scrollback.
+    engine.process_bytes(b"\x1b[?47h\x1b[HALT-47-VIEW");
+    assert!(engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+    engine.process_bytes(b"\x1b[?47$p");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?47;1$y".to_vec()]);
+
+    let snap = engine.sync_snapshot();
+    assert_eq!(snap.history_size, 0);
+    assert_eq!(snap.display_offset, 0);
+
+    // Every scrollback mutation must be a strict no-op while in ALT_SCREEN.
+    engine.scroll_lines(20);
+    engine.scroll_page_up();
+    engine.scroll_to_top();
+    assert!(!engine.set_display_offset(15));
+    assert!(!engine.scroll_to_abs_line(0));
+    assert_eq!(engine.display_offset(), 0);
+    assert_eq!(engine.sync_snapshot().display_offset, 0);
+
+    // Alternate scroll emits Up/Down arrows (normal + AppCursor) and honors `?1007l`.
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::WheelUp),
+            col: 5,
+            row: 5,
+            modifiers: Modifiers::empty(),
+            pixel: None,
+        }),
+        b"\x1b[A"
+    );
+    engine.process_bytes(b"\x1b[?1h");
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::WheelDown),
+            col: 5,
+            row: 5,
+            modifiers: Modifiers::empty(),
+            pixel: None,
+        }),
+        b"\x1bOB"
+    );
+    engine.process_bytes(b"\x1b[?1007l");
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::WheelDown),
+            col: 5,
+            row: 5,
+            modifiers: Modifiers::empty(),
+            pixel: None,
+        }),
+        b""
+    );
+    engine.process_bytes(b"\x1b[?1007h\x1b[?1l\x1b[?47l");
+    assert!(!engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+    assert_eq!(engine.history_len(), primary_history);
+    engine.process_bytes(b"\x1b[?47$p");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?47;2$y".to_vec()]);
+
+    // 2. DECSET 1048 (save/restore cursor) + 1047 (alt screen).
+    engine.process_bytes(b"\x1b[4;7H\x1b[?1048h\x1b[?1047h\x1b[HALT-1047");
+    assert!(engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+    engine.process_bytes(b"\x1b[?1047$p");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?1047;1$y".to_vec()]);
+    engine.scroll_lines(10);
+    assert_eq!(engine.display_offset(), 0);
+    engine.process_bytes(b"\x1b[?1047l\x1b[?1048l");
+    assert!(!engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+    let restored = engine.sync_snapshot();
+    assert_eq!(restored.cursor.row, 3);
+    assert_eq!(restored.cursor.col, 6);
+    assert_eq!(restored.history_size, primary_history);
+
+    // 3. Modern DECSET 1049 also blocks all scrollback entry points.
+    engine.process_bytes(b"\x1b[?1049h\x1b[HALT-1049");
+    engine.scroll_lines(25);
+    engine.scroll_page_up();
+    engine.scroll_to_top();
+    assert!(!engine.set_display_offset(10));
+    assert!(!engine.scroll_to_abs_line(0));
+    assert_eq!(engine.display_offset(), 0);
+    engine.process_bytes(b"\x1b[?1049l");
+    engine.scroll_lines(5);
+    assert_eq!(engine.display_offset(), 5);
+}
+
+#[test]
+fn top_primary_screen_app_cursor_hidden_cursor_translates_wheel_without_breaking_shells() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(100, 30), 500);
+    for i in 0..40 {
+        engine.process_bytes(format!("shell-output-{i:02}\r\n").as_bytes());
+    }
+
+    let wheel_up = TerminalInputEvent::Mouse {
+        kind: MouseEventKind::Press,
+        button: Some(MouseButton::WheelUp),
+        col: 10,
+        row: 10,
+        modifiers: Modifiers::empty(),
+        pixel: None,
+    };
+    let wheel_down = TerminalInputEvent::Mouse {
+        kind: MouseEventKind::Press,
+        button: Some(MouseButton::WheelDown),
+        col: 10,
+        row: 10,
+        modifiers: Modifiers::empty(),
+        pixel: None,
+    };
+
+    // Normal shell prompt (`SHOW_CURSOR=true`, `APP_CURSOR=false`): no PTY bytes emitted.
+    assert_eq!(engine.encode_input(&wheel_up), b"");
+    assert_eq!(engine.encode_input(&wheel_down), b"");
+
+    // `zsh` with `smkx` at prompt (`APP_CURSOR=true`, `APP_KEYPAD=true`, `SHOW_CURSOR=true`):
+    // cursor is visible, so wheel must NEVER hijack shell scrollback.
+    engine.process_bytes(b"\x1b[?1h\x1b=");
+    assert_eq!(engine.encode_input(&wheel_up), b"");
+    assert_eq!(engine.encode_input(&wheel_down), b"");
+    engine.process_bytes(b"\x1b[?1l\x1b>");
+
+    // CLI spinner hiding cursor (`SHOW_CURSOR=false`, `APP_CURSOR=false`): no PTY bytes emitted.
+    engine.process_bytes(b"\x1b[?25l");
+    assert_eq!(engine.encode_input(&wheel_up), b"");
+    assert_eq!(engine.encode_input(&wheel_down), b"");
+    engine.process_bytes(b"\x1b[?25h");
+
+    // Exact Linux `procps-ng top` startup (primary screen, no `?1049h`, sets `?1h`, `=`, `?25l`).
+    engine.process_bytes(b"\x1b[?1h\x1b=\x1b[?25l\x1b[2J\x1b[Htop - 12:00:00");
+    assert!(!engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+    assert_eq!(engine.encode_input(&wheel_up), b"\x1bOA");
+    assert_eq!(engine.encode_input(&wheel_down), b"\x1bOB");
+
+    // Explicit `?1007l` disables alternate-scroll arrow translation.
+    engine.process_bytes(b"\x1b[?1007l");
+    assert_eq!(engine.encode_input(&wheel_down), b"");
+    engine.process_bytes(b"\x1b[?1007h");
+    assert_eq!(engine.encode_input(&wheel_down), b"\x1bOB");
+
+    // Exact Linux `top` exit (`q`) restores normal shell scrollback behavior.
+    engine.process_bytes(b"\x1b[?1l\x1b>\x1b[?12l\x1b[?25h");
+    assert_eq!(engine.encode_input(&wheel_up), b"");
+    assert_eq!(engine.encode_input(&wheel_down), b"");
+}
+
+#[test]
+fn htop_sgr_x10_urxvt_and_decset9_wheel_encoding_never_emits_corrupted_or_quit_bytes() {
+    let mut engine = TerminalEngine::new(TerminalSize::new(240, 60), 500);
+
+    // 1. Modern `htop` (`TERM=xterm-256color`) exact combined DECSET `\x1b[?1006;1000h`.
+    engine.process_bytes(
+        b"\x1b[?1049h\x1b[22;0;0t\x1b[1;60r\x1b[4l\x1b[?7h\x1b[?1h\x1b=\x1b[?25l\x1b[?1006;1000h\x1b[2J",
+    );
+    let flags = engine.mode_flags();
+    assert!(flags.contains(TerminalModeFlags::ALT_SCREEN));
+    assert!(flags.contains(TerminalModeFlags::MOUSE_REPORT_CLICK));
+    assert!(flags.contains(TerminalModeFlags::SGR_MOUSE));
+
+    for col in [0u16, 10, 80, 95, 120, 223, 239] {
+        for row in [0u16, 10, 59] {
+            for (btn, code) in [(MouseButton::WheelUp, 64), (MouseButton::WheelDown, 65)] {
+                let encoded = engine.encode_input(&TerminalInputEvent::Mouse {
+                    kind: MouseEventKind::Press,
+                    button: Some(btn),
+                    col,
+                    row,
+                    modifiers: Modifiers::empty(),
+                    pixel: None,
+                });
+                let expected = format!("\x1b[<{code};{};{}M", col + 1, row + 1);
+                assert_eq!(encoded, expected.as_bytes());
+                assert!(!encoded.contains(&b'q'));
+                assert!(!encoded.contains(&0x03));
+                assert!(!encoded.contains(&0x1c));
+                assert!(
+                    encoded
+                        .iter()
+                        .all(|&b| b == 0x1b || (0x20..=0x7e).contains(&b))
+                );
+
+                // Wheel never emits release, drag, or move packets.
+                for non_press in [
+                    MouseEventKind::Release,
+                    MouseEventKind::Drag,
+                    MouseEventKind::Move,
+                ] {
+                    assert_eq!(
+                        engine.encode_input(&TerminalInputEvent::Mouse {
+                            kind: non_press,
+                            button: Some(btn),
+                            col,
+                            row,
+                            modifiers: Modifiers::empty(),
+                            pixel: None,
+                        }),
+                        b""
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Legacy `htop` (`TERM=xterm-color` / `screen-256color` / macOS ncurses 5.7) using `?47h` + `?1000h` (X10).
+    engine.process_bytes(b"\x1b[?1006;1000l\x1b[?1049l\x1b[?47h\x1b[?1h\x1b[?1000h");
+    assert!(engine.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+    assert!(
+        engine
+            .mode_flags()
+            .contains(TerminalModeFlags::MOUSE_REPORT_CLICK)
+    );
+    assert!(!engine.mode_flags().contains(TerminalModeFlags::SGR_MOUSE));
+
+    for col in [0u16, 10, 80, 94, 95, 100, 150, 223, 300] {
+        for row in [0u16, 10, 80, 95, 120] {
+            for btn in [MouseButton::WheelUp, MouseButton::WheelDown] {
+                for mods in [
+                    Modifiers::empty(),
+                    Modifiers::SHIFT,
+                    Modifiers::ALT,
+                    Modifiers::CTRL,
+                    Modifiers::SHIFT | Modifiers::ALT | Modifiers::CTRL,
+                ] {
+                    let encoded = engine.encode_input(&TerminalInputEvent::Mouse {
+                        kind: MouseEventKind::Press,
+                        button: Some(btn),
+                        col,
+                        row,
+                        modifiers: mods,
+                        pixel: None,
+                    });
+                    assert_eq!(encoded.len(), 6, "X10 wheel must always be 6 bytes");
+                    assert_eq!(&encoded[..3], b"\x1b[M");
+                    // Every payload byte must be strictly 7-bit printable ASCII (`0x20..=0x7E`)
+                    // so ConPTY / UTF-8 layers never expand `>= 0x80` into 3-byte `U+FFFD`.
+                    assert!(
+                        encoded[3..].iter().all(|&b| (0x20..=0x7e).contains(&b)),
+                        "X10 wheel byte out of 7-bit printable ASCII for col={col} row={row} mods={mods:?}: {encoded:?}"
+                    );
+                }
+            }
+        }
+    }
+    // Non-wheel X10 click beyond column 223 is cleanly dropped (never emits 0xFF).
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::Left),
+            col: 230,
+            row: 5,
+            modifiers: Modifiers::empty(),
+            pixel: None,
+        }),
+        b""
+    );
+
+    // 3. URXVT DECSET 1015 decimal mouse mode.
+    engine.process_bytes(b"\x1b[?1015h");
+    assert!(engine.is_urxvt_mouse());
+    engine.process_bytes(b"\x1b[?1015$p");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?1015;1$y".to_vec()]);
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::WheelDown),
+            col: 120,
+            row: 30,
+            modifiers: Modifiers::empty(),
+            pixel: None,
+        }),
+        b"\x1b[97;121;31M"
+    );
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Release,
+            button: Some(MouseButton::Left),
+            col: 120,
+            row: 30,
+            modifiers: Modifiers::empty(),
+            pixel: None,
+        }),
+        b"\x1b[35;121;31M"
+    );
+    // Switching to SGR 1006 clears URXVT 1015 cleanly.
+    engine.process_bytes(b"\x1b[?1006h");
+    assert!(!engine.is_urxvt_mouse());
+    assert!(engine.mode_flags().contains(TerminalModeFlags::SGR_MOUSE));
+
+    // 4. Legacy DECSET 9 (X10 press-only compat).
+    engine.process_bytes(b"\x1b[?1006l\x1b[?1000l\x1b[?9h");
+    engine.process_bytes(b"\x1b[?9$p");
+    assert_eq!(engine.take_pty_writes(), vec![b"\x1b[?9;1$y".to_vec()]);
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::Left),
+            col: 3,
+            row: 4,
+            modifiers: Modifiers::CTRL,
+            pixel: None,
+        }),
+        vec![0x1b, b'[', b'M', 32, 36, 37]
+    );
+    assert_eq!(
+        engine.encode_input(&TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Release,
+            button: Some(MouseButton::Left),
+            col: 3,
+            row: 4,
+            modifiers: Modifiers::empty(),
+            pixel: None,
+        }),
+        b""
+    );
+    engine.process_bytes(b"\x1b[?9l");
+    assert!(
+        !engine
+            .mode_flags()
+            .contains(TerminalModeFlags::MOUSE_REPORT_CLICK)
+    );
+}

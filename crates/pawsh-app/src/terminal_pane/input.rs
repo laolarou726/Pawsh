@@ -253,12 +253,32 @@ impl KeyInputPolicy {
     }
 }
 
-/// Per-pane fractional trackpad scroll accumulator converting smooth `ScrollDelta::Pixels`
-/// events into crisp whole-line scrollback steps without dropping slow swipes or jumping.
+/// Maximum mouse-reporting wheel packets emitted from a single `ScrollEvent` (prevents flooding
+/// `ncurses` / TUI input FIFOs like `htop`'s 32-byte queue during high-velocity flicks).
+pub const MAX_MOUSE_WHEEL_STEPS_PER_EVENT: i32 = 5;
+
+/// Maximum alternate-scroll arrow-key repeats emitted from a single `ScrollEvent`.
+pub const MAX_ALT_SCROLL_STEPS_PER_EVENT: i32 = 6;
+
+/// Idle gap after which accumulated sub-line pixel scroll remainder resets for primary scrollback.
+const SCROLLBACK_IDLE_RESET: Duration = Duration::from_millis(250);
+
+/// Idle gap after which accumulated sub-line pixel scroll remainder resets for mouse/alt-screen
+/// app scrolling (longer so deliberate small trackpad/smooth-wheel nudges accumulate cleanly).
+const APP_SCROLL_IDLE_RESET: Duration = Duration::from_millis(600);
+
+/// Minimum sub-line trackpad displacement (logical pixels) that flushes as a single wheel step
+/// on `TouchPhase::Ended` when no full line step was emitted during the gesture.
+const APP_SCROLL_GESTURE_END_MIN_PX: f32 = 4.0;
+
+/// Per-pane fractional trackpad/wheel scroll accumulator converting smooth `ScrollDelta::Pixels`
+/// and discrete `ScrollDelta::Lines` events into crisp scrollback lines, alternate-scroll cursor
+/// steps, or mouse-reporting wheel notches without dropping slow swipes or over-amplifying ticks.
 #[derive(Clone, Debug, Default)]
 pub struct ScrollAccumulator {
     remainder_px: f32,
     last_event: Option<Instant>,
+    emitted_in_gesture: bool,
 }
 
 #[inline]
@@ -277,6 +297,12 @@ fn scroll_lines_to_i32(v: f32) -> i32 {
 }
 
 impl ScrollAccumulator {
+    /// Clears any retained fractional pixel remainder and gesture state.
+    pub fn reset(&mut self) {
+        self.remainder_px = 0.0;
+        self.emitted_in_gesture = false;
+    }
+
     pub fn consume(
         &mut self,
         delta: ScrollDelta,
@@ -286,15 +312,17 @@ impl ScrollAccumulator {
     ) -> i32 {
         let idle_reset = self
             .last_event
-            .is_some_and(|prev| now.saturating_duration_since(prev) > Duration::from_millis(250));
+            .is_some_and(|prev| now.saturating_duration_since(prev) > SCROLLBACK_IDLE_RESET);
         if matches!(phase, TouchPhase::Started) || idle_reset {
             self.remainder_px = 0.0;
+            self.emitted_in_gesture = false;
         }
         self.last_event = Some(now);
 
         match delta {
             ScrollDelta::Lines(p) => {
                 self.remainder_px = 0.0;
+                self.emitted_in_gesture = false;
                 if !p.y.is_finite() || p.y.abs() < f32::EPSILON {
                     return 0;
                 }
@@ -323,6 +351,152 @@ impl ScrollAccumulator {
                 lines
             }
         }
+    }
+
+    /// Converts a wheel/trackpad scroll event into bounded discrete wheel notches for terminal
+    /// applications with mouse tracking enabled (`?1000h`/`?1002h`/`?1003h`, e.g. `htop`, `vim`,
+    /// `tmux`), where the application itself applies its own per-notch scroll stride.
+    ///
+    /// - Windows, Wayland, and X11 already scale `ScrollDelta::Lines` by `wheel_scroll_lines`
+    ///   (default `3.0`), so `±3.0` maps to `±1` notch instead of `±9 -> ±6`.
+    /// - macOS non-precise mice emit small `±0.1..±1.0` deltas, which map to `±1` notch.
+    /// - `ScrollDelta::Pixels` accumulates across gentle nudges and flushes short trackpad flicks
+    ///   (`>= 4px`) on `TouchPhase::Ended` so light scrolls always respond.
+    pub fn consume_mouse_wheel_notches(
+        &mut self,
+        delta: ScrollDelta,
+        phase: TouchPhase,
+        line_height: f32,
+        now: Instant,
+    ) -> i32 {
+        match delta {
+            ScrollDelta::Lines(p) => {
+                self.remainder_px = 0.0;
+                self.emitted_in_gesture = false;
+                self.last_event = Some(now);
+                if !p.y.is_finite() || p.y.abs() < f32::EPSILON {
+                    return 0;
+                }
+                let notches = scroll_lines_to_i32((p.y / 3.0).round());
+                let signed = if notches == 0 {
+                    if p.y.is_sign_positive() { 1 } else { -1 }
+                } else {
+                    notches
+                };
+                signed.clamp(
+                    -MAX_MOUSE_WHEEL_STEPS_PER_EVENT,
+                    MAX_MOUSE_WHEEL_STEPS_PER_EVENT,
+                )
+            }
+            ScrollDelta::Pixels(p) => self.consume_app_pixels(
+                f32::from(p.y),
+                phase,
+                line_height,
+                now,
+                MAX_MOUSE_WHEEL_STEPS_PER_EVENT,
+            ),
+        }
+    }
+
+    /// Converts a wheel/trackpad scroll event into bounded line steps for alternate-scroll mode
+    /// (`DECSET 1007` in `less`, `man`, `vim`, and full-screen `top` without mouse tracking).
+    ///
+    /// - Platform-prescaled `ScrollDelta::Lines` (`|y| > 1.5`, e.g. Windows/Wayland/X11 `±3.0`)
+    ///   keeps its exact line count (`±3`) without double-multiplying to `±9`.
+    /// - Unscaled `ScrollDelta::Lines` (`|y| <= 1.5`, e.g. macOS discrete wheel `±1.0`) scales
+    ///   by `3` (standard 3-line faux-scroll stride, floored at `±1` for gentle `±0.1` ticks).
+    pub fn consume_alt_scroll_lines(
+        &mut self,
+        delta: ScrollDelta,
+        phase: TouchPhase,
+        line_height: f32,
+        now: Instant,
+    ) -> i32 {
+        match delta {
+            ScrollDelta::Lines(p) => {
+                self.remainder_px = 0.0;
+                self.emitted_in_gesture = false;
+                self.last_event = Some(now);
+                if !p.y.is_finite() || p.y.abs() < f32::EPSILON {
+                    return 0;
+                }
+                let raw = if p.y.abs() <= 1.5 {
+                    (p.y * 3.0).round()
+                } else {
+                    p.y.round()
+                };
+                let lines = scroll_lines_to_i32(raw);
+                let signed = if lines == 0 {
+                    if p.y.is_sign_positive() { 1 } else { -1 }
+                } else {
+                    lines
+                };
+                signed.clamp(
+                    -MAX_ALT_SCROLL_STEPS_PER_EVENT,
+                    MAX_ALT_SCROLL_STEPS_PER_EVENT,
+                )
+            }
+            ScrollDelta::Pixels(p) => self.consume_app_pixels(
+                f32::from(p.y),
+                phase,
+                line_height,
+                now,
+                MAX_ALT_SCROLL_STEPS_PER_EVENT,
+            ),
+        }
+    }
+
+    fn consume_app_pixels(
+        &mut self,
+        py: f32,
+        phase: TouchPhase,
+        line_height: f32,
+        now: Instant,
+        max_steps: i32,
+    ) -> i32 {
+        let idle_reset = self
+            .last_event
+            .is_some_and(|prev| now.saturating_duration_since(prev) > APP_SCROLL_IDLE_RESET);
+        if matches!(phase, TouchPhase::Started) || idle_reset {
+            self.remainder_px = 0.0;
+            self.emitted_in_gesture = false;
+        }
+        self.last_event = Some(now);
+
+        if py.is_finite() && py.abs() >= f32::EPSILON {
+            if (py > 0.0 && self.remainder_px < 0.0) || (py < 0.0 && self.remainder_px > 0.0) {
+                self.remainder_px = 0.0;
+                self.emitted_in_gesture = false;
+            }
+            self.remainder_px += py;
+        }
+
+        let step = line_height.max(12.0);
+        let raw_steps = scroll_lines_to_i32((self.remainder_px / step).trunc());
+        if raw_steps != 0 {
+            self.remainder_px -= raw_steps as f32 * step;
+            self.emitted_in_gesture = true;
+            if matches!(phase, TouchPhase::Ended) {
+                self.remainder_px = 0.0;
+                self.emitted_in_gesture = false;
+            }
+            return raw_steps.clamp(-max_steps, max_steps);
+        }
+
+        if matches!(phase, TouchPhase::Ended) {
+            let final_step = if !self.emitted_in_gesture
+                && self.remainder_px.abs() >= APP_SCROLL_GESTURE_END_MIN_PX
+            {
+                if self.remainder_px > 0.0 { 1 } else { -1 }
+            } else {
+                0
+            };
+            self.remainder_px = 0.0;
+            self.emitted_in_gesture = false;
+            return final_step;
+        }
+
+        0
     }
 }
 
@@ -984,6 +1158,189 @@ mod tests {
                 t0
             ),
             0
+        );
+    }
+
+    #[test]
+    fn scroll_accumulator_mouse_wheel_notches_scales_all_platforms_and_flushes_gentle_pixels() {
+        let mut acc = ScrollAccumulator::default();
+        let t0 = Instant::now();
+        let lh = 18.0;
+
+        // Windows / Wayland / X11 single click (`±3.0` pre-scaled by OS) -> 1 notch (NOT 6).
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Lines(point(0.0, -3.0)),
+                TouchPhase::Moved,
+                lh,
+                t0,
+            ),
+            -1
+        );
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Lines(point(0.0, 3.0)),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(16),
+            ),
+            1
+        );
+        // macOS non-precise slow mouse wheel (`±0.1` / `±1.0`) -> 1 notch immediately.
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Lines(point(0.0, -0.1)),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(32),
+            ),
+            -1
+        );
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Lines(point(0.0, 1.0)),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(48),
+            ),
+            1
+        );
+        // High-velocity wheel burst caps safely at `MAX_MOUSE_WHEEL_STEPS_PER_EVENT` (5).
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Lines(point(0.0, -30.0)),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(64),
+            ),
+            -MAX_MOUSE_WHEEL_STEPS_PER_EVENT
+        );
+
+        // Gentle trackpad flick (`-6px`, `-4px`, then finger lift `Ended`) flushes `-1` on `Ended`.
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Pixels(point(px(0.0), px(-6.0))),
+                TouchPhase::Started,
+                lh,
+                t0 + Duration::from_millis(100),
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Pixels(point(px(0.0), px(-4.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(116),
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Pixels(point(px(0.0), px(0.0))),
+                TouchPhase::Ended,
+                lh,
+                t0 + Duration::from_millis(132),
+            ),
+            -1
+        );
+
+        // Continuous trackpad scroll that already emitted a step does NOT emit an extra step on `Ended`.
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Pixels(point(px(0.0), px(-24.0))),
+                TouchPhase::Started,
+                lh,
+                t0 + Duration::from_millis(200),
+            ),
+            -1
+        );
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Pixels(point(px(0.0), px(0.0))),
+                TouchPhase::Ended,
+                lh,
+                t0 + Duration::from_millis(216),
+            ),
+            0
+        );
+
+        // Slow incremental nudges spaced 400ms apart accumulate cleanly instead of wiping at 250ms.
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Pixels(point(px(0.0), px(-10.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(300),
+            ),
+            0
+        );
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Pixels(point(px(0.0), px(-10.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(700),
+            ),
+            -1
+        );
+
+        // Huge pixel burst caps cleanly at `MAX_MOUSE_WHEEL_STEPS_PER_EVENT`.
+        assert_eq!(
+            acc.consume_mouse_wheel_notches(
+                ScrollDelta::Pixels(point(px(0.0), px(-500.0))),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(720),
+            ),
+            -MAX_MOUSE_WHEEL_STEPS_PER_EVENT
+        );
+    }
+
+    #[test]
+    fn scroll_accumulator_alt_scroll_lines_avoids_double_multiplication() {
+        let mut acc = ScrollAccumulator::default();
+        let t0 = Instant::now();
+        let lh = 18.0;
+
+        // Pre-scaled Windows/Wayland/X11 notch (`±3.0`) -> exact `±3` lines (NOT `±9`).
+        assert_eq!(
+            acc.consume_alt_scroll_lines(
+                ScrollDelta::Lines(point(0.0, -3.0)),
+                TouchPhase::Moved,
+                lh,
+                t0,
+            ),
+            -3
+        );
+        // macOS standard wheel notch (`±1.0`) -> `±3` lines; gentle (`±0.1`) -> `±1`.
+        assert_eq!(
+            acc.consume_alt_scroll_lines(
+                ScrollDelta::Lines(point(0.0, 1.0)),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(16),
+            ),
+            3
+        );
+        assert_eq!(
+            acc.consume_alt_scroll_lines(
+                ScrollDelta::Lines(point(0.0, -0.1)),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(32),
+            ),
+            -1
+        );
+        // High-velocity flick caps at `MAX_ALT_SCROLL_STEPS_PER_EVENT` (6).
+        assert_eq!(
+            acc.consume_alt_scroll_lines(
+                ScrollDelta::Lines(point(0.0, -24.0)),
+                TouchPhase::Moved,
+                lh,
+                t0 + Duration::from_millis(48),
+            ),
+            -MAX_ALT_SCROLL_STEPS_PER_EVENT
         );
     }
 }

@@ -61,6 +61,36 @@ pub(super) fn scroll_line_delta(target: usize, current: usize) -> i32 {
     }
 }
 
+/// Returns `true` when a full-screen primary-buffer TUI (such as Linux `procps-ng top`, which
+/// omits `smcup`/`?1049h`) is active: DECCKM application cursor keys enabled (`?1h`) and cursor
+/// hidden (`?25l`), without mouse reporting or alternate screen.
+#[inline]
+#[must_use]
+pub(super) fn is_fullscreen_tui_app_cursor_scroll(mode: TerminalModeFlags) -> bool {
+    !mode.contains(TerminalModeFlags::ALT_SCREEN)
+        && !mode.intersects(
+            TerminalModeFlags::MOUSE_REPORT_CLICK
+                | TerminalModeFlags::MOUSE_DRAG
+                | TerminalModeFlags::MOUSE_MOTION,
+        )
+        && mode.contains(TerminalModeFlags::APP_CURSOR)
+        && !mode.contains(TerminalModeFlags::SHOW_CURSOR)
+}
+
+/// Repeats an encoded mouse/alternate-scroll sequence `steps` times into a single contiguous
+/// PTY write payload so bursts stay atomic across local PTY / ConPTY / SSH transports.
+#[inline]
+fn repeat_encoded_bytes(encoded: Vec<u8>, steps: usize) -> Vec<u8> {
+    if steps <= 1 || encoded.is_empty() {
+        return encoded;
+    }
+    let mut out = Vec::with_capacity(encoded.len().saturating_mul(steps));
+    for _ in 0..steps {
+        out.extend_from_slice(&encoded);
+    }
+    out
+}
+
 impl TerminalPaneView {
     /// Current sub-pixel vertical smooth-scroll offset in logical pixels (`0.0..line_height`).
     #[inline]
@@ -189,6 +219,12 @@ impl TerminalPaneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.in_alt_screen() {
+            if self.scroll_axis.animating || self.scroll_axis.current != 0.0 {
+                self.snap_scroll_to_snapshot();
+            }
+            return false;
+        }
         let mut overlay_dirty = false;
         if self.scroll_axis.animating {
             if self.smooth_scrolling_active() {
@@ -223,6 +259,9 @@ impl TerminalPaneView {
 
     /// Scrolls the viewport so monotonic `abs_line` is visible (centering it when off-screen).
     pub fn scroll_to_abs_line(&mut self, abs_line: u64, cx: &mut Context<Self>) {
+        if self.in_alt_screen() {
+            return;
+        }
         if let Some(worker) = &self.worker {
             let scrolled = worker.scroll_to_abs_line(abs_line);
             if scrolled {
@@ -274,6 +313,9 @@ impl TerminalPaneView {
 
     /// Jumps directly to scrollback `display_offset` (`0` = live bottom; used by minimap scrubbing).
     pub fn set_scroll_offset(&mut self, display_offset: usize, cx: &mut Context<Self>) {
+        if self.in_alt_screen() {
+            return;
+        }
         if let Some(worker) = &self.worker {
             let scrolled = worker.set_scroll_offset(display_offset);
             let had_smooth = self.scroll_axis.animating
@@ -303,13 +345,18 @@ impl TerminalPaneView {
     }
 
     pub(super) fn snap_scroll_to_snapshot(&mut self) {
-        self.scroll_axis.snap(self.snapshot.display_offset as f32);
-        self.last_synced_display_offset = self.snapshot.display_offset;
+        let offset = if self.in_alt_screen() {
+            0
+        } else {
+            self.snapshot.display_offset
+        };
+        self.scroll_axis.snap(offset as f32);
+        self.last_synced_display_offset = offset;
         self.scroll_last_step_at = None;
         self.scroll_wake_task = None;
         self.overscan_top_cache = None;
         self.last_overlay_scroll_y = 0.0;
-        self.last_overlay_scroll_pos = self.snapshot.display_offset as f32;
+        self.last_overlay_scroll_pos = offset as f32;
     }
 
     pub(super) fn reconcile_external_snapshot_scroll(&mut self) {
@@ -416,7 +463,7 @@ impl TerminalPaneView {
     }
 
     pub fn scroll_page_up(&mut self, cx: &mut Context<Self>) {
-        if self.worker.is_none() {
+        if self.worker.is_none() || self.in_alt_screen() {
             return;
         }
         if self.smooth_scrolling_active() {
@@ -446,7 +493,7 @@ impl TerminalPaneView {
     }
 
     pub fn scroll_page_down(&mut self, cx: &mut Context<Self>) {
-        if self.worker.is_none() {
+        if self.worker.is_none() || self.in_alt_screen() {
             return;
         }
         if self.smooth_scrolling_active() {
@@ -585,6 +632,9 @@ impl TerminalPaneView {
     }
 
     pub(super) fn scroll_to_scrollbar_y(&mut self, window_y: Pixels, cx: &mut Context<Self>) {
+        if self.in_alt_screen() {
+            return;
+        }
         let max_offset = self.snapshot.history_size;
         if max_offset == 0 {
             return;
@@ -682,26 +732,85 @@ impl TerminalPaneView {
         if self.suppress_scroll {
             return;
         }
+        if self.pending_paste.is_some() || self.hint_session.is_some() {
+            cx.stop_propagation();
+            return;
+        }
 
         let Some(worker) = self.worker.clone() else {
             return;
         };
+        cx.stop_propagation();
+
         let mode = worker.mode_flags();
         let metrics = self.current_metrics();
-
         let in_vi = self.is_vi_mode();
-        if in_vi && mode.contains(TerminalModeFlags::ALT_SCREEN) {
+        let in_alt_screen = mode.contains(TerminalModeFlags::ALT_SCREEN);
+        let mouse_reporting = mode.intersects(
+            TerminalModeFlags::MOUSE_REPORT_CLICK
+                | TerminalModeFlags::MOUSE_DRAG
+                | TerminalModeFlags::MOUSE_MOTION,
+        );
+
+        if in_vi && in_alt_screen {
             return;
         }
 
-        if !in_vi
-            && (mode.intersects(
-                TerminalModeFlags::MOUSE_REPORT_CLICK
-                    | TerminalModeFlags::MOUSE_DRAG
-                    | TerminalModeFlags::MOUSE_MOTION,
-            ) || mode.contains(TerminalModeFlags::ALT_SCREEN))
-        {
-            let delta_lines = self.scroll_acc.consume(
+        // 1. Application mouse-tracking mode (`?9h`/`?1000h`/`?1002h`/`?1003h`, e.g. `htop`,
+        //    `vim`, `tmux`): send bounded wheel notches as a single atomic PTY write.
+        //    Never fall through to primary scrollback while in alternate screen.
+        if !in_vi && mouse_reporting && (in_alt_screen || !event.modifiers.shift) {
+            if in_alt_screen && (self.scroll_axis.animating || self.scroll_axis.current > 0.0) {
+                self.scroll_axis.snap(0.0);
+                self.scroll_last_step_at = None;
+                self.scroll_wake_task = None;
+            }
+            let delta_notches = self.scroll_acc.consume_mouse_wheel_notches(
+                event.delta,
+                event.touch_phase,
+                metrics.line_height,
+                Instant::now(),
+            );
+            if delta_notches == 0 {
+                return;
+            }
+            let (col, row) = self.local_cell_for_window_pos(event.position);
+            let pixel = self.local_pixel_for_window_pos(event.position);
+            let button = if delta_notches > 0 {
+                TermMouseButton::WheelUp
+            } else {
+                TermMouseButton::WheelDown
+            };
+            let input = TerminalInputEvent::Mouse {
+                kind: MouseEventKind::Press,
+                button: Some(button),
+                col,
+                row,
+                modifiers: super::gpui_to_term_modifiers(event.modifiers),
+                pixel: Some(pixel),
+            };
+            let encoded = worker.encode_input(&input);
+            if !encoded.is_empty() {
+                let steps = usize::try_from(delta_notches.unsigned_abs()).unwrap_or(1);
+                worker.write_bytes(repeat_encoded_bytes(encoded, steps));
+            }
+            return;
+        }
+
+        // 2. Alternate screen without mouse reporting (`less`, `man`, `vim`, `?1049h`/`?1047h`/`?47h`)
+        //    OR full-screen primary-buffer TUIs with DECCKM + hidden cursor (`procps-ng top`):
+        //    translate wheel scroll into Up/Down cursor keys (respecting DECSET 1007) and never
+        //    expose primary scrollback history.
+        let fullscreen_tui_app_cursor = is_fullscreen_tui_app_cursor_scroll(mode)
+            && self.snapshot.display_offset == 0
+            && !event.modifiers.shift;
+        if !in_vi && (in_alt_screen || fullscreen_tui_app_cursor) {
+            if self.scroll_axis.animating || self.scroll_axis.current > 0.0 {
+                self.scroll_axis.snap(0.0);
+                self.scroll_last_step_at = None;
+                self.scroll_wake_task = None;
+            }
+            let delta_lines = self.scroll_acc.consume_alt_scroll_lines(
                 event.delta,
                 event.touch_phase,
                 metrics.line_height,
@@ -717,17 +826,18 @@ impl TerminalPaneView {
             } else {
                 TermMouseButton::WheelDown
             };
-            let steps = delta_lines.unsigned_abs().min(6);
-            for _ in 0..steps {
-                let input = TerminalInputEvent::Mouse {
-                    kind: MouseEventKind::Press,
-                    button: Some(button),
-                    col,
-                    row,
-                    modifiers: super::gpui_to_term_modifiers(event.modifiers),
-                    pixel: Some(pixel),
-                };
-                self.send_input(&input, cx);
+            let input = TerminalInputEvent::Mouse {
+                kind: MouseEventKind::Press,
+                button: Some(button),
+                col,
+                row,
+                modifiers: super::gpui_to_term_modifiers(event.modifiers),
+                pixel: Some(pixel),
+            };
+            let encoded = worker.encode_input(&input);
+            if !encoded.is_empty() {
+                let steps = usize::try_from(delta_lines.unsigned_abs()).unwrap_or(1);
+                worker.write_bytes(repeat_encoded_bytes(encoded, steps));
             }
             return;
         }

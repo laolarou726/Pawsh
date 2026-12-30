@@ -3095,3 +3095,493 @@ fn terminal_pane_reconnect_overlay_lifecycle_timers_and_blink_gating(
         .expect("failed and dismiss update");
     cx.run_until_parked();
 }
+
+#[gpui_kit::test]
+fn terminal_pane_scroll_wheel_alt_screen_top_htop_and_normal_scrollback(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::{Modifiers, ScrollDelta, ScrollEvent, TouchPhase, point, px, size};
+    use parking_lot::Mutex;
+    use pawsh_core::{
+        LocalShellConfig, SessionControlEvent, SessionTarget, SessionTransport, TransportError,
+        TransportStreams,
+    };
+    use pawsh_term::worker::WorkerConfig;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::AtomicU64;
+    use tokio::sync::mpsc;
+
+    struct CaptureTransport {
+        session_id: SessionId,
+        target: SessionTarget,
+        out_rx: Mutex<Option<mpsc::Receiver<bytes::Bytes>>>,
+        ctrl_rx: Mutex<Option<mpsc::UnboundedReceiver<SessionControlEvent>>>,
+        writes: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl SessionTransport for CaptureTransport {
+        fn session_id(&self) -> SessionId {
+            self.session_id
+        }
+        fn target(&self) -> &SessionTarget {
+            &self.target
+        }
+        fn start<'life0, 'async_trait>(
+            &'life0 mut self,
+            _initial_size: TerminalSize,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<TransportStreams, TransportError>> + Send + 'async_trait,
+            >,
+        >
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            let out_rx = self.out_rx.lock().take();
+            let ctrl_rx = self.ctrl_rx.lock().take();
+            Box::pin(async move {
+                Ok(TransportStreams {
+                    output_rx: out_rx.ok_or(TransportError::Closed)?,
+                    control_rx: ctrl_rx.ok_or(TransportError::Closed)?,
+                })
+            })
+        }
+        fn write<'life0, 'life1, 'async_trait>(
+            &'life0 self,
+            data: &'life1 [u8],
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            'life1: 'async_trait,
+            Self: 'async_trait,
+        {
+            self.writes.lock().push(data.to_vec());
+            Box::pin(async { Ok(()) })
+        }
+        fn resize<'life0, 'async_trait>(
+            &'life0 self,
+            _size: TerminalSize,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+        fn close<'life0, 'async_trait>(
+            &'life0 self,
+        ) -> Pin<Box<dyn Future<Output = Result<(), TransportError>> + Send + 'async_trait>>
+        where
+            'life0: 'async_trait,
+            Self: 'async_trait,
+        {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+
+    let sid = SessionId::new();
+    let pid = PaneId::new();
+    let (out_tx, out_rx) = mpsc::channel(32);
+    let (_ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
+    let writes = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let transport = Box::new(CaptureTransport {
+        session_id: sid,
+        target: SessionTarget::local(&LocalShellConfig::default()),
+        out_rx: Mutex::new(Some(out_rx)),
+        ctrl_rx: Mutex::new(Some(ctrl_rx)),
+        writes: Arc::clone(&writes),
+    });
+    let (event_tx, _event_rx) = mpsc::unbounded_channel();
+    let dirty_notify = Arc::new(Notify::new());
+    let dn_clone = Arc::clone(&dirty_notify);
+    // Wide terminal (140x12) so right-half columns (> 95) exercise legacy X10 ASCII safety!
+    let worker = SessionWorkerHandle::spawn(
+        rt.handle(),
+        sid,
+        transport,
+        WorkerConfig {
+            initial_size: TerminalSize::new(140, 12),
+            max_coalesce_us: 0,
+            ..WorkerConfig::default()
+        },
+        Arc::new(AtomicU64::new(0)),
+        Arc::new(move || dn_clone.notify_one()),
+        event_tx,
+    );
+    worker.set_visible(true);
+
+    let feed_and_wait = |bytes: &'static [u8], check: fn(&SessionWorkerHandle) -> bool| {
+        rt.block_on(async {
+            out_tx
+                .send(bytes::Bytes::from_static(bytes))
+                .await
+                .expect("send pty bytes");
+            for _ in 0..100 {
+                if check(&worker) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+    };
+
+    let take_writes = || -> Vec<Vec<u8>> {
+        rt.block_on(async {
+            for _ in 0..40 {
+                if !writes.lock().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        std::mem::take(&mut *writes.lock())
+    };
+
+    // Populate 40 lines of primary scrollback history.
+    let mut history_payload = String::new();
+    for i in 0..40 {
+        use std::fmt::Write as _;
+        let _ = write!(history_payload, "history-line-{i}\r\n");
+    }
+    rt.block_on(async {
+        out_tx
+            .send(bytes::Bytes::from(history_payload))
+            .await
+            .expect("send primary history");
+        for _ in 0..100 {
+            if worker.latest_snapshot().history_size >= 25 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    assert!(worker.latest_snapshot().history_size >= 25);
+
+    let sink: HostActionSink = Rc::new(|_, _, _| {});
+    let theme = Arc::new(ResolvedTheme::core_default());
+    let worker_for_pane = worker.clone();
+    let notify_for_pane = Arc::clone(&dirty_notify);
+    let pane_window = cx.open_window(size(px(1200.0), px(360.0)), move |_win, cx| {
+        let mut pane = TerminalPaneView::new(
+            pid,
+            sid,
+            TerminalSize::new(140, 12),
+            Arc::clone(&theme),
+            TerminalSettings::default(),
+            true,
+            MotionPolicy::instant(),
+            true,
+            true,
+            sink,
+            None,
+            cx,
+        );
+        pane.bind_worker(worker_for_pane, notify_for_pane, cx);
+        pane
+    });
+    cx.run_until_parked();
+
+    let wheel_event = |pos: Point<Pixels>, delta: ScrollDelta, phase: TouchPhase| ScrollEvent {
+        position: pos,
+        delta,
+        modifiers: Modifiers::default(),
+        touch_phase: phase,
+        ..Default::default()
+    };
+
+    // 1. Primary screen: mouse wheel scrolls scrollback history cleanly and emits zero PTY bytes.
+    let mut wide_right_pos = point(px(900.0), px(100.0));
+    pane_window
+        .update(cx, |pane, win, cx| {
+            let _ = pane.ensure_font_bundle(win);
+            pane.bounds_cell.set(Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(1200.0), px(360.0)),
+            ));
+            pane.snapshot = worker.latest_snapshot();
+            let metrics = pane.current_metrics();
+            let padding = pane.theme.surface_style.terminal_padding;
+            wide_right_pos = point(
+                px(padding + 115.5 * metrics.cell_width),
+                px(padding + 4.5 * metrics.line_height),
+            );
+            assert!(pane.local_cell_for_window_pos(wide_right_pos).0 > 95);
+
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Lines(point(0.0, 3.0)),
+                    TouchPhase::Moved,
+                ),
+                win,
+                cx,
+            );
+            assert!(
+                pane.snapshot.display_offset > 0,
+                "normal screen wheel-up must scroll into scrollback history"
+            );
+            // Return to live bottom before starting TUI programs.
+            pane.set_scroll_offset(0, cx);
+            assert_eq!(pane.snapshot.display_offset, 0);
+        })
+        .expect("primary screen scroll");
+    assert!(
+        writes.lock().is_empty(),
+        "primary screen scrollback must never write PTY bytes"
+    );
+
+    // 2. Symptom A(1) — Real Linux `procps-ng top` (primary screen + `?1h` + `=` + `?25l` + `2J`):
+    //    Wheel scrolls inside `top` via AppCursor `\x1bOB`/`\x1bOA`, never exposes scrollback history!
+    feed_and_wait(b"\x1b[?1h\x1b=\x1b[?25l\x1b[2Jtop - 12:00:00", |w| {
+        let m = w.mode_flags();
+        m.contains(TerminalModeFlags::APP_CURSOR) && !m.contains(TerminalModeFlags::SHOW_CURSOR)
+    });
+    pane_window
+        .update(cx, |pane, win, cx| {
+            pane.snapshot = worker.latest_snapshot();
+            pane.scroll_acc.reset();
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Lines(point(0.0, -3.0)),
+                    TouchPhase::Moved,
+                ),
+                win,
+                cx,
+            );
+            assert_eq!(
+                pane.snapshot.display_offset, 0,
+                "top must never scroll primary scrollback history"
+            );
+        })
+        .expect("top wheel down");
+    let top_writes = take_writes();
+    assert_eq!(
+        top_writes,
+        vec![b"\x1bOB\x1bOB\x1bOB".to_vec()],
+        "single wheel click in top must batch 3 AppCursor Down keys in one write"
+    );
+
+    // Leaving `top` (`?1l`, `>`, `?25h`) restores normal primary scrollback immediately.
+    feed_and_wait(b"\x1b[?1l\x1b>\x1b[?25h$ ", |w| {
+        let m = w.mode_flags();
+        !m.contains(TerminalModeFlags::APP_CURSOR) && m.contains(TerminalModeFlags::SHOW_CURSOR)
+    });
+
+    // 3. Symptom A(2) — Alt-screen (`?1049h`) without mouse tracking (`less`/`man`/`vim`):
+    //    Never exposes scrollback even on wheel, page-up, or scrollbar scrub; respects `?1007l`.
+    feed_and_wait(b"\x1b[?1049hLESS SCREEN", |w| {
+        w.mode_flags().contains(TerminalModeFlags::ALT_SCREEN)
+    });
+    pane_window
+        .update(cx, |pane, win, cx| {
+            pane.snapshot = worker.latest_snapshot();
+            pane.scroll_acc.reset();
+            pane.scroll_page_up(cx);
+            pane.set_scroll_offset(10, cx);
+            pane.scroll_to_scrollbar_y(px(20.0), cx);
+            assert_eq!(pane.snapshot.display_offset, 0);
+            assert_eq!(pane.snapshot.history_size, 0);
+
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Lines(point(0.0, 3.0)),
+                    TouchPhase::Moved,
+                ),
+                win,
+                cx,
+            );
+            assert_eq!(pane.snapshot.display_offset, 0);
+        })
+        .expect("alt screen wheel up");
+    assert_eq!(take_writes(), vec![b"\x1b[A\x1b[A\x1b[A".to_vec()]);
+
+    // Disable DECSET 1007 (`?1007l`): must emit 0 bytes AND still keep `display_offset == 0`!
+    feed_and_wait(b"\x1b[?1007l", |w| {
+        w.encode_input(&TerminalInputEvent::Mouse {
+            kind: pawsh_core::MouseEventKind::Press,
+            button: Some(pawsh_core::MouseButton::WheelUp),
+            col: 5,
+            row: 5,
+            modifiers: pawsh_core::Modifiers::default(),
+            pixel: None,
+        })
+        .is_empty()
+    });
+    pane_window
+        .update(cx, |pane, win, cx| {
+            pane.snapshot = worker.latest_snapshot();
+            pane.scroll_acc.reset();
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Lines(point(0.0, 3.0)),
+                    TouchPhase::Moved,
+                ),
+                win,
+                cx,
+            );
+            assert_eq!(pane.snapshot.display_offset, 0);
+        })
+        .expect("alt screen ?1007l");
+    rt.block_on(async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    });
+    assert!(
+        writes.lock().is_empty(),
+        "?1007l must suppress alternate scroll without falling back to primary scrollback"
+    );
+
+    // 4. Symptom B(1) — `htop` with SGR 1006 (`?1006;1000h`):
+    //    (a) Small trackpad pixel flick moves `htop` (1 notch, not swallowed!).
+    //    (b) Huge high-velocity scroll emits bounded batched `\x1b[<65;...M` packets with zero
+    //        stray `'q'`, Ctrl+C, or scrollback movement.
+    feed_and_wait(b"\x1b[?1007h\x1b[?1006;1000h", |w| {
+        let m = w.mode_flags();
+        m.contains(TerminalModeFlags::SGR_MOUSE)
+            && m.contains(TerminalModeFlags::MOUSE_REPORT_CLICK)
+    });
+    pane_window
+        .update(cx, |pane, win, cx| {
+            pane.snapshot = worker.latest_snapshot();
+            pane.scroll_acc.reset();
+            // Gentle small pixel flick (-6px across Started + Ended).
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Pixels(point(px(0.0), px(-6.0))),
+                    TouchPhase::Started,
+                ),
+                win,
+                cx,
+            );
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Pixels(point(px(0.0), px(0.0))),
+                    TouchPhase::Ended,
+                ),
+                win,
+                cx,
+            );
+            assert_eq!(pane.snapshot.display_offset, 0);
+        })
+        .expect("htop small pixel scroll");
+    let small_htop_writes = take_writes();
+    assert_eq!(small_htop_writes.len(), 1);
+    let small_str = std::str::from_utf8(&small_htop_writes[0]).expect("valid utf8 sgr");
+    assert!(
+        small_str.starts_with("\x1b[<65;") && small_str.ends_with('M'),
+        "gentle scroll in htop must emit 1 valid SGR WheelDown packet, got {small_str:?}"
+    );
+
+    pane_window
+        .update(cx, |pane, win, cx| {
+            pane.scroll_acc.reset();
+            // Huge hard scroll burst.
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Lines(point(0.0, -30.0)),
+                    TouchPhase::Moved,
+                ),
+                win,
+                cx,
+            );
+            assert_eq!(pane.snapshot.display_offset, 0);
+        })
+        .expect("htop hard scroll burst");
+    let burst_htop_writes = take_writes();
+    assert_eq!(
+        burst_htop_writes.len(),
+        1,
+        "high-velocity burst must be batched into one atomic PTY write"
+    );
+    let burst_str = std::str::from_utf8(&burst_htop_writes[0]).expect("valid utf8 sgr burst");
+    assert_eq!(
+        burst_str.matches("\x1b[<65;").count(),
+        5,
+        "burst must be capped at 5 wheel notches, got {burst_str:?}"
+    );
+    assert!(
+        !burst_str.contains('q') && !burst_str.contains('\x03'),
+        "burst must never emit 'q' or Ctrl+C: {burst_str:?}"
+    );
+
+    // 5. Symptom B(2) — `htop` with legacy X10 (`?1006l` + `?47h` + `?1000h`) at wide `col > 95`:
+    //    Emits strictly 6-byte pure 7-bit ASCII `\x1b[M...` packets (never high-bit bytes >= 0x80).
+    feed_and_wait(b"\x1b[?1006l\x1b[?1049l\x1b[?47h\x1b[?1000h", |w| {
+        let m = w.mode_flags();
+        m.contains(TerminalModeFlags::ALT_SCREEN)
+            && !m.contains(TerminalModeFlags::SGR_MOUSE)
+            && m.contains(TerminalModeFlags::MOUSE_REPORT_CLICK)
+    });
+    pane_window
+        .update(cx, |pane, win, cx| {
+            pane.snapshot = worker.latest_snapshot();
+            pane.scroll_acc.reset();
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Lines(point(0.0, -3.0)),
+                    TouchPhase::Moved,
+                ),
+                win,
+                cx,
+            );
+            assert_eq!(pane.snapshot.display_offset, 0);
+        })
+        .expect("htop legacy x10 wide scroll");
+    let x10_writes = take_writes();
+    assert_eq!(x10_writes.len(), 1);
+    assert_eq!(x10_writes[0].len(), 6);
+    assert!(x10_writes[0].starts_with(b"\x1b[Ma"));
+    assert!(
+        x10_writes[0][3..]
+            .iter()
+            .all(|&b| (0x20..=0x7E).contains(&b)),
+        "wide X10 wheel packet must stay pure 7-bit printable ASCII: {:?}",
+        x10_writes[0]
+    );
+
+    // 6. Exit legacy `?47l` + `?1000l` -> normal primary scrollback resumes smoothly!
+    feed_and_wait(b"\x1b[?1000l\x1b[?47l", |w| {
+        !w.mode_flags().contains(TerminalModeFlags::ALT_SCREEN)
+    });
+    pane_window
+        .update(cx, |pane, win, cx| {
+            pane.snapshot = worker.latest_snapshot();
+            pane.scroll_acc.reset();
+            pane.on_scroll_wheel(
+                &wheel_event(
+                    wide_right_pos,
+                    ScrollDelta::Lines(point(0.0, 3.0)),
+                    TouchPhase::Moved,
+                ),
+                win,
+                cx,
+            );
+            assert!(
+                pane.snapshot.display_offset > 0,
+                "after leaving alt-screen, wheel must scroll primary scrollback again"
+            );
+        })
+        .expect("post-alt normal scrollback");
+    rt.block_on(async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    });
+    assert_eq!(*writes.lock(), Vec::<Vec<u8>>::new());
+
+    worker.close();
+    drop(rt);
+}

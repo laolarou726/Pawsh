@@ -25,7 +25,7 @@ pub use bidi::{
 pub use engine::{
     AnimationPlaybackState, ClickCursorMove, DEFAULT_FRAME_GAP_MS, DEFAULT_HINT_ALPHABET,
     DEFAULT_MAX_HINTS, DEFAULT_SCROLLBACK_LINES, DEFAULT_SYNC_UPDATE_TIMEOUT, DecodedSixel,
-    DetectedLink, EXTRACT_SLICE_ROWS, GraphicsError, HintCategories, HintCategory,
+    DetectedLink, EXTRACT_SLICE_ROWS, ExtraMouseModes, GraphicsError, HintCategories, HintCategory,
     HintInputOutcome, HintMatch, HintScanConfig, HintSession, ITerm2Dimension, ITerm2FileArgs,
     InlineGraphicsStore, KITTY_DIACRITICS, KITTY_TEMP_PATH_MARKER, LinkTarget,
     MAX_ANIMATION_FRAMES_PER_IMAGE, MAX_CLICK_CURSOR_STEPS, MAX_COMMAND_BLOCKS,
@@ -34,10 +34,10 @@ pub use engine::{
     TerminalEngine, TextPage, UNICODE_PLACEHOLDER_CHAR, ViKeyOutcome, ViModeState, ViMotionKind,
     ViSearchDirection, ViSelectionMode, VirtualPlacement, char_display_width,
     decode_base64_bounded, decode_bmp, decode_png, decode_sixel, decompress_zlib_bounded,
-    diacritic_to_index, encode_input_with_mouse_mode, encode_input_with_protocols,
-    encode_key_event, generate_hint_labels, index_to_diacritic, is_ambiguous_wide_char,
-    is_interactive_remote_command, is_interactive_subshell_command, link_at_cell,
-    load_kitty_medium_payload, nearest_match_index, parse_file_path_target,
+    diacritic_to_index, encode_input_with_extra_mouse_modes, encode_input_with_mouse_mode,
+    encode_input_with_protocols, encode_key_event, generate_hint_labels, index_to_diacritic,
+    is_ambiguous_wide_char, is_interactive_remote_command, is_interactive_subshell_command,
+    link_at_cell, load_kitty_medium_payload, nearest_match_index, parse_file_path_target,
     parse_iterm2_file_payload, parse_placeholder_cell, scan_row_links, scan_viewport_hints,
     scan_viewport_links,
 };

@@ -71,8 +71,15 @@ impl TerminalEngine {
     }
 
     /// Sets the scrollback `display_offset` directly (`0` = live bottom, clamped to `history_len()`).
-    /// Returns `true` if the viewport offset changed.
+    /// Returns `true` if the viewport offset changed (always `false` in alternate screen).
     pub fn set_display_offset(&mut self, target_offset: usize) -> bool {
+        if self
+            .term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
+        {
+            return false;
+        }
         let history = self.term.grid().history_size();
         let clamped = target_offset.min(history);
         let current = self.term.grid().display_offset();
@@ -87,8 +94,16 @@ impl TerminalEngine {
     }
 
     /// Ensures monotonic `abs_line` is visible in the viewport, vertically centering it when
-    /// it currently lies outside the visible rows. Returns `true` if the viewport scrolled.
+    /// it currently lies outside the visible rows. Returns `true` if the viewport scrolled
+    /// (always `false` in alternate screen).
     pub fn scroll_to_abs_line(&mut self, abs_line: u64) -> bool {
+        if self
+            .term
+            .mode()
+            .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
+        {
+            return false;
+        }
         let grid = self.term.grid();
         let history = grid.history_size();
         let screen_rows = grid.screen_lines().max(1);

@@ -596,7 +596,11 @@ impl TerminalPaneView {
 
     #[inline]
     pub fn in_alt_screen(&self) -> bool {
-        self.snapshot.mode.contains(TerminalModeFlags::ALT_SCREEN)
+        if let Some(worker) = &self.worker {
+            worker.mode_flags().contains(TerminalModeFlags::ALT_SCREEN)
+        } else {
+            self.snapshot.mode.contains(TerminalModeFlags::ALT_SCREEN)
+        }
     }
 
     /// Reads the current prompt snapshot when waiting at a verified shell prompt (lock-free

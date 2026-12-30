@@ -81,16 +81,20 @@ impl TerminalEngine {
             }
         }
 
+        let in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
         let (cols, rows, history_size, display_offset) = {
             let grid = self.term.grid();
             let cols = grid.columns();
             let rows = grid.screen_lines();
-            let history_size = grid.history_size();
-            let display_offset = grid.display_offset().min(history_size);
+            let (history_size, display_offset) = if in_alt_screen {
+                (0, 0)
+            } else {
+                let hist = grid.history_size();
+                (hist, grid.display_offset().min(hist))
+            };
             (cols, rows, history_size, display_offset)
         };
 
-        let in_alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
         let in_vi_mode = self.term.mode().contains(TermMode::VI);
         let has_collapsed = !in_alt_screen && !in_vi_mode && self.blocks.collapsed_count() > 0;
         let abs_top_line = self
@@ -476,7 +480,7 @@ impl TerminalEngine {
         let renderable = self.term.renderable_content();
         let mut mode =
             convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
-        if self.sgr_pixel_mouse {
+        if self.extra_mouse_modes.sgr_pixel {
             mode.insert(TerminalModeFlags::SGR_PIXEL_MOUSE);
         }
         if has_inline_graphics {
@@ -742,7 +746,7 @@ impl TerminalEngine {
         let renderable = self.term.renderable_content();
         let mut mode =
             convert_mode_with_protocols(renderable.mode, kitty_flags, mok_mode, sync_active);
-        if self.sgr_pixel_mouse {
+        if self.extra_mouse_modes.sgr_pixel {
             mode.insert(TerminalModeFlags::SGR_PIXEL_MOUSE);
         }
         if has_inline_graphics {

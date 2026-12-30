@@ -63,7 +63,10 @@ pub use hyperlinks::{
     DetectedLink, LinkTarget, link_at_cell, parse_file_path_target, scan_row_links,
     scan_viewport_links,
 };
-pub use input::{encode_input_with_mouse_mode, encode_input_with_protocols, encode_key_event};
+pub use input::{
+    ExtraMouseModes, encode_input_with_extra_mouse_modes, encode_input_with_mouse_mode,
+    encode_input_with_protocols, encode_key_event,
+};
 pub use minimap::MAX_MINIMAP_BUCKETS;
 pub use osc133::{
     MAX_COMMAND_BLOCKS, PromptJumpOutcome, SelectOutputOutcome, char_display_width,
@@ -362,7 +365,7 @@ pub struct TerminalEngine {
     scrollback_lines: usize,
     word_separators: String,
     ambiguous_width: AmbiguousWidth,
-    sgr_pixel_mouse: bool,
+    extra_mouse_modes: ExtraMouseModes,
     pub(crate) term: Term<EngineEventProxy>,
     parser: Processor<PawshSyncTimeout>,
     event_proxy: EngineEventProxy,
@@ -444,7 +447,7 @@ impl TerminalEngine {
             scrollback_lines,
             word_separators: default_word_separators,
             ambiguous_width: AmbiguousWidth::Narrow,
-            sgr_pixel_mouse: false,
+            extra_mouse_modes: ExtraMouseModes::default(),
             term,
             parser: Processor::new(),
             event_proxy,
@@ -559,7 +562,7 @@ impl TerminalEngine {
             let pre_alt_primary = &mut self.pre_alt_primary;
             let graphics = &mut self.graphics;
             let kbd = &mut self.keyboard_protocol;
-            let sgr_pixel_mouse = &mut self.sgr_pixel_mouse;
+            let extra_mouse = &mut self.extra_mouse_modes;
             let ambiguous_width = self.ambiguous_width;
             let event_proxy = &self.event_proxy;
             let progress = &mut self.progress;
@@ -619,7 +622,7 @@ impl TerminalEngine {
                  pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  graphics: &mut InlineGraphicsStore,
                  kbd: &mut osc133::KeyboardProtocolState,
-                 sgr_pixel_mouse: &mut bool,
+                 extra_mouse: &mut ExtraMouseModes,
                  notif_assembler: &mut osc133::NotificationAssembler,
                  progress: &mut TerminalProgress,
                  progress_dirty: &mut bool,
@@ -641,7 +644,7 @@ impl TerminalEngine {
                             kbd,
                             event_proxy,
                             true,
-                            sgr_pixel_mouse,
+                            extra_mouse,
                             ambiguous_width,
                             now_ms,
                         );
@@ -670,7 +673,7 @@ impl TerminalEngine {
                  line_timestamps: &mut line_timestamps::LineTimestampStore,
                  pre_alt_primary: &mut Option<osc133::PreAltPrimaryState>,
                  kbd: &mut osc133::KeyboardProtocolState,
-                 sgr_pixel_mouse: &mut bool| {
+                 extra_mouse: &mut ExtraMouseModes| {
                     let Some(deadline) = saved_deadline else {
                         return;
                     };
@@ -689,7 +692,7 @@ impl TerminalEngine {
                         kbd,
                         event_proxy,
                         false,
-                        sgr_pixel_mouse,
+                        extra_mouse,
                         ambiguous_width,
                         now_ms,
                     );
@@ -708,7 +711,7 @@ impl TerminalEngine {
                  kbd: &mut osc133::KeyboardProtocolState,
                  event_proxy: &EngineEventProxy,
                  sync_active: bool,
-                 sgr_pixel_mouse: &mut bool,
+                 extra_mouse: &mut ExtraMouseModes,
                  ambiguous_width: AmbiguousWidth| {
                     if let Some(reply) = outcome.pty_reply {
                         event_proxy.push_raw_reply(reply);
@@ -724,7 +727,7 @@ impl TerminalEngine {
                             kbd,
                             event_proxy,
                             sync_active,
-                            sgr_pixel_mouse,
+                            extra_mouse,
                             ambiguous_width,
                             now_ms,
                         );
@@ -751,7 +754,7 @@ impl TerminalEngine {
                         kbd,
                         event_proxy,
                         sync_active,
-                        sgr_pixel_mouse,
+                        extra_mouse,
                         ambiguous_width,
                         now_ms,
                     );
@@ -784,7 +787,7 @@ impl TerminalEngine {
                         pre_alt_primary,
                         graphics,
                         kbd,
-                        sgr_pixel_mouse,
+                        extra_mouse,
                         notif_assembler,
                         progress,
                         progress_dirty,
@@ -803,7 +806,7 @@ impl TerminalEngine {
                         kbd,
                         event_proxy,
                         saved_sync.is_some(),
-                        sgr_pixel_mouse,
+                        extra_mouse,
                         ambiguous_width,
                     );
                     rearm_sync_after_cursor_event(
@@ -816,7 +819,7 @@ impl TerminalEngine {
                         line_timestamps,
                         pre_alt_primary,
                         kbd,
-                        sgr_pixel_mouse,
+                        extra_mouse,
                     );
                 }
                 osc133::OscScanChunk::SixelDcs { params, body } => {
@@ -830,7 +833,7 @@ impl TerminalEngine {
                         pre_alt_primary,
                         graphics,
                         kbd,
-                        sgr_pixel_mouse,
+                        extra_mouse,
                         notif_assembler,
                         progress,
                         progress_dirty,
@@ -849,7 +852,7 @@ impl TerminalEngine {
                         kbd,
                         event_proxy,
                         saved_sync.is_some(),
-                        sgr_pixel_mouse,
+                        extra_mouse,
                         ambiguous_width,
                     );
                     rearm_sync_after_cursor_event(
@@ -862,7 +865,7 @@ impl TerminalEngine {
                         line_timestamps,
                         pre_alt_primary,
                         kbd,
-                        sgr_pixel_mouse,
+                        extra_mouse,
                     );
                 }
                 osc133::OscScanChunk::ITerm2Osc1337(payload) => {
@@ -876,7 +879,7 @@ impl TerminalEngine {
                         pre_alt_primary,
                         graphics,
                         kbd,
-                        sgr_pixel_mouse,
+                        extra_mouse,
                         notif_assembler,
                         progress,
                         progress_dirty,
@@ -895,7 +898,7 @@ impl TerminalEngine {
                         kbd,
                         event_proxy,
                         saved_sync.is_some(),
-                        sgr_pixel_mouse,
+                        extra_mouse,
                         ambiguous_width,
                     );
                     rearm_sync_after_cursor_event(
@@ -908,7 +911,7 @@ impl TerminalEngine {
                         line_timestamps,
                         pre_alt_primary,
                         kbd,
-                        sgr_pixel_mouse,
+                        extra_mouse,
                     );
                 }
                 osc133::OscScanChunk::Osc(kind, payload) => {
@@ -945,7 +948,7 @@ impl TerminalEngine {
                                 pre_alt_primary,
                                 graphics,
                                 kbd,
-                                sgr_pixel_mouse,
+                                extra_mouse,
                                 notif_assembler,
                                 progress,
                                 progress_dirty,
@@ -1018,7 +1021,7 @@ impl TerminalEngine {
                                 line_timestamps,
                                 pre_alt_primary,
                                 kbd,
-                                sgr_pixel_mouse,
+                                extra_mouse,
                             );
                         }
                     }
@@ -1214,7 +1217,19 @@ impl TerminalEngine {
     /// Returns `true` when DECSET 1016 (SGR-Pixel mouse reporting) is currently active.
     #[inline]
     pub const fn is_sgr_pixel_mouse(&self) -> bool {
-        self.sgr_pixel_mouse
+        self.extra_mouse_modes.sgr_pixel
+    }
+
+    /// Returns `true` when DECSET 1015 (URXVT decimal mouse reporting) is currently active.
+    #[inline]
+    pub const fn is_urxvt_mouse(&self) -> bool {
+        self.extra_mouse_modes.urxvt
+    }
+
+    /// Returns packed extra DEC mouse mode bits (`9`/`1015`/`1016`) for lock-free atomic mirroring.
+    #[inline]
+    pub(crate) const fn extra_mouse_modes_bits(&self) -> u8 {
+        self.extra_mouse_modes.pack_u8()
     }
 
     /// Resets the terminal emulator state (equivalent to RIS).
@@ -1229,7 +1244,7 @@ impl TerminalEngine {
         self.pre_alt_primary = None;
         self.graphics.clear_all();
         self.keyboard_protocol.reset();
-        self.sgr_pixel_mouse = false;
+        self.extra_mouse_modes = ExtraMouseModes::default();
         self.notification_assembler.clear();
         self.vi.clear_all();
         self.observers.reset_line_buffer();
@@ -1345,7 +1360,7 @@ impl TerminalEngine {
                 &mut self.keyboard_protocol,
                 &self.event_proxy,
                 true,
-                &mut self.sgr_pixel_mouse,
+                &mut self.extra_mouse_modes,
                 self.ambiguous_width,
                 now_ms,
             );
@@ -1466,8 +1481,10 @@ impl TerminalEngine {
     }
 
     /// Scrolls the viewport by `delta` lines (positive scrolls up into history, negative down).
+    ///
+    /// Always a no-op while in the alternate screen buffer (`ALT_SCREEN` has no scrollback).
     pub fn scroll_lines(&mut self, delta: i32) {
-        if delta == 0 {
+        if delta == 0 || self.term.mode().contains(TermMode::ALT_SCREEN) {
             return;
         }
         let grid = self.term.grid();
@@ -1491,8 +1508,11 @@ impl TerminalEngine {
         self.scroll_lines(delta_lines);
     }
 
-    /// Scrolls up one full viewport page into scrollback history.
+    /// Scrolls up one full viewport page into scrollback history (no-op in alternate screen).
     pub fn scroll_page_up(&mut self) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
         let before = self.term.grid().display_offset();
         self.term.scroll_display(Scroll::PageUp);
         self.flush_events();
@@ -1501,8 +1521,11 @@ impl TerminalEngine {
         }
     }
 
-    /// Scrolls down one full viewport page toward the live bottom.
+    /// Scrolls down one full viewport page toward the live bottom (no-op in alternate screen).
     pub fn scroll_page_down(&mut self) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
         let before = self.term.grid().display_offset();
         self.term.scroll_display(Scroll::PageDown);
         self.flush_events();
@@ -1511,8 +1534,11 @@ impl TerminalEngine {
         }
     }
 
-    /// Scrolls to the very top of retained scrollback history.
+    /// Scrolls to the very top of retained scrollback history (no-op in alternate screen).
     pub fn scroll_to_top(&mut self) {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
         let before = self.term.grid().display_offset();
         self.term.scroll_display(Scroll::Top);
         self.flush_events();
@@ -2071,14 +2097,14 @@ impl TerminalEngine {
     }
 
     /// Encodes a structured [`TerminalInputEvent`] into VT/xterm/Kitty/`modifyOtherKeys` wire bytes
-    /// for the active terminal modes (including DECSET 1016 SGR-Pixel mouse reporting).
+    /// for the active terminal modes (including DECSET 9/1015/1016 mouse reporting modes).
     pub fn encode_input(&self, event: &TerminalInputEvent) -> Vec<u8> {
-        encode_input_with_mouse_mode(
+        encode_input_with_extra_mouse_modes(
             event,
             *self.term.mode(),
             self.kitty_keyboard_flags(),
             self.modify_other_keys_mode(),
-            self.sgr_pixel_mouse,
+            self.extra_mouse_modes,
         )
     }
 
@@ -2135,7 +2161,7 @@ impl TerminalEngine {
             self.modify_other_keys_mode(),
             self.is_sync_update_active(),
         );
-        if self.sgr_pixel_mouse {
+        if self.extra_mouse_modes.sgr_pixel {
             flags.insert(TerminalModeFlags::SGR_PIXEL_MOUSE);
         }
         if self.graphics.has_active_placements() {

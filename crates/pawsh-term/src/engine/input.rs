@@ -10,15 +10,67 @@ use pawsh_core::{
     MouseEventKind, TerminalInputEvent, TerminalKeyEvent,
 };
 
+/// Additional DEC private mouse modes beyond `alacritty_terminal::term::TermMode`
+/// (`DECSET 9` X10 press-only compat, `DECSET 1015` URXVT decimal encoding, and
+/// `DECSET 1016` SGR-Pixel coordinate encoding).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExtraMouseModes {
+    /// DECSET 1016: SGR-Pixel mouse coordinate reporting (`\x1b[<btn;px_x;px_yM/m`).
+    pub sgr_pixel: bool,
+    /// DECSET 1015: URXVT decimal mouse coordinate reporting (`\x1b[btn;x;yM`).
+    pub urxvt: bool,
+    /// DECSET 9: Legacy X10 press-only mouse tracking (press events only, no modifiers).
+    pub x10_compat: bool,
+}
+
+impl ExtraMouseModes {
+    const SGR_PIXEL_BIT: u8 = 1 << 0;
+    const URXVT_BIT: u8 = 1 << 1;
+    const X10_COMPAT_BIT: u8 = 1 << 2;
+
+    /// Packs all extra mouse mode flags into a single byte for lock-free atomic mirroring.
+    #[inline]
+    #[must_use]
+    pub const fn pack_u8(self) -> u8 {
+        (if self.sgr_pixel {
+            Self::SGR_PIXEL_BIT
+        } else {
+            0
+        }) | (if self.urxvt { Self::URXVT_BIT } else { 0 })
+            | (if self.x10_compat {
+                Self::X10_COMPAT_BIT
+            } else {
+                0
+            })
+    }
+
+    /// Unpacks extra mouse mode flags previously produced by [`Self::pack_u8`].
+    #[inline]
+    #[must_use]
+    pub const fn unpack_u8(bits: u8) -> Self {
+        Self {
+            sgr_pixel: (bits & Self::SGR_PIXEL_BIT) != 0,
+            urxvt: (bits & Self::URXVT_BIT) != 0,
+            x10_compat: (bits & Self::X10_COMPAT_BIT) != 0,
+        }
+    }
+}
+
 /// Encodes a [`TerminalInputEvent`] using full terminal mode, Kitty Keyboard Protocol flags,
-/// and xterm `modifyOtherKeys` state (defaulting DECSET 1016 SGR-Pixel mouse mode to `false`).
+/// and xterm `modifyOtherKeys` state (defaulting extra mouse modes to off).
 pub fn encode_input_with_protocols(
     event: &TerminalInputEvent,
     mode: TermMode,
     kitty: KittyKeyboardFlags,
     modify_other_keys: ModifyOtherKeysMode,
 ) -> Vec<u8> {
-    encode_input_with_mouse_mode(event, mode, kitty, modify_other_keys, false)
+    encode_input_with_extra_mouse_modes(
+        event,
+        mode,
+        kitty,
+        modify_other_keys,
+        ExtraMouseModes::default(),
+    )
 }
 
 /// Encodes a [`TerminalInputEvent`] using full terminal mode, Kitty Keyboard Protocol flags,
@@ -29,6 +81,27 @@ pub fn encode_input_with_mouse_mode(
     kitty: KittyKeyboardFlags,
     modify_other_keys: ModifyOtherKeysMode,
     sgr_pixel_mouse: bool,
+) -> Vec<u8> {
+    encode_input_with_extra_mouse_modes(
+        event,
+        mode,
+        kitty,
+        modify_other_keys,
+        ExtraMouseModes {
+            sgr_pixel: sgr_pixel_mouse,
+            ..ExtraMouseModes::default()
+        },
+    )
+}
+
+/// Encodes a [`TerminalInputEvent`] using full terminal mode, Kitty Keyboard Protocol flags,
+/// xterm `modifyOtherKeys` state, and [`ExtraMouseModes`] (`9`, `1015`, `1016`).
+pub fn encode_input_with_extra_mouse_modes(
+    event: &TerminalInputEvent,
+    mode: TermMode,
+    kitty: KittyKeyboardFlags,
+    modify_other_keys: ModifyOtherKeysMode,
+    extra_mouse: ExtraMouseModes,
 ) -> Vec<u8> {
     match event {
         TerminalInputEvent::RawBytes(bytes) => bytes.clone(),
@@ -79,7 +152,7 @@ pub fn encode_input_with_mouse_mode(
             *modifiers,
             *pixel,
             mode,
-            sgr_pixel_mouse,
+            extra_mouse,
         ),
     }
 }
@@ -676,6 +749,14 @@ fn encode_legacy_key(code: KeyCode, modifiers: Modifiers, mode: TermMode) -> Vec
     }
 }
 
+/// Maximum 1-based cell coordinate encoded as a single 7-bit printable ASCII byte in legacy
+/// X10 mouse mode (`94 + 32 = 126 = '~'`, strictly below `0x7F` DEL and `0x80` invalid UTF-8).
+const X10_WHEEL_MAX_ASCII_COORD: u16 = 94;
+
+/// Maximum 1-based cell coordinate representable in a raw single byte (`223 + 32 = 255`) for
+/// legacy X10 non-wheel mouse reporting; coordinates beyond 223 are unrepresentable and dropped.
+const X10_MAX_BYTE_COORD: u16 = 223;
+
 fn encode_mouse(
     kind: MouseEventKind,
     button: Option<MouseButton>,
@@ -683,16 +764,27 @@ fn encode_mouse(
     modifiers: Modifiers,
     pixel: Option<(u16, u16)>,
     mode: TermMode,
-    sgr_pixel_mouse: bool,
+    extra_mouse: ExtraMouseModes,
 ) -> Vec<u8> {
     let (col, row) = cell;
     let report_click = mode.contains(TermMode::MOUSE_REPORT_CLICK);
     let report_drag = mode.contains(TermMode::MOUSE_DRAG);
     let report_motion = mode.contains(TermMode::MOUSE_MOTION);
+    let is_wheel = matches!(button, Some(MouseButton::WheelUp | MouseButton::WheelDown));
+
+    // Wheel events are strictly press-only; never emit release, drag, or motion packets.
+    if is_wheel && kind != MouseEventKind::Press {
+        return Vec::new();
+    }
 
     if !(report_click || report_drag || report_motion) {
-        // Support DECSET 1007 alternate-scroll wheel translation in alt-screen programs (less, man).
-        if mode.contains(TermMode::ALT_SCREEN)
+        // Support DECSET 1007 alternate-scroll wheel translation in:
+        // 1. Alternate-screen programs (`?1049h` / `?1047h` / `?47h`, e.g. `less`, `man`, `vim`),
+        // 2. Full-screen primary-buffer TUIs that enable DECCKM application cursor keys while
+        //    hiding the cursor (`?1h` + `?25l`, e.g. Linux `procps-ng top`).
+        let alt_scroll_target = mode.contains(TermMode::ALT_SCREEN)
+            || (mode.contains(TermMode::APP_CURSOR) && !mode.contains(TermMode::SHOW_CURSOR));
+        if alt_scroll_target
             && mode.contains(TermMode::ALTERNATE_SCROLL)
             && kind == MouseEventKind::Press
         {
@@ -710,10 +802,8 @@ fn encode_mouse(
         return Vec::new();
     }
 
-    // Wheel events do not emit release packets.
-    if kind == MouseEventKind::Release
-        && matches!(button, Some(MouseButton::WheelUp | MouseButton::WheelDown))
-    {
+    // DECSET 9 (legacy X10 compat) reports press events only (no release/drag/move/modifiers).
+    if extra_mouse.x10_compat && kind != MouseEventKind::Press {
         return Vec::new();
     }
 
@@ -740,20 +830,22 @@ fn encode_mouse(
         Some(MouseButton::WheelDown) => 65,
     };
 
-    if modifiers.contains(Modifiers::SHIFT) {
-        cb |= 4;
-    }
-    if modifiers.contains(Modifiers::ALT) {
-        cb |= 8;
-    }
-    if modifiers.contains(Modifiers::CTRL) {
-        cb |= 16;
-    }
-    if matches!(kind, MouseEventKind::Drag | MouseEventKind::Move) {
-        cb |= 32;
+    if !extra_mouse.x10_compat {
+        if modifiers.contains(Modifiers::SHIFT) {
+            cb |= 4;
+        }
+        if modifiers.contains(Modifiers::ALT) {
+            cb |= 8;
+        }
+        if modifiers.contains(Modifiers::CTRL) {
+            cb |= 16;
+        }
+        if matches!(kind, MouseEventKind::Drag | MouseEventKind::Move) {
+            cb |= 32;
+        }
     }
 
-    if sgr_pixel_mouse {
+    if extra_mouse.sgr_pixel {
         // DECSET 1016: SGR-Pixel mouse mode emits `\x1b[<btn;px_x;px_yM` / `m` using
         // grid-origin pixel coordinates.
         let (px_x, px_y) = pixel.unwrap_or((col, row));
@@ -775,14 +867,26 @@ fn encode_mouse(
             'M'
         };
         format!("\x1b[<{cb};{x};{y}{suffix}").into_bytes()
+    } else if extra_mouse.urxvt {
+        // DECSET 1015: URXVT decimal encoding `\x1b[{cb+32};{x};{y}M` (always uppercase `M`).
+        let urxvt_cb = if kind == MouseEventKind::Release {
+            (cb & !0b11) | 3
+        } else {
+            cb
+        };
+        format!("\x1b[{};{x};{y}M", u16::from(urxvt_cb).saturating_add(32)).into_bytes()
     } else if mode.contains(TermMode::UTF8_MOUSE) {
         let x10_cb = if kind == MouseEventKind::Release {
             (cb & !0b11) | 3
         } else {
             cb
         };
-        let mut out = vec![0x1b, b'[', b'M', x10_cb.saturating_add(32)];
+        let mut out = Vec::with_capacity(9);
+        out.extend_from_slice(b"\x1b[M");
         let mut buf = [0u8; 4];
+        if let Some(cb_ch) = char::from_u32(u32::from(x10_cb).saturating_add(32)) {
+            out.extend_from_slice(cb_ch.encode_utf8(&mut buf).as_bytes());
+        }
         if let Some(cx) = char::from_u32(u32::from(x.min(2015)).saturating_add(32)) {
             out.extend_from_slice(cx.encode_utf8(&mut buf).as_bytes());
         }
@@ -796,8 +900,24 @@ fn encode_mouse(
         } else {
             cb
         };
-        let cx = (x.min(223) as u8).saturating_add(32);
-        let cy = (y.min(223) as u8).saturating_add(32);
+        let (safe_x, safe_y) = if is_wheel {
+            // Keep legacy X10 wheel packets strictly 7-bit printable ASCII (`0x21..=0x7E`) so
+            // UTF-8-decoding PTY layers (notably Windows ConPTY) never expand `0x80..=0xFF`
+            // coordinates into 3-byte `U+FFFD` (`\xef\xbf\xbd`) and desync the 3-byte X10 frame
+            // into stray keystrokes (e.g. `'q'` quitting `htop`).
+            (
+                x.min(X10_WHEEL_MAX_ASCII_COORD),
+                y.min(X10_WHEEL_MAX_ASCII_COORD),
+            )
+        } else {
+            // Non-wheel clicks/drags beyond column/row 223 cannot be represented in legacy X10.
+            if x > X10_MAX_BYTE_COORD || y > X10_MAX_BYTE_COORD {
+                return Vec::new();
+            }
+            (x, y)
+        };
+        let cx = u8::try_from(safe_x).unwrap_or(u8::MAX).saturating_add(32);
+        let cy = u8::try_from(safe_y).unwrap_or(u8::MAX).saturating_add(32);
         vec![0x1b, b'[', b'M', x10_cb.saturating_add(32), cx, cy]
     }
 }

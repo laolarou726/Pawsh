@@ -4,7 +4,9 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
@@ -21,9 +23,9 @@ use pawsh_core::{
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use crate::engine::{
-    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, MAX_MINIMAP_BUCKETS, PromptJumpOutcome,
-    PromptSnapshot, SearchIndex, SelectOutputOutcome, TerminalEngine, ViKeyOutcome, ViModeState,
-    encode_input_with_mouse_mode,
+    DEFAULT_SCROLLBACK_LINES, EXTRACT_SLICE_ROWS, ExtraMouseModes, MAX_MINIMAP_BUCKETS,
+    PromptJumpOutcome, PromptSnapshot, SearchIndex, SelectOutputOutcome, TerminalEngine,
+    ViKeyOutcome, ViModeState, encode_input_with_extra_mouse_modes,
 };
 use crate::export::{ExportOptions, ExportScope};
 use crate::observers::{
@@ -180,6 +182,7 @@ struct WorkerShared {
     latest_running_command: ArcSwap<Option<Arc<str>>>,
     mode_flags: AtomicU32,
     raw_term_mode: AtomicU32,
+    extra_mouse_modes: AtomicU8,
     protocol_state: AtomicU16,
     progress_packed: AtomicU16,
     has_osc133: AtomicBool,
@@ -241,6 +244,11 @@ impl WorkerShared {
         let next_raw = engine.raw_term_mode_bits();
         if self.raw_term_mode.load(Ordering::Relaxed) != next_raw {
             self.raw_term_mode.store(next_raw, Ordering::Release);
+        }
+        let next_extra_mouse = engine.extra_mouse_modes_bits();
+        if self.extra_mouse_modes.load(Ordering::Relaxed) != next_extra_mouse {
+            self.extra_mouse_modes
+                .store(next_extra_mouse, Ordering::Release);
         }
         let next_proto = engine.packed_protocol_state();
         if self.protocol_state.load(Ordering::Relaxed) != next_proto {
@@ -647,6 +655,7 @@ impl SessionWorkerHandle {
         let initial_snap = engine.sync_snapshot();
         let initial_mode_bits = engine.mode_flags().bits();
         let initial_raw_mode = engine.raw_term_mode_bits();
+        let initial_extra_mouse = engine.extra_mouse_modes_bits();
         let initial_protocol_state = engine.packed_protocol_state();
         let initial_progress = engine.progress().to_packed_u16();
         let initial_hook_bits = active_hooks.load(Ordering::Relaxed);
@@ -683,6 +692,7 @@ impl SessionWorkerHandle {
             latest_running_command: ArcSwap::from_pointee(None),
             mode_flags: AtomicU32::new(initial_mode_bits),
             raw_term_mode: AtomicU32::new(initial_raw_mode),
+            extra_mouse_modes: AtomicU8::new(initial_extra_mouse),
             protocol_state: AtomicU16::new(initial_protocol_state),
             progress_packed: AtomicU16::new(initial_progress),
             has_osc133: AtomicBool::new(false),
@@ -1023,7 +1033,8 @@ impl SessionWorkerHandle {
     }
 
     /// Lock-free input encoding using the atomically mirrored raw `TermMode` bits,
-    /// Kitty Keyboard Protocol flags, xterm `modifyOtherKeys` mode, and DECSET 1016 pixel mode.
+    /// Kitty Keyboard Protocol flags, xterm `modifyOtherKeys` mode, and extra DEC mouse modes
+    /// (`9` X10 compat, `1015` URXVT, `1016` SGR-Pixel).
     #[inline]
     pub fn encode_input(&self, event: &TerminalInputEvent) -> Vec<u8> {
         let raw_bits = self.shared.raw_term_mode.load(Ordering::Acquire);
@@ -1031,10 +1042,9 @@ impl SessionWorkerHandle {
         let (kitty, mok) = TerminalEngine::unpack_protocol_state(
             self.shared.protocol_state.load(Ordering::Acquire),
         );
-        let sgr_pixel = self
-            .mode_flags()
-            .contains(TerminalModeFlags::SGR_PIXEL_MOUSE);
-        encode_input_with_mouse_mode(event, mode, kitty, mok, sgr_pixel)
+        let extra_mouse =
+            ExtraMouseModes::unpack_u8(self.shared.extra_mouse_modes.load(Ordering::Acquire));
+        encode_input_with_extra_mouse_modes(event, mode, kitty, mok, extra_mouse)
     }
 
     /// Computes and encodes cursor movement escape sequences for a mouse click at viewport cell
@@ -2749,7 +2759,7 @@ fn chunk_needs_immediate_flush(chunk: &[u8]) -> bool {
                     b'c' | b'n' | b't' | b'u' => true,
                     b'p' => params.ends_with(b"$"),
                     b'm' => params.starts_with(b"?"),
-                    b'l' => params == b"?2026",
+                    b'l' => matches!(params, b"?2026" | b"?1049" | b"?1047" | b"?47"),
                     b'h' => matches!(params, b"?1049" | b"?1047" | b"?47"),
                     _ => false,
                 };
@@ -4919,6 +4929,118 @@ mod tests {
         let (used_fast_after, bytes_after) = reply_rx.recv().await.unwrap();
         assert!(used_fast_after);
         assert_eq!(bytes_after, b"z");
+
+        worker.close();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn worker_lock_free_encode_input_mirrors_legacy_alt_screen_and_extra_mouse_modes() {
+        use pawsh_core::{Modifiers, MouseButton, MouseEventKind, TerminalInputEvent};
+
+        let sid = SessionId::new();
+        let MockTransportHandle {
+            transport, out_tx, ..
+        } = MockTransportHandle::new(sid);
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+
+        let worker = SessionWorkerHandle::spawn(
+            &tokio::runtime::Handle::current(),
+            sid,
+            transport,
+            WorkerConfig {
+                initial_size: TerminalSize::new(140, 30),
+                max_coalesce_us: 0,
+                ..WorkerConfig::default()
+            },
+            Arc::new(AtomicU64::new(0)),
+            Arc::new(|| {}),
+            event_tx,
+        );
+        worker.set_visible(true);
+
+        let wheel_down_wide = TerminalInputEvent::Mouse {
+            kind: MouseEventKind::Press,
+            button: Some(MouseButton::WheelDown),
+            col: 120,
+            row: 12,
+            modifiers: Modifiers::default(),
+            pixel: Some((960, 240)),
+        };
+
+        // 1. Legacy `?47h` alt screen + `?1h` AppCursor: lock-free `mode_flags()` & `encode_input()`
+        //    must reflect ALT_SCREEN and emit `\x1bOB` immediately.
+        out_tx
+            .send(Bytes::from_static(b"\x1b[?47h\x1b[?1hALT47"))
+            .await
+            .expect("send ?47h");
+        for _ in 0..100 {
+            if worker.mode_flags().contains(TerminalModeFlags::ALT_SCREEN) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(worker.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+        assert_eq!(worker.encode_input(&wheel_down_wide), b"\x1bOB");
+
+        // 2. URXVT `1015` + `1000` mouse mode mirrored atomically via `extra_mouse_modes`.
+        out_tx
+            .send(Bytes::from_static(b"\x1b[?1000h\x1b[?1015h"))
+            .await
+            .expect("send ?1015h");
+        for _ in 0..100 {
+            if worker.encode_input(&wheel_down_wide) == b"\x1b[97;121;13M" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(worker.encode_input(&wheel_down_wide), b"\x1b[97;121;13M");
+
+        // 3. SGR-Pixel `1016` overrides URXVT and emits pixel coordinates lock-free.
+        out_tx
+            .send(Bytes::from_static(b"\x1b[?1016h"))
+            .await
+            .expect("send ?1016h");
+        for _ in 0..100 {
+            if worker.encode_input(&wheel_down_wide) == b"\x1b[<65;960;240M" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(worker.encode_input(&wheel_down_wide), b"\x1b[<65;960;240M");
+
+        // 4. Disable `1016` and `1000`, enable DECSET `9` (X10 compat) -> emits 6-byte ASCII safe packet.
+        out_tx
+            .send(Bytes::from_static(b"\x1b[?1016l\x1b[?1000l\x1b[?9h"))
+            .await
+            .expect("send ?9h");
+        for _ in 0..100 {
+            let enc = worker.encode_input(&wheel_down_wide);
+            if enc.len() == 6 && enc.starts_with(b"\x1b[M") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let decset9_enc = worker.encode_input(&wheel_down_wide);
+        assert_eq!(decset9_enc.len(), 6);
+        assert!(decset9_enc.starts_with(b"\x1b[Ma"));
+        assert!(
+            decset9_enc[3..].iter().all(|&b| (0x20..=0x7E).contains(&b)),
+            "DECSET 9 wheel coordinates must remain 7-bit printable ASCII: {decset9_enc:?}"
+        );
+
+        // 5. Leave `?47l` + `?9l` + `?1l` -> returns to primary screen cleanly.
+        out_tx
+            .send(Bytes::from_static(b"\x1b[?9l\x1b[?1l\x1b[?47l"))
+            .await
+            .expect("send ?47l");
+        for _ in 0..100 {
+            if !worker.mode_flags().contains(TerminalModeFlags::ALT_SCREEN) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!worker.mode_flags().contains(TerminalModeFlags::ALT_SCREEN));
+        assert_eq!(worker.encode_input(&wheel_down_wide), b"");
 
         worker.close();
     }
