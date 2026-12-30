@@ -638,6 +638,12 @@ impl PawshWorkbench {
         self.state.settings_search_ui.clear_input_focus();
         self.state.terminal_ui.clear_input_focus();
         self.state.plugins_ui.clear_input_focus();
+        self.state.keybindings_ui.search_focused = false;
+        self.state.keybindings_ui.search_input.collapse_selection();
+        self.state.workspace_ui.clear_input_focus();
+        if let Some(drawer) = self.overlays.external_drawer.as_mut() {
+            drawer.clear_input_focus();
+        }
 
         self.create_and_start_pane(
             pane_id,

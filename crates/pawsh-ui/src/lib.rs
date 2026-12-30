@@ -175,10 +175,10 @@ pub use pawsh_components::{
     focus_ring_overlay_with_gap, focus_ring_style, focused_text_input_ime_rect,
     hsla_contrast_ratio, hsla_relative_luminance, is_activation_key, is_escape_key, labeled_field,
     labeled_input, next_text_input_focus_seq, report_focused_text_input_ime_rect,
-    resolve_focus_ring_color, resolve_nav_rail_colors,
-    resolve_outline_focus_ring_color, resolve_segmented_colors, resolve_segmented_option_colors,
-    resolve_tab_pill_colors, roving_direction_for_key, scale_hsla_alpha,
-    set_window_ime_caret_capture_enabled, step_roving_index, ui_rem,
+    resolve_focus_ring_color, resolve_nav_rail_colors, resolve_outline_focus_ring_color,
+    resolve_segmented_colors, resolve_segmented_option_colors, resolve_tab_pill_colors,
+    roving_direction_for_key, scale_hsla_alpha, set_window_ime_caret_capture_enabled,
+    step_roving_index, ui_rem,
 };
 pub use pawsh_config::{
     ActiveSessionsDisplay, QuakeLayoutPreset, QuakeLayoutSettings, QuakeStatusBarMode,

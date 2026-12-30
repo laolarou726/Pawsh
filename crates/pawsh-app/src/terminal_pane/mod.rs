@@ -2688,6 +2688,7 @@ impl Render for TerminalPaneView {
             root = root.child(self.render_feedback_banner(msg.clone()));
         }
 
+        let minimap_right_inset = self.minimap_right_inset_px();
         if self.connection_banner.is_banner_visible() {
             let i18n = global_i18n().snapshot();
             let weak_retry = cx.weak_entity();
@@ -2718,7 +2719,7 @@ impl Render for TerminalPaneView {
                 self.is_local,
                 &self.connection_banner,
                 Instant::now(),
-                self.custom_scrollbar_inset_px,
+                minimap_right_inset,
                 &self.theme,
                 self.motion,
                 &i18n,
@@ -2767,7 +2768,6 @@ impl Render for TerminalPaneView {
         }
 
         // Non-layout visual bell perimeter highlight (0 elements / 0 timers when idle).
-        let minimap_right_inset = self.minimap_right_inset_px();
         if self.terminal_settings.visual_bell
             && self.is_visible
             && let Some(frame) = self.visual_bell.frame_at(cx.background_executor().now())

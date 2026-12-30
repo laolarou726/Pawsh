@@ -639,8 +639,9 @@ pub(super) fn render_pane_dim_veil(
 
 /// Renders the floating top-center connection/auto-reconnect status pill inside a terminal pane.
 ///
-/// Inset cleanly from the right edge (`custom_scrollbar_inset_px + 12.0`) so it never collides
-/// with the minimap rail, custom scrollbar, or top-right keyword-detect alert badges.
+/// Inset cleanly from the right edge (`minimap_right_inset_px + 12.0`) so it never collides
+/// with the minimap rail (in either reserve-space or translucent overlay mode), custom scrollbar,
+/// or top-right keyword-detect alert badges.
 #[allow(
     clippy::too_many_arguments,
     reason = "pane connection banner renderer threads pane/session metadata, state, timestamp, layout inset, theme, motion, i18n, and callbacks"
@@ -651,7 +652,7 @@ pub(super) fn render_pane_connection_banner(
     is_local: bool,
     state: &PaneConnectionBannerState,
     now: Instant,
-    custom_scrollbar_inset_px: f32,
+    minimap_right_inset_px: f32,
     theme: &ResolvedTheme,
     motion: MotionPolicy,
     i18n: &I18nSnapshot,
@@ -926,7 +927,7 @@ pub(super) fn render_pane_connection_banner(
         );
     }
 
-    let right_inset = custom_scrollbar_inset_px.max(0.0) + 12.0;
+    let right_inset = minimap_right_inset_px.max(0.0) + 12.0;
     Some(
         div()
             .absolute()

@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 struct WindowImeCaretState {
     active_rect: Option<Bounds<Pixels>>,
     last_notified_rect: Option<Bounds<Pixels>>,
+    has_ime_host: bool,
     in_frame: bool,
     capture_enabled: bool,
     had_covering_modal_barrier: bool,
@@ -189,6 +190,7 @@ pub fn begin_window_ime_caret_frame(window: &Window, cx: &mut App) {
     let wid = window.window_handle().window_id();
     let reg = cx.default_global::<FocusedTextInputImeRegistry>();
     let state = reg.windows.entry(wid).or_default();
+    state.has_ime_host = true;
     state.in_frame = true;
     state.capture_enabled = true;
     state.had_covering_modal_barrier = false;
@@ -216,7 +218,7 @@ pub fn clear_window_ime_caret_in_frame(window: &mut Window, cx: &mut App) {
             false
         } else if !state.had_covering_modal_barrier {
             state.active_rect = None;
-            let changed = state.last_notified_rect.is_some();
+            let changed = state.has_ime_host && state.last_notified_rect.is_some();
             if changed {
                 state.last_notified_rect = None;
             }
@@ -274,7 +276,7 @@ pub fn report_focused_text_input_ime_rect(
             false
         } else {
             state.active_rect = Some(clamped);
-            let changed = state.last_notified_rect != Some(clamped);
+            let changed = state.has_ime_host && state.last_notified_rect != Some(clamped);
             if changed {
                 state.last_notified_rect = Some(clamped);
             }
